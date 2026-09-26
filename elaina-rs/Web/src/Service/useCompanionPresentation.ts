@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useCompanionInput } from "./useCompanionInput";
 import { useManagedWindowController } from "./useManagedWindowController";
 import { useWindowLayerCoordinator } from "./useWindowLayerCoordinator";
 import {
@@ -25,7 +26,7 @@ export const useCompanionPresentation = ({
   const [windowHovered, setWindowHovered] = useState(false);
   const [controlBarHovered, setControlBarHovered] = useState(false);
   const [delayedHovered, setDelayedHovered] = useState(false);
-  const [inputText, setInputText] = useState("");
+  const input = useCompanionInput();
   const [submissionLocked, setSubmissionLocked] = useState(false);
   const systemNoticeTimerRef = useRef<number | null>(null);
 
@@ -105,8 +106,7 @@ export const useCompanionPresentation = ({
     setWindowHovered,
     controlBarHovered,
     setControlBarHovered,
-    inputText,
-    setInputText,
+    ...input,
     submissionLocked,
     setSubmissionLocked,
     isControlsVisible: delayedHovered || keyboardOpen || showSettings,

@@ -95,6 +95,10 @@ export const useWindowShell = ({
       void platformWindow.close();
     },
     quitApp,
+    dismissMain: (action: "minimize" | "hide" = "minimize") => {
+      const operation = action === "hide" ? appWindow.hide() : appWindow.minimize();
+      void operation.catch(error => console.warn("Main window dismissal failed:", error));
+    },
     startWindowDrag,
   };
 };

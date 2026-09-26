@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { isComposingKey } from "../Service/companionKeys";
 import { resolveChatSubmissionPolicy } from "../Service/chatSubmissionPolicy";
 
 interface ChatPanelProps {
@@ -7,13 +9,19 @@ interface ChatPanelProps {
   submissionLocked: boolean;
   mediaBusy: boolean;
   onInputChange: (value: string) => void;
+  onRecallInput?: (direction: -1 | 1) => void;
   onSend: () => void;
   onDesktopVision: (withMascot: boolean) => void;
   onOpenHistory: () => void;
 }
 
 export default function ChatPanel(props: ChatPanelProps) {
-  const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onSend, onDesktopVision, onOpenHistory } = props;
+  const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onRecallInput, onSend, onDesktopVision, onOpenHistory } = props;
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (keyboardOpen) inputRef.current?.focus({ preventScroll: true });
+    else inputRef.current?.blur();
+  }, [keyboardOpen]);
   const submissionPolicy = resolveChatSubmissionPolicy(submissionLocked);
 
   return (
@@ -25,6 +33,8 @@ export default function ChatPanel(props: ChatPanelProps) {
     >
       <div className="flex gap-2 items-center">
         <input
+          ref={inputRef}
+          tabIndex={keyboardOpen ? 0 : -1}
           id="companion-chat-input"
           name="companion_chat_input"
           type="text"
@@ -33,7 +43,18 @@ export default function ChatPanel(props: ChatPanelProps) {
           value={inputText}
           disabled={!submissionPolicy.inputEditable}
           onChange={(e) => onInputChange(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submissionPolicy.submitEnabled && onSend()}
+          onKeyDown={(e) => {
+            if (isComposingKey(e.nativeEvent)) return;
+            if (!e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey
+              && (e.key === "ArrowUp" || e.key === "ArrowDown") && onRecallInput) {
+              e.preventDefault();
+              e.stopPropagation();
+              onRecallInput(e.key === "ArrowUp" ? -1 : 1);
+            } else if (e.key === "Enter" && !e.repeat && submissionPolicy.submitEnabled) {
+              e.preventDefault();
+              onSend();
+            }
+          }}
         />
         <button
           className="px-4 py-2 text-[13px] font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 active:scale-95 disabled:opacity-50 disabled:scale-100 rounded-2xl shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_4px_16px_var(--elaina-purple-glow)] transition-all font-serif tracking-widest hover:scale-105"

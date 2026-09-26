@@ -310,6 +310,8 @@ pub struct CompanionConfig {
     pub always_on_top: bool,
     #[serde(default = "default_window_size")]
     pub window_size: String,
+    #[serde(default)]
+    pub escape_action: EscapeAction,
     #[serde(default = "default_linux_window_mode")]
     pub linux_window_mode: String,
     /// Language for the main dialogue bubble text ("zh", "ja", "en").
@@ -372,6 +374,7 @@ impl Default for CompanionConfig {
             roast: RoastConfig::default(),
             always_on_top: default_always_on_top(),
             window_size: default_window_size(),
+            escape_action: EscapeAction::default(),
             linux_window_mode: default_linux_window_mode(),
             display_primary_language: default_display_primary_language(),
             display_subtitle_enabled: true,
@@ -440,6 +443,14 @@ where
 fn default_always_on_top() -> bool {
     true
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EscapeAction {
+    #[default]
+    Minimize,
+    Hide,
+}
+
 fn default_window_size() -> String {
     "850x650".into()
 }
@@ -832,6 +843,17 @@ async fn write_settings_vfs(
 mod tests {
     use super::document::reject_stale_companion_rp;
     use super::*;
+
+    #[test]
+    fn escape_action_defaults_and_round_trips() {
+        let default: CompanionConfig = serde_yaml::from_str("{}").unwrap();
+        assert_eq!(default.escape_action, EscapeAction::Minimize);
+        let hidden: CompanionConfig = serde_yaml::from_str("escape_action: hide").unwrap();
+        assert_eq!(hidden.escape_action, EscapeAction::Hide);
+        let saved = serde_yaml::to_string(&hidden).unwrap();
+        assert_eq!(serde_yaml::from_str::<CompanionConfig>(&saved).unwrap().escape_action, EscapeAction::Hide);
+        assert!(serde_yaml::from_str::<CompanionConfig>("escape_action: invalid").is_err());
+    }
 
     struct SettingsFixture(std::path::PathBuf);
 

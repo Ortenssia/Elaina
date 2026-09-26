@@ -1,3 +1,4 @@
+import { isDismissKey } from "../Service/companionKeys";
 import { useEffect, useRef, useState } from "react";
 import type { OfflineTravelBridgeSnapshot } from "../Service/commandBus";
 import { placeJourney, type JourneyRect } from "../Service/offlineJourneyLayout";
@@ -96,7 +97,7 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
           tabIndex={-1}
           aria-label="伊蕾娜的旅途手记"
           onKeyDown={(event) => {
-            if (event.key === "Escape") { event.stopPropagation(); close(); }
+            if (isDismissKey(event.nativeEvent)) { event.preventDefault(); event.stopPropagation(); close(); }
             if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
               event.preventDefault();
               event.stopPropagation();

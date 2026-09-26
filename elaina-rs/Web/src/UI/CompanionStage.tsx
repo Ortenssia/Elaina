@@ -66,6 +66,7 @@ export interface CompanionStageActions {
   onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
+  onRecallInput: (direction: -1 | 1) => void;
   onSendPrompt: () => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
@@ -402,6 +403,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     onMascotPartClick,
     onOpenHistory,
     onPromptChange,
+    onRecallInput,
     onSendPrompt,
     onStartWindowDrag,
     onToggleCamera,
@@ -637,6 +639,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           submissionLocked={submissionLocked}
           mediaBusy={mediaBusy}
           onInputChange={onPromptChange}
+          onRecallInput={onRecallInput}
           onSend={onSendPrompt}
           onDesktopVision={onDesktopVision}
           onOpenHistory={onOpenHistory}

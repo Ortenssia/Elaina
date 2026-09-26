@@ -50,6 +50,7 @@ interface UseCompanionStageBindingParams {
   onHideBubble: () => void;
   onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
+  onRecallInput: (direction: -1 | 1) => void;
   onQuit: () => void;
   onSendPrompt: () => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
@@ -105,6 +106,7 @@ export const useCompanionStageBinding = ({
   onHideBubble,
   onOpenHistory,
   onPromptChange,
+  onRecallInput,
   onQuit,
   onSendPrompt,
   onStartWindowDrag,
@@ -181,6 +183,7 @@ export const useCompanionStageBinding = ({
     onHideBubble,
     onOpenHistory,
     onPromptChange,
+    onRecallInput,
     onQuit,
     onSendPrompt,
     onStartWindowDrag,

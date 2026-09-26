@@ -2,6 +2,8 @@ import React, { useEffect, useCallback, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
+import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
+import { isDismissKey } from "./Service/companionKeys";
 import OfflineJourneyCard from "./UI/OfflineJourneyCard";
 import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
@@ -84,6 +86,9 @@ function MainWindow() {
     setControlBarHovered,
     setSubmissionLocked,
     setInputText,
+    setKeyboardOpen,
+    recallInput,
+    submitInput,
     setShowSettings,
     settingsWindowOpen,
     setStatusText,
@@ -335,10 +340,8 @@ function MainWindow() {
     bubbles: speechBubbles,
     dialogueStream,
     submissionLocked,
-    inputText,
     scheduleDialogueIdleFinish,
     setSubmissionLocked,
-    setInputText,
     setIntimacy,
     setStatusText,
     showSystemNotice,
@@ -348,9 +351,13 @@ function MainWindow() {
   const {
     releaseSubmissionLock,
     reserveSubmissionLock,
-    sendPrompt,
     submitUserPrompt,
   } = companionChat;
+  const sendPrompt = () => {
+    if (submissionLocked) return;
+    void submitInput((text) => submitUserPrompt(text, { turnContext: { origin: "direct" } }));
+  };
+
 
   const { launchMode, loadingSteps, loadingVisible, offlineJourney, setLoadingVisible } = useRuntimeBootstrap({
     setCharacterState,
@@ -496,6 +503,7 @@ function MainWindow() {
     onMascotPartClick: companionInteractions.handlePartClick,
     onOpenHistory: windowShell.openPlatform,
     onPromptChange: setInputText,
+    onRecallInput: recallInput,
     onSendPrompt: sendPrompt,
     onStartWindowDrag: windowShell.startWindowDrag,
     onToggleCamera: toggleCamera,
@@ -525,21 +533,17 @@ function MainWindow() {
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     suppressWelcomeBubble: offlineJourney !== null,
   });
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (showSettings) {
-          setShowSettings(false);
-        } else if (keyboardOpen) {
-          toggleKeyboard();
-        } else if (cameraOpen) {
-          toggleCamera();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showSettings, keyboardOpen, cameraOpen, toggleKeyboard, toggleCamera]);
+  useCompanionShortcuts({
+    ready: !loadingVisible && !wizard.loading && wizard.completed,
+    onSummon: () => setKeyboardOpen(true),
+    onDismiss: () => {
+      if (showSettings) setShowSettings(false);
+      else if (keyboardOpen) setKeyboardOpen(false);
+      else if (cameraOpen) toggleCamera();
+      else windowShell.dismissMain(runtimeConfig?.companion.escape_action);
+    },
+    onNotice: showSystemNotice,
+  });
 
   const showWizard = !wizard.loading && !wizard.completed;
 
@@ -730,7 +734,8 @@ function SettingsWindow() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (isDismissKey(event)) {
+        event.preventDefault();
         closeSettingsRef.current();
       }
     };

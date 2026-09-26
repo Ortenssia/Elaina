@@ -1,3 +1,4 @@
+import { isDismissKey } from "../Service/companionKeys";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { commandBus } from "../Service/commandBus";
@@ -104,7 +105,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
   useEffect(() => {
     if (!model.show) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (!isDismissKey(event)) return;
+      event.preventDefault();
       if (roleplayNavigationLocked) {
         event.preventDefault();
         event.stopImmediatePropagation();

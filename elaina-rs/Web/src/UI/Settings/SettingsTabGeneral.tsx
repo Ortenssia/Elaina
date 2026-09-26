@@ -1,3 +1,4 @@
+import { isComposingKey, isDismissKey } from "../../Service/companionKeys";
 import React from "react";
 import { TtsExportPanel } from "./TtsExportPanel";
 import { ProviderApiField } from "./ProviderApiField";
@@ -206,12 +207,14 @@ const ActivationFeedback: React.FC<ActivationFeedbackProps> = ({ state, provider
 
 const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename }) => {
   const [val, setVal] = React.useState(name);
+  const cancelled = React.useRef(false);
   
   React.useEffect(() => {
     setVal(name);
   }, [name]);
   
   const handleBlur = () => {
+    if (cancelled.current) { cancelled.current = false; return; }
     if (val.trim() && val !== name) {
       onRename(name, val.trim());
     } else {
@@ -220,9 +223,13 @@ const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename })
   };
   
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
+    if (isComposingKey(e.nativeEvent)) return;
+    if (e.key === "Enter" && !e.repeat) {
       (e.target as HTMLInputElement).blur();
-    } else if (e.key === "Escape") {
+    } else if (isDismissKey(e.nativeEvent)) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelled.current = true;
       setVal(name);
       (e.target as HTMLInputElement).blur();
     }
@@ -1146,6 +1153,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <option value="900x675">中 (900 x 675)</option>
                 <option value="1000x750">大 (1000 x 750)</option>
               </select>
+              <label htmlFor="companion-escape-action" className="text-[var(--elaina-text-muted)]">Esc 最外层操作</label>
+              <select id="companion-escape-action" name="companion_escape_action"
+                value={runtimeConfig.companion.escape_action ?? "minimize"}
+                onChange={(e) => onUpdateCompanion({ escape_action: e.target.value as "minimize" | "hide" })}
+                className={modelInputClass}>
+                <option value="minimize">最小化窗口</option>
+                <option value="hide">隐藏到托盘</option>
+              </select>
+              <div className="col-span-2 text-[var(--elaina-text-muted)]">Ctrl＋Space 呼唤伊蕾娜；Esc 逐层收起。输入框内 ↑／↓ 选择历史文本。</div>
               <div className="text-[var(--elaina-text-muted)]">Linux 模式</div>
               <select value={runtimeConfig.companion.linux_window_mode || "desktop_overlay"} onChange={(e) => onUpdateCompanion({ linux_window_mode: e.target.value })} className={modelInputClass}>
                 <option value="desktop_overlay">桌面画布模式</option>

@@ -18,6 +18,7 @@ mod audio_identity;
 #[cfg(all(debug_assertions, target_os = "windows"))]
 mod settings_window_smoke;
 mod memory_release;
+mod companion_shortcuts;
 pub mod mobile_server;
 pub mod window_manager;
 
@@ -119,6 +120,7 @@ fn parse_main_window_size(value: &str) -> (f64, f64) {
 fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();
+        let _ = window.unminimize();
         let _ = window.set_focus();
         if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
             state.low_memory_sleeping = false;
@@ -812,6 +814,8 @@ pub fn run() {
                 elaina_core::interface::platform::TRAY_ONLINE.store(true, std::sync::atomic::Ordering::SeqCst);
             }
 
+            companion_shortcuts::setup(app, show_or_recreate_main_window);
+
             // Bootstrap async
             tauri::async_runtime::spawn({
                 let app_handle = app_handle.clone();
@@ -1177,3 +1181,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run_settings_window_smoke() -> i32 {
     settings_window_smoke::run()
 }
+
+#[cfg(all(debug_assertions, target_os = "windows"))]
+pub fn run_shortcut_smoke() -> i32 { companion_shortcuts::smoke() }

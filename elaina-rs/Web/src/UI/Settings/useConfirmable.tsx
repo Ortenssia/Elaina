@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from "react";
+import { isDismissKey } from "../../Service/companionKeys";
+import { useState, useCallback, useRef, useEffect } from "react";
 
 /**
  * Provides an async confirmation dialog that replaces browser-native
@@ -46,6 +47,18 @@ export function useConfirmable() {
     resolverRef.current?.(false);
     resolverRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!state.isOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (!isDismissKey(event)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      handleCancel();
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [state.isOpen, handleCancel]);
 
   const ConfirmDialog = (
     <SettingsConfirmDialog

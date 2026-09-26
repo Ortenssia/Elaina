@@ -164,6 +164,7 @@ export interface CompanionConfig {
   alarm_sound: string;
   always_on_top?: boolean;
   window_size?: string;
+  escape_action?: "minimize" | "hide";
   linux_window_mode?: string;
   display_primary_language?: string;
   display_subtitle_enabled?: boolean;

@@ -34,6 +34,7 @@ companion:
   response_display_mode: instant
   voice_thoughts: false
   window_size: 850x650
+  escape_action: minimize
   linux_window_mode: desktop_overlay
   dialogue:
     expansionBias: balanced

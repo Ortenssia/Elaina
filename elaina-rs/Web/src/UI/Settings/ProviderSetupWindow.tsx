@@ -1,3 +1,4 @@
+import { isDismissKey } from "../../Service/companionKeys";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ProviderApiField } from "./ProviderApiField";
@@ -65,7 +66,7 @@ export default function ProviderSetupWindow() {
   }, [session]);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); void close(); } };
+    const onKey = (event: KeyboardEvent) => { if (isDismissKey(event)) { event.preventDefault(); void close(); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);

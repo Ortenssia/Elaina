@@ -30,10 +30,8 @@ interface UseCompanionChatControllerParams {
   bubbles: CompanionChatBubbles;
   dialogueStream: CompanionChatDialogueStream;
   submissionLocked: boolean;
-  inputText: string;
   scheduleDialogueIdleFinish: (durationMs?: number) => void;
   setSubmissionLocked: (disabled: boolean) => void;
-  setInputText: (text: string) => void;
   setIntimacy: (intimacy: number) => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
@@ -58,10 +56,8 @@ export const useCompanionChatController = ({
   bubbles,
   dialogueStream,
   submissionLocked,
-  inputText,
   scheduleDialogueIdleFinish,
   setSubmissionLocked,
-  setInputText,
   setIntimacy,
   setStatusText,
   showSystemNotice,
@@ -162,23 +158,9 @@ export const useCompanionChatController = ({
     statusText,
   ]);
 
-  const sendPrompt = useCallback(async () => {
-    if (!inputText.trim() || submissionLocked) return;
-
-    const userPrompt = inputText.trim();
-    setInputText("");
-    await submitUserPrompt(userPrompt, {
-      sessionId: dialogueSessionId,
-      turnContext: {
-        origin: "direct",
-      },
-    });
-  }, [dialogueSessionId, inputText, submissionLocked, setInputText, submitUserPrompt]);
-
   return {
     releaseSubmissionLock,
     reserveSubmissionLock,
-    sendPrompt,
     submitUserPrompt,
   };
 };
