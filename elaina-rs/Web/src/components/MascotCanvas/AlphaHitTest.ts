@@ -17,20 +17,26 @@ export function isCharacterPixel(canvas: HTMLCanvasElement, clientX: number, cli
 /** Merge equal opaque scanline runs; never bridge transparent holes with a bounding box. */
 export function alphaRuns(data: Uint8ClampedArray, width: number, height: number): Bounds[] {
   const runs: Bounds[] = [];
-  let previous = new Map<string, Bounds>();
+  let previous: Bounds[] = [];
+  let next: Bounds[] = [];
   for (let y = 0; y < height; y++) {
-    const next = new Map<string, Bounds>();
+    next.length = 0;
+    let previousIndex = 0;
     for (let x = 0; x < width;) {
       if (data[(y * width + x) * 4 + 3] <= ALPHA_THRESHOLD) { x++; continue; }
       const start = x++;
       while (x < width && data[(y * width + x) * 4 + 3] > ALPHA_THRESHOLD) x++;
-      const key = `${start}:${x}`;
-      const run = previous.get(key) ?? { x: start, y, width: x - start, height: 0 };
-      if (!previous.has(key)) runs.push(run);
+      // Both rows are ordered by x, so matching runs needs one linear merge,
+      // with no per-run string keys or per-row hash tables.
+      while (previousIndex < previous.length && previous[previousIndex].x < start) previousIndex++;
+      const candidate = previous[previousIndex];
+      const matches = candidate?.x === start && candidate.width === x - start;
+      const run = matches ? candidate : { x: start, y, width: x - start, height: 0 };
+      if (!matches) runs.push(run);
       run.height++;
-      next.set(key, run);
+      next.push(run);
     }
-    previous = next;
+    [previous, next] = [next, previous];
   }
   return runs;
 }

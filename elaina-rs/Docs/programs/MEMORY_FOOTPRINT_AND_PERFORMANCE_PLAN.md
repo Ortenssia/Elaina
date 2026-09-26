@@ -1647,3 +1647,175 @@ Commit:
 - `7a8caf6` perf(shell): report the whole process group from release_memory.
 - `8f9f0a7` perf(tts): make the voice engine idle window configurable.
 ```
+
+
+## Repeated Scan And Allocation Follow-up (2026-09-26)
+
+Status: implemented and verified; Debug Startup deployment accepted. The plan
+was recorded before implementation following the whole-project complexity review.
+
+Scope: establish deterministic before/after baselines for alpha hit-region
+extraction and warm semantic-memory retrieval, then remove redundant allocations
+and full-result sorting while retaining exact behavior. This is one bounded
+performance update; database schemas, inference, render cadence, image resolution,
+click-through protocol and persistent user settings remain unchanged.
+
+Affected surfaces: `Web/src/components/MascotCanvas/AlphaHitTest.ts`, executable
+render checks under `Web/scripts/`, and core memory `semantic_retriever.rs` with
+focused regression and opt-in timing fixtures. Preserve all pre-existing dirty
+files, including this document's existing line-ending changes; stage only this
+update when committing.
+
+Path/OS compatibility check: pure TypeScript and Rust algorithms use no platform
+APIs or absolute paths. Harnesses derive paths from their modules/project roots.
+Use native Windows Node/Cargo for the installed Windows dependencies, and exercise
+portable JavaScript checks under Linux when available.
+
+Implementation steps:
+1. Retain the current algorithms in test-only comparison fixtures. Measure
+   increasing canvas sizes/fragmentation and lore counts with warm vectors.
+2. Replace per-scanline string-key maps with ordered scanline merging, only if
+   exact rectangle order/coverage and a useful measured improvement are retained.
+3. Share immutable cached embedding buffers without changing the public owned
+   embedding API. Preserve FIFO capacity, refresh, release, namespaces and
+   dimension checks. Select only the best K semantic candidates before cloning
+   lore, preserving stable ties, thresholds and local-E5 margin filtering.
+4. Run behavioral parity, resource-lifetime and scaling probes, then build the
+   affected layers and run required gates. Record evidence and limitations here.
+
+Verification: executable alpha extraction parity/coverage tests, existing render
+sync checks, `npm --prefix elaina-rs/Web run build`, focused Rust semantic tests
+and opt-in baseline comparison, `cargo check --workspace`, and debug
+`cargo build -p elaina-tauri`. Database-free fixtures cover this algorithm update;
+run existing database integration tests only with an available disposable fixture.
+Timing is evidence, not a flaky wall-clock assertion. No release build is planned.
+
+Real-run plan: execute the actual production extraction/scoring/cache code in
+background deterministic harnesses, including ties, empty/degenerate vectors,
+transparent holes and fragmented masks. Record p50/p95 at increasing sizes and
+retained-buffer behavior. These tests do not establish GPU readback/IPC cost,
+subjective visual quality, full-dialogue latency or production database throughput.
+Use an existing background lifecycle smoke for the exact rebuilt artifact if a
+safe fixture is available; never control the foreground desktop or stop user-owned
+processes.
+
+Startup sync plan: after successful Windows debug build and executable checks,
+copy the verified binary to repository `Startup/elaina-tauri-debug.exe` and verify
+hash identity. If the destination is in use, record that blocker without stopping
+an unrelated process. Never touch OS login Startup or release artifacts.
+
+Rollback/follow-up risks: shared vectors must outlive eviction/release only while
+in-flight readers own them; returned owned vectors must remain independently
+mutable. Ranking must preserve equal-score input order and margin semantics.
+Alpha merging must neither fill transparent holes nor reorder region IDs. Warm
+local microbenchmarks are not application-wide speedup claims. Full lore scans,
+canvas readback/serialization, cold database writes and index-scope cleanup remain
+separate follow-ups requiring their own measurements.
+
+### Result record (2026-09-26)
+
+Changed:
+- Alpha extraction now merges two ordered scanline buffers. Pixel coverage,
+  transparent holes, vertical merging and rectangle/region order are unchanged.
+  Time remains O(pixels); per-run string keys and per-row hash maps are removed.
+- The FIFO embedding cache shares immutable `Arc<[f32]>` buffers with in-flight
+  ranking calls. Capacity remains 4096. Public single-embedding reads still
+  return an independently owned `Vec<f32>`. Release drops cache ownership while
+  active readers keep their buffers until completion.
+- Semantic selection keeps only the best K indices in a heap, applies the same
+  threshold/margin and clones only retained lore entries. Selection has
+  O(N log K) worst-case work and O(K) candidates, while cosine scoring still
+  requires O(N * dimensions). Equal-score input ordering is preserved.
+- Added an executable alpha coverage/parity/scaling harness to the existing
+  render-sync gate and database-free Rust parity/lifetime/timing fixtures.
+
+Verified:
+- Before the Rust production edit, the comparison fixtures passed against the
+  original scorer/cache; baseline and current costs were comparable. After the
+  edit, six semantic tests passed, including an actual PostgreSQL disposable
+  schema test for duplicate vectors, namespaces, ordering and dimensions.
+  The new ignored benchmark was explicitly run twice and passed; the separate
+  pre-existing database timing fixture was intentionally not rerun.
+- Alpha checks cover exact rectangle order, independent per-pixel coverage,
+  alpha 30/31 boundaries, empty dimensions, holes, all 512 binary 3x3 masks and
+  400 deterministic varied masks. Native Windows and Linux Node executable
+  checks passed. Existing sync dedupe/heartbeat/race/retry checks passed.
+- Full frontend build and its gates passed. `cargo check --offline --workspace`
+  and `cargo build --offline -p elaina-tauri` passed. Touched Rust files passed
+  rustfmt, and the core boundary gate reports zero new violations.
+- Timing compares old/new within each process in alternating order, excluding
+  warmups. Two fresh native Windows Node processes each sampled 15 times per
+  shape/size. Rust Debug fixtures sampled 21 times per size; no timing threshold
+  is added to CI. Existing system workloads were preserved.
+
+Paired alpha-extraction p50 milliseconds (800x1200; trial 1 / trial 2):
+
+| Input | Previous | Current | Interpretation |
+|---|---:|---:|---|
+| Continuous ellipse, 501 regions | 2.053 / 1.687 | 2.100 / 1.694 | Essentially unchanged; no simple-outline speedup claim. |
+| Outline with holes, 2708 regions | 2.537 / 2.859 | 1.838 / 1.993 | 27.5% / 30.3% reduction. |
+| Checkerboard, 480000 regions | 108.949 / 112.486 | 39.957 / 42.036 | 63.3% / 62.6% reduction; synthetic stress case. |
+
+Trial-2 p95 alpha times were 3.348 -> 2.416 ms (ellipse), 13.184 ->
+2.810 ms (holes), and 154.455 -> 86.162 ms (checkerboard). The small sample
+count and allocator/GC effects limit tail-latency interpretation. Full 200x300,
+400x600 and 800x1200 results are retained in the evidence files.
+
+Paired Rust Debug p50 milliseconds (384 dimensions, K=10; trial 2):
+
+| Cached vectors / lore | Cache previous -> current | Scoring previous -> current |
+|---:|---:|---:|
+| 128 | 0.073 -> 0.051 | 0.686 -> 0.612 |
+| 1024 | 0.895 -> 0.465 | 6.891 -> 5.145 |
+| 4096 | 4.719 -> 2.588 | 28.826 -> 21.957 |
+
+At 4096 entries both trials reduced cache p50 by about 45% and scoring p50 by
+23-24%. Trial-2 p95 was 5.226 -> 3.232 ms for cache lookup and 30.225 ->
+26.199 ms for scoring. These measure cache access and scoring separately,
+not an end-to-end dialogue. Sharing 4096 cached 384-float vectors avoids a
+6 MiB payload copy per warm pass (derived size, not measured process RSS).
+Pointer identity and weak-reference expiry tests prove sharing and eventual
+release; no total-process peak-memory claim is made.
+
+Real-run result:
+- Both the rebuilt Debug binary and the copied Startup artifact passed
+  `--reliability-smoke` with `ok:true`, eight embedded assets, current frontend
+  references, governed settings read, old-history recall and session isolation.
+- Each exact-artifact run used a temporary root, disposable PostgreSQL schema,
+  deterministic loopback provider, 100 seeded records and 12 local HTTP requests.
+  It opened no foreground window and invoked no paid provider. This native smoke
+  uses keyword retrieval; vector behavior is evidenced by the semantic tests
+  and benchmarks above, not inferred from this smoke.
+
+Startup sync result:
+- Verified `Startup/elaina-tauri-debug.exe`, 61,401,600 bytes, byte-identical to
+  the rebuilt Debug artifact. SHA256:
+  `d9c1ddd0a3e5da010345ffebe06caffbb749895faf7d73fd74734fd7aa2dcf6e`.
+- Startup smoke exited 0. No release binary, OS autostart directory or running
+  user process was modified/stopped.
+
+Problems encountered:
+- The previous review's missing-database-variable limitation was resolved by
+  loading the existing project environment into the test process without
+  printing credentials. Tests create and automatically remove their own schema.
+- Existing unused-import/test-helper warnings and frontend bundle/import warnings
+  remain. They did not fail the checks; unrelated code was not reformatted.
+
+Remaining risks/follow-up:
+- Canvas readback, JSON/IPC serialization, hit-region count and backend linear
+  hit testing remain unchanged. Fragmented-mask speedup does not establish
+  actual character FPS or idle CPU improvement. No foreground visual or audio
+  acceptance was performed.
+- Full text construction/hashing, lore scans, cold embedding writes, production
+  database load and real embedding-provider latency remain to be measured.
+  RP persistence, bounded file search, incremental stream parsing, historical
+  stores and CodeGraph dependency-scope cleanup remain separate follow-ups.
+- Existing user changes, including this document's prior line endings, are
+  preserved. The commit contains only this update's source/tests and added record.
+
+Evidence: `Data/Runtime/complexity_20260926/result.json`, paired alpha and semantic
+benchmark logs, semantic test logs, frontend/workspace/debug build logs,
+`debug-artifact-smoke.log`, `startup-artifact-smoke.log` and
+`startup-deployment.json`. The result JSON binds production/test source hashes.
+
+Commit name: `perf: reduce hit-region and semantic retrieval allocations`.

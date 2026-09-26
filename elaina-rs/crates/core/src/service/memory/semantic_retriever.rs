@@ -1,5 +1,6 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::RwLock;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::sync::{Arc, RwLock};
 
 use crate::domain::memory::semantic::{cosine_similarity, stable_text_hash};
 use crate::infra::database::MemoryRepo;
@@ -17,6 +18,11 @@ const LOCAL_E5_BEST_MARGIN: f32 = 0.04;
 /// truth; this only avoids repeated DB/network lookups within a session.
 const EMBEDDING_CACHE_CAP: usize = 4096;
 
+type SharedEmbedding = Arc<[f32]>;
+
+#[cfg(test)]
+mod complexity_tests;
+
 #[derive(Debug, Clone)]
 pub struct ScoredLoreEntry {
     pub entry: LoreEntry,
@@ -26,7 +32,7 @@ pub struct ScoredLoreEntry {
 /// A capacity-bounded embedding cache with FIFO eviction, so long-running
 /// sessions cannot grow process memory without limit.
 struct BoundedEmbeddingCache {
-    map: HashMap<String, Vec<f32>>,
+    map: HashMap<String, SharedEmbedding>,
     order: VecDeque<String>,
     cap: usize,
 }
@@ -40,11 +46,11 @@ impl BoundedEmbeddingCache {
         }
     }
 
-    fn get(&self, key: &str) -> Option<Vec<f32>> {
+    fn get(&self, key: &str) -> Option<SharedEmbedding> {
         self.map.get(key).cloned()
     }
 
-    fn insert(&mut self, key: String, value: Vec<f32>) {
+    fn insert(&mut self, key: String, value: SharedEmbedding) {
         if self.map.insert(key.clone(), value).is_some() {
             return; // already present; value refreshed, order unchanged
         }
@@ -80,17 +86,18 @@ impl SemanticMemoryRetriever {
 
     /// Read from the in-memory cache, scoping the read guard to this call so it
     /// can never overlap a later write acquisition on the same lock.
-    fn cache_get(&self, key: &str) -> Option<Vec<f32>> {
+    fn cache_get(&self, key: &str) -> Option<SharedEmbedding> {
         self.embedding_cache.read().unwrap().get(key)
     }
 
     /// Insert into the in-memory cache, scoping the write guard to this call.
-    fn cache_put(&self, key: String, value: Vec<f32>) {
+    fn cache_put(&self, key: String, value: SharedEmbedding) {
         self.embedding_cache.write().unwrap().insert(key, value);
     }
 
     /// Discard embeddings that can be reconstructed from the durable database
-    /// cache or provider. This never removes stored memory or lore records.
+    /// cache or provider. In-flight readers retain their buffers until done.
+    /// This never removes stored memory or lore records.
     pub fn release_embedding_cache(&self) -> usize {
         self.embedding_cache
             .write()
@@ -110,15 +117,15 @@ impl SemanticMemoryRetriever {
         let text_hash = stable_text_hash(text);
         let cache_key = format!("{namespace}:{text_hash}");
         if let Some(emb) = self.cache_get(&cache_key) {
-            return Ok(emb);
+            return Ok(emb.to_vec());
         }
         if let Ok(Some(emb)) = repo.get_cached_embedding(&namespace, &text_hash) {
-            self.cache_put(cache_key, emb.clone());
+            self.cache_put(cache_key, emb.as_slice().into());
             return Ok(emb);
         }
         let emb = client.embeddings(model, text).await?;
         let _ = repo.insert_cached_embedding(&namespace, &text_hash, text, &emb);
-        self.cache_put(cache_key, emb.clone());
+        self.cache_put(cache_key, emb.as_slice().into());
         Ok(emb)
     }
 
@@ -128,9 +135,9 @@ impl SemanticMemoryRetriever {
         namespace: &str,
         texts: &[String],
         dimensions: Option<usize>,
-    ) -> Vec<Option<Vec<f32>>> {
+    ) -> Vec<Option<SharedEmbedding>> {
         let started = std::time::Instant::now();
-        let valid = |embedding: &Vec<f32>| {
+        let valid = |embedding: &SharedEmbedding| {
             !embedding.is_empty() && dimensions.map_or(true, |dim| embedding.len() == dim)
         };
         let mut resolved = vec![None; texts.len()];
@@ -149,9 +156,12 @@ impl SemanticMemoryRetriever {
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
-        let stored = repo
+        let stored: HashMap<_, SharedEmbedding> = repo
             .get_cached_embeddings(namespace, &hashes)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(hash, embedding)| (hash, embedding.into()))
+            .collect();
         let mut database_hits = 0;
         for (index, hash) in &pending {
             if let Some(embedding) = stored.get(hash).filter(|embedding| valid(embedding)) {
@@ -181,7 +191,7 @@ impl SemanticMemoryRetriever {
         model: &str,
         namespace: &str,
         texts: &[String],
-    ) -> Result<Vec<Vec<f32>>> {
+    ) -> Result<Vec<SharedEmbedding>> {
         let mut resolved = self.cached_embeddings(repo, namespace, texts, None);
         let missing: Vec<usize> = resolved
             .iter()
@@ -203,6 +213,7 @@ impl SemanticMemoryRetriever {
                 let text_hash = stable_text_hash(&texts[index]);
                 let cache_key = format!("{namespace}:{text_hash}");
                 let _ = repo.insert_cached_embedding(namespace, &text_hash, &texts[index], &emb);
+                let emb: SharedEmbedding = emb.into();
                 self.cache_put(cache_key, emb.clone());
                 resolved[index] = Some(emb);
             }
@@ -288,6 +299,7 @@ impl SemanticMemoryRetriever {
                 let hash = stable_text_hash(&texts[index]);
                 let key = format!("{namespace}:{hash}");
                 let _ = repo.insert_cached_embedding(&namespace, &hash, &texts[index], &embedding);
+                let embedding: SharedEmbedding = embedding.into();
                 self.cache_put(key, embedding.clone());
                 resolved[index] = Some(embedding);
             }
@@ -309,43 +321,86 @@ impl SemanticMemoryRetriever {
     }
 }
 
-fn score_lore_embeddings(
+// The worst selected candidate is the heap root. Input position breaks ties
+// exactly as the previous stable descending sort did.
+struct RankedCandidate {
+    index: usize,
+    similarity: f32,
+}
+
+impl Ord for RankedCandidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self.similarity == other.similarity {
+            self.index.cmp(&other.index)
+        } else {
+            other.similarity.total_cmp(&self.similarity)
+        }
+    }
+}
+
+impl PartialOrd for RankedCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for RankedCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RankedCandidate {}
+
+fn score_lore_embeddings<E: AsRef<[f32]>>(
     entries: &[LoreEntry],
-    embeddings: &[Vec<f32>],
+    embeddings: &[E],
     limit: usize,
     threshold: f32,
     best_margin: Option<f32>,
 ) -> Vec<ScoredLoreEntry> {
-    let query_emb = &embeddings[0];
+    if limit == 0 || entries.is_empty() {
+        return Vec::new();
+    }
+    let query_emb = embeddings[0].as_ref();
 
-    let mut scored_entries: Vec<(LoreEntry, f32)> = Vec::new();
-    for (offset, entry) in entries.iter().enumerate() {
-        let entry_emb = &embeddings[offset + 1];
+    let mut selected = BinaryHeap::with_capacity(limit.min(entries.len()));
+    for offset in 0..entries.len() {
+        let entry_emb = embeddings[offset + 1].as_ref();
         if entry_emb.is_empty() {
             continue;
         }
         let similarity = cosine_similarity(query_emb, entry_emb);
         if similarity > threshold {
-            scored_entries.push((entry.clone(), similarity));
+            let candidate = RankedCandidate {
+                index: offset,
+                similarity,
+            };
+            if selected.len() < limit {
+                selected.push(candidate);
+            } else if let Some(mut worst) = selected.peek_mut() {
+                if candidate < *worst {
+                    *worst = candidate;
+                }
+            }
         }
     }
 
+    let mut selected = selected.into_sorted_vec();
     if let Some(margin) = best_margin {
-        if let Some(best) = scored_entries
-            .iter()
-            .map(|(_, similarity)| *similarity)
-            .reduce(f32::max)
-        {
-            scored_entries.retain(|(_, similarity)| *similarity >= best - margin);
+        if let Some(best) = selected.first().map(|candidate| candidate.similarity) {
+            // Candidates below this cutoff cannot backfill the top K: all
+            // discarded candidates have an equal or lower similarity.
+            selected.retain(|candidate| candidate.similarity >= best - margin);
         }
     }
 
-    scored_entries.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-    scored_entries
+    selected
         .into_iter()
-        .take(limit)
-        .map(|(entry, similarity)| ScoredLoreEntry { entry, similarity })
+        .map(|candidate| ScoredLoreEntry {
+            entry: entries[candidate.index].clone(),
+            similarity: candidate.similarity,
+        })
         .collect()
 }
 
@@ -445,7 +500,7 @@ mod tests {
         .unwrap();
         let retriever = SemanticMemoryRetriever::new();
         let result = retriever.cached_embeddings(&repo, "fixture", &texts, Some(384));
-        assert_eq!(result[0], Some(vec![1.0; 384]));
+        assert_eq!(result[0].as_deref(), Some(vec![1.0; 384].as_slice()));
         assert!(result[1].is_none());
         assert!(result[2].is_none());
         assert_eq!(result[3], result[0]);
@@ -494,5 +549,4 @@ mod tests {
             started.elapsed().as_secs_f64() * 1000.0 / 3.0
         );
     }
-
 }
