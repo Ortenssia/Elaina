@@ -5,6 +5,7 @@ import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
 import { MascotLayout, authoredMouthBounds } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
+import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 import type { MouthSignal } from "../Service/mouthSignal";
 
@@ -16,6 +17,8 @@ interface MascotCanvasProps {
   motionGroup?: string; // "Idle", "Tap", "Flick"
   renderScale?: number;
   displayScale?: number;
+  interactionEnabled?: boolean;
+  onZoomBy?: (pixels: number) => void;
   onDragBy?: (dx: number, dy: number) => void;
   onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
@@ -33,7 +36,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, displayScale = 1, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, displayScale = 1, interactionEnabled = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -398,6 +401,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   useEffect(() => {
     if (loading || !layout || Object.keys(images).length === 0) return;
 
+    const sample = document.createElement("canvas");
     const syncInterval = setInterval(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -410,18 +414,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         height: rect.height,
       };
 
-      const hitRegions = renderedLayersRef.current.map((layer) => {
-        const x = rect.left + (layer.dx / canvas.width) * rect.width;
-        const y = rect.top + (layer.dy / canvas.height) * rect.height;
-        const width = (layer.dw / canvas.width) * rect.width;
-        const height = (layer.dh / canvas.height) * rect.height;
-
-        return {
-          id: layer.name,
-          bounds: { x, y, width, height },
-          behavior: "interactive" as const,
-        };
-      });
+      const hitRegions = interactionEnabled ? characterHitRegions(canvas, sample) : [];
 
       syncRenderObject("renderer.mascot", true, 10, bounds, hitRegions);
     }, 250);
@@ -430,20 +423,30 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       clearInterval(syncInterval);
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
-  }, [loading, layout, images]);
+  }, [loading, layout, images, interactionEnabled]);
 
-  const handlePointerEnter = () => {
-    isMouseOverMascotRef.current = true;
-    onHoverChange?.(true);
-  };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !interactionEnabled || !onZoomBy) return;
+    const wheel = (event: WheelEvent) => {
+      if (!event.deltaY || !isCharacterPixel(canvas, event.clientX, event.clientY)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onZoomBy(event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1));
+    };
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", wheel);
+  }, [loading, interactionEnabled, onZoomBy]);
 
-  const handlePointerLeave = () => {
-    isMouseOverMascotRef.current = false;
-    onHoverChange?.(false);
+  const updateHover = (hovered: boolean) => {
+    if (isMouseOverMascotRef.current === hovered) return;
+    isMouseOverMascotRef.current = hovered;
+    onHoverChange?.(hovered);
   };
+  const handlePointerLeave = () => updateHover(false);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0) return;
+    if (!interactionEnabled || e.button !== 0 || !isCharacterPixel(e.currentTarget, e.clientX, e.clientY)) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -458,6 +461,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    updateHover(interactionEnabled && isCharacterPixel(e.currentTarget, e.clientX, e.clientY));
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (!drag.moved && Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
@@ -497,7 +501,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
 
-    if (!drag.moved) {
+    if (interactionEnabled && !drag.moved) {
       triggerPartAtClientPoint(
         e.clientX,
         e.clientY,
@@ -520,6 +524,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         <canvas
           ref={canvasRef}
           data-no-drag
+          data-character-canvas
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -527,7 +532,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
             dragStateRef.current = null;
           }}
           onLostPointerCapture={() => { dragStateRef.current = null; }}
-          onPointerEnter={handlePointerEnter}
+          onPointerEnter={event => updateHover(interactionEnabled && isCharacterPixel(event.currentTarget, event.clientX, event.clientY))}
           onPointerLeave={handlePointerLeave}
           className="w-full h-full max-w-full max-h-full bg-transparent cursor-grab active:cursor-grabbing touch-none pointer-events-auto"
         />

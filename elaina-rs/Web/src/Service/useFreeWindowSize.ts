@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
 
+import { DESKTOP_LAYOUT_KEY, desktopGeometryChanging, expandToDesktop, isDesktopLayoutSurface } from "./desktopLayout";
+
 const STORAGE_KEY = "elaina_window_size";
 const DEFAULT_SIZE = { width: 850, height: 650 };
 
@@ -19,10 +21,13 @@ export function useFreeWindowSize() {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
+          if (desktopGeometryChanging()) return;
           const maximized = await appWindow.isMaximized();
           if (disposed || currentRevision !== revision) return;
-          setIsDesktop(maximized);
-          if (maximized) return;
+          const desktop = isDesktopLayoutSurface();
+          setIsDesktop(maximized || desktop);
+          if (maximized || desktop) return;
+          localStorage.removeItem(DESKTOP_LAYOUT_KEY);
           const { innerWidth: width, innerHeight: height } = window;
           if (width >= 480 && height >= 360) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({ width, height }));
@@ -35,6 +40,13 @@ export function useFreeWindowSize() {
 
     const restore = async () => {
       try {
+        if (localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
+          try {
+            await expandToDesktop();
+            if (!disposed) setIsDesktop(true);
+            return;
+          } catch (error) { console.warn("Saved desktop layout unavailable; restoring window:", error); }
+        }
         let size = DEFAULT_SIZE;
         try {
           const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");

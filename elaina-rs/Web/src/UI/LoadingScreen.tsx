@@ -185,6 +185,7 @@ export default function LoadingScreen({ actions, model }: Props) {
       <div
         style={{
           position: "fixed",
+          overflow: "hidden",
           inset: 0,
           zIndex: 20000,
           display: "flex",
@@ -211,8 +212,8 @@ export default function LoadingScreen({ actions, model }: Props) {
         <div data-loading-window-controls style={{ position: "absolute", top: 12, right: 16, zIndex: 2 }}>
           <WindowControls onQuit={onQuit} />
         </div>
-        <div data-loading-content style={{ width: "100%", flex: 1, minHeight: 0, overflowY: "auto", padding: "64px 20px 16px", cursor: "default" }}>
-        <div style={{ minHeight: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+        <div data-loading-content style={{ width: "100%", flex: 1, minHeight: 0, overflow: "hidden", padding: "48px 20px 12px", cursor: "default" }}>
+        <div className="loading-composition" style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
         {/* Ambient glow blobs */}
         <div style={{
           position: "absolute", width: 320, height: 320, borderRadius: "50%",
@@ -230,7 +231,7 @@ export default function LoadingScreen({ actions, model }: Props) {
         }} />
 
         {/* Mascot avatar orb */}
-        <div style={{
+        <div className="loading-avatar" style={{
           width: 80, height: 80, borderRadius: "50%",
           background: "linear-gradient(135deg, #7c5cbf 0%, #4a3075 50%, #2a1a50 100%)",
           boxShadow: "0 0 32px rgba(124,92,191,0.55), 0 0 64px rgba(124,92,191,0.2)",
@@ -267,14 +268,14 @@ export default function LoadingScreen({ actions, model }: Props) {
         </div>
         <div style={{
           fontSize: 11, color: "rgba(196,168,245,0.5)", letterSpacing: "0.25em",
-          textTransform: "uppercase", marginBottom: 28, fontFamily: "monospace",
+          textTransform: "uppercase", marginBottom: 12, fontFamily: "monospace",
         }}>
           ELAINA COMPANION
         </div>
 
         {/* Opening quote typewriter */}
         {launchMode !== "dev" && (
-          <div style={{
+          <div className="loading-quote" style={{
             maxWidth: 380,
             minHeight: 64,
             padding: "20px 24px",
@@ -337,26 +338,27 @@ export default function LoadingScreen({ actions, model }: Props) {
         {/* Step list or Magic Circle */}
         <LoadingSteps steps={steps} devLogs={devLogs} launchMode={launchMode} />
 
-        {launchMode !== "dev" && (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 8, width: 300 }}>
-            <div style={{ position: "relative", width: 140, height: 140, marginBottom: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <svg width="140" height="140" style={{ position: "absolute", animation: "ls-spin 8s linear infinite" }}>
+        <div className="loading-magic" style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 8, width: 300, maxWidth: "100%" }}>
+            <div className="loading-star-orbit" style={{ position: "relative", width: 140, height: 140, marginBottom: 8, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <svg width="140" height="140" viewBox="0 0 140 140" style={{ position: "absolute", animation: "ls-spin 8s linear infinite" }}>
                 <circle cx="70" cy="70" r="60" stroke="#7c5cbf" strokeWidth="1.5" fill="none" strokeDasharray="5 15" strokeOpacity="0.4" />
               </svg>
-              <svg width="120" height="120" style={{ position: "absolute", animation: "ls-spin 4s linear infinite reverse" }}>
+              <svg width="120" height="120" viewBox="0 0 120 120" style={{ position: "absolute", animation: "ls-spin 4s linear infinite reverse" }}>
                 <circle cx="60" cy="60" r="48" stroke="#c4a8f5" strokeWidth="2" fill="none" strokeDasharray="20 10 5 10" strokeOpacity="0.6" />
               </svg>
-              <div style={{
-                width: 72, height: 72, borderRadius: "50%",
+              <button type="button" data-skip-engine-loading disabled={fadingOut}
+                onClick={handleSkipLoading} aria-label="点击星星，先进入" title="先进入，引擎将在后台继续加载"
+                style={{ border: 0, padding: 0, color: "#e8d5ff", cursor: "pointer", zIndex: 1,
+                width: 64, height: 64, borderRadius: "50%",
                 background: "radial-gradient(circle, rgba(196,168,245,0.25) 0%, transparent 70%)",
                 animation: "ls-pulse-ring 2s ease-in-out infinite",
                 display: "flex", alignItems: "center", justifyContent: "center",
                 fontSize: 24,
               }}>
-                ✨
-              </div>
+                <span aria-hidden="true">✨</span>
+              </button>
             </div>
-            <div style={{
+            <div className="loading-poetic" style={{
               fontSize: 13,
               color: "rgba(232, 213, 255, 0.85)",
               fontWeight: 500,
@@ -369,10 +371,9 @@ export default function LoadingScreen({ actions, model }: Props) {
               {getPoeticProgressText()}
             </div>
           </div>
-        )}
 
         {/* Progress bar */}
-        <div style={{ width: 300, marginBottom: 12 }}>
+        <div className="loading-progress" style={{ width: 300, maxWidth: "100%", marginBottom: 8 }}>
           <div role="progressbar" aria-label="启动阶段进度" aria-valuenow={doneCount} aria-valuemin={0} aria-valuemax={totalSteps} style={{
             height: 4, borderRadius: 99,
             background: "rgba(255,255,255,0.07)",
@@ -401,7 +402,7 @@ export default function LoadingScreen({ actions, model }: Props) {
             <span>{doneCount}/{totalSteps} 启动阶段完成</span>
             <span>{Math.round(progress * 100)}%</span>
           </div>
-          <div role="status" style={{ marginTop: 8, fontSize: 12, color: failedStep ? "#fca5a5" : "#c4a8f5" }}>
+          <div role="status" title={currentStep?.sublabel ?? failedStep?.sublabel} style={{ marginTop: 8, fontSize: 12, color: failedStep ? "#fca5a5" : "#c4a8f5" }}>
             {currentStep?.sublabel ?? failedStep?.sublabel ?? "模型已就绪，语音试合成通过"}
           </div>
           {currentStep && <progress aria-label="当前阶段仍在加载" style={{ width: "100%", height: 4, accentColor: "#c4a8f5", marginTop: 6 }} />}
@@ -412,18 +413,10 @@ export default function LoadingScreen({ actions, model }: Props) {
           fontSize: 10, color: "rgba(196,168,245,0.28)", letterSpacing: "0.1em",
           fontFamily: "monospace", marginTop: 4,
         }}>
-          {progress >= 1 ? "本小姐准备好了，稍等一下..." : "正在为本小姐的登场做准备..."}
+          {progress >= 1 ? "本小姐准备好了，稍等一下..." : "点击星星先进入，语音引擎会继续准备"}
         </div>
 
         </div>
-        </div>
-        <div style={{ flexShrink: 0, padding: "10px 20px 18px", textAlign: "center", cursor: "default" }}>
-          <button type="button" data-skip-engine-loading disabled={fadingOut}
-            onClick={handleSkipLoading}
-            style={{ padding: "9px 24px", background: "rgba(124,92,191,.25)", border: "1px solid rgba(196,168,245,.5)", borderRadius: 8, color: "#e8d5ff", cursor: "pointer", fontSize: 13 }}>
-            跳过引擎加载，先进入
-          </button>
-          <div style={{ color: "#bba8d6", fontSize: 11, marginTop: 6 }}>引擎会在后台继续加载，进度会保留在桌面上。</div>
         </div>
       </div>
     </>

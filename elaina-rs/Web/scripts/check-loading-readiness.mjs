@@ -66,6 +66,15 @@ const skip=()=>document.querySelector('[data-skip-engine-loading]');
 const background=()=>document.querySelector('[data-native-interactive="background_engine_loading"]');
 const stage=()=>current.loadingSteps.find(s=>s.id==='tts');
 const reachable=element=>{assert(element,'Missing control');const r=element.getBoundingClientRect();assert(r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,'Control outside viewport');const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);assert(element===hit||element.contains(hit),'Control is covered');};
+const fits=()=>{
+ const content=document.querySelector('[data-loading-content]');
+ assert(content.scrollHeight<=content.clientHeight+1,'Loading content needs scrolling');
+ assert(getComputedStyle(content).overflowY!=='auto','Loading page has a scrollable entry panel');
+ for(const el of [skip(),document.querySelector('[role="progressbar"]'),document.querySelector('.loading-progress [role="status"]')])reachable(el);
+ assert(document.querySelectorAll('[data-skip-engine-loading]').length===1&&skip().textContent.includes('✨'),'Star is not the single quick entry');
+ skip().focus();assert(document.activeElement===skip()&&skip().tagName==='BUTTON','Star cannot receive keyboard focus');
+};
+
 function Fixture(){
  const boot=useRuntimeBootstrap({setCharacterState:noop,setLevelDesc:noop,setMascotMood:noop,setRuntimeConfig:noop,setStatusText:noop,setTtsServices:noop,showSystemNotice:noop});current=boot;
  useToolbarRenderSync(boot.loadingVisible);
@@ -78,10 +87,10 @@ function Fixture(){
  for(const label of ['最小化窗口','最大化或还原窗口','退出应用']){
   const button=document.querySelector('button[aria-label="'+label+'"]');reachable(button);button.dispatchEvent(new MouseEvent('mousedown',{button:0,bubbles:true,cancelable:true}));button.click();
  }
- await pause(30);assert(minimizes===1&&maximizes===1&&quits===1&&drags===0,'Loading window controls dispatched incorrectly');reachable(skip());
+ await pause(30);assert(minimizes===1&&maximizes===1&&quits===1&&drags===0,'Loading window controls dispatched incorrectly');reachable(skip());fits();
  const actualWidth=innerWidth;Object.defineProperty(window,'innerWidth',{configurable:true,value:1920});window.dispatchEvent(new Event('resize'));await pause(30);
  assert(updates.at(-1).hit_regions[0].bounds.width===1920,'Loading input stays trapped at pre-maximize size');Object.defineProperty(window,'innerWidth',{configurable:true,value:actualWidth});window.dispatchEvent(new Event('resize'));
- await pause(2200);assert(stage().status==='loading'&&overlay()&&completions===0,'TCP online falsely finished engine readiness');
+ await pause(2200);fits();assert(stage().status==='loading'&&overlay()&&completions===0,'TCP online falsely finished engine readiness');
  assert(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')==='3','Loading progress not based on completed stages');
  skip().click();skip().click();await pause(550);
  assert(!overlay()&&background()&&completions===1&&!current.loadingVisible,'Production skip did not enter exactly once');
@@ -95,14 +104,14 @@ function Fixture(){
  assert(background().querySelectorAll('progress').length===1,'Completed model still animates as pending');await pause(4100);
  assert(!background()&&completions===1,'Completion status did not fade or entered twice');root.unmount();await pause(100);
  assert(HitRegionRegistry.getAll().length===0,'Success unmount leaked hit targets');
- mode='dev';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===2&&current.launchMode==='dev');await pause(100);reachable(skip());
+ mode='dev';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===2&&current.launchMode==='dev');await pause(100);reachable(skip());fits();
  for(const button of overlay().querySelectorAll('button'))reachable(button);
  skip().click();await pause(550);assert(background()&&completions===2,'Development skip missing');probes[1].reject(Error('fixture model inference failed'));await wait(()=>stage().status==='error');await pause(4200);
  assert(background()?.textContent.includes('fixture model inference failed'),'Readiness failure lost its diagnostic');assert(background().querySelector('progress').value===4&&!background().textContent.includes('语音试合成通过'),'Failure presented as complete');
  assert(completions===2,'Readiness failure duplicated completion');background().querySelector('button').click();await pause(40);assert(!background(),'Failed status cannot be dismissed');root.unmount();await pause(100);
  mode='prod';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===3);root.unmount();const pollsAtUnmount=statusPolls;probes[2].resolve();await pause(1200);
  assert(statusPolls===pollsAtUnmount&&completions===2&&HitRegionRegistry.getAll().length===0,'Unmount did not cancel polling/late completion');assert(!unexpected.length&&!errors.length,'Unexpected IPC/runtime errors: '+JSON.stringify({unexpected,errors}));
- const evidence={passed:true,minimizes,maximizes,quits,completions,statusPolls,checks:['minimum-size loading window controls and skip reachability','loading native hit area follows maximize/resize','production and development skip enter exactly once','port-online stays pending until real readiness response','background progress survives skip and delayed readiness','successful readiness fades after four seconds','failed readiness remains visible and below full progress','native click-through restored after skip','unmount polling/timer/region cleanup'],limits:['Native APIs and model response mocked; real uncached synthesis policy covered separately by Rust tests']};
+ const evidence={passed:true,minimizes,maximizes,quits,completions,statusPolls,checks:['viewport fits without scroll or clipped progress','one central star button with keyboard focus','minimum-size loading window controls and skip reachability','loading native hit area follows maximize/resize','production and development skip enter exactly once','port-online stays pending until real readiness response','background progress survives skip and delayed readiness','successful readiness fades after four seconds','failed readiness remains visible and below full progress','native click-through restored after skip','unmount polling/timer/region cleanup'],limits:['Native APIs and model response mocked; real uncached synthesis policy covered separately by Rust tests']};
  document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
 })().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,mode,minimizes,maximizes,quits,completions,statusPolls,steps:current?.loadingSteps,unexpected,errors,viewport:{width:innerWidth,height:innerHeight},dom:document.getElementById('root')?.innerHTML.slice(-1500)});document.body.append(pre);});
 `);
@@ -122,7 +131,7 @@ try {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   let output = '', errors = '';
   await new Promise((done, fail) => {
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=500,520', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size='+(process.env.ELAINA_TEST_WINDOW_SIZE||'520,480'), '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
     const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
     child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });

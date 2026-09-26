@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from "react";
+import React from "react";
 import { LoadingStep } from "../LoadingScreen";
 import { Spinner, CheckIcon, ErrorIcon, PendingIcon } from "./LoadingAnimation";
 
@@ -9,21 +9,13 @@ interface LoadingStepsProps {
 }
 
 export const LoadingSteps: React.FC<LoadingStepsProps> = ({ steps, devLogs, launchMode }) => {
-  const consoleBottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (consoleBottomRef.current) {
-      consoleBottomRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [devLogs]);
-
   if (launchMode !== "dev") {
     return null;
   }
 
   return (
     <>
-      <div style={{
+      <div className="loading-dev-steps" style={{
         width: 300, display: "flex", flexDirection: "column", gap: 8, marginBottom: 16,
       }}>
         {steps.map((step, idx) => (
@@ -81,7 +73,7 @@ export const LoadingSteps: React.FC<LoadingStepsProps> = ({ steps, devLogs, laun
         ))}
       </div>
 
-      <div style={{
+      <div className="loading-dev-console" style={{
         width: 300,
         height: 95,
         background: "rgba(0,0,0,0.65)",
@@ -102,13 +94,12 @@ export const LoadingSteps: React.FC<LoadingStepsProps> = ({ steps, devLogs, laun
         {devLogs.length === 0 ? (
           <div style={{ color: "rgba(196,168,245,0.4)" }}>初始化调试控制台...</div>
         ) : (
-          devLogs.map((log, idx) => (
+          devLogs.slice(-2).map((log, idx) => (
             <div key={idx} style={{ wordBreak: "break-all", lineHeight: 1.4 }}>
               {log}
             </div>
           ))
         )}
-        <div ref={consoleBottomRef} />
       </div>
     </>
   );

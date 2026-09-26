@@ -76,7 +76,6 @@ export default function ControlBar(props: ControlBarProps) {
       ref={panelRef}
       inert={!isControlsVisible}
       aria-hidden={!isControlsVisible}
-      data-tauri-drag-region
       title="按住菜单栏空白处拖动窗口"
       onMouseDown={onMouseDown}
       onMouseEnter={() => onHoverChange?.(true)}

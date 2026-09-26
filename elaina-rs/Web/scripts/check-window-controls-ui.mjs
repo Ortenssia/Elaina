@@ -51,7 +51,7 @@ try {
   await page.evaluate(()=>window.testControls.setVisible(true));
   await page.getByRole('button',{name:'最小化窗口',exact:true}).waitFor();
   // Wait for the existing control bar entrance animation before checking bounds.
-  await page.waitForFunction(()=>getComputedStyle(document.querySelector('[data-tauri-drag-region]')).opacity==='1');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('[aria-label="窗口控制"]')).opacity==='1');
   const click=async name=>{
     const button=page.getByRole('button',{name,exact:true});const box=await button.boundingBox();assert.ok(box);
     const point={x:box.x+box.width/2,y:box.y+box.height/2};

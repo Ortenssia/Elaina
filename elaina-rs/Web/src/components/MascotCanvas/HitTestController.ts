@@ -1,3 +1,5 @@
+import { isCharacterPixel } from "./AlphaHitTest";
+
 export interface RenderedLayer {
   name: string;
   filename: string;
@@ -46,7 +48,7 @@ function isLayerHit(
   try {
     return getPixelAlpha(img, lx, ly, dw, dh, offscreenCanvas) > 30;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -144,6 +146,7 @@ export function triggerPartAtClientPoint(
   offscreenCanvas: HTMLCanvasElement | null,
   onPartClick?: (part: string) => void
 ) {
+  if (!isCharacterPixel(canvas, clientX, clientY)) return;
   const rect = canvas.getBoundingClientRect();
   const clickX = ((clientX - rect.left) / rect.width) * canvas.width;
   const clickY = ((clientY - rect.top) / rect.height) * canvas.height;

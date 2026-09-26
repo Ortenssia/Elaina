@@ -1,3 +1,4 @@
+mod pointer_capture;
 use std::sync::{Arc, Mutex};
 
 use elaina_core::infra::loader::bootstrap::bootstrap;
@@ -900,6 +901,7 @@ pub fn run() {
                             // transparent empty space remains click-through.
                             let app_handle_for_loop = app_handle.clone();
                             tauri::async_runtime::spawn(async move {
+                                let mut capture = pointer_capture::PointerCaptureLatch::default();
                                 loop {
                                     let Some(window) =
                                         app_handle_for_loop.get_webview_window("main")
@@ -944,6 +946,7 @@ pub fn run() {
                                             && cx <= pos.x + size.width as i32
                                             && cy >= pos.y
                                             && cy <= pos.y + size.height as i32;
+                                        let mut hit = false;
                                         if inside {
                                             let local_x = (cx - pos.x) as f64 / scale_factor;
                                             let local_y = (cy - pos.y) as f64 / scale_factor;
@@ -952,7 +955,6 @@ pub fn run() {
                                                 y: local_y,
                                             };
 
-                                            let mut hit = false;
                                             let app_ctx = {
                                                 if let Ok(s) =
                                                     app_handle_for_loop.state::<ManagedAppState>().lock()
@@ -980,10 +982,9 @@ pub fn run() {
                                                 }
                                             }
 
-                                            let _ = window.set_ignore_cursor_events(!hit);
-                                        } else {
-                                            let _ = window.set_ignore_cursor_events(true);
                                         }
+                                        let interactive = capture.update(hit, pointer_capture::primary_button_down());
+                                        let _ = window.set_ignore_cursor_events(!interactive);
                                 }
                             });
 

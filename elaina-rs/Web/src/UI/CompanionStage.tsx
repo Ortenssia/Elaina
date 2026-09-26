@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene } from "../Service/desktopLayout";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
-import WindowResizeHandles from "./WindowResizeHandles";
 import WindowControls from "./WindowControls";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
 import type { CapabilityBubbleData } from "./CapabilityBubble";
@@ -353,7 +353,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     onPromptChange,
     onRecallInput,
     onSendPrompt,
-    onStartWindowDrag,
     onToggleCamera,
     onToggleKeyboard,
     onToggleMic,
@@ -364,6 +363,9 @@ export default function CompanionStage(props: CompanionStageProps) {
     onSelectTtsProvider,
   } = actions;
 
+  const [isLayoutEditable, setIsLayoutEditable] = useState(false);
+  const [layoutPreparing, setLayoutPreparing] = useState(false);
+  const [layoutNotice, setLayoutNotice] = useState("");
   const [sceneLayout, setSceneLayout] = useState(loadSceneLayout);
   const { offsets: layoutOffsets, zoom: sceneScale, position: scenePosition } = sceneLayout;
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -411,33 +413,13 @@ export default function CompanionStage(props: CompanionStageProps) {
   }, [clearZoomTimer, showZoomControls]);
 
   useEffect(() => {
-    if (mascotOnlyCapture || companionCaptureSuppressed) {
+    if (!isLayoutEditable || mascotOnlyCapture || companionCaptureSuppressed) {
       zoomPointerHeld.current = false;
       clearZoomTimer();
       setZoomControlsVisible(false);
     }
-  }, [mascotOnlyCapture, companionCaptureSuppressed, clearZoomTimer]);
+  }, [isLayoutEditable, mascotOnlyCapture, companionCaptureSuppressed, clearZoomTimer]);
 
-  // A shared transform preserves the entire arrangement. Never write offsets
-  // while zooming or clamp individual widgets using their zoomed dimensions.
-  useEffect(() => {
-    const element = stageRef.current;
-    if (!element || mascotOnlyCapture || companionCaptureSuppressed) return;
-    const wheel = (event: WheelEvent) => {
-      const target = event.target as HTMLElement;
-      if (!event.deltaY || target.closest('input, textarea, select, button, [contenteditable], [data-native-interactive="draggable_wrapper_bubble"], [data-native-interactive="draggable_wrapper_userBubble"], [data-native-interactive="draggable_wrapper_chatPanel"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1);
-      const delta = Math.max(-120, Math.min(120, pixels));
-      setSceneLayout(prev => ({ ...prev, zoom: clampLayoutScale(prev.zoom * Math.exp(-delta * 0.002)) }));
-      showZoomControls();
-    };
-    element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
-  }, [mascotOnlyCapture, companionCaptureSuppressed, showZoomControls]);
-
-  const [isLayoutEditable, setIsLayoutEditable] = useState(false);
   const [viewportSize, setViewportSize] = useState(() => ({
     width: Math.max(window.innerWidth || 0, 1),
     height: Math.max(window.innerHeight || 0, 1),
@@ -445,6 +427,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   useEffect(() => {
     const handleResize = () => {
+      if (desktopGeometryChanging()) return;
       setViewportSize({
         width: Math.max(window.innerWidth || 0, 1),
         height: Math.max(window.innerHeight || 0, 1),
@@ -485,8 +468,8 @@ export default function CompanionStage(props: CompanionStageProps) {
     try { return JSON.parse(localStorage.getItem("elaina_layout_viewport") ?? "null"); }
     catch { return null; }
   })());
-  // Recover when the desktop dimensions change, not when reopening the same
-  // zoomed layout. Zoom can intentionally put part of the scene off screen.
+  // Desktop transitions rebase the whole scene. Do not clamp widgets during
+  // resize; only recover clearly corrupt offsets on a stable viewport.
   useEffect(() => {
     const previous = lastLayoutViewport.current;
     const changed = previous?.width !== viewportSize.width || previous?.height !== viewportSize.height;
@@ -494,7 +477,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     try { localStorage.setItem("elaina_layout_viewport", JSON.stringify(viewportSize)); } catch { /* Optional local preference. */ }
     setSceneLayout(prev => {
       const far = Math.max(viewportSize.width, viewportSize.height) * 4;
-      if (!changed && !Object.values(prev.offsets).some(offset => Math.abs(offset.x) > far || Math.abs(offset.y) > far)) return prev;
+      if (changed || !Object.values(prev.offsets).some(offset => Math.abs(offset.x) > far || Math.abs(offset.y) > far)) return prev;
       const offsets = { ...prev.offsets };
       for (const id of Object.keys(baseRects)) {
         const before = offsets[id] ?? { x: 0, y: 0 };
@@ -508,7 +491,7 @@ export default function CompanionStage(props: CompanionStageProps) {
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setSceneLayout(prev => ({
       ...prev,
-      offsets: { ...prev.offsets, [id]: clampOffset(id, { ...prev.offsets[id], ...offset }, prev) },
+      offsets: { ...prev.offsets, [id]: normalizeLayoutOffset({ ...prev.offsets[id], ...offset }) },
     }));
   };
 
@@ -523,19 +506,19 @@ export default function CompanionStage(props: CompanionStageProps) {
       return { ...prev, position: { x: prev.position.x + nextX - x, y: prev.position.y + nextY - y } };
     });
   };
-  const sceneDrag = useRef<{ id: number; x: number; y: number } | null>(null);
-  const beginSceneDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDesktop || mascotOnlyCapture || event.button !== 0) return;
-    if ((event.target as Element).closest("button, input, textarea, select, a, label, [contenteditable], [data-no-drag]")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    sceneDrag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  };
-  const endSceneDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (sceneDrag.current?.id !== event.pointerId) return;
-    sceneDrag.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  const enterLayout = async () => {
+    if (layoutPreparing) return;
+    setLayoutPreparing(true);
+    setLayoutNotice("");
+    try {
+      const { before, after } = await expandToDesktop();
+      setSceneLayout(prev => ({ ...prev, ...rebaseDesktopScene(before, after, prev.position, prev.zoom) }));
+      setViewportSize({ width: after.width, height: after.height });
+      setIsLayoutEditable(true);
+      showZoomControls();
+    } catch (error) {
+      setLayoutNotice(`无法扩展到整个桌面，已保留当前窗口：${String(error)}`);
+    } finally { setLayoutPreparing(false); }
   };
   useEffect(() => {
     if (!isLayoutEditable) return;
@@ -549,12 +532,26 @@ export default function CompanionStage(props: CompanionStageProps) {
     return () => window.removeEventListener("keydown", exitLayout, true);
   }, [isLayoutEditable]);
 
+  const withSceneScale = (layout: typeof sceneLayout, scale: number) => {
+    const zoom = clampLayoutScale(scale);
+    const rect = baseRects.mascot;
+    const offset = layout.offsets.mascot ?? { x: 0, y: 0 };
+    // Keep the character's feet fixed even after expanding to multiple monitors.
+    const anchorX = rect.left + offset.x + rect.width / 2;
+    const anchorY = rect.top + offset.y + rect.height;
+    return { ...layout, zoom, position: {
+      x: layout.position.x + (viewportSize.width - anchorX) * (zoom - layout.zoom),
+      y: layout.position.y + (viewportSize.height - anchorY) * (zoom - layout.zoom),
+    } };
+  };
   const handleScaleChange = (scale: number) => {
-    setSceneLayout(prev => ({ ...prev, zoom: clampLayoutScale(scale) }));
+    if (!isLayoutEditable) return;
+    setSceneLayout(prev => withSceneScale(prev, scale));
     showZoomControls();
   };
 
   const handleResetLayout = () => {
+    if (!isLayoutEditable) return;
     setSceneLayout({ offsets: {}, zoom: 1, position: { x: 0, y: 0 } });
   };
 
@@ -573,24 +570,13 @@ export default function CompanionStage(props: CompanionStageProps) {
     <InteractiveSurface
       regionId="companion_window"
       elementRef={stageRef}
-      active={!mascotOnlyCapture && (!isDesktop || isLayoutEditable)}
-      onMouseDown={mascotOnlyCapture || isDesktop ? undefined : onStartWindowDrag}
-      onPointerDown={beginSceneDrag}
-      onPointerMove={event => {
-        const drag = sceneDrag.current;
-        if (!drag || drag.id !== event.pointerId) return;
-        moveScene(event.clientX - drag.x, event.clientY - drag.y);
-        sceneDrag.current = { id: drag.id, x: event.clientX, y: event.clientY };
-      }}
-      onPointerUp={endSceneDrag}
-      onPointerCancel={endSceneDrag}
-      onLostPointerCapture={() => { sceneDrag.current = null; }}
+      active={false}
       onMouseMove={() => { if (!mascotOnlyCapture) onControlBarHoverChange(true); }}
       onMouseLeave={() => onControlBarHoverChange(false)}
-      className="absolute inset-0 rounded-lg border border-transparent hover:border-white/15"
+      className="absolute inset-0"
     >
-      {!mascotOnlyCapture && !isDesktop && <WindowResizeHandles />}
-      {!mascotOnlyCapture && zoomControlsVisible && (
+      {layoutNotice && <div role="status" className="absolute top-16 left-4 right-4 z-[10000] rounded-xl bg-slate-950/95 p-3 text-sm text-amber-200 pointer-events-none">{layoutNotice}</div>}
+      {!mascotOnlyCapture && isLayoutEditable && zoomControlsVisible && (
         <InteractiveSurface regionId="companion_zoom_controls" data-no-drag data-companion-zoom-hud
           onPointerDownCapture={() => { zoomPointerHeld.current = true; clearZoomTimer(); }}
           onKeyDownCapture={showZoomControls}
@@ -650,7 +636,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           micActive={micActive}
           buildMark={buildMark}
           isLayoutEditable={isLayoutEditable}
-          onToggleLayoutEditable={() => setIsLayoutEditable(!isLayoutEditable)}
+          onToggleLayoutEditable={() => { if (isLayoutEditable) setIsLayoutEditable(false); else void enterLayout(); }}
           onResetLayout={handleResetLayout}
         />
       </DraggableWrapper>
@@ -708,15 +694,15 @@ export default function CompanionStage(props: CompanionStageProps) {
       <DraggableWrapper
           id="mascot"
           baseRect={baseRects.mascot}
-          isEditable={isLayoutEditable && !mascotOnlyCapture}
+          isEditable={false}
           offset={visibleOffsets.mascot || { x: 0, y: 0 }}
           onOffsetChange={handleOffsetChange}
         coordinateScale={sceneScale}
           className="z-10"
-          activeInteraction={isDesktop && !mascotOnlyCapture}
+          activeInteraction={false}
           label="看板娘"
         >
-          <div className="relative w-full h-full" data-no-drag title="拖动移动窗口，滚轮整体缩放">
+          <div className="relative w-full h-full" data-no-drag title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，进入布局模式后可缩放"}>
             <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
               mouthSignal={mouthSignal}
@@ -724,10 +710,21 @@ export default function CompanionStage(props: CompanionStageProps) {
               motionGroup={motionGroup}
               renderScale={mascotRenderScale}
               displayScale={sceneScale}
-              onDragBy={isDesktop && !mascotOnlyCapture ? moveScene : undefined}
-              onDialogueTrigger={onMascotDialogue}
+              interactionEnabled={!mascotOnlyCapture}
+              onDragBy={mascotOnlyCapture ? undefined : isLayoutEditable
+                ? (dx, dy) => setSceneLayout(prev => ({ ...prev, offsets: { ...prev.offsets, mascot: {
+                    x: (prev.offsets.mascot?.x ?? 0) + dx / prev.zoom,
+                    y: (prev.offsets.mascot?.y ?? 0) + dy / prev.zoom,
+                  } } }))
+                : isDesktop ? moveScene : undefined}
+              onZoomBy={isLayoutEditable && !mascotOnlyCapture ? pixels => {
+                const delta = Math.max(-120, Math.min(120, pixels));
+                setSceneLayout(prev => withSceneScale(prev, prev.zoom * Math.exp(-delta * 0.002)));
+                showZoomControls();
+              } : undefined}
+              onDialogueTrigger={isLayoutEditable ? undefined : onMascotDialogue}
               onHoverChange={onMascotHoverChange}
-              onPartClick={onMascotPartClick}
+              onPartClick={isLayoutEditable ? undefined : onMascotPartClick}
             />
           </div>
       </DraggableWrapper>
@@ -815,7 +812,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onToggleCamera={onToggleCamera}
           onToggleSettings={onToggleSettings}
           onQuit={onQuit}
-          onMouseDown={event => { if (!isDesktop) onStartWindowDrag(event); }}
+          onMouseDown={() => {}}
           onHoverChange={onControlBarHoverChange}
         />
       </DraggableWrapper>
