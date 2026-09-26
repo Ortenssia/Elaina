@@ -3274,3 +3274,58 @@ Step 4 result:
   finish and must retain its result. OS-specific audible/device quality is not
   inferred from these background tests. Live semantic/latency gate follows.
 - Commit: `fix(agent): preserve ordered action outcomes`.
+
+### Implementation step 5: isolated live-provider acceptance
+
+Status: in progress. Add an opt-in executable harness around the production
+prompt builder, native AgentRuntime loops, tool adapter admission, AppRuntime and
+Companion beat parser. Only synthetic reference data and fake effectful tools
+are registered; coding prepare writes into an isolated temporary root and never
+registers an executable start/approval tool for the model. Use the configured
+provider/model, report native calls/arguments, final response, validated beats,
+request counts and first-beat timing. Corpus: at least 30 fresh Chinese/English
+cases, five repetitions, both streaming and planning routes independently.
+Hold semantic failures separately from transport/format failures; do not claim
+response style or clarification accuracy solely from zero tool calls.
+Verification: mock orchestration and permissions before live calls; live runs
+bounded per case with fixture-only artifacts under Data/Runtime/intent-20260926.
+No historical before-change full-system latency capture exists. A same-build
+prompt-policy ablation can provide a controlled comparison, but must not be
+reported as a historical before/after measurement. Record this limitation and
+any unmet gate rather than inventing baseline latency or E5 readiness.
+Affected surfaces: test-only acceptance harness/fixtures and this plan; small
+production test seams only where necessary. Build Debug, run silent executable
+harness, sync Startup if production code changes. Commit acceptance evidence
+summary and harness; never commit provider credentials or runtime raw data.
+
+Step 5 initial live findings (not accepted):
+- Configured MainmodelAPI / deepseek-flash, streaming-tools enabled, 30 cases x
+  five repetitions x two paths: streaming 111/150, planning 134/150; 245/300
+  passed the combined route/arguments/format/reply checks. Four streaming and
+  ten planning rows selected unexpected tools; all were isolated fake effects.
+  External coding starts: zero. Evidence: live-matrix.jsonl and summary.
+- Failures include mixed visible content/native calls, non-NDJSON replies,
+  translating English into Japanese in the Chinese display field, unnecessary
+  project clarification, a denied system-volume target still selecting system
+  volume, and unrelated wardrobe calls when coding preparation is unavailable.
+- The initial corpus now serves as a regression/tuning corpus, not a held-out
+  estimate. Preserve all failures and use fresh paraphrases after fixes.
+- Real local E5 executable test passed with provisioned weights and an isolated
+  PostgreSQL schema: the paraphrase retrieved the intended lore and excluded an
+  unrelated database entry; initial loading retained the nonblocking fallback.
+- The fake-effect fixture passed real AppRuntime admission and persisted-plan
+  checks. Added mock-provider parity tests for shared prompt transport, fragmented
+  native arguments, and malformed/mixed planner messages before dispatch.
+- Documentation scope addition before editing Config/README.md: describe the
+  canonical quick-reply loader and existing-profile admission prerequisite;
+  do not modify any local YAML/JSON configuration or permissions.
+- Acceptance harness checkpoint: three executable fixture/mock tests passed;
+  explicit local E5 test passed; current Debug build passed. Startup sync hash is
+  recorded in step5-startup.json. Test seams only expose root injection and the
+  existing planner prompt to the crate; no user configuration was changed.
+- Initial first-complete-beat timings (successful beat available, not necessarily
+  semantically accepted): streaming n=132 p50=1220ms/p95=2072ms; planning n=145
+  p50=2558ms/p95=4791ms. Provider request totals: 183 and 369 respectively.
+  These are pre-prompt-repair measurements, not a pre-implementation baseline.
+- Commit checkpoint: `test(dialogue): add isolated live intent acceptance`.
+  The overall task remains in progress because the live semantic gate failed.

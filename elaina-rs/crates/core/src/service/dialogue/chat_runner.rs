@@ -39,7 +39,7 @@ fn should_skip_tool_planning(tools: Option<&[Value]>, required_first_tool: Optio
     required_first_tool.is_none() && tools.map_or(true, |schemas| schemas.is_empty())
 }
 
-fn tool_planning_system_prompt(system_prompt: &str) -> String {
+pub(crate) fn tool_planning_system_prompt(system_prompt: &str) -> String {
     format!("{system_prompt}\n\n{TOOL_PLANNING_INSTRUCTION}")
 }
 

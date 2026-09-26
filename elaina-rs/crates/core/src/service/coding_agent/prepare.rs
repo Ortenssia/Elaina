@@ -42,7 +42,7 @@ impl PrepareSessionCapability {
         Self::with_roots(registry, event_bus, workspace, sessions)
     }
 
-    fn with_roots(
+    pub(crate) fn with_roots(
         registry: Arc<AdapterRegistry>,
         event_bus: EventBus,
         workspace: PathBuf,

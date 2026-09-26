@@ -39,6 +39,8 @@
 //! ```
 
 mod streaming;
+#[cfg(test)]
+mod intent_acceptance;
 
 use std::collections::{HashMap, HashSet};
 use super::tool_outcome::{ToolReceipt, ToolStatus};

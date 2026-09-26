@@ -40,3 +40,16 @@ stored in ignored `Data/Models/Embeddings/multilingual-e5-small`. Set
 `ELAINA_EMBEDDING_PYTHON` to a Python executable when the default `python`
 command does not have these packages. Model loading happens in the background;
 keyword world-book lookup remains available if the model is absent.
+
+Optional quick replies are read from `Config/fast_replies.yaml`. Only when that
+file is absent does the application read legacy `Data/fast_replies.yaml`; an
+invalid canonical file disables quick replies. The loader never migrates or
+rewrites either file. Only complete greetings/gratitude in a fresh compatible
+conversation may use canned replies; compound requests continue through the
+normal dialogue path. Legacy `audio_path` entries are not loaded as media.
+
+`capability.coding_agent_prepare_session` is a planning-only Agent capability.
+It saves a pending plan for visible approval and cannot start a coding process.
+New default profiles include it. Existing profiles keep their saved permissions;
+use the Agent profile settings to admit it when desired. Direct start/approval
+capabilities remain unavailable to the conversational model.
