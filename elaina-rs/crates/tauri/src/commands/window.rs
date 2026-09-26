@@ -178,7 +178,9 @@ pub async fn dispatch_window_command(
                 .unwrap_or_default();
 
             let state_guard = app.state::<ManagedAppState>();
-            if let Some(ratio) = command.payload.get("css_pixel_ratio")
+            if let Some(ratio) = command
+                .payload
+                .get("css_pixel_ratio")
                 .and_then(serde_json::Value::as_f64)
                 .filter(|ratio| ratio.is_finite() && (0.25..=8.0).contains(ratio))
             {
@@ -269,7 +271,7 @@ pub async fn dispatch_window_command(
 
             CommandResult::finished(
                 &command,
-                serde_json::json!({ "render_state": render_state }),
+                serde_json::json!({ "render_state": render_state_summary(&render_state) }),
             )
         }
         kind => CommandResult::failed(
@@ -311,7 +313,22 @@ fn parse_window_descriptor(command: &AppCommand) -> Result<WindowDescriptor, Pro
     ))
 }
 
-fn render_region_updated_event(command: &AppCommand, render_state: &RenderState) -> ObjectEvent {
+/// Geometry belongs to the native hit tester. UI observers need only metadata;
+/// broadcasting each pixel run multiplies retained data by the queue capacity.
+pub(crate) fn render_state_summary(state: &RenderState) -> serde_json::Value {
+    serde_json::json!({
+        "object_id": state.object_id,
+        "visible": state.visible,
+        "z_index": state.z_index,
+        "bounds": state.bounds,
+        "hit_regions_count": state.hit_regions.len(),
+    })
+}
+
+pub(crate) fn render_region_updated_event(
+    command: &AppCommand,
+    render_state: &RenderState,
+) -> ObjectEvent {
     let mut event = ObjectEvent::new(
         new_protocol_id("evt"),
         render_state.object_id.clone(),
@@ -320,7 +337,7 @@ fn render_region_updated_event(command: &AppCommand, render_state: &RenderState)
     .with_target("ui.frontend")
     .with_status(OperationStatus::Finished)
     .with_payload(serde_json::json!({
-        "render_state": render_state,
+        "render_state": render_state_summary(render_state),
         "visible": render_state.visible,
         "z_index": render_state.z_index,
         "bounds": render_state.bounds,
@@ -414,6 +431,18 @@ mod tests {
         assert_eq!(event.correlation_id.as_deref(), Some("turn_test"));
         assert_eq!(event.causation_id.as_deref(), Some("cmd_test"));
         assert_eq!(event.payload["hit_regions_count"], 1);
+        assert!(event.payload["render_state"].get("hit_regions").is_none());
+        let mut dense = render_state.clone();
+        dense.hit_regions = vec![dense.hit_regions[0].clone(); 10_000];
+        let dense_event = render_region_updated_event(&command, &dense);
+        assert_eq!(dense_event.payload["hit_regions_count"], 10_000);
+        assert!(serde_json::to_vec(&dense_event).unwrap().len() < 1024);
+        assert!(
+            serde_json::to_vec(&render_state_summary(&dense))
+                .unwrap()
+                .len()
+                < 512
+        );
         assert_eq!(
             event.payload["render_state"]["object_id"],
             "renderer.toolbar"

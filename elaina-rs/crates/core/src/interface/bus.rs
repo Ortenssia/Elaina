@@ -23,6 +23,14 @@ pub struct EventContext {
 }
 
 impl EventBus {
+    /// Construct a publisher without keeping an unread bootstrap subscription.
+    /// Long-lived shells attach their real consumers with `subscribe`.
+    pub fn detached(capacity: usize) -> Self {
+        let (bus, receiver) = Self::new(capacity);
+        drop(receiver);
+        bus
+    }
+
     pub fn new(capacity: usize) -> (Self, broadcast::Receiver<AppEvent>) {
         let (tx, rx) = broadcast::channel(capacity);
         (
@@ -151,6 +159,31 @@ impl EventBus {
 mod tests {
     use super::*;
     use crate::interface::event_types::{DialogueEvent, UiEvent};
+
+    #[test]
+    fn detached_bus_releases_consumed_payloads_without_a_phantom_subscriber() {
+        let bus = EventBus::detached(1024);
+        let mut reader = bus.subscribe();
+        for index in 0..1100 {
+            bus.emit_object(
+                ObjectEvent::new(
+                    format!("evt_{index}"),
+                    "renderer.mascot",
+                    super::super::EventKind::RenderRegionUpdated,
+                )
+                .with_payload(serde_json::json!({"data": "x".repeat(4096)})),
+            );
+            reader.try_recv().unwrap();
+            assert_eq!(bus.tx.len(), 0, "consumed frames must not remain resident");
+        }
+        // A real slow subscriber still has normal bounded-broadcast behavior.
+        let slow = bus.subscribe();
+        bus.emit(AppEvent::Ui(UiEvent::BubbleHide));
+        while reader.try_recv().is_ok() {}
+        assert!(bus.tx.len() > 0);
+        drop(slow);
+        assert_eq!(bus.tx.len(), 0);
+    }
 
     #[tokio::test]
     async fn test_emit_and_receive() {

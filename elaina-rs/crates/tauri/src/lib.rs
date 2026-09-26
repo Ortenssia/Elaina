@@ -19,6 +19,10 @@ mod audio_identity;
 #[cfg(all(debug_assertions, target_os = "windows"))]
 mod settings_window_smoke;
 mod memory_release;
+#[cfg(debug_assertions)]
+mod render_memory_smoke;
+#[cfg(debug_assertions)]
+pub use render_memory_smoke::run as run_render_memory_smoke;
 mod companion_shortcuts;
 pub mod mobile_server;
 pub mod window_manager;
@@ -754,7 +758,7 @@ pub fn run() {
         tauri_context.config_mut().app.windows.clear();
     }
 
-    let (event_bus, _rx) = EventBus::new(1024);
+    let event_bus = EventBus::detached(1024);
 
     let bootstrap_bus = event_bus.clone();
     let forward_bus = event_bus.clone();

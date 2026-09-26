@@ -2113,3 +2113,95 @@ Commit name: perf(memory): cache vector norms and dispatch SIMD scoring.
 
 Execution status: all four planned runtime batches are implemented, verified,
 committed separately and synchronized to the repository Startup Debug artifact.
+
+## 2026-09-26 startup residency and camera placement repair
+
+Scope: user requested implementation of all diagnosed startup-memory and camera
+preview problems. The review-only phase is closed. E5 does not require permanent
+residency: load on semantic demand, preserve keyword fallback while cold, unload
+after idle and on explicit release, and restart safely on later demand.
+
+Confirmed baseline: a read-only Windows process-tree sample found private
+working sets of 1512.2 MiB in the Rust host, 685.2 MiB in its WebView2 descendants,
+and 811.2 MiB in local_e5_worker.py, excluding 1158.6 MiB of TTS descendants.
+That live process later exited; no full heap attribution was captured. An unused
+broadcast receiver retains up to 1024 events, and renderer events include full
+hit-region arrays. E5 is warmed during bootstrap and never idle-released. The
+camera uses fixed offsets inside a transformed scene, outside the normal layout
+bounds correction. Previous numerical microbenchmarks do not validate residency.
+
+Affected surfaces: core EventBus and local E5/memory ownership, bootstrap,
+Tauri render-state transport/release/acceptance harnesses, mascot canvas resource
+budget and visibility lifecycle, camera layout and frontend executable gates.
+
+Path/OS compatibility: all production paths stay root/config derived; worker
+management uses Tokio process ownership on all platforms. Windows-only memory
+sampling and private-desktop acceptance stay behind explicit boundaries. No
+external app, user-owned process or real camera will be controlled for tests.
+
+Implementation batches (commit each completed batch before proceeding):
+1. Drop unused event receivers explicitly; transmit compact render metadata
+   rather than full hit geometry in acknowledgements and broadcast events.
+   Keep exact native hit regions authoritative. Add retention and payload-size
+   regression tests plus an executable memory probe for the exact Debug binary.
+2. Replace E5 startup warming with demand-driven loading and idle expiry
+   (initial policy: five minutes since last demand/completed use). Readiness
+   observation must not start a worker. Release cancels in-progress loading,
+   prevents stale publication and safely waits for active requests to finish.
+   Retry failed loading with backoff. Preserve durable embeddings and cold
+   keyword retrieval; include E5 in release/low-memory lifecycle reporting.
+3. Bound mascot backing pixels to effective display needs, avoid unnecessary
+   decode/paint/readback residency, and pause hidden rendering. Preserve authored
+   layers, transparent holes, exact click behavior and configured quality ceiling.
+   Use executable canvas/visibility/size checks and process-group samples.
+4. Place camera preview using the toolbar anchor and actual monitor work areas,
+   outside the mascot transform. Keep the full frame aspect ratio and accessible
+   capture/close controls. Verify zoom, moved scenes, small viewports and monitor
+   edges with synthetic media in the native private-desktop harness.
+
+Verification: relevant Rust lifecycle/transport tests, frontend executable gates,
+workspace cargo check and rebuilt Debug Tauri. Rebuild Web/dist before embedding
+any frontend change. Run memory/worker/native layout fixtures without timing-only
+CI assertions, exact Debug and Startup --reliability-smoke, and compare resident
+and private memory by process category. Cold startup must not launch E5; exercise
+real local E5 load/inference/release/reload with owned disposable processes. Use
+short test clocks to verify idle expiry without a five-minute test delay.
+
+Real-run plan: use private-desktop or hidden native app harnesses, isolated test
+state, deterministic providers and synthetic camera video. Sample the entire
+owned process tree, including WebView2 and E5, not just the Rust host. Separate
+counterfactual event-retention measurements from whole-app measurements. Never
+stop an existing user-owned application or invoke foreground desktop automation.
+
+Startup sync plan: after each successful functional batch, copy verified Debug
+to repository Startup/elaina-tauri-debug.exe, check SHA256 and run the copied
+artifact's background smoke. No Release build or OS-autostart changes.
+
+Rollback/follow-up risks: compact render metadata must preserve UI consumers;
+E5 idle/release races must not kill active work or strand a future reload; cached
+vectors remain authoritative in storage. Canvas budgets may trade unused
+oversampling for lower memory, so keep quality and hit-test checks explicit.
+Camera anchoring must use CSS coordinates consistently across zoom/DPI/monitors.
+Preserve existing dirty user changes and concurrent work; stage only these batches.
+
+### Batch 1 result (2026-09-27)
+
+Changed: bootstrap now constructs an EventBus without a phantom receiver.
+Renderer acknowledgements and events carry compact metadata; exact native hit
+geometry is unchanged. Added retention/payload regression tests and the Debug
+--render-memory-smoke counterfactual probe.
+Verified: core retention and shell payload tests, protocol/render-sync/release
+gates, cargo check --offline --workspace, cargo build --offline -p elaina-tauri.
+Real-run result: exact Debug, 1100 frames with 128 regions, fresh processes:
+legacy private growth 216907776 bytes; detached receiver 897024 bytes; compact
+409600 bytes. Event size fell from 18521 to 552 bytes. This isolates event
+retention; it is not a whole-app memory comparison. Exact Debug and Startup
+--reliability-smoke both passed (12 deterministic HTTP requests each).
+Startup sync: SHA256 a1ceaca047c1ceb7666afe2ae2df08f7b6c0b8e0512420088eb46506a5c071fb,
+62118912 bytes, copied to repository Startup/elaina-tauri-debug.exe.
+Problems: initial dense-region test used slice repeat requiring Copy; corrected
+to clone construction and reran successfully. Existing unrelated compiler
+warnings remain. Geometry is still cloned once when building native summaries;
+E5 and WebView residency are addressed by subsequent batches.
+Evidence: Data/Runtime/residency_20260926/events-*.log and events-deployment.json.
+Commit: fix(runtime): release consumed render events and compact snapshots.

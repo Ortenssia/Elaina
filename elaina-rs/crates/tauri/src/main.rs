@@ -105,6 +105,10 @@ fn rotate_log_if_needed(path: &std::path::Path) {
 mod reliability_smoke;
 
 fn main() {
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|arg| arg == "--render-memory-smoke") {
+        std::process::exit(elaina_tauri::run_render_memory_smoke());
+    }
     #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--companion-layout-smoke") {
         std::process::exit(elaina_tauri::run_companion_layout_smoke());

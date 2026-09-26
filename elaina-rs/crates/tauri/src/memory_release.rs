@@ -139,7 +139,7 @@ pub async fn release_memory(
 }
 
 #[cfg(target_os = "windows")]
-fn current_process_memory() -> ProcessMemorySnapshot {
+pub(crate) fn current_process_memory() -> ProcessMemorySnapshot {
     use std::mem::size_of;
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -165,7 +165,7 @@ fn current_process_memory() -> ProcessMemorySnapshot {
 }
 
 #[cfg(target_os = "linux")]
-fn current_process_memory() -> ProcessMemorySnapshot {
+pub(crate) fn current_process_memory() -> ProcessMemorySnapshot {
     let working_set_bytes = std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|status| {
@@ -185,7 +185,7 @@ fn current_process_memory() -> ProcessMemorySnapshot {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-fn current_process_memory() -> ProcessMemorySnapshot {
+pub(crate) fn current_process_memory() -> ProcessMemorySnapshot {
     ProcessMemorySnapshot::default()
 }
 
