@@ -6,6 +6,10 @@ use futures::future::BoxFuture;
 use futures::StreamExt;
 use tracing::Instrument;
 
+use super::intent_policy::{
+    detect_language_override, direct_routes_allowed, parse_volume_intent, parse_wardrobe_intent,
+    VolumeIntent, WardrobeCatalogEntry, WardrobeIntent,
+};
 use crate::domain::expression_resolver::ExpressionResolver;
 use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::models::LoreEntry;
@@ -344,11 +348,12 @@ impl DialogueService {
             Some(crate::domain::rp::RpMode::Roleplay)
         );
 
+        let allow_direct_routes = direct_routes_allowed(&turn_context);
         // ── Per-turn language override (D-2) ──
         // Detect commands like "说中文", "speak English", etc. and
         // temporarily override tts_speech_language for this turn only.
         // The next turn reloads config from disk, automatically reverting.
-        let language_override = if is_roleplay_surface {
+        let language_override = if !allow_direct_routes {
             None
         } else {
             detect_language_override(user_prompt)
@@ -356,10 +361,9 @@ impl DialogueService {
         if let Some(override_lang) = language_override {
             if config.companion.tts_speech_language != override_lang {
                 tracing::info!(
-                    "Language override detected in user prompt: '{}' → tts_speech_language={} (was {})",
-                    user_prompt,
-                    override_lang,
-                    config.companion.tts_speech_language
+                    language = override_lang,
+                    previous = %config.companion.tts_speech_language,
+                    "Explicit per-turn language override"
                 );
                 config.companion.tts_speech_language = override_lang.to_string();
             }
@@ -369,10 +373,23 @@ impl DialogueService {
         self.reset_cancel_flag();
 
         // Check for fast reply
-        let fast_path =
-            crate::infra::loader::paths::get_project_root().join("Config/fast_replies.yaml");
-        if !is_roleplay_surface && fast_path.exists() {
-            let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load(&fast_path);
+        if allow_direct_routes
+            && super::fast_reply::FastReplyManager::is_candidate(user_prompt)
+            && self
+                .runtime
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|runtime| runtime.active_character_id() == "Elaina")
+            && matches!(config.companion.tts_speech_language.as_str(), "zh" | "ja")
+            && !crate::service::coding_agent::store::list_sessions(false)
+                .sessions
+                .iter()
+                .any(|s| s.pending_approval.is_some())
+            && !self.memory_service.has_recent_dialogue(session_id).await?
+        {
+            let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load_from_root(
+                &crate::infra::loader::paths::get_project_root(),
+            );
             if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {
                 event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
                     action: "none".to_string(),
@@ -422,7 +439,7 @@ impl DialogueService {
         }
 
         // Check for deterministic wardrobe intent.
-        let wardrobe_intent = if is_roleplay_surface {
+        let wardrobe_intent = if !allow_direct_routes {
             None
         } else {
             let wardrobe_catalog = wardrobe_catalog_for_runtime(self.runtime.as_ref());
@@ -438,7 +455,6 @@ impl DialogueService {
 
             let skin_name_arg = match &intent {
                 WardrobeIntent::ChangeTo(name) => name.clone(),
-                WardrobeIntent::ChangeBack => "back".to_string(),
             };
 
             let parsed_args = serde_json::json!({ "skin_name": skin_name_arg });
@@ -457,19 +473,13 @@ impl DialogueService {
             {
                 if parsed_res["success"].as_bool() == Some(true) {
                     let skin_name = parsed_res["skin_name"].as_str().unwrap_or("新衣服");
-                    match &intent {
-                        WardrobeIntent::ChangeBack => (
-                            format!("好啦，我已经换回{}啦！", skin_name),
-                            format!("はーい、元の{}に着替え直しました！", skin_name),
+                    (
+                        format!("好啦，我已经换上{}啦！你看，这套怎么样？", skin_name),
+                        format!(
+                            "はーい、{}に着替えましたよ！どうですか、似合っていますか？",
+                            skin_name
                         ),
-                        _ => (
-                            format!("好啦，我已经换上{}啦！你看，这套怎么样？", skin_name),
-                            format!(
-                                "はーい、{}に着替えましたよ！どうですか、似合っていますか？",
-                                skin_name
-                            ),
-                        ),
-                    }
+                    )
                 } else {
                     let err = parsed_res["error"].as_str().unwrap_or("未知错误");
                     (
@@ -534,7 +544,7 @@ impl DialogueService {
         }
 
         // Check for deterministic system volume intent
-        let volume_intent = if is_roleplay_surface {
+        let volume_intent = if !allow_direct_routes {
             None
         } else {
             parse_volume_intent(user_prompt)
@@ -591,22 +601,32 @@ impl DialogueService {
                 execution_result
             );
 
-            let (zh, ja) = match intent {
-                VolumeIntent::Mute => (
-                    "我已经将电脑静音了。".to_string(),
-                    "システム音量をミュートにしました。".to_string(),
-                ),
-                VolumeIntent::Unmute => (
-                    format!("恢复音量啦！我已经恢复了系统音量至 {}%。", target_vol),
-                    format!(
-                        "音量を元に戻しました！システム音量を {}% に復元しました。",
-                        target_vol
+            let (zh, ja) = if !crate::service::dialogue::chat_runner::tool_result_succeeded(
+                "set_system_volume",
+                &execution_result,
+            ) {
+                (
+                    "系统音量未能调整成功，请检查系统音量控制是否可用。".into(),
+                    "システム音量を変更できませんでした。音量制御を確認してください。".into(),
+                )
+            } else {
+                match intent {
+                    VolumeIntent::Mute => (
+                        "我已经将电脑静音了。".to_string(),
+                        "システム音量をミュートにしました。".to_string(),
                     ),
-                ),
-                _ => (
-                    format!("好哦，我已经把系统音量调整到了 {}%。", target_vol),
-                    format!("はーい、システム音量を {}% に調整しました。", target_vol),
-                ),
+                    VolumeIntent::Unmute => (
+                        format!("恢复音量啦！我已经恢复了系统音量至 {}%。", target_vol),
+                        format!(
+                            "音量を元に戻しました！システム音量を {}% に復元しました。",
+                            target_vol
+                        ),
+                    ),
+                    _ => (
+                        format!("好哦，我已经把系统音量调整到了 {}%。", target_vol),
+                        format!("はーい、システム音量を {}% に調整しました。", target_vol),
+                    ),
+                }
             };
 
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
@@ -671,10 +691,12 @@ impl DialogueService {
         // High-confidence coding requests create a visible pre-start plan first.
         // The local coding tool is spawned only after the user approves the
         // planned session through capability.coding_agent_approve_step.
-        let coding_detection = (!is_roleplay_surface).then(|| detect_coding_intent(user_prompt));
-        if let Some(coding_detection) = coding_detection
-            .filter(|detection| detection.is_coding_intent && detection.confidence == "high")
-        {
+        let coding_detection = allow_direct_routes.then(|| detect_coding_intent(user_prompt));
+        if let Some(coding_detection) = coding_detection.filter(|detection| {
+            detection.is_coding_intent
+                && detection.confidence == "high"
+                && !detection.needs_clarification
+        }) {
             let workspace_root = crate::infra::loader::paths::get_project_root()
                 .to_string_lossy()
                 .to_string();
@@ -2209,18 +2231,6 @@ fn validate_and_rewrite_voice_text(
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum WardrobeIntent {
-    ChangeTo(String),
-    ChangeBack,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct WardrobeCatalogEntry {
-    canonical_name: String,
-    aliases: Vec<String>,
-}
-
 fn wardrobe_catalog_for_runtime(
     runtime: Option<&Weak<dyn AgentRuntimePort>>,
 ) -> Vec<WardrobeCatalogEntry> {
@@ -2274,310 +2284,6 @@ fn wardrobe_catalog_for_runtime(
             })
         })
         .collect()
-}
-
-fn parse_wardrobe_intent(prompt: &str, catalog: &[WardrobeCatalogEntry]) -> Option<WardrobeIntent> {
-    let p = prompt.trim().to_lowercase();
-
-    let is_question = ['?', '？'].iter().any(|mark| p.contains(*mark))
-        || [
-            "为什么",
-            "怎么换",
-            "如何换",
-            "是不是",
-            "要不要",
-            "换什么",
-            "穿什么",
-        ]
-        .iter()
-        .any(|pattern| p.contains(pattern));
-    let is_negated = [
-        "不要换",
-        "别换",
-        "不用换",
-        "不想换",
-        "不许换",
-        "禁止换",
-        "请勿换",
-        "不要穿",
-        "别穿",
-        "不用穿",
-        "不想穿",
-        "不是让你换",
-        "没让你换",
-    ]
-    .iter()
-    .any(|pattern| p.contains(pattern));
-    if is_question || is_negated {
-        return None;
-    }
-
-    if ["换回", "穿回", "上一套", "刚才那套", "之前那套"]
-        .iter()
-        .any(|pattern| p.contains(pattern))
-    {
-        return Some(WardrobeIntent::ChangeBack);
-    }
-
-    let has_action = ["换", "穿", "换装", "更换"]
-        .iter()
-        .any(|action| p.contains(action));
-    if !has_action {
-        return None;
-    }
-
-    let mut aliases: Vec<(&str, &str)> = catalog
-        .iter()
-        .flat_map(|entry| {
-            entry
-                .aliases
-                .iter()
-                .map(|alias| (alias.as_str(), entry.canonical_name.as_str()))
-        })
-        .collect();
-    aliases.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.chars().count()));
-    for (alias, canonical_name) in aliases {
-        if p.contains(&alias.to_lowercase()) {
-            return Some(WardrobeIntent::ChangeTo(canonical_name.to_string()));
-        }
-    }
-
-    let has_general_target = [
-        "衣服",
-        "装扮",
-        "服饰",
-        "外套",
-        "裙子",
-        "一套",
-        "另一套",
-        "另外一套",
-        "别的",
-        "其他",
-    ]
-    .iter()
-    .any(|target| p.contains(target));
-    if has_general_target {
-        return Some(WardrobeIntent::ChangeTo(String::new()));
-    }
-
-    None
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum VolumeIntent {
-    Set(i32),
-    Adjust(i32),
-    Mute,
-    Unmute,
-}
-
-fn parse_volume_intent(prompt: &str) -> Option<VolumeIntent> {
-    let prompt_trimmed = prompt.trim();
-    if prompt_trimmed.is_empty() {
-        return None;
-    }
-
-    // 1. Check for mute / unmute
-    let mute_patterns = ["静音", "闭嘴", "没声音", "mute"];
-    if mute_patterns
-        .iter()
-        .any(|&pat| prompt_trimmed.contains(pat))
-    {
-        if !prompt_trimmed.contains("取消")
-            && !prompt_trimmed.contains("恢复")
-            && !prompt_trimmed.contains("开")
-            && !prompt_trimmed.contains("unmute")
-        {
-            return Some(VolumeIntent::Mute);
-        }
-    }
-
-    let unmute_patterns = [
-        "取消静音",
-        "恢复声音",
-        "打开声音",
-        "恢复音量",
-        "开声音",
-        "unmute",
-    ];
-    if unmute_patterns
-        .iter()
-        .any(|&pat| prompt_trimmed.contains(pat))
-    {
-        return Some(VolumeIntent::Unmute);
-    }
-
-    // 2. Check for explicit percentage set
-    use std::sync::OnceLock;
-    static RE_SET_PCT: OnceLock<regex::Regex> = OnceLock::new();
-    let re_set_pct = RE_SET_PCT.get_or_init(|| {
-        regex::Regex::new(
-            r"(?i)(?:音量|声音|volume)\s*(?:调到|设为|设置?为|到|至|is|to|=)?\s*(\d+)\s*%?",
-        )
-        .unwrap()
-    });
-    static RE_SET_PCT_ALT: OnceLock<regex::Regex> = OnceLock::new();
-    let re_set_pct_alt = RE_SET_PCT_ALT
-        .get_or_init(|| regex::Regex::new(r"(?i)(\d+)\s*%\s*(?:的)?(?:音量|声音|volume)").unwrap());
-
-    if let Some(caps) = re_set_pct.captures(prompt_trimmed) {
-        if let Some(m) = caps.get(1) {
-            if let Ok(val) = m.as_str().parse::<i32>() {
-                return Some(VolumeIntent::Set(val.clamp(0, 100)));
-            }
-        }
-    }
-
-    if let Some(caps) = re_set_pct_alt.captures(prompt_trimmed) {
-        if let Some(m) = caps.get(1) {
-            if let Ok(val) = m.as_str().parse::<i32>() {
-                return Some(VolumeIntent::Set(val.clamp(0, 100)));
-            }
-        }
-    }
-
-    // 3. Check for relative adjustment
-    let up_patterns = [
-        "调大音量",
-        "音量调大",
-        "声音调大",
-        "大声点",
-        "大声一点",
-        "声音大点",
-        "声音大一点",
-        "调大声音",
-        "volume up",
-        "louder",
-        "increase volume",
-    ];
-    if up_patterns.iter().any(|&pat| prompt_trimmed.contains(pat)) {
-        return Some(VolumeIntent::Adjust(10));
-    }
-
-    let down_patterns = [
-        "调小音量",
-        "音量调小",
-        "声音调小",
-        "小声点",
-        "小声一点",
-        "声音小点",
-        "声音小一点",
-        "调小声音",
-        "volume down",
-        "quieter",
-        "decrease volume",
-        "lower volume",
-    ];
-    if down_patterns
-        .iter()
-        .any(|&pat| prompt_trimmed.contains(pat))
-    {
-        return Some(VolumeIntent::Adjust(-10));
-    }
-
-    None
-}
-
-/// Detect a per-turn TTS language override from the user's message.
-///
-/// Returns `Some("zh")`, `Some("ja")`, or `Some("en")` if a clear command
-/// is detected in the user's prompt, `None` otherwise.
-/// This enables the user to say "说中文" or "speak english" to switch TTS
-/// output language for the current turn without changing the persistent setting.
-fn detect_language_override(user_prompt: &str) -> Option<&'static str> {
-    let lower = user_prompt.to_lowercase();
-    let patterns: &[(&[&str], &str)] = &[
-        // Chinese
-        (
-            &["说中文", "用中文说", "中文回复", "说中国话", "用中文"],
-            "zh",
-        ),
-        (
-            &[
-                "speak chinese",
-                "reply in chinese",
-                "talk in chinese",
-                "use chinese",
-            ],
-            "zh",
-        ),
-        // Japanese
-        (
-            &[
-                "日本語で話して",
-                "日本語で",
-                "にほんごで",
-                "日本語で話す",
-                "日本語しゃべって",
-            ],
-            "ja",
-        ),
-        (
-            &[
-                "speak japanese",
-                "reply in japanese",
-                "talk in japanese",
-                "use japanese",
-            ],
-            "ja",
-        ),
-        // English
-        (
-            &[
-                "说英语",
-                "用英语说",
-                "用英文说",
-                "英语回复",
-                "英文回复",
-                "说英文",
-            ],
-            "en",
-        ),
-        (
-            &[
-                "speak english",
-                "reply in english",
-                "talk in english",
-                "use english",
-            ],
-            "en",
-        ),
-    ];
-    for (keywords, lang) in patterns {
-        for keyword in *keywords {
-            if let Some(pos) = lower.find(keyword) {
-                if !has_negation_before(&lower, pos) {
-                    return Some(lang);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Check whether the text before `keyword_pos` contains a negation word
-/// that would invert the meaning (e.g. "不要" before "说中文").
-fn has_negation_before(haystack: &str, keyword_pos: usize) -> bool {
-    let prefix = &haystack[..keyword_pos];
-    // Chinese negation words — check against trimmed prefix (no word boundary needed)
-    let cn_negators = ["不要", "别", "不用", "别用", "勿", "禁止", "停止", "请勿"];
-    let trimmed = prefix.trim_end();
-    for n in &cn_negators {
-        if trimmed.ends_with(n) {
-            return true;
-        }
-    }
-    // English negation words — check against raw prefix (includes trailing space
-    // as natural word boundary, avoiding "notify" matching "not ")
-    let en_negators = [
-        "don't ", "dont ", "do not ", "not ", "no ", "never ", "stop ",
-    ];
-    for n in &en_negators {
-        if prefix.ends_with(n) {
-            return true;
-        }
-    }
-    false
 }
 
 #[cfg(test)]
@@ -2695,18 +2401,19 @@ mod tests {
     }
 
     #[test]
-    fn wardrobe_intent_supports_follow_up_and_back_commands() {
+    fn contextual_wardrobe_requests_reach_the_model() {
         let catalog = sample_wardrobe_catalog();
-        for prompt in ["再换另外一套", "换一套不同的衣服", "穿别的衣服"] {
-            assert_eq!(
-                parse_wardrobe_intent(prompt, &catalog),
-                Some(WardrobeIntent::ChangeTo(String::new())),
-                "prompt should request a different outfit: {prompt}"
-            );
+        for prompt in [
+            "再换另外一套",
+            "换一套不同的衣服",
+            "穿别的衣服",
+            "换回刚才那套",
+        ] {
+            assert_eq!(parse_wardrobe_intent(prompt, &catalog), None);
         }
         assert_eq!(
-            parse_wardrobe_intent("换回刚才那套", &catalog),
-            Some(WardrobeIntent::ChangeBack)
+            parse_wardrobe_intent("换上学院制服", &catalog),
+            Some(WardrobeIntent::ChangeTo("学院私服".into()))
         );
     }
 
@@ -3038,29 +2745,13 @@ mod tests {
     #[test]
     fn test_parse_volume_intent() {
         assert_eq!(
-            parse_volume_intent("把音量调到 20%"),
+            parse_volume_intent("把系统音量调到 20%"),
             Some(VolumeIntent::Set(20))
         );
-        assert_eq!(
-            parse_volume_intent("音量设为 80"),
-            Some(VolumeIntent::Set(80))
-        );
-        assert_eq!(parse_volume_intent("声音 50%"), Some(VolumeIntent::Set(50)));
-        assert_eq!(
-            parse_volume_intent("25% 的音量"),
-            Some(VolumeIntent::Set(25))
-        );
-        assert_eq!(parse_volume_intent("静音"), Some(VolumeIntent::Mute));
-        assert_eq!(parse_volume_intent("取消静音"), Some(VolumeIntent::Unmute));
-        assert_eq!(
-            parse_volume_intent("调大音量"),
-            Some(VolumeIntent::Adjust(10))
-        );
-        assert_eq!(
-            parse_volume_intent("声音小一点"),
-            Some(VolumeIntent::Adjust(-10))
-        );
-        assert_eq!(parse_volume_intent("你好啊"), None);
+        assert_eq!(parse_volume_intent("系统静音"), Some(VolumeIntent::Mute));
+        for input in ["不要静音", "没声音", "你好啊", "声音小一点"] {
+            assert_eq!(parse_volume_intent(input), None);
+        }
     }
 
     // ── Language override detection tests (Step 10) ──

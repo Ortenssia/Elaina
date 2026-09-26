@@ -234,6 +234,24 @@ impl MemoryService {
         Ok(entries)
     }
 
+    /// Canned replies are limited to a fresh conversation. No embedding work
+    /// is needed to avoid swallowing an answer to an unresolved recent question.
+    pub async fn has_recent_dialogue(&self, session_id: &str) -> Result<bool> {
+        let repo = self.repo.clone();
+        let session_id = session_id.to_owned();
+        blocking::run_async(move || async move {
+            let turns = repo.get_recent_dialogue_turns(1, &session_id)?;
+            Ok(turns.last().is_some_and(|turn| {
+                let age = chrono::Utc::now()
+                    .naive_utc()
+                    .signed_duration_since(turn.timestamp)
+                    .num_minutes();
+                (0..=60).contains(&age)
+            }))
+        })
+        .await
+    }
+
     pub async fn get_memory_context(
         &self,
         user_query: &str,

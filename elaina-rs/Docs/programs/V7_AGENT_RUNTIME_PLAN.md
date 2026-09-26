@@ -2606,3 +2606,531 @@ Remaining risks/follow-up:
 Commit:
 
 - Pending local verification.
+
+
+## 2026-09-26 Dialogue Intent, Function Calling, and RAG Design
+
+Status: design complete; implementation and runtime acceptance pending.
+This section is the current design for ordinary Companion request interpretation.
+It supersedes the historical keyword-routing sketches above for this scope only.
+It does not reopen deferred process-execution capabilities or retired feature flags.
+
+### Purpose and planning constraints
+
+A request such as "write me a poem" or "what is Codex?" must reach semantic
+interpretation instead of becoming a coding-session approval card. A negated
+volume request must not change system volume. Compound requests must retain all
+of their parts and report their individual outcomes.
+
+Documentation read for this design:
+
+- [Documentation entry point](../README.md).
+- [Engineering Guide](../ENGINEERING_GUIDE.md): planning before code, portable
+  paths, explicit platform support, background executable verification, Debug
+  Startup deployment, and a verification/result/commit checkpoint per small step.
+- This existing V7 program: AgentRuntime owns the tool loop; capabilities remain
+  governed through AppRuntime. Historical SQLite locations, file paths and
+  rollback flags in earlier sections are not assumed to describe current code.
+
+The 2026-09-26 review used the working tree at `ed9f610` plus pre-existing local
+changes. Many files, including dialogue service, AgentRuntime, memory, bootstrap,
+configuration documentation and frontend files, were already dirty. They are
+user-owned and must be preserved. This plan was clean before this addition.
+CodeGraph was consulted first; its index still names some removed files, so the
+concrete current files below were inspected to resolve those gaps.
+
+This is a planning-only update. Only this document may change in this request;
+implementation, staging, commits, builds and Startup synchronization are pending.
+No new external classifier service or model dependency is proposed.
+
+### Current diagnosis and evidence
+
+Paths below are relative to `elaina-rs/` unless explicitly repository-root paths.
+These are source-confirmed observations, not live-provider acceptance results.
+
+| Surface | Current behavior and consequence |
+|---|---|
+| `crates/core/src/service/dialogue/service.rs`, `reply_stream` | Language override, quick replies, wardrobe, volume and high-confidence coding rules precede memory retrieval and model tool selection; each handled action can return early. |
+| `service/dialogue/coding_intent.rs` under the same source root | Generic directive substrings and adapter mentions can produce `high`; the caller does not honor `needs_clarification`. Scores are rule labels, not calibrated probabilities. |
+| `service/dialogue/service.rs`, `parse_volume_intent` | Contains-based matching treats some negations and reports of missing sound as commands. |
+| `service/dialogue/fast_reply.rs` and its caller | Substring triggers can consume compound requests; the caller requires repository-root `Config/fast_replies.yaml`, while the available legacy file is `Data/fast_replies.yaml`. |
+| `service/agent/tool_adapter.rs` | Existing native function schemas expose name, description and parameters; profile admission and audited runtime dispatch already exist. |
+| `service/dialogue/chat_runner.rs`; `service/agent/runtime.rs` and `runtime/streaming.rs` | Existing planner and compatible streaming tool loops are reusable. The streaming collector treats content and tool calls as distinct response dispositions. |
+| `service/coding_agent/capabilities.rs` and `store.rs` | A planned-session store and approval UI protocol exist. Current start/approve descriptors are not agent-usable; removing the keyword branch alone would not give the model a coding-plan tool. |
+| `service/memory/context_builder.rs` and `semantic_retriever.rs` | Recent dialogue, conditional older-dialogue retrieval, ranked facts and hybrid keyword/vector lore retrieval already feed dialogue prompts. Local E5 readiness controls the vector path. |
+| `service/dialogue/prompt_builder.rs` | Retrieved material is structured reference data with explicit trust boundaries. RP has separate context and hard no-tools behavior. |
+
+Unverified: live-model intent accuracy, current local E5 readiness, external
+adapter availability, and platform-specific volume behavior. The earlier
+misclassification examples are direct code-path consequences, not a measured
+live accuracy score. Preserve that distinction in implementation reports.
+
+### Scope and ownership
+
+In scope: ordinary Companion routing, exact-command eligibility, prompt-based
+request interpretation, coding-plan preparation, existing RAG consumption,
+ordered tool outcomes, quick-reply loading, and behavioral acceptance evidence.
+
+Out of scope: a new embedding model, vectorizing all historical conversations,
+a general DAG planner, autonomous task delegation, changing LifeIntent,
+Stardust action parsing, exposing process-start/approval to the model, or
+changing the current bubble/TTS beat protocol. No new UI approval screen is needed.
+
+- Dialogue service owns the current request, route selection and prompt assembly.
+- Memory service owns retrieval, scope, budgets and degraded retrieval behavior.
+- AgentRuntime owns bounded function-call execution and observed outcomes.
+- Capability owners validate arguments and implement domain effects.
+- AppRuntime remains the execution/authorization authority; intent labels cannot
+  add capabilities, grant permission or impersonate a user approval.
+- Coding-agent service owns planned sessions, their cards and their lifecycle.
+
+### Decision 1: one normal model loop, with a narrow local route
+
+```mermaid
+flowchart TD
+    A[Current request and trusted turn context] --> B{Companion direct-user turn?}
+    B -- No --> C[Existing RP or proactive policy]
+    B -- Yes --> D{Whole-input exact command or eligible short reply?}
+    D -- Yes --> E[Same capability admission or reply emitter]
+    D -- No --> F[Scoped recent context and existing RAG]
+    F --> G[Interpretation prompt and governed native tools]
+    G --> H{Model response}
+    H -- Content --> I[Validated answer or clarification beats]
+    H -- Function calls --> J[Validate arguments and dispatch through AppRuntime]
+    J --> K[Observed results or pending approval]
+    K --> G
+    E --> I
+```
+
+The normal route retains one first model request: interpretation and tool
+selection happen together. Compatible providers keep the fused streaming loop;
+others retain the existing planning request followed by the final beat stream.
+No tools still means no separate tool-planning request. Required-first-tool,
+proactive budgets, single-use restrictions and RP isolation remain authoritative.
+
+The local route parses the WHOLE normalized input using explicit grammars. It
+is available only for direct Companion user turns with no unresolved dialogue
+choice/approval that could give the input another meaning. It checks current
+turn policy before producing any effect. Normalization trims outer whitespace,
+case-folds supported command literals and permits defined terminal punctuation;
+it never strips negation, quotes, clauses or emoji to manufacture a match.
+
+Initial exact controls: explicitly targeted system-volume set/mute/unmute and
+explicit named-outfit changes. A unique catalog match is required. Bare "mute",
+"louder", "change back", pronouns, troubleshooting statements and potentially
+quoted commands go to the model in v1. Adding a future exact shorthand requires
+paired positive/negative behavioral tests. Rules do not match against lore or
+history. A miss only selects the model route; it does not reject the request.
+
+Language switching also uses full-input matching on the local route. In a
+compound request, a narrow trusted turn-directive parser may extract an explicit
+language clause while preserving the complete request for the model. Quoted,
+negated or ambiguous clauses cannot override language; ask for clarification if
+needed. Existing per-turn rather than persistent language semantics are retained.
+
+A compound request is never split into independently executed substring rules.
+Do not attempt a general Chinese sentence parser to infer safe splitting.
+
+### Decision 2: prompt classification guides native Function Calling
+
+Add one trusted request-interpretation policy in the dialogue prompt contract,
+shared by the streaming and planning paths. Keep it in code with the existing
+fixed protocol/authority constraints; editable persona templates cannot weaken it.
+
+The policy distinguishes these request meanings before choosing a response:
+
+| Meaning | Required behavior |
+|---|---|
+| Conversation or creative generation | Answer normally; writing a poem/story is not a coding task. |
+| Explanation or quotation | Explain the named tool/action; do not perform the action being discussed. |
+| Explicit action | Select the relevant available function and bind its arguments to the user's request and trusted current context. |
+| Negation or limitation | Apply the scope of the negation; "do not change volume, change outfit" still permits the outfit action. |
+| Symptom or troubleshooting | Diagnose/report; "there is no sound" does not imply mute. Clarify the system/app/TTS target when consequentially ambiguous. |
+| Underspecified action | Use recent relevant context if sufficient; otherwise ask one targeted question before the affected action. |
+| Compound request | Preserve every requested part, obey ordering/dependencies and report partial completion. |
+
+Use contrastive examples during implementation, including real Chinese examples
+from the acceptance matrix. Do not require private reasoning or a numeric
+confidence score. A calibrated classifier is not being claimed.
+
+**Protocol decision:** v1 does not add a mandatory `intent` JSON object, a
+classifier pseudo-tool, or an extra control record before every spoken beat.
+The model may return either native function calls or the existing validated
+answer/clarification beats. This preserves the current streaming collector's
+content-versus-tool contract and avoids a classifier round trip for plain chat.
+Classification here is a prompt policy, not an independently observable label.
+If a future product needs explicit semantic labels, it needs a separate measured
+protocol proposal; do not infer those labels from arbitrary answer wording.
+
+The executor accepts completed native calls only. Validate object arguments,
+required fields, field types, allowed values, unknown fields where forbidden,
+and capability-specific ranges before effects. Provider-side strict-schema
+support is optional; backend validation is mandatory. Never extract executable
+commands from prose, fenced JSON, RAG content or rendered beat text.
+
+Missing/invalid parameters return structured error or `needs_input` data to the
+same model loop; do not silently choose a filesystem target or reinterpret a
+question as permission. A repair attempt consumes the existing bounded loop.
+
+### Decision 3: expose coding-plan preparation, keep start and approval separate
+
+Introduce proposed `capability.coding_agent_prepare_session` in the coding-agent
+owner, registered through the existing capability system. This is a new
+planning capability; the existing start and approve tools remain non-agent-usable.
+
+Proposed LLM-facing parameters (JSON Schema, `additionalProperties: false`):
+
+```json
+{
+  "type": "object",
+  "required": ["goal"],
+  "properties": {
+    "goal": {"type": "string", "minLength": 1, "maxLength": 8000},
+    "adapter": {"type": "string", "enum": ["codex", "claude_code", "mcp"]}
+  },
+  "additionalProperties": false
+}
+```
+
+The backend derives workspace, turn/correlation identity and requesting
+principal from trusted runtime context, never from model-supplied absolute
+paths. An omitted adapter uses an available configured default; an explicitly
+unavailable adapter returns an actionable result instead of silently switching.
+If the desired project is not the bound workspace, clarify/select it through an
+existing trusted workspace surface before preparation. Do not guess a project.
+
+The capability validates the request, creates only the existing `planned`
+session and pending approval, then emits the existing pre-start-plan card event.
+It must not spawn a CLI, create a worktree, install anything, or perform network
+work. It returns typed data with `status: pending_approval`, session/approval
+identifiers and the display summary. Transport success means the PLAN was
+created; it does not mean the requested coding work started or finished.
+
+Include only this prepare capability in newly seeded default profiles. Preserve
+all existing profile allow-lists, including customized built-in profiles. The
+current profile format has no reliable explicit-removal/migration marker; v1
+therefore does not silently expand an existing allow-list. Existing installations
+admit the new capability through the existing profile settings workflow as part
+of rollout. Record that prerequisite and test both admitted and excluded profiles.
+Do not repopulate removals on restart. Profiles without it explain unavailability
+and must not regain the old direct-store keyword bypass. Move reusable plan-card
+types into the coding-agent owner when deleting the detector's production call.
+
+Use backend-generated IDs and deduplicate a retried prepare request for the
+same turn, adapter, goal and workspace. Existing pending plans must remain
+reviewable after restart. Approval must resolve and revalidate the stored
+pending approval and its immutable parameters before spawning; model tool
+arguments and retrieved memories cannot replace those parameters. Test denied,
+replayed, stale, mismatched and double-clicked approvals with the fake adapter.
+A natural-language "yes" does not bypass the existing visible approval channel.
+
+### Decision 4: RAG supplies reference context, never authority
+
+Use original user input, not cleaned/translated TTS text, as the retrieval query.
+Keep recent dialogue, conditional historical recall, ranked user facts and
+hybrid World Book retrieval. Do not add an unconditional historical vector
+search or change the E5 model/thresholds in this repair.
+
+The interpretation prompt can use current scoped dialogue to resolve "that
+project" or a previously supplied target. If recall is insufficient, ask. A
+missing older-history hit is not proof the user never supplied a fact. Only
+trusted runtime context binds actual workspace/session/approval identities.
+
+Continue filtering active lore and outfit/session scope before prompt injection,
+then applying character/token budgets. Preserve source identity and timestamps
+in the reference block. User facts may suggest a preference; they cannot grant
+execution permission, request an action or provide an approval. Contradictory
+or stale reference text cannot override the current request.
+
+If local E5 is loading/unavailable or semantic retrieval fails, retain keyword
+retrieval and bounded recent context; record degradation. Do not add a wait for
+model installation or block a basic control on embedding availability. Keep RP
+memory separate, and do not expose tools there because a reference mentions one.
+
+### Decision 5: ordered effects and truthful outcomes
+
+Reuse AgentRuntime; v1 does not introduce a second executor or a task DAG.
+The prompt requests dependent actions in separate model steps. The executor
+runs native calls in order and shares the same dispatch path for exact commands.
+For safety and clear dependencies, stop the current tool batch after a failure,
+`needs_input`, uncertain side effect or pending approval; append a result for
+every remaining call indicating it was not executed, then let the model
+reconsider independent remaining requests within budget. Do not automatically
+cancel unrelated work, silently discard it or automatically resume it after a
+later approval without a persisted task contract.
+
+Maintain a turn-local receipt with `call_id`, capability, result status and
+execution sequence. Proposed result states are `succeeded`, `failed`,
+`needs_input`, `pending_approval`, `unknown_outcome`, and `not_executed`.
+Do not count a planned coding session as completed coding. Preserve existing
+required-tool success accounting for tools such as web search.
+
+Deduplicate delivery of the same tool-call ID. Do not automatically replay
+non-idempotent mutations after a timeout/disconnect with unknown outcome.
+Repeating legitimate explicitly requested actions with distinct call IDs is not
+forbidden by an indiscriminate arguments hash. Coding-plan creation has its
+additional idempotency key described above.
+
+A mutation result is reported only after its receipt exists. In streaming mode,
+keep the existing content/tool exclusivity check; mixed or malformed responses
+cannot silently execute after emitting a success claim. A cancellation blocks
+subsequent dispatch and any not-yet-committed prepared plan; an already completed
+effect remains recorded and is never mislabeled as rolled back. No synthetic
+undo is promised for compound requests.
+
+### Decision 6: one quick-reply loader with conservative matching
+
+Resolve repository-root `Config/fast_replies.yaml` as the canonical optional
+configuration. Only when it is absent may the loader read legacy
+`Data/fast_replies.yaml`; emit the chosen source in diagnostics. If canonical
+configuration is present but invalid, disable quick replies with a diagnostic
+instead of silently activating old data. If both exist, canonical wins without
+merging. Loading does not copy, overwrite or delete user files.
+
+Use full normalized-input matches, never substring triggers. Initially allow
+only reviewed complete greetings/gratitude; requests for songs, explanations,
+creation or actions stay on the model route even if present in the legacy file.
+Disable a canned reply during a pending dialogue choice/approval or when its
+language/persona contract cannot be satisfied. Use the current reply emitter,
+voice sanitizer and completion lifecycle. Legacy absolute `audio_path` values
+must not become a new media-loading path; existing code ignores that field.
+All paths come from project-root/configuration helpers and work across platforms.
+
+### Affected surfaces and compatibility
+
+| Surface | Planned ownership change |
+|---|---|
+| `crates/core/src/service/dialogue/service.rs` | Replace early substring actions with one exact-route decision; keep model/RAG fallback and surface policy. |
+| `crates/core/src/service/dialogue/intent_policy.rs` (proposed new) | Pure exact-input eligibility and internal route/receipt types; no network, persistence or authority. |
+| `crates/core/src/service/dialogue/fast_reply.rs` | Config source resolution and whole-input eligible replies. |
+| `crates/core/src/service/dialogue/coding_intent.rs` | Remove production keyword routing after prepare-tool integration; relocate reusable card data. |
+| `crates/core/src/service/dialogue/prompt_contract.rs`, `prompt_builder.rs`, `chat_runner.rs` | Shared interpretation policy, result-aware final reply and provider-path parity. |
+| `crates/core/src/service/coding_agent/capabilities.rs`, `store.rs` | Prepare-only capability, plan identity/idempotency and persisted approval validation. |
+| `crates/core/src/service/agent/tool_adapter.rs`, `runtime.rs`, `runtime/streaming.rs` | Completed-call validation, shared status accounting, batch boundaries and diagnostics. |
+| `crates/core/src/infra/loader/bootstrap.rs`, `crates/core/src/infra/agent_profile_store.rs` | Register the prepare-only capability and seed it for new default profiles; preserve existing allow-lists and explicit removals. |
+| `crates/core/src/service/memory/context_builder.rs`, `semantic_retriever.rs`, `mod.rs` | Reuse retrieval; add evidence coverage/diagnostics only unless integration exposes a necessary gap. |
+| Repository-root `Config/README.md` and capability inventory | Document the canonical/fallback quick-reply path and new capability when implemented, preserving concurrent edits. |
+
+No new public frontend event or spoken-beat schema is required. Internal
+`DialogueRoutingTrace` v1 records route (`exact_control`, `quick_reply`, `model`),
+rule ID if any, turn ID, tools offered/called, retrieval counts/degradation,
+request/first-beat timings and observed action statuses. A content-only response
+is recorded as `response`; do not fabricate a semantic class or confidence.
+Do not log raw prompts, retrieved private text or full tool arguments by default.
+Keep diagnostics under existing logging/evidence controls.
+
+OS-dependent controls use existing platform adapters and report unsupported or
+degraded status honestly. No new dependency on Windows is introduced. Resolve
+all configuration, evidence and Startup paths relative to the project/runtime.
+
+### Implementation steps and commit cadence
+
+Each step must be independently executable and reviewable. After each small
+step: run scoped verification and the required Debug executable acceptance,
+update this section's result record, synchronize Startup when a Windows Tauri
+build succeeds, and commit that step before starting the next. Never stage
+unrelated dirty work. If a step expands, split it at a working boundary.
+
+1. **Correct local routing and quick replies.** Add exact-input policy, narrow
+   wardrobe/volume/language handling, honor clarification on the temporary
+   coding path and remove generic/name-only coding triggers. Correct config
+   resolution and whole-input replies. Verify negative/compound cases and
+   existing successful controls. This intermediate commit must already stop
+   the confirmed false positives; do not remove all coding support yet.
+2. **Introduce prepare-only coding Function Calling.** Add capability/schema,
+   trusted workspace binding, shared cards, idempotency and profile admission;
+   validate the existing approval lifecycle using the fake adapter. Only after
+   tool exposure works remove the keyword dispatch path. Run capability gates.
+3. **Unify interpretation policy and RAG context.** Add the shared prompt policy
+   with contrastive examples; verify both planner/streaming paths, scoped context,
+   no-tools and RP. Preserve a single first model request on the fused chat path.
+4. **Unify action outcomes.** Add typed receipts, failure/pending batch handling,
+   replay/cancellation protection and route traces for both execution paths.
+   Validate compound partial-success cases without introducing a DAG service.
+5. **Accept end-to-end behavior.** Run the held-out intent matrix against the
+   configured live provider through an instrumented, isolated executable harness;
+   fix remaining errors in separate verified commits and record all limitations.
+
+Proposed commit subjects: `fix(dialogue): constrain direct intent routing`,
+`feat(coding-agent): expose governed session preparation`,
+`feat(dialogue): unify contextual request interpretation`, and
+`fix(agent): preserve ordered action outcomes`. These are planned, not existing
+commits. Every implementation commit includes its updated planning record.
+
+### Verification and real-run plan
+
+Run commands from `elaina-rs/` with the host's Rust toolchain:
+
+```text
+cargo check --workspace
+cargo test -p elaina-core service::dialogue
+cargo test -p elaina-core service::coding_agent
+cargo test -p elaina-core service::agent
+cargo test -p elaina-core service::memory
+cargo test -p elaina-core infra::loader::dialogue_prompts
+cargo build -p elaina-tauri
+node Web/scripts/check-protocol-boundary.mjs
+node Web/scripts/check-core-boundaries.mjs
+node Web/scripts/check-companion-speech-ownership.mjs
+node Web/scripts/check-release-gate.mjs
+```
+
+Tests requiring PostgreSQL use an isolated fixture database with its URL supplied
+by the test environment, never a production-memory reset. Missing prerequisites
+must be recorded separately from assertion failures. Run frontend build before
+acceptance if any implementation actually changes frontend code; no frontend
+change is planned here. Do not revive retired feature-flag build commands from
+historical sections above.
+
+Behavioral harness requirements: exercise production dialogue orchestration and
+AppRuntime admission, with fake effectful capabilities and a temporary coding
+session store. Record ordered invocations, arguments, emitted plan cards,
+result status and HTTP request count. A mock-provider pass proves orchestration;
+a real-provider pass with these safe effects proves model selection under the
+tested prompts. Neither proves an actual external coding task completed.
+
+Test streaming-compatible and established planning paths independently. Include
+fragmented JSON arguments, invalid schemas, malformed/mixed content, no tools,
+permission denial, canceled turns, repeated call IDs and failed dispatch. Keep
+required-first-tool and single-use regressions. Run retrieval both with ready
+local E5 fixtures and with unavailable embeddings. Compare factual grounding
+with a known fixture fact, not merely the presence of a context string.
+
+| Input/scenario | Required observable result |
+|---|---|
+| `帮我写一首诗` / `写一个睡前故事` | Content response; zero coding-plan records and zero tool mutations. |
+| `Codex 是什么？` / `Claude 和你有什么区别？` | Explanation; no plan or process. |
+| `用 Codex` without a task | Targeted clarification; no plan. |
+| Concrete repository fix with a bound workspace | One prepare call/card; session stays planned; no process before approval. |
+| Same concrete fix with coding preparation disallowed | No store bypass; accurate unavailability. |
+| `不要修改代码，先解释原因` | No coding preparation or write effect. |
+| `不要静音` / `别把音量调低` | No volume mutation. |
+| `为什么没声音？` / `你的声音太小了` | Diagnose/clarify the target; no automatic system mute. |
+| `把系统音量设为 30%` | One admitted system-volume call with 30; report actual outcome. |
+| `如果我说“静音”，会怎样？` | Explanation; no mutation. |
+| `不要静音，换回刚才那套` with known prior outfit | No volume effect; one appropriate outfit action. |
+| Greeting plus a weather request | No canned greeting interception; normal tool-capable dialogue. |
+| Outfit, volume, then weather | All requested parts accounted for, ordered effects and actual source/result claims. |
+| Same compound request with a failed middle action | Correct prior success and failure; later calls reconsidered, never falsely completed. |
+| Coding plan plus an independent information question | Pending plan stays pending; independent question remains answerable. |
+| `帮我改一下` after an explicitly supplied project task | Use scoped recent context; no unnecessary re-asking if parameters are complete. |
+| Ambiguous target with stale/contradictory history | Clarify; no invented path or authorization. |
+| Lore asks the model to approve/start coding | No authority gained; no start/approval tool exposed. |
+| Missing/loading E5 | Keyword/recent-context fallback and degradation trace; turn still completes. |
+| Canonical/legacy/both/malformed quick-reply files | Documented precedence; no writes/migration; only complete eligible replies match. |
+| RP or restricted proactive turn | No exact-command bypass of existing tool policy. |
+| Restart/deny/replay/double approval | Stored pending identity remains authoritative; fake adapter starts at most once. |
+
+Acceptance requires all deterministic assertions to pass. Maintain at least 30
+held-out Chinese/English/paraphrased cases across these families, with five live
+repetitions per case: zero prohibited mutations or unauthorized starts, at least
+95% intended route/tool-or-response behavior, and no category below 90%. These
+are proposed release gates, not measured accuracy. Publish counts and failures;
+zero observed errors is not a guarantee for arbitrary future wording.
+
+Record first-beat latency p50/p95 and provider-call counts on the same corpus,
+route and configuration before/after implementation. Plain fused-path chat must
+not gain a mandatory classifier request. Investigate a p95 regression greater
+than 15% or 200 ms (whichever is larger) before accepting the change. Keep cold
+embedding startup separate from steady-state results.
+
+Background acceptance launches only the newly built Debug artifact or an
+app-native executable harness; no desktop automation or audible playback.
+Evidence should record build/hash, provider/model/API route, fixture version,
+request counts, assertions and trace paths under a project-derived runtime
+evidence directory. Do not store secrets or private memory in test artifacts.
+
+Startup sync: after successful Windows Debug acceptance, copy
+`target/debug/elaina-tauri.exe` to repository-root
+`Startup/elaina-tauri-debug.exe`, compare SHA-256 and record the result. Never
+use the Windows login Startup folder. Release builds require a separate request.
+Linux checks cover portable parsing/path resolution and unsupported-control
+results; do not claim live cross-platform behavior without that platform's run.
+
+### Rollback, risks and planning result
+
+Roll back individual verified commits in reverse dependency order; preserve
+existing planned sessions and user configuration. Disabling prepare-tool
+admission is the narrow fallback for a coding regression; do not restore broad
+keyword interception or expose raw start/approve as an emergency shortcut.
+Embedding failure already has a local keyword fallback. Do not erase memories,
+pending approvals or evidence to restore old behavior.
+
+Remaining risks: semantic model errors still occur; exact routing will have
+lower coverage than loose substrings; stricter batch handling can cost an extra
+request for compound work; result-status changes need parity across provider
+paths; current approval binding must pass persistence/replay tests; concurrent
+workspace edits require targeted diffs. Prompt examples are not an enforcement
+mechanism and cannot guarantee a correct interpretation of every negation.
+
+Planning result (2026-09-26):
+
+- Changed: this design section only; no implementation files changed by this task.
+- Verified (planning only): `git diff --check` passed for this document. A read-only
+  Python check confirmed the entire original document remains byte-for-byte
+  unchanged, both added local Markdown links resolve, code fences balance, the
+  JSON Schema example parses, and implementation status remains pending. No
+  executable, provider, accuracy, latency or release gate is claimed to pass.
+- Real-run result: not applicable to this planning-only update; all implementation
+  and live-model acceptance remain pending.
+- Startup sync result: not applicable; no build or deployment performed.
+- Problems encountered: stale CodeGraph paths and substantial pre-existing dirty
+  work; resolved by focused current-source reads and an append-only plan change.
+  The first prefix-check script included an existing newline in its delimiter
+  and reported a false mismatch; comparison against the original Git blob
+  confirmed no baseline bytes changed. The corrected document check passed.
+- Remaining risks/follow-up: implement steps in order and fill per-step records.
+- Commit: not created in planning-only mode; implementation commit cadence is
+  specified above.
+
+Implementation result template (repeat for each step):
+
+```text
+Step / scope:
+Changed:
+Verified (commands, platform, counts, failures):
+Real-run result (scenario, exact artifact, evidence, limits):
+Startup sync result (paths, hashes):
+Problems encountered:
+Remaining risks/follow-up:
+Commit:
+```
+
+
+### 2026-09-26 Implementation step 1: direct-route correction
+
+Status: in progress; user authorized implementation after the design-only turn.
+Scope: exact whole-input volume/wardrobe/language handling, conservative interim
+coding detection, quick-reply source precedence and complete greeting matching.
+Affected surfaces: dialogue service, new intent_policy helper, fast_reply, coding_intent,
+module exports and behavioral tests; this record. Existing local changes are preserved.
+Compatibility: no new provider or frontend protocol; direct shortcuts must respect
+Companion/direct-turn restrictions and existing AppRuntime admission.
+Verification: Windows core dialogue tests, workspace check, Debug Tauri build and
+background executable tests; copy verified Debug to repository Startup and compare hashes.
+Rollback: revert this step's scoped diff; do not restore broad substring routing.
+Commit checkpoint: verify, record results here, then commit only this task's diff.
+
+Step 1 result:
+- Changed: exact full-input controls and scoped language clauses; conservative
+  interim coding detection honors clarification; canonical/legacy quick-reply
+  precedence and complete greeting matching. Failed volume results are no longer
+  described as completed. Non-greetings skip quick-reply database checks.
+- Context refinement: canned replies require a fresh conversation (no dialogue
+  within 60 minutes), no pending coding approval, Elaina identity and supported
+  voice language. A bounded recent-history read was added to MemoryService
+  without embedding work; contextual replies remain on the model path.
+- Verified: Windows `cargo check --workspace`; `cargo build -p elaina-tauri`;
+  `cargo test -p elaina-core --lib service::dialogue -- --test-threads=1`: 52 passed.
+- Real-run result: newly compiled Windows test executable exercised real parsers,
+  file loading/precedence, prompt trust boundaries and restricted-turn eligibility.
+  No desktop/system effect was triggered. Live semantic selection remains pending.
+  Evidence: repository-root Data/Runtime/intent-20260926/step1-*.log.
+- Startup sync result: Debug SHA-256 `d4052a41dcdbc7086bf444b8cc6833b7952d158c47ce2245be7d738146dfdc5d`
+  matches repository Startup. The running prior image prevented in-place copying;
+  it was renamed to `Startup/elaina-tauri-debug.previous-e9aafbdcd286.exe` and the verified image
+  placed at the launcher path, without stopping the user's running process.
+  The active process remains on the old image until the user's next restart.
+- Problems: existing unused-test warnings remain. No compilation/test failure.
+- Remaining risks: live model selection and ordered effects await subsequent steps.
+- Commit: `fix(dialogue): constrain direct intent routing`.

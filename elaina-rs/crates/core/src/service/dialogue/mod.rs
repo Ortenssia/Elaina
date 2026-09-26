@@ -3,6 +3,7 @@ pub mod coding_intent;
 pub mod companion;
 pub mod companion_stream;
 pub mod fast_reply;
+pub(crate) mod intent_policy;
 pub mod json_parser;
 pub mod language_guard;
 pub mod prompt_builder;

@@ -170,113 +170,73 @@ pub struct CodingIntentDetection {
     pub needs_clarification: bool,
 }
 
-/// Coding-related activation terms (Chinese + English).
-const CODING_KEYWORDS_HIGH: &[&str] = &[
-    // Chinese — directive phrases (contain action verb + target)
-    "帮我写",
-    "帮我改",
-    "帮我实现",
-    "帮我做",
-    "修复这个bug",
-    "修复这个",
-    "修一下这个bug",
-    "修一下代码",
-    "重构",
-    "重构一下",
-    "加一个功能",
-    "写一个",
-    "改一下代码",
-    "修好这个",
-    "做一个PR",
-    // English — high confidence
-    "fix this bug",
-    "implement a feature",
-    "refactor",
-    "make a PR",
-    "create a pull request",
-    "write code for",
-    "add a function",
-    "write tests for",
-    "debug this",
-];
-
-/// Medium-confidence keywords — need additional signals.
-const CODING_KEYWORDS_MEDIUM: &[&str] = &[
-    "代码",
-    "bug",
-    "测试",
-    "编译",
-    "运行",
-    "部署",
-    "依赖",
-    "安装包",
-    "code",
-    "test",
-    "build",
-    "deploy",
-    "dependency",
-    "package",
-    "library",
-];
-
-/// Adapter-specific activation terms.
+/// Temporary conservative bridge until governed preparation is registered.
 const ADAPTER_CODEX: &[&str] = &["codex", "用codex", "让codex"];
 const ADAPTER_CLAUDE: &[&str] = &["claude code", "claude", "用claude"];
 
-/// Detect whether a user message is a coding-agent request.
 pub fn detect_coding_intent(user_message: &str) -> CodingIntentDetection {
-    let msg_lower = user_message.to_lowercase();
-
-    // Check for high-confidence keywords first.
-    for kw in CODING_KEYWORDS_HIGH {
-        if msg_lower.contains(kw) {
-            return CodingIntentDetection {
-                is_coding_intent: true,
-                confidence: "high".into(),
-                preferred_adapter: detect_adapter_preference(&msg_lower),
-                extracted_goal: Some(user_message.trim().to_string()),
-                needs_clarification: false,
-            };
-        }
-    }
-
-    // Check medium-confidence keywords — need multiple signals.
-    let medium_hits: Vec<&str> = CODING_KEYWORDS_MEDIUM
-        .iter()
-        .filter(|kw| msg_lower.contains(*kw))
-        .copied()
-        .collect();
-
-    if medium_hits.len() >= 2 {
-        return CodingIntentDetection {
-            is_coding_intent: true,
-            confidence: "medium".into(),
-            preferred_adapter: detect_adapter_preference(&msg_lower),
-            extracted_goal: Some(user_message.trim().to_string()),
-            needs_clarification: true, // Medium confidence → ask clarifying question
-        };
-    }
-
-    // Check adapter mentions even without coding keywords.
-    if ADAPTER_CODEX.iter().any(|k| msg_lower.contains(k))
-        || ADAPTER_CLAUDE.iter().any(|k| msg_lower.contains(k))
-    {
-        return CodingIntentDetection {
-            is_coding_intent: true,
-            confidence: "high".into(),
-            preferred_adapter: detect_adapter_preference(&msg_lower),
-            extracted_goal: Some(user_message.trim().to_string()),
-            needs_clarification: true, // Mentioned a tool but may just be asking about it
-        };
-    }
-
-    // No coding intent detected.
+    let lower = user_message.trim().to_lowercase();
+    let text = lower.strip_prefix("请").unwrap_or(&lower);
+    let text = text.strip_prefix("帮我").unwrap_or(text);
+    let coding_signal = [
+        "代码",
+        "bug",
+        "仓库",
+        "测试",
+        "编译",
+        "codex",
+        "claude",
+        "refactor",
+        "write code",
+        "fix this bug",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    let explicit = [
+        "修复这个bug",
+        "修复代码",
+        "重构这个仓库",
+        "重构代码",
+        "fix this bug ",
+        "refactor this repository ",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix));
+    let ambiguous = [
+        "不要",
+        "别",
+        "不需要",
+        "先解释",
+        "为什么",
+        "什么",
+        "怎么",
+        "如果",
+        "然后",
+        "以及",
+        "是什么意思",
+        "don't",
+        "do not",
+        "what",
+        "why",
+        " and ",
+    ]
+    .iter()
+    .any(|term| text.contains(term))
+        || text.contains(['?', '？', '“', '”', '"', '\'', '，', ',', ';', '；', '\n']);
+    let high = explicit && !ambiguous;
     CodingIntentDetection {
-        is_coding_intent: false,
-        confidence: "none".into(),
-        preferred_adapter: None,
-        extracted_goal: None,
-        needs_clarification: false,
+        is_coding_intent: coding_signal,
+        confidence: if high {
+            "high"
+        } else if coding_signal {
+            "medium"
+        } else {
+            "none"
+        }
+        .into(),
+        preferred_adapter: detect_adapter_preference(&lower),
+        extracted_goal: coding_signal.then(|| user_message.trim().to_string()),
+        needs_clarification: !high,
     }
 }
 
@@ -294,6 +254,28 @@ fn detect_adapter_preference(msg_lower: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_writing_questions_and_negations_never_dispatch_coding() {
+        for input in [
+            "帮我写一首诗",
+            "写一个睡前故事",
+            "Codex 是什么？",
+            "用 Codex",
+            "不要修改代码，先解释原因",
+            "修复这个bug是什么意思",
+            "修复这个bug，然后查天气",
+        ] {
+            let result = detect_coding_intent(input);
+            assert!(
+                result.confidence != "high" || result.needs_clarification,
+                "{input}"
+            );
+        }
+        let result = detect_coding_intent("帮我修复这个bug");
+        assert_eq!(result.confidence, "high");
+        assert!(!result.needs_clarification);
+    }
 
     #[test]
     fn detects_coding_intent_claude_mention() {
@@ -315,5 +297,4 @@ mod tests {
         let det = detect_coding_intent("今天天气怎么样？");
         assert!(!det.is_coding_intent);
     }
-
 }
