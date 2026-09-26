@@ -311,7 +311,7 @@ impl AgentRuntime {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
             }
 
-            let can_call_tools = !self.is_budget_exhausted()
+            let can_call_tools = !self.tools_blocked && !self.is_budget_exhausted()
                 && !self.is_iteration_ceiling_reached()
                 && tools.is_some_and(|schemas| !schemas.is_empty());
             let request_tools = can_call_tools.then_some(tools).flatten();
@@ -385,6 +385,12 @@ impl AgentRuntime {
                 .cloned()
                 .ok_or_else(|| protocol_error("assembled assistant tool calls disappeared"))?;
 
+            if is_cancelled() {
+                return Err(AppError::Api("Streaming agent turn cancelled".into()));
+            }
+            if !self.review_companion_actions(client, route, system_prompt, messages, tools, &tool_calls).await {
+                continue;
+            }
             if is_cancelled() {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
             }

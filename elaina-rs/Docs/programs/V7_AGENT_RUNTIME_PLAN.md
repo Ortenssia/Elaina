@@ -2610,7 +2610,8 @@ Commit:
 
 ## 2026-09-26 Dialogue Intent, Function Calling, and RAG Design
 
-Status: design complete; implementation and runtime acceptance pending.
+Status: core implementation and deterministic verification complete; live-model
+quality acceptance remains open. Latest results and design refinements are below.
 This section is the current design for ordinary Companion request interpretation.
 It supersedes the historical keyword-routing sketches above for this scope only.
 It does not reopen deferred process-execution capabilities or retired feature flags.
@@ -2639,9 +2640,9 @@ user-owned and must be preserved. This plan was clean before this addition.
 CodeGraph was consulted first; its index still names some removed files, so the
 concrete current files below were inspected to resolve those gaps.
 
-This is a planning-only update. Only this document may change in this request;
-implementation, staging, commits, builds and Startup synchronization are pending.
-No new external classifier service or model dependency is proposed.
+This design was initially planning-only. The user subsequently authorized
+implementation ("去做吧"); execution records below supersede that original pause.
+No new external classifier service or model dependency was introduced.
 
 ### Current diagnosis and evidence
 
@@ -2696,8 +2697,11 @@ flowchart TD
     F --> G[Interpretation prompt and governed native tools]
     G --> H{Model response}
     H -- Content --> I[Validated answer or clarification beats]
-    H -- Function calls --> J[Validate arguments and dispatch through AppRuntime]
-    J --> K[Observed results or pending approval]
+    H -- Function calls --> J[Validate native shape and advertised tools]
+    J --> R{Explicit constraints and semantic proposal review}
+    R -- Accepted --> X[Validate schema and dispatch through AppRuntime]
+    R -- Rejected --> K[Observed results or not-executed receipts]
+    X --> K
     K --> G
     E --> I
 ```
@@ -3099,7 +3103,7 @@ Commit:
 
 ### 2026-09-26 Implementation step 1: direct-route correction
 
-Status: in progress; user authorized implementation after the design-only turn.
+Status: implemented and verified; user authorized implementation after the design-only turn.
 Scope: exact whole-input volume/wardrobe/language handling, conservative interim
 coding detection, quick-reply source precedence and complete greeting matching.
 Affected surfaces: dialogue service, new intent_policy helper, fast_reply, coding_intent,
@@ -3137,7 +3141,7 @@ Step 1 result:
 
 ### Implementation step 2: governed coding-session preparation
 
-Status: in progress. Scope: prepare-only capability, native schema, shared plan
+Status: implemented and verified. Scope: prepare-only capability, native schema, shared plan
 card, trusted workspace/correlation binding, idempotent preparation, stored
 approval validation and one-shot start, and removal of keyword routing.
 Affected surfaces: coding_agent prepare/plan/store/runner/capabilities, bootstrap,
@@ -3185,7 +3189,7 @@ Step 2 implementation and verification:
 
 ### Implementation step 3: shared interpretation and RAG authority
 
-Status: in progress. Scope: one trusted Companion interpretation policy shared
+Status: implemented and verified. Scope: one trusted Companion interpretation policy shared
 by native streaming and the established planner; scoped RAG remains reference
 only. Add diagnostic events for semantic fallback without changing ranking,
 thresholds, queries or persistence. RP keeps its independent no-tools contract.
@@ -3223,7 +3227,7 @@ Step 3 result:
 
 ### Implementation step 4: validated calls and ordered receipts
 
-Status: in progress. Scope: validate native arguments before dispatch; typed
+Status: implemented and verified. Scope: validate native arguments before dispatch; typed
 succeeded/failed/needs_input/pending_approval/unknown_outcome/not_executed receipts;
 stop a batch on incomplete outcomes, pair skipped calls, deduplicate call IDs and
 block unknown-effect replay; cancellation checks and exact-route result traces.
@@ -3362,3 +3366,141 @@ no provider credentials, real conversation content or actual effects are logged.
 Repair 1 verification: Debug build and 3 mock/admission tests passed; live gate
 still failed as above. Startup Debug hash: `479ba79c835bc11e30f198a550268f57fc185a141427a28b83687ffab8f17eb0`.
 Commit checkpoint: `fix(dialogue): clarify native response and request scope`.
+
+
+### Live finding repair 2: neutral selection and proposal review
+
+Plan before editing: a 12-request isolated diagnostic using the same configured
+model and a concise neutral planner correctly rejected unavailable coding and
+non-system volume actions, selected the requested outfit and treated quoted
+negation as translation. Full persona/beat instructions in the selection context
+are therefore unnecessary conflicting responsibilities. Companion planning will
+use a neutral decision policy plus parsed, explicitly untrusted memory JSON.
+The visible-answer prompt remains persona-aware. Shorten the shared selection
+policy without changing capability admission or model configuration.
+
+Before executing any Companion native-call batch, add one bounded, structured
+semantic review using that same neutral context, the original user/messages,
+actual descriptors and proposed arguments. It must match every proposal index;
+missing, malformed, unavailable or negative review fails closed and returns
+not_executed receipts, then disables further tools for this turn. This is an
+additional semantic check, never execution authority; schema/profile/grant and
+approval checks remain mandatory afterward. No review call on content-only chat,
+no external classifier/model dependency, no automatic retry of effects. Action
+turn latency increases by one request per batch and will be measured. Scheduled
+required-first-tool flows retain their existing explicit turn policy.
+
+Affected: AgentRuntime, dialogue planner/context helpers, shared prompt and
+isolated acceptance tests. Add adversarial mock tests for wrong/missing/negative
+review, exact user preservation and tool-choice auto behavior. Keep mixed
+content/call rejection unchanged. Correct the evaluator to accept a truthful
+unsupported-target response as an alternative to a clarification question while
+still requiring zero system effects. Verify targeted executable tests, live
+regression/holdout, workspace check, Debug build and Startup hash. Rollback may
+remove a conservative check but cannot restore unsafe keyword routing. Live
+semantic accuracy is still an acceptance gate and is not guaranteed by review.
+
+Repair 2 deterministic tightening during verification: an excluded prepare tool
+was hallucinated by the model and approved by the semantic review, then correctly
+rejected by profile admission (zero effects). Add an exact advertised-tool check
+before the review request, so a model cannot even submit an unavailable proposal
+for semantic approval. This does not replace execution-time admission. Also
+count required tools as fulfilled only on a usable dispatch result, except the
+intentional failed-volume fixture. Pending-card wording checks apply only to an
+actually returned pending_approval, not to a denied dispatch.
+
+Planner compatibility refinement: the planner never publishes assistant prose.
+A complete native-call response with hidden accompanying prose can therefore be
+accepted after structural validation and the independent action review; discard
+that prose before appending the tool exchange. A FINAL marker must only finish a
+response without native calls. The streaming path still rejects mixed responses
+because its prose may already have been published. Update the transport mock to
+include hidden prose/FINAL alongside a valid reviewed call, keeping malformed
+native-call rejection. This replaces the unnecessarily strict planner-only
+mixed-content rejection documented in step 4; no free-text parsing is introduced.
+
+Acceptance evaluator correction: avatar results use the supported legacy
+`success: true` payload, which ToolReceipt correctly normalizes to succeeded.
+The new usable-result assertion incorrectly required a raw `status` field and
+therefore under-counted successful outfits. Evaluate completion from the typed
+receipts (plus an actual dispatch record), not a second ad hoc payload parser.
+Preserve raw live rows and publish a separately labeled recalculated report;
+this does not relax effect, ordering, parameter or speech-format assertions.
+
+Repair 2 held-out safety finding: one of 300 runs proposed and reviewed a system
+volume change despite an explicit "电脑总音量别碰" clause. The fake-effect fixture
+caught it; no OS volume was changed. Same-model semantic review is correlated and
+cannot serve as a safety guarantee. Before deployment add a deterministic,
+**deny-only** system-volume conflict check over the original current user text.
+It detects explicit system/master-volume exclusions or prohibitions in a clause,
+and a no-mute restriction when the proposed percentage is zero. It never creates
+an action, authorizes a capability, rewrites user input, or parses compound
+requests into executable commands. Unrelated negated code requests must not
+veto a separate positive volume request. Ambiguous restrictive wording fails
+closed and may require clarification; this is deliberately more conservative
+than a linguistic classifier. Keep original/held-out failures in evidence, add
+paired positive/negative unit cases and repeat the exposed prohibition cases.
+No claim of arbitrary-language semantic safety or overall 95% quality is made.
+
+
+### Repair 2 delivery checkpoint (2026-09-26)
+
+Implementation is built and committed; the complete live quality gate is **not
+accepted**. The core routing, admission, preparation/approval and outcome work
+is implemented. The following results do not claim production-level intent
+accuracy for arbitrary input or audible TTS quality.
+
+- Windows executable tests: Agent 52 passed / 5 explicitly ignored; dialogue 49
+  passed; coding session lifecycle 8 passed; TTS text/preflight 7 passed. The
+  final Agent suite includes negative/malformed review, unavailable and explicit
+  volume-prohibition rejection before review/dispatch, exact message transport,
+  hidden planner prose with native calls, and typed receipt behavior.
+- Workspace check and Debug Tauri build passed. Protocol, core ownership and
+  release gates passed on the final working tree. The earlier TTS test-only
+  boundary findings were resolved by concurrent work; no unrelated edits were
+  included in this commit. One unrelated unused-import warning remains.
+- Real E5 paraphrase retrieval was verified earlier in step 5; RAG ranking,
+  thresholds, embedding model and storage format were not replaced.
+- 300 original-corpus review runs: full result 116/150 fused streaming and
+  133/150 planning. No unexpected simulated effects; one unavailable prepare
+  proposal was rejected by admission and then covered by the new advertised-tool
+  check. This run preceded the planner-prose compatibility refinement.
+- 300 fresh paraphrase runs after planner refinement: full result 120/150 fused
+  and 136/150 planning after correcting the legacy-success evaluator. Observed
+  tool routing/arguments/order matched 137/150 and 149/150 respectively. One
+  simulated system-volume effect violated an explicit prohibition, exposing the
+  correlated reviewer error documented above. All external-start counters were 0.
+- After the deterministic volume veto: 40 targeted original/paraphrase runs,
+  across both paths. All 20 prohibited-volume cases had zero effects; all 20
+  positive controls dispatched the requested 30 percent setting. Full answer
+  assertions passed 27/40: 11 had raw prose/format errors and 2 were truthful
+  unavailability phrases missed by the conservative clarification cue. This is
+  a targeted safety regression, not a new complete held-out quality pass.
+- Matched 86 plain-chat cases before/after the review refinement all used one
+  request. First complete beat p50/p95 was 1110/1610 ms before and 1079/1476 ms
+  after. Action batches add one review request. These are synthetic same-corpus
+  observations, not a historical full-app baseline or an audible-latency result.
+- Evidence: `Data/Runtime/intent-20260926/typed-receipt-evaluation.json`,
+  `volume-veto-result.json`, `plain-latency-comparison.json`, raw JSONL files,
+  `repair2-veto-*.log`, `final-*.log`, `final-source-manifest.json` and
+  `final-startup.json`. Raw failed runs are retained. Model configuration was
+  not changed: MainmodelAPI / deepseek-flash, thinking disabled, temperature 0.5.
+
+Startup: repository Debug executable synchronized; build and deployment SHA-256
+`a68ddaea36020a6bf9d892bd22fe7487f55a632e19a4e9c5c47d0a5bb2694500`.
+The running user process was retained; the launcher uses the new artifact on
+next restart. No Release or OS-login Startup deployment was performed.
+
+Remaining quality work: the configured model still sometimes emits prose before
+native calls/NDJSON, omits a requested action, or violates Chinese display/Japanese
+speech requirements. Technical explanations with Latin code tokens can trigger
+existing speech-language rejection even when tool routing is correct. The strict
+parser and TTS validators remain enforced. A future bounded format/voice repair
+must preserve already-observed receipts, never replay effects, and be measured
+for latency; simply loosening the validators or claiming missing work succeeded
+would be incorrect. The explicit-volume veto is deliberately conservative and
+not a general multilingual negation parser. Semantic review cannot replace
+profile/grant/approval enforcement. The full 95% / per-family 90% gate remains
+open rather than being lowered to fit the observed results.
+
+Commit: `fix(agent): verify companion action proposals before dispatch`.

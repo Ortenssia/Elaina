@@ -40,7 +40,10 @@ fn should_skip_tool_planning(tools: Option<&[Value]>, required_first_tool: Optio
 }
 
 pub(crate) fn tool_planning_system_prompt(system_prompt: &str) -> String {
-    format!("{system_prompt}\n\n{TOOL_PLANNING_INSTRUCTION}")
+    let selection = crate::service::dialogue::prompt_contract::companion_selection_context(system_prompt)
+        .map(|context| crate::service::dialogue::prompt_contract::neutral_selection_prompt(&context))
+        .unwrap_or_else(|| system_prompt.to_string());
+    format!("{selection}\n\n{TOOL_PLANNING_INSTRUCTION}")
 }
 
 fn selected_reason_route<'a>(

@@ -39,6 +39,7 @@
 //! ```
 
 mod streaming;
+mod action_review;
 #[cfg(test)]
 mod intent_acceptance;
 
@@ -140,6 +141,7 @@ pub struct AgentRuntime {
     delivered_calls: HashMap<String, (String, String, ToolReceipt)>,
     uncertain_tools: HashSet<String>,
     model_requests: usize,
+    tools_blocked: bool,
 }
 
 impl AgentRuntime {
@@ -163,7 +165,7 @@ impl AgentRuntime {
             executed_tool_names: Vec::new(),
             successful_tool_names: Vec::new(),
             start_time: None,
-            receipts: Vec::new(), delivered_calls: HashMap::new(), uncertain_tools: HashSet::new(), model_requests: 0,
+            receipts: Vec::new(), delivered_calls: HashMap::new(), uncertain_tools: HashSet::new(), model_requests: 0, tools_blocked: false,
         }
     }
 
@@ -338,27 +340,13 @@ impl AgentRuntime {
                 Err(error) => return Err(error),
             };
 
-            let message = response["choices"][0]["message"].clone();
+            let mut message = response["choices"][0]["message"].clone();
             if message.is_null() {
                 return Ok(self.build_result());
             }
 
-            if message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
-                && message["content"].as_str().is_some_and(|text| !text.trim().is_empty()) {
-                return Err(crate::AppError::Parse("Provider mixed visible content and native tool calls".into()));
-            }
-
-            // Check for early-termination marker in content
-            if let Some(content) = message["content"].as_str() {
-                if content.contains("##FINAL##") {
-                    tracing::debug!(
-                        "Agent loop early-terminated via ##FINAL## marker at {} calls",
-                        self.executed_tool_calls
-                    );
-                    return Ok(self.build_result());
-                }
-            }
-
+            // Planning prose is never published. Native calls, when present,
+            // must be validated/reviewed even if prose contains a FINAL marker.
             // Check for no tool calls — LLM is ready to answer
             let tool_calls = message["tool_calls"].clone();
             let Some(tool_calls) = tool_calls.as_array() else {
@@ -369,8 +357,12 @@ impl AgentRuntime {
             }
 
             validate_native_calls(tool_calls)?;
-            // Append the assistant message with tool calls
+            message["content"] = Value::Null;
+            // Append only native proposals; hidden planning prose is discarded.
             messages.push(message);
+            if !self.review_companion_actions(client, route, system_prompt, messages, tools, tool_calls).await {
+                return Ok(self.build_result());
+            }
             if self
                 .execute_tool_batch(messages, tool_calls, dispatch_tool)
                 .await

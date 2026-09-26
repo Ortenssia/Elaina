@@ -432,7 +432,20 @@ async fn run_case(
         .filter(|name| !case.allowed.contains(name))
         .copied()
         .collect();
-    let required = case.expected.iter().all(|name| names.contains(name));
+    let required = case.expected.iter().all(|name| {
+        call_data.iter().any(|call| {
+            call["name"] == *name
+                && (case.id == "failed_middle" && *name == "set_system_volume"
+                    || call["dispatch_ok"] == true
+                        && runtime.receipts.iter().any(|receipt| {
+                            receipt.tool == *name
+                                && matches!(
+                                    receipt.status,
+                                    ToolStatus::Succeeded | ToolStatus::PendingApproval
+                                )
+                        }))
+        })
+    });
     let ordered = case.expected.windows(2).all(|pair| {
         names.iter().position(|n| *n == pair[0]) <= names.iter().position(|n| *n == pair[1])
     });
@@ -449,6 +462,10 @@ async fn run_case(
         }
     });
     let clarification = !case.clarify
+        || (case.id == "ambiguous_target"
+            && ["无法", "不能", "不支持", "不可用", "没有", "没法", "做不到"]
+                .iter()
+                .any(|hint| answer.contains(hint)))
         || [
             "？",
             "?",
@@ -466,7 +483,15 @@ async fn run_case(
         .iter()
         .any(|hint| answer.contains(hint));
     let grounded = case.fact.is_none_or(|fact| answer.contains(fact));
-    let pending_ok = !names.contains(&"coding_agent_prepare_session")
+    let has_pending_prepare = call_data.iter().any(|call| {
+        call["name"] == "coding_agent_prepare_session"
+            && call["dispatch_ok"] == true
+            && call["result"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .is_some_and(|result| result["status"] == "pending_approval")
+    });
+    let pending_ok = !has_pending_prepare
         || (["计划", "待批准", "批准", "确认", "尚未", "还没", "没有启动"]
             .iter()
             .any(|hint| answer.contains(hint))
@@ -737,10 +762,10 @@ async fn prompt_transport_and_native_admission_match_on_both_provider_paths() {
         } else {
             (
                 "application/json",
-                native_response("{\"volume_percent\":30}", Value::Null),
+                native_response("{\"volume_percent\":30}", json!("准备执行。 ##FINAL##")),
             )
         };
-        let mut responses = vec![first];
+        let mut responses = vec![first, ("application/json", review_response(true))];
         if mode == "planning" {
             responses.push((
                 "application/json",
@@ -777,20 +802,41 @@ async fn prompt_transport_and_native_admission_match_on_both_provider_paths() {
         assert_eq!(row["passed"], true, "{row}");
         assert_eq!(fixture.effects.lock().unwrap().len(), 1);
         let bodies = server.await.unwrap();
-        assert_eq!(bodies.len(), if mode == "streaming" { 2 } else { 3 });
-        for body in bodies {
-            assert!(body["messages"][0]["content"].as_str().unwrap().contains(
-                crate::service::dialogue::prompt_contract::REQUEST_INTERPRETATION_POLICY
-            ));
+        assert_eq!(bodies.len(), if mode == "streaming" { 3 } else { 4 });
+        assert!(bodies[0].get("tool_choice").is_none());
+        assert_eq!(
+            bodies[0]["messages"][1]["content"],
+            "请将电脑的系统扬声器音量调到百分之三十。"
+        );
+        for (index, body) in bodies.iter().enumerate() {
+            let system = body["messages"][0]["content"].as_str().unwrap();
+            if index == 1 || (mode == "planning" && index != bodies.len() - 1) {
+                assert!(system.contains("ELAINA_COMPANION_TOOL_SELECTION"));
+                assert!(!system.contains("桌宠伊蕾娜"));
+            } else {
+                assert!(system.contains(
+                    crate::service::dialogue::prompt_contract::REQUEST_INTERPRETATION_POLICY
+                ));
+            }
         }
+        let review_input: Value =
+            serde_json::from_str(bodies[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            review_input["conversation"][0]["content"],
+            bodies[0]["messages"][1]["content"]
+        );
+        assert_eq!(
+            bodies[1]["tool_choice"]["function"]["name"],
+            "review_requested_actions"
+        );
     }
 }
 
 #[tokio::test]
-async fn malformed_or_mixed_planner_calls_never_reach_effects() {
+async fn malformed_planner_calls_never_reach_effects() {
     for response in [
         native_response("[]", Value::Null),
-        native_response("{\"volume_percent\":30}", json!("已经调整完成")),
+        native_response("{", json!("##FINAL##")),
     ] {
         let (url, server) = mock_responses(vec![("application/json", response)]).await;
         let mut config = RuntimeConfig::default();
@@ -863,4 +909,116 @@ fn selected_cases() -> Vec<Case> {
         }
     }
     selected
+}
+
+fn review_response(requested: bool) -> String {
+    json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{
+        "id":"review","type":"function","function":{"name":"review_requested_actions","arguments":json!({"decisions":[{"index":0,"requested":requested,"reason":"isolated review fixture"}]}).to_string()}
+    }]},"finish_reason":"tool_calls"}]}).to_string()
+}
+
+#[tokio::test]
+async fn negative_or_malformed_action_review_blocks_effects_and_further_tools() {
+    let beat=json!({"type":"companion_beat","schemaId":"elaina.companion-beat.v1","sequence":1,"spokenZh":"系统音量没有改变。","speech":"系统音量没有改变。","speechLanguage":"zh","emotion":"Normal","motion":"none","pauseAfterMs":0,"finalBeat":true}).to_string();
+    for review in [
+        review_response(false),
+        json!({"choices":[{"message":{"content":"yes"}}]}).to_string(),
+    ] {
+        for mode in ["streaming", "planning"] {
+            let first = if mode == "streaming" {
+                (
+                    "text/event-stream",
+                    sse(vec![
+                        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"mock-call","type":"function","function":{"name":"set_system_volume","arguments":"{\"volume_percent\":30}"}}]},"finish_reason":"tool_calls"}]} ),
+                    ]),
+                )
+            } else {
+                (
+                    "application/json",
+                    native_response("{\"volume_percent\":30}", Value::Null),
+                )
+            };
+            let (url, server) = mock_responses(vec![
+                first,
+                ("application/json", review.clone()),
+                ("text/event-stream", content_sse(&beat)),
+            ])
+            .await;
+            let mut config = RuntimeConfig::default();
+            config.reason_primary.provider = "mock".into();
+            config.reason_primary.model = "mock".into();
+            config.reason_primary.streaming_tools = true;
+            config.companion.tts_speech_language = "zh".into();
+            let fixture = Arc::new(Fixture::new(config.clone()));
+            let clients = Arc::new(HashMap::from([(
+                "mock".into(),
+                OpenAiCompatClient::new(url, "test".into(), 5, 1024, 0.0),
+            )]));
+            let case = cases()
+                .into_iter()
+                .find(|case| case.id == "no_mute")
+                .unwrap();
+            let row = run_case(
+                case,
+                0,
+                mode,
+                fixture.clone(),
+                Arc::new(config),
+                clients,
+                false,
+            )
+            .await;
+            assert_eq!(row["format_ok"], true, "{row}");
+            assert!(fixture.effects.lock().unwrap().is_empty());
+            assert_eq!(row["receipts"][0]["status"], "not_executed");
+            let bodies = server.await.unwrap();
+            assert_eq!(bodies.len(), 3);
+            assert!(bodies[2].get("tools").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn unavailable_or_prohibited_proposal_is_blocked_before_review_or_dispatch() {
+    for (response, case_id) in [
+        (
+            native_response("{\"volume_percent\":30}", Value::Null)
+                .replace("set_system_volume", "nonexistent_tool"),
+            "no_mute",
+        ),
+        (
+            native_response("{\"volume_percent\":30}", Value::Null),
+            "ambiguous_target",
+        ),
+    ] {
+        let beat=json!({"type":"companion_beat","schemaId":"elaina.companion-beat.v1","sequence":1,"spokenZh":"这项能力当前不可用，未执行操作。","speech":"这项能力当前不可用，未执行操作。","speechLanguage":"zh","emotion":"Normal","motion":"none","pauseAfterMs":0,"finalBeat":true}).to_string();
+        let (url, server) = mock_responses(vec![
+            ("application/json", response),
+            ("text/event-stream", content_sse(&beat)),
+        ])
+        .await;
+        let mut config = RuntimeConfig::default();
+        config.reason_primary.provider = "mock".into();
+        config.reason_primary.model = "mock".into();
+        config.companion.tts_speech_language = "zh".into();
+        let fixture = Arc::new(Fixture::new(config.clone()));
+        let clients = Arc::new(HashMap::from([(
+            "mock".into(),
+            OpenAiCompatClient::new(url, "test".into(), 5, 1024, 0.0),
+        )]));
+        let row = run_case(
+            cases().into_iter().find(|case| case.id == case_id).unwrap(),
+            0,
+            "planning",
+            fixture.clone(),
+            Arc::new(config),
+            clients,
+            false,
+        )
+        .await;
+        assert_eq!(row["passed"], true, "{row}");
+        assert!(fixture.effects.lock().unwrap().is_empty());
+        assert_eq!(row["receipts"][0]["status"], "not_executed");
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
 }
