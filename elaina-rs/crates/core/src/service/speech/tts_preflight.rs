@@ -243,34 +243,8 @@ fn script_profile(text: &str) -> ScriptProfile {
     profile
 }
 
-pub fn clean_voice_text(text: &str) -> String {
-    let mut cleaned = String::with_capacity(text.len());
-    let mut in_bracket = false;
-    for ch in text.chars() {
-        match ch {
-            '*' | '~' | '`' => continue,
-            '(' | '（' | '[' | '【' | '<' => {
-                in_bracket = true;
-                continue;
-            }
-            ')' | '）' | ']' | '】' | '>' => {
-                in_bracket = false;
-                continue;
-            }
-            _ => {}
-        }
-        if in_bracket {
-            continue;
-        }
-        if ((ch as u32) > 0x1F300 && (ch as u32) < 0x1FAFF)
-            || ((ch as u32) >= 0x2600 && (ch as u32) <= 0x27BF)
-        {
-            continue;
-        }
-        cleaned.push(ch);
-    }
-    cleaned.trim().to_string()
-}
+mod text;
+pub use text::clean_voice_text;
 
 pub fn has_japanese_kana(text: &str) -> bool {
     text.chars().any(is_kana)
@@ -419,5 +393,4 @@ mod tests {
             );
         }
     }
-
 }

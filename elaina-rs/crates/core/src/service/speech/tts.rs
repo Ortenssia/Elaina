@@ -589,9 +589,9 @@ impl TtsService {
         // Cadence and punctuation affect acoustics. Earlier SBV cached WAVs
         // may contain fragmented clauses or repeated decorative phones.
         let cache_seed = if provider == "style-bert-vits2-jpextra" {
-            format!("sbv-continuous-beat-v2|{cache_seed}")
+            format!("sbv-explicit-line-pauses-v3|{cache_seed}")
         } else {
-            cache_seed
+            format!("spoken-text-lines-v1|{cache_seed}")
         };
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);

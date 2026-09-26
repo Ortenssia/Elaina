@@ -13,7 +13,9 @@ use crate::service::dialogue::rp::{
     complete_json_object_len, contains_han, normalize_voice_language, reject_unknown_fields,
     require_fields, valid_motion,
 };
-use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+use crate::service::speech::tts_preflight::{
+    clean_voice_text, validate_voice_text, VoiceTextValidationResult,
+};
 use crate::{AppError, Result};
 
 const MAX_BEAT_BYTES: usize = 16 * 1024;
@@ -210,14 +212,14 @@ impl CompanionBeatStreamParser {
         if let Some(language) = normalize_voice_language(&beat.speech_language) {
             beat.speech_language = language.into();
         }
-        self.validate(&beat)?;
+        self.validate(&mut beat)?;
         self.next_sequence = self.next_sequence.saturating_add(1);
         self.terminal_seen = beat.final_beat;
         self.output.beats.push(beat.clone());
         Ok(beat)
     }
 
-    fn validate(&self, beat: &CompanionBeat) -> Result<()> {
+    fn validate(&self, beat: &mut CompanionBeat) -> Result<()> {
         if beat.schema_id != COMPANION_BEAT_SCHEMA_ID {
             return Err(AppError::Parse(format!(
                 "Unsupported Companion beat schema '{}'",
@@ -233,7 +235,7 @@ impl CompanionBeatStreamParser {
         if beat.spoken_zh.trim().is_empty()
             || beat.spoken_zh.chars().count() > MAX_TEXT_CHARS
             || !contains_han(&beat.spoken_zh)
-            || looks_like_japanese(&beat.spoken_zh)
+            || looks_like_japanese(&clean_voice_text(&beat.spoken_zh))
         {
             return Err(AppError::Parse(
                 "Companion spokenZh must be non-empty natural Chinese dialogue".into(),
@@ -244,16 +246,19 @@ impl CompanionBeatStreamParser {
                 "Companion speech must be non-empty bounded TTS text".into(),
             ));
         }
-        if beat.speech_language != self.voice_language
-            || !matches!(
-                validate_voice_text(&beat.speech, &self.voice_language),
-                VoiceTextValidationResult::Ready(_)
-            )
-        {
+        if beat.speech_language != self.voice_language {
             return Err(AppError::Parse(
                 "Companion speech does not match the configured voice language".into(),
             ));
         }
+        beat.speech = match validate_voice_text(&beat.speech, &self.voice_language) {
+            VoiceTextValidationResult::Ready(cleaned) => cleaned,
+            _ => {
+                return Err(AppError::Parse(
+                    "Companion speech does not match the configured voice language".into(),
+                ))
+            }
+        };
         if !matches!(
             beat.emotion.as_str(),
             "Normal" | "Happy" | "Teasing" | "Sulking" | "Angry" | "Proud"
@@ -289,6 +294,26 @@ mod tests {
     }
 
     #[test]
+    fn streamed_beats_keep_decorated_bubbles_and_clean_only_speech() {
+        let display = "好 ヽ(・∀・)ﾉ ヽ(・∀・)ﾉ 😊\n来！";
+        let mut value: Value = serde_json::from_str(&line(1, false)).unwrap();
+        value["spokenZh"] = display.into();
+        value["speech"] = "お帰りなさい 🇯🇵 ヽ(・∀・)ﾉ\n今日は晴れです ❤️".into();
+        let wire = value.to_string();
+        let cut = wire.find("speechLanguage").unwrap();
+        let mut parser = CompanionBeatStreamParser::new(2, "ja");
+        assert!(parser.push(&wire[..cut]).unwrap().is_empty());
+        let first = parser.push(&wire[cut..]).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].spoken_zh, display);
+        assert_eq!(first[0].speech, "お帰りなさい。\n今日は晴れです。");
+        assert_eq!(first[0].pause_after_ms, 180);
+        let second = parser.push(&format!("\n{}", line(2, true))).unwrap();
+        assert_eq!(second[0].sequence, 2);
+        assert_eq!(parser.finish().unwrap().beats.len(), 2);
+    }
+
+    #[test]
     fn companion_parser_accepts_its_schema_and_rejects_rp_fields() {
         let mut parser = CompanionBeatStreamParser::new(2, "ja");
         assert_eq!(parser.push(&line(1, true)).unwrap().len(), 1);
@@ -310,5 +335,4 @@ mod tests {
         });
         assert!(rejects_rp.push(&rp.to_string()).is_err());
     }
-
 }

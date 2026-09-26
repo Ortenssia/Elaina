@@ -123,6 +123,12 @@ pub(super) fn detect_chunk_language(chunk: &str, configured_lang: &str) -> &'sta
 /// at punctuation sub-boundaries (、，,…) or character boundaries.
 /// Never splits mid-sentence when the sentence fits within the limit.
 pub(super) fn split_text_for_tts(text: &str, max_chars: usize) -> Vec<String> {
+    text.lines()
+        .flat_map(|line| split_tts_line(line, max_chars.max(1)))
+        .collect()
+}
+
+fn split_tts_line(text: &str, max_chars: usize) -> Vec<String> {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.is_empty() {
         return vec![];
@@ -230,13 +236,17 @@ fn normalize_style_bert_punctuation(text: &str) -> String {
             continue;
         }
         index += 1;
-        while chars.get(index).is_some_and(|ch| {
-            matches!(ch, '…' | '⋯' | '‥' | '—' | '―' | '–' | '.' | '．' | '-')
-        }) {
+        while chars
+            .get(index)
+            .is_some_and(|ch| matches!(ch, '…' | '⋯' | '‥' | '—' | '―' | '–' | '.' | '．' | '-'))
+        {
             index += 1;
         }
         let previous = output.chars().rfind(|ch| !ch.is_whitespace());
-        let next = chars[index..].iter().copied().find(|ch| !ch.is_whitespace());
+        let next = chars[index..]
+            .iter()
+            .copied()
+            .find(|ch| !ch.is_whitespace());
         if previous.is_some_and(|ch| ch.is_alphanumeric() || is_style_bert_closing_quote(ch)) {
             match next {
                 None => output.push('。'),
@@ -260,6 +270,30 @@ pub(super) fn plan_style_bert_prosody(
     if !is_speakable_text(text) {
         return Vec::new();
     }
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.chars().any(char::is_alphanumeric))
+        .collect();
+    let mut segments = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let mut line_segments = plan_style_bert_line(line, max_chars, tuning);
+        if index + 1 < lines.len() {
+            if let Some(last) = line_segments.last_mut() {
+                // A newline is an explicit spoken boundary even without punctuation.
+                last.pause_after_ms = scale_style_bert_pause(320, style_bert_pause_scale(tuning));
+            }
+        }
+        segments.extend(line_segments);
+    }
+    segments
+}
+
+fn plan_style_bert_line(
+    text: &str,
+    max_chars: usize,
+    tuning: Option<StyleBertVoiceTuning>,
+) -> Vec<StyleBertProsodySegment> {
     let normalized = normalize_style_bert_punctuation(text);
     let chars = normalized.chars().collect::<Vec<_>>();
     let max_chars = max_chars.max(1);
@@ -274,8 +308,7 @@ pub(super) fn plan_style_bert_prosody(
             style_bert_bounded_cut(remaining, max_chars)
         };
         let text = remaining[..count].iter().collect::<String>();
-        let pause = style_bert_boundary(remaining, count)
-            .map_or(120, |(_, pause)| pause);
+        let pause = style_bert_boundary(remaining, count).map_or(120, |(_, pause)| pause);
         segments.push(StyleBertProsodySegment {
             text: text.trim().to_string(),
             pause_after_ms: if start + count == chars.len() {
@@ -303,25 +336,37 @@ fn style_bert_bounded_cut(chars: &[char], max_chars: usize) -> usize {
             '「' => quotes.push('」'),
             '『' => quotes.push('』'),
             '（' | '(' => quotes.push(if chars[index] == '(' { ')' } else { '）' }),
-            ch if quotes.last() == Some(&ch) => { quotes.pop(); }
+            ch if quotes.last() == Some(&ch) => {
+                quotes.pop();
+            }
             _ => {}
         }
         let cut = index + 1;
         // Do not detach trailing punctuation/quotes from their preceding word.
-        if chars.get(cut).is_some_and(|ch| is_style_bert_boundary_suffix(*ch)) {
+        if chars
+            .get(cut)
+            .is_some_and(|ch| is_style_bert_boundary_suffix(*ch))
+        {
             continue;
         }
         fallback = cut;
         if !quotes.is_empty() || cut < minimum {
             continue;
         }
-        let Some((strong, _)) = style_bert_boundary(chars, cut) else { continue; };
+        let Some((strong, _)) = style_bert_boundary(chars, cut) else {
+            continue;
+        };
         if !chars[cut..].iter().any(|ch| ch.is_alphanumeric()) {
             continue;
         }
         if strong {
             sentence_cut = Some(cut);
-        } else if chars[cut..].iter().filter(|ch| ch.is_alphanumeric()).count() >= 4 {
+        } else if chars[cut..]
+            .iter()
+            .filter(|ch| ch.is_alphanumeric())
+            .count()
+            >= 4
+        {
             clause_cut = Some(cut);
         }
     }
@@ -329,20 +374,44 @@ fn style_bert_bounded_cut(chars: &[char], max_chars: usize) -> usize {
 }
 
 fn is_style_bert_closing_quote(ch: char) -> bool {
-    matches!(ch, '」' | '』' | '）' | ')' | '】' | ']' | '〉' | '》' | '”' | '’')
+    matches!(
+        ch,
+        '」' | '』' | '）' | ')' | '】' | ']' | '〉' | '》' | '”' | '’'
+    )
 }
 
 fn is_style_bert_boundary_suffix(ch: char) -> bool {
     is_style_bert_closing_quote(ch)
-        || matches!(ch, '。' | '.' | '！' | '!' | '？' | '?' | '…' | '、' | '，' | ',' | '；' | ';' | '：' | ':')
+        || matches!(
+            ch,
+            '。' | '.'
+                | '！'
+                | '!'
+                | '？'
+                | '?'
+                | '…'
+                | '、'
+                | '，'
+                | ','
+                | '；'
+                | ';'
+                | '：'
+                | ':'
+        )
 }
 
 fn style_bert_boundary(chars: &[char], cut: usize) -> Option<(bool, u32)> {
-    let end = chars[..cut].iter().rposition(|ch| !ch.is_whitespace() && !is_style_bert_closing_quote(*ch))?;
+    let end = chars[..cut]
+        .iter()
+        .rposition(|ch| !ch.is_whitespace() && !is_style_bert_closing_quote(*ch))?;
     match chars[end] {
         '。' => Some((true, 220)),
-        '.' if !(end > 0 && chars[end - 1].is_ascii_alphanumeric()
-            && chars.get(end + 1).is_some_and(char::is_ascii_alphanumeric)) => Some((true, 220)),
+        '.' if !(end > 0
+            && chars[end - 1].is_ascii_alphanumeric()
+            && chars.get(end + 1).is_some_and(char::is_ascii_alphanumeric)) =>
+        {
+            Some((true, 220))
+        }
         '！' | '!' | '？' | '?' => Some((true, 280)),
         '…' => Some((false, 320)),
         '；' | ';' => Some((false, 160)),

@@ -6119,3 +6119,157 @@ Remaining risks/follow-up:
   test, and the normal cross-engine switch was verified end to end.
 
 Commit: `fix(tts): require old engine shutdown before switch`.
+
+
+### Step 43: Preserve Spoken Line Breaks And Exclude Display Decorations
+
+Status: Complete (2026-09-26).
+
+Scope:
+
+- Preserve explicit line/paragraph boundaries inside spoken text as audible
+  pauses instead of collapsing them into spaces. Keep short continuous speech
+  together so normal model intonation is retained.
+- Allow emoji and kaomoji in Chinese display fields while removing decorations
+  from the dedicated speech field and the final shared TTS preflight.
+- Verify that streamed beats really reach separate synthesis requests and that
+  the existing playback queue honors each beat's pause.
+
+Affected surfaces:
+
+- Shared speech text sanitization, Companion/RP streamed beat normalization,
+  dialogue output guidance, local provider text segmentation and focused tests.
+- No persisted configuration or event schema changes.
+
+Path/OS compatibility check:
+
+- Pure Unicode/text changes remain platform-neutral. Verification paths derive
+  from the checkout; no production path or OS behavior changes are planned.
+
+Implementation steps:
+
+1. Strengthen speech-only cleaning for emoji sequences, common kaomoji, nested
+   annotations, and line endings without mutating display text. Store validated
+   cleaned speech in streamed beats instead of discarding the validator result.
+2. Preserve explicit line boundaries through local provider segmentation and
+   ensure line-separated utterances have terminal punctuation and an explicit
+   inter-line pause. Keep ordinary sentence punctuation and bounded splitting.
+3. Clarify display decoration and spoken boundary guidance; add behavioral
+   tests covering chunked model output, untouched bubbles, provider request
+   text, ordered audio segments, and actual inserted PCM silence.
+
+Verification:
+
+- Focused Rust dialogue/preflight/provider tests; existing Web playback lifecycle
+  behavioral checks; cargo check --workspace and a Windows Debug Tauri build.
+- Review only task-owned diffs and preserve unrelated staged/unstaged work.
+
+Real-run plan:
+
+- Run executable local HTTP provider regression tests, capturing the exact
+  text sent to a mock provider and validating generated WAV silence. Then run
+  a bounded, background-silent real provider synthesis if available, without
+  changing the user's selected provider or stopping pre-existing services.
+- Measure request/output evidence; do not claim subjective audible quality
+  without a separate listening pass.
+
+Startup sync plan:
+
+- Copy the verified Debug Tauri executable to repository Startup and compare
+  SHA-256 hashes; leave release artifacts unchanged.
+
+Rollback/follow-up risks:
+
+- Explicit line boundaries increase provider request count. Continuous text
+  retains the existing bounded prosody policy. Kaomoji recognition must avoid
+  stripping ordinary letters, Japanese length marks, decimals or URLs.
+- No semantic translation validator or new LLM rewrite retry is introduced;
+  target-language rejection remains explicit.
+
+Commit planned: fix(tts): preserve line pauses and sanitize spoken decorations
+
+
+Result record for Step 43:
+
+Changed:
+
+- Shared speech cleaning now removes emoji sequences (including flags, keycaps,
+  variation selectors, skin-tone/ZWJ components), common bracketed and bare
+  kaomoji, and ASCII emoticons while preserving ordinary colon/equality tokens
+  such as Map:Data and =Distance. Nested annotations are handled together;
+  an unmatched opener no longer truncates all subsequent dialogue.
+- Explicit CRLF/LF/Unicode line boundaries survive cleaning, and unpunctuated
+  spoken lines receive terminal punctuation. Style-Bert preserves each explicit
+  line as a separate synthesis segment with a 320 ms base inter-line silence
+  (scaled by the existing outfit pause setting). GPT-SoVITS preserves line
+  segmentation with its existing 180 ms join pause. Continuous short beats
+  retain their previous model-context policy.
+- Companion and RP parsers now store the validator's cleaned speech instead of
+  discarding it. Display text remains unchanged; its language check ignores
+  speech decorations so kana-shaped kaomoji do not reject Chinese bubbles.
+- Output guidance explicitly allows display-only decorations, asks for complete
+  spoken punctuation, and recommends natural pauses between independent beats.
+- Updated acoustic cache namespaces prevent replay of WAVs made before line
+  pauses were preserved; repaired the stale cache test fixture accordingly.
+
+Verified:
+
+- Windows: cargo test -p elaina-core --lib service::speech::tts_preflight:
+  7 passed; service::dialogue: 45 passed; infra::providers::local_tts::tests:
+  17 passed / 1 hardware smoke ignored; service::speech::tts::memory_tests:
+  5 passed / 2 explicit fixtures ignored. Total: 74 focused tests passed.
+- Local HTTP behavioral test verified two clean Japanese request texts,
+  unchanged decorated Chinese display, ordered distinct PCM segments, exactly
+  320 ms inserted silence, and no trailing silence replacing the outer beat pause.
+- node Web/scripts/check-speech-playback-lifecycle.mjs and
+  node Web/scripts/check-companion-speech-ownership.mjs passed, including
+  real production queue execution with simulated timing and late segment arrival.
+- cargo check --workspace and cargo build -p elaina-tauri passed in Debug.
+- Task diff hygiene passed. Unrelated working-tree changes were preserved.
+
+Real-run result:
+
+- Started the existing supervised Style-Bert launcher hidden with a 240-second
+  deadline after confirming its port was initially offline; no selected-provider
+  settings were changed. Used the real ONNX CUDA RP model
+  Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.
+- The opt-in real_style_bert_line_pause_smoke passed: the decorated two-line
+  input became two clean Japanese requests, returned a 44.1-kHz WAV in 935 ms,
+  and contained an exact 320 ms zero-sample interval. No foreground playback
+  or subjective listening was performed.
+- The bounded launcher exited successfully and stopped its own supervised
+  process tree after the deadline. The final sanitizer refinement was also
+  verified with the final compiled test binary: 74 passed / 3 explicit fixtures
+  ignored, followed by a second successful real-provider synthesis.
+- Final evidence: Data/Runtime/tts-text-20260926/line-pauses-final.wav and
+  line-pauses-final.json,
+  provider-health.json, captured test/build logs, and Startup hash evidence.
+
+Startup sync result:
+
+- Copied the verified Debug executable to repository Startup/elaina-tauri-debug.exe.
+  Source and destination SHA-256: d333cc72067a115960c3478012bf7609f0e769c7ca5c8d4d66de8ac9d5379268.
+  Release artifacts were not changed.
+
+Problems encountered:
+
+- The initial broad core suite reported 335 passed / 12 failed / 16 ignored.
+  Ten failures require an unset ELAINA_DATABASE_URL; one existing idle-greeting
+  assertion expects obsolete wording. Those unrelated failures remain outside
+  this repair. The remaining failure was the stale speech cache fixture, now
+  updated and passing in the focused rerun.
+- Fixed a tuple-destructuring error in the new RP test before acceptance.
+  An initial Windows live-test launch attempt failed before execution; reran
+  the stable compiled test executable through hidden Start-Process successfully.
+
+Remaining risks/follow-up:
+
+- Explicit lines create additional synthesis requests; the real two-line case
+  took under one second once the service was ready. Model startup itself took
+  about 51 seconds under the concurrent local build workload.
+- Measured boundaries and filtering are verified; perceived cadence still needs
+  listening. Unusual new kaomoji variants may need additional recognition cases.
+- The existing language guard remains heuristic; this change does not introduce
+  a semantic translation validator or a new LLM rewrite path.
+
+Commit: fix(tts): preserve line pauses and sanitize spoken decorations

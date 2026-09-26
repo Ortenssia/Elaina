@@ -10,7 +10,9 @@ use crate::domain::rp::{
 use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::loader::config::RpConfig;
 use crate::service::dialogue::language_guard::looks_like_japanese;
-use crate::service::speech::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
+use crate::service::speech::tts_preflight::{
+    clean_voice_text, validate_voice_text, VoiceTextValidationResult,
+};
 use crate::{AppError, Result};
 
 const MAX_BEAT_LINE_BYTES: usize = 16 * 1024;
@@ -217,7 +219,7 @@ impl RpBeatStreamParser {
                 if let Some(canonical_language) = normalize_voice_language(&beat.speech_language) {
                     beat.speech_language = canonical_language.to_string();
                 }
-                self.validate_beat(&beat)?;
+                self.validate_beat(&mut beat)?;
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 self.terminal_seen = beat.final_beat;
                 self.output.beats.push(beat.clone());
@@ -249,7 +251,7 @@ impl RpBeatStreamParser {
         }
     }
 
-    fn validate_beat(&self, beat: &RpBeat) -> Result<()> {
+    fn validate_beat(&self, beat: &mut RpBeat) -> Result<()> {
         if beat.schema_id != RP_BEAT_SCHEMA_ID {
             return Err(AppError::Parse(format!(
                 "Unsupported dialogue beat schema '{}'",
@@ -300,7 +302,7 @@ impl RpBeatStreamParser {
                         "RP beat {label} must contain Chinese display text"
                     )));
                 }
-                if looks_like_japanese(text) {
+                if looks_like_japanese(&clean_voice_text(text)) {
                     return Err(AppError::Parse(format!(
                         "RP beat {label} contains Japanese-dominant text"
                     )));
@@ -324,16 +326,16 @@ impl RpBeatStreamParser {
                 beat.speech_language, self.voice_language
             )));
         }
-        if !beat.speech.trim().is_empty()
-            && !matches!(
-                validate_voice_text(&beat.speech, &self.voice_language),
-                VoiceTextValidationResult::Ready(_)
-            )
-        {
-            return Err(AppError::Parse(format!(
-                "RP beat speech is not valid clean {} TTS text",
-                self.voice_language
-            )));
+        if !beat.speech.trim().is_empty() {
+            beat.speech = match validate_voice_text(&beat.speech, &self.voice_language) {
+                VoiceTextValidationResult::Ready(cleaned) => cleaned,
+                _ => {
+                    return Err(AppError::Parse(format!(
+                        "RP beat speech is not valid clean {} TTS text",
+                        self.voice_language
+                    )))
+                }
+            };
         }
         if !matches!(
             beat.emotion.as_str(),
@@ -954,6 +956,19 @@ mod tests {
 
     fn roleplay_parser() -> RpBeatStreamParser {
         RpBeatStreamParser::new(4, "ja", "light")
+    }
+
+    #[test]
+    fn rp_keeps_display_decorations_out_of_speech() {
+        let mut value: Value = serde_json::from_str(&beat_line(1, true)).unwrap();
+        value["speechZh"] = "欢迎回来 😊 (^_^)".into();
+        value["speech"] = "お帰りなさい 👩🏽‍💻 (^_^)\n今日は晴れです".into();
+        let mut parser = roleplay_parser();
+        parser.push(&value.to_string()).unwrap();
+        let (_, output) = parser.finish().unwrap();
+        assert_eq!(output.beats[0].speech_zh, "欢迎回来 😊 (^_^)");
+        assert_eq!(output.beats[0].narration_zh, "她轻轻扶正帽檐。");
+        assert_eq!(output.beats[0].speech, "お帰りなさい。\n今日は晴れです。");
     }
 
     #[test]

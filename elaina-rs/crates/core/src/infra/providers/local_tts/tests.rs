@@ -210,9 +210,15 @@ fn style_bert_prosody_bounds_long_input_at_complete_sentences_or_late_clauses() 
 
     let text = "静かな森を歩いて、川を渡って、丘を越えて、遠くにある小さな村まで旅を続けます。";
     let segments = plan_style_bert_prosody(text, 30, None);
-    assert_eq!(segments[0].text, "静かな森を歩いて、川を渡って、丘を越えて、");
+    assert_eq!(
+        segments[0].text,
+        "静かな森を歩いて、川を渡って、丘を越えて、"
+    );
     assert_eq!(segments[0].pause_after_ms, 90);
-    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text);
+    assert_eq!(
+        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        text
+    );
     assert!(segments.iter().all(|s| s.text.chars().count() <= 30));
     assert_eq!(segments.last().unwrap().pause_after_ms, 0);
 
@@ -220,7 +226,10 @@ fn style_bert_prosody_bounds_long_input_at_complete_sentences_or_late_clauses() 
     let segments = plan_style_bert_prosody(&unpunctuated, 90, None);
     assert_eq!(segments.len(), 3);
     assert!(segments.iter().all(|s| s.text.chars().count() <= 90));
-    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), unpunctuated);
+    assert_eq!(
+        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        unpunctuated
+    );
     assert!(plan_style_bert_prosody("……！？", 90, None).is_empty());
 }
 
@@ -229,7 +238,10 @@ fn style_bert_prosody_keeps_punctuation_and_quoted_questions_together() {
     let text = "彼女は「一緒に来ますか？……」と言いました。その後も長い旅の話は続きます。";
     let segments = plan_style_bert_prosody(text, 24, None);
     assert_eq!(segments[0].text, "彼女は「一緒に来ますか？」と言いました。");
-    assert_eq!(segments.iter().map(|s| s.text.as_str()).collect::<String>(), text.replace("……", ""));
+    assert_eq!(
+        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        text.replace("……", "")
+    );
     assert!(segments.iter().all(|s| s.text.chars().count() <= 24));
     // A decimal point is not a sentence boundary when the budget forces a cut.
     let text = "値段は3.14で、今日はゆっくり散歩をします。";
@@ -243,10 +255,16 @@ fn style_bert_prosody_normalizes_decorations_without_changing_words() {
         ("……で、どうしますか？", "で、どうしますか？"),
         ("... で、どうしますか？", "で、どうしますか？"),
         ("「……はい、行きます」", "「はい、行きます」"),
-        ("あの……その——一緒に来ますか？", "あの、その、一緒に来ますか？"),
+        (
+            "あの……その——一緒に来ますか？",
+            "あの、その、一緒に来ますか？",
+        ),
         ("はい……。本当？……そうです。", "はい。本当？そうです。"),
         ("そうですね……", "そうですね。"),
-        ("コーヒー、ケーキは3.14です。A-Bです。", "コーヒー、ケーキは3.14です。A-Bです。"),
+        (
+            "コーヒー、ケーキは3.14です。A-Bです。",
+            "コーヒー、ケーキは3.14です。A-Bです。",
+        ),
     ] {
         let segments = plan_style_bert_prosody(text, 90, None);
         assert_eq!(segments.len(), 1);
@@ -290,6 +308,207 @@ fn is_kana_ranges_are_consistent() {
 
 fn connection(url: &str) -> TtsConnection {
     TtsConnection::new(url, Duration::from_secs(2)).unwrap()
+}
+
+#[test]
+fn explicit_spoken_lines_remain_separate_provider_segments() {
+    let clean = crate::service::speech::tts_preflight::clean_voice_text(
+        "お帰りなさい 😊\r\n\r\n今日は晴れです (^_^)",
+    );
+    assert_eq!(clean, "お帰りなさい。\n今日は晴れです。");
+    let segments = plan_style_bert_prosody(&clean, 90, None);
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[0].text, "お帰りなさい。");
+    assert_eq!(segments[0].pause_after_ms, 320);
+    assert_eq!(segments[1].text, "今日は晴れです。");
+    assert_eq!(segments[1].pause_after_ms, 0);
+    assert_eq!(
+        split_text_for_tts(&clean, 200),
+        vec!["お帰りなさい。", "今日は晴れです。"]
+    );
+}
+
+#[tokio::test]
+async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_silence() {
+    use crate::infra::audio::wav::parse_wav_layout;
+    use crate::interface::provider::TtsSynthesisContext;
+    use crate::service::dialogue::companion_stream::CompanionBeatStreamParser;
+
+    // Distinct, non-silent PCM lets us verify ordering and exact inserted silence.
+    fn tone(sample: i16) -> Vec<u8> {
+        let data = sample.to_le_bytes().repeat(800);
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        wav
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conn = connection(&format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let responses = [
+            br#"{"0":{"style2id":{"Neutral":0}}}"#.to_vec(),
+            tone(1000),
+            tone(2000),
+        ];
+        let mut spoken = Vec::new();
+        for (index, response) in responses.into_iter().enumerate() {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let target = request.split_whitespace().nth(1).unwrap();
+            if index == 0 {
+                assert_eq!(target, "/models/info");
+            } else {
+                let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                let params = url
+                    .query_pairs()
+                    .into_owned()
+                    .collect::<std::collections::HashMap<_, _>>();
+                assert_eq!(params["auto_split"], "false");
+                assert_eq!(params["language"], "JP");
+                spoken.push(params["text"].clone());
+            }
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&response).await.unwrap();
+        }
+        spoken
+    });
+    let display = "欢迎回来 😊 (^_^)\n今天很晴朗！";
+    let wire = serde_json::json!({
+        "type": "companion_beat", "schemaId": "elaina.companion-beat.v1",
+        "sequence": 1, "spokenZh": display,
+        "speech": "お帰りなさい 🇯🇵 (^_^)\n今日は晴れです 👩🏽‍💻",
+        "speechLanguage": "ja", "emotion": "Normal", "motion": "none",
+        "pauseAfterMs": 240, "finalBeat": true,
+    })
+    .to_string();
+    let mut parser = CompanionBeatStreamParser::new(1, "ja");
+    let beat = parser.push(&wire).unwrap().remove(0);
+    assert_eq!(beat.spoken_zh, display);
+    let wav = super::style_bert::synthesize_style_bert(
+        &conn,
+        TtsSynthesisContext {
+            text: &beat.speech,
+            mood: &beat.emotion,
+            language: "ja",
+            provider_id: "style-bert-vits2-jpextra",
+            model_identity: "default",
+            ref_audio_path: std::path::Path::new(""),
+            voice_descriptor: None,
+            cancellation_flag: None,
+            speed: None,
+            style_weight: None,
+            style_bert_tuning: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        server.await.unwrap(),
+        ["お帰りなさい。", "今日は晴れです。"]
+    );
+    let layout = parse_wav_layout(&wav).unwrap();
+    let samples: Vec<_> = wav[layout.data_start..layout.data_start + layout.data_len]
+        .chunks_exact(2)
+        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
+    assert_eq!(samples.len(), 800 + 2560 + 800);
+    assert!(samples[..800].iter().all(|sample| *sample == 1000));
+    assert!(samples[800..3360].iter().all(|sample| *sample == 0));
+    assert!(samples[3360..].iter().all(|sample| *sample == 2000));
+    assert_eq!(
+        beat.pause_after_ms, 240,
+        "outer beat pause remains owned by playback"
+    );
+}
+
+/// Opt-in hardware evidence using an already-owned local service. Does not
+/// activate engines, persist settings, or stop somebody else's provider.
+#[tokio::test]
+#[ignore = "requires ELAINA_TTS_SMOKE_URL, ELAINA_TTS_SMOKE_MODEL and ELAINA_TTS_SMOKE_OUTPUT"]
+async fn real_style_bert_line_pause_smoke() {
+    use crate::infra::audio::wav::parse_wav_layout;
+    use crate::interface::provider::TtsSynthesisContext;
+    let url = std::env::var("ELAINA_TTS_SMOKE_URL").unwrap();
+    let model = std::env::var("ELAINA_TTS_SMOKE_MODEL").unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("ELAINA_TTS_SMOKE_OUTPUT").unwrap());
+    let input = "お帰りなさい 😊 ヽ(・∀・)ﾉ\n今日は晴れです 🇯🇵";
+    let clean = crate::service::speech::tts_preflight::clean_voice_text(input);
+    let conn = TtsConnection::new(&url, Duration::from_secs(60)).unwrap();
+    let started = std::time::Instant::now();
+    let wav = super::style_bert::synthesize_style_bert(
+        &conn,
+        TtsSynthesisContext {
+            text: &clean,
+            mood: "Normal",
+            language: "ja",
+            provider_id: "style-bert-vits2-jpextra",
+            model_identity: &model,
+            ref_audio_path: std::path::Path::new(""),
+            voice_descriptor: None,
+            cancellation_flag: None,
+            speed: None,
+            style_weight: None,
+            style_bert_tuning: None,
+        },
+    )
+    .await
+    .unwrap();
+    let layout = parse_wav_layout(&wav).unwrap();
+    let minimum_silent_frames = layout.sample_rate as usize * 320 / 1000;
+    let mut longest = 0;
+    let mut run = 0;
+    for frame in
+        wav[layout.data_start..layout.data_start + layout.data_len].chunks_exact(layout.frame_bytes)
+    {
+        run = if frame.iter().all(|byte| *byte == 0) {
+            run + 1
+        } else {
+            0
+        };
+        longest = longest.max(run);
+    }
+    assert!(
+        longest >= minimum_silent_frames,
+        "explicit 320 ms pause must exist in real audio"
+    );
+    let evidence = serde_json::json!({
+        "input": input, "clean_speech": clean, "model": model,
+        "request_segments": plan_style_bert_prosody(&clean, 90, None).iter().map(|s| &s.text).collect::<Vec<_>>(),
+        "sample_rate": layout.sample_rate, "audio_bytes": wav.len(),
+        "longest_zero_run_ms": longest * 1000 / layout.sample_rate as usize,
+        "elapsed_ms": started.elapsed().as_millis(), "wav_path": output,
+    });
+    std::fs::write(&output, wav).unwrap();
+    std::fs::write(
+        output.with_extension("json"),
+        serde_json::to_vec_pretty(&evidence).unwrap(),
+    )
+    .unwrap();
+    println!("{evidence}");
 }
 
 async fn mock_tts(
