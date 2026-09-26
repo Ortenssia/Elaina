@@ -21,7 +21,7 @@ try {
     const callbacks=new Map(),listeners=new Map();let id=0;
     const test=window.testInput={sent:[],outer:0,acks:0,notices:[],resolve:null,reject:null};
     const broadcast=(name,payload)=>{for(const [id,l]of listeners)if(l.event===name)callbacks.get(l.handler)?.({event:name,id,payload});};
-    test.broadcast=broadcast;
+    test.broadcast=broadcast;let requestId=0;test.summon=(force_open=false)=>broadcast("companion-summon",{id:++requestId,force_open});
     window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:()=>{}};
     window.__TAURI_INTERNALS__={transformCallback:fn=>{callbacks.set(++id,fn);return id;},unregisterCallback:()=>{},invoke:async(name,args)=>{
       if(name==='plugin:event|listen'){listeners.set(++id,args);return id;}
@@ -37,7 +37,7 @@ try {
       const input=useCompanionInput();const[open,setOpen]=useState(false),[ready,setReady]=useState(false),[panel,setPanel]=useState(false);
       const{confirmAction,ConfirmDialog}=useConfirmable();test.confirm=confirmAction;
       test.setReady=setReady;test.setPanel=setPanel;test.setOpen=setOpen;test.input=input;
-      useCompanionShortcuts({ready,onSummon:()=>setOpen(true),onDismiss:()=>{if(panel)setPanel(false);else if(open)setOpen(false);else test.outer++;},onNotice:m=>test.notices.push(m)});
+      useCompanionShortcuts({ready,keyboardOpen:open,onKeyboardOpenChange:setOpen,onDismiss:()=>{if(panel)setPanel(false);else if(open)setOpen(false);else test.outer++;},onNotice:m=>test.notices.push(m)});
       return <>{ConfirmDialog}<span id="open">{String(open)}</span><span id="panel">{String(panel)}</span>
         {panel&&<section onKeyDown={e=>{if(isDismissKey(e.nativeEvent)){e.preventDefault();e.stopPropagation();setPanel(false);}}}><button id="inner">Inner panel</button></section>}
         <div style={{display:open?'block':'none'}}><ChatPanel keyboardOpen={open} inputText={input.inputText} submissionLocked={false} mediaBusy={false}
@@ -58,9 +58,13 @@ try {
   const value=()=>input.inputValue();
   const open=async()=>{await page.keyboard.press('Control+Space');await page.waitForFunction(()=>document.activeElement?.id==='companion-chat-input');};
   await page.waitForFunction(()=>window.testInput.listenerReady);
-  await page.evaluate(()=>window.testInput.broadcast('companion-summon',null));
+  await page.evaluate(()=>window.testInput.summon(true));
   assert.equal(await page.locator('#open').textContent(),'false','summon ignored loading barrier');
+  await page.evaluate(()=>window.testInput.summon(false));
   await page.evaluate(()=>window.testInput.setReady(true));
+  await page.waitForFunction(()=>window.testInput.acks>0);
+  assert.equal(await page.locator('#open').textContent(),'false','two queued presses should cancel');
+  await page.evaluate(()=>window.testInput.summon(true));
   await page.waitForFunction(()=>document.activeElement?.id==='companion-chat-input');
   await page.waitForFunction(()=>window.testInput.acks>0);
   for(const text of ['第一条','第二条']){
@@ -78,7 +82,25 @@ try {
   await page.keyboard.press('ArrowDown');assert.equal(await value(),'未发送的草稿');
   await page.keyboard.press('Escape');assert.equal(await page.locator('#open').textContent(),'false');
   await open();assert.equal(await value(),'未发送的草稿');
-  await page.keyboard.press('Control+Space');assert.equal(await page.locator('#open').textContent(),'true','summon must never toggle closed');
+  await page.keyboard.press('Control+Space');assert.equal(await page.locator('#open').textContent(),'false','second press should close');
+  await open();assert.equal(await value(),'未发送的草稿');
+  await page.evaluate(()=>window.testInput.broadcast('companion-shortcut-status',{state:'supported',message:''}));
+  await page.keyboard.press('Control+Space');assert.equal(await page.locator('#open').textContent(),'true','DOM must not duplicate a registered global hotkey');
+  await page.evaluate(()=>window.testInput.summon(false));
+  await page.waitForFunction(()=>document.querySelector('#open').textContent==='false');
+  await page.evaluate(()=>window.testInput.broadcast('companion-summon',{id:4,force_open:false}));
+  assert.equal(await page.locator('#open').textContent(),'false','replayed delivery toggled again');
+  await page.evaluate(()=>window.testInput.summon(true));
+  await page.waitForFunction(()=>document.activeElement?.id==='companion-chat-input');
+  await page.evaluate(()=>window.testInput.summon(true));
+  assert.equal(await page.locator('#open').textContent(),'true','restoring from another app should keep input open');
+  await page.evaluate(()=>window.testInput.broadcast('companion-shortcut-status',{state:'degraded',message:'local fallback'}));
+  await page.evaluate(()=>{
+    for(let i=0;i<2;i++) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' ',ctrlKey:true,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await page.locator('#open').textContent(),'true','two rapid presses should retain starting state');
+  await page.evaluate(()=>window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',ctrlKey:true,repeat:true,cancelable:true})));
+  assert.equal(await page.locator('#open').textContent(),'true','held hotkey must not toggle');
   await page.keyboard.press('ArrowUp');await input.fill('编辑过的历史');
   await page.keyboard.press('Escape');await open();assert.equal(await value(),'编辑过的历史');
   await page.keyboard.press('ArrowDown');assert.equal(await value(),'未发送的草稿');
@@ -119,7 +141,7 @@ try {
   await page.evaluate(()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',repeat:true})));
   assert.equal(await page.evaluate(()=>window.testInput.outer),0);
   await page.keyboard.press('Escape');assert.equal(await page.evaluate(()=>window.testInput.outer),1);
-  await page.evaluate(()=>window.testInput.broadcast('companion-summon',null));
+  await page.evaluate(()=>window.testInput.summon(true));
   await page.waitForFunction(()=>document.activeElement?.id==='companion-chat-input');
   await page.evaluate(()=>window.testInput.broadcast('companion-shortcut-status',{state:'degraded',message:'fixture registration unavailable'}));
   assert.ok((await page.evaluate(()=>window.testInput.notices)).includes('fixture registration unavailable'));
@@ -128,5 +150,5 @@ try {
   });
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('elaina.companion.input.v1')).history.length),50);
   assert.deepEqual(errors,[]);
-  console.log('Companion shortcuts/input passed: loading-ready summon ACK, repeat-safe layered Escape, focus, retained drafts/recreation, recall bounds/NumPad, IME, failed send, concurrent send/edit safety, shared buttons and Enter, bounded history, degraded status.');
+  console.log('Companion shortcuts/input passed: loading-time toggle cancellation, native/DOM dedupe, replay-safe ACK, repeated press toggle, forced restore, repeat-safe layered Escape, focus, retained drafts/recreation, recall bounds/NumPad, IME, failed send, concurrent send/edit safety, shared buttons and Enter, bounded history, degraded status.');
 }finally{await browser?.close();rmSync(fixture,{recursive:true,force:true});}

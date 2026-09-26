@@ -127,3 +127,83 @@ Local storage unavailability degrades to an in-memory draft. Unrelated workspace
 changes and the pre-existing failing TTS boundary gate are preserved.
 
 Commit: `feat(companion): add layered shortcuts and persistent input recall`.
+
+## Follow-up: shared window controls and summon toggle (2026-09-26)
+
+Scope: move minimize/maximize/quit into the existing draggable ControlBar. It
+must share the same hover/keyboard visibility, become inert while hidden, and
+use the parent InteractiveSurface hit region. Remove the independent fixed
+upper-left surface and duplicate quit control. Preserve existing layout offsets.
+
+Ctrl+Space toggles the chat input when the main window is active. Summoning a
+hidden/minimized/unfocused window still restores and focuses the input. Preserve
+unsent drafts, IME handling, key-repeat guards and layered Escape. Prevent global
+and DOM handlers from toggling twice, and identify native deliveries so queued
+or repeated events cannot cancel an intentional summon. Acknowledgements for an
+older request must not erase a newer press.
+
+Implementation: update ControlBar/WindowControls ownership, frontend shortcut
+state/event handling and native mailbox delivery IDs; extend executable React
+and native mailbox tests. Use existing Tauri desktop capability permissions and
+portable APIs, without new fixed paths or platform assumptions.
+
+Verification: TypeScript and relevant window/protocol/render gates, real React
+headless interaction/hit-region tests, focused native shortcut tests and workspace
+check; rebuild Web then Windows debug binary, run hidden exact-artifact smoke,
+and sync repository Startup with matching SHA-256. No foreground app automation.
+The attached screenshot could not be read; placement is checked from the actual
+component geometry and existing control-bar ownership.
+
+Rollback: revert the focused change. Preserve unrelated workspace work. Risks:
+global shortcut conflicts retain a local fallback; foreground activation remains
+OS-dependent. Record results and commit after verification.
+
+### Follow-up verification result
+
+Window controls now live inside the existing 340 px ControlBar and use its
+single InteractiveSurface. They move with the saved toolbar layout and share
+hover/keyboard visibility. Hidden controls are inert, absent from the accessible
+button set, and have no native hit region. Minimize, maximize/restore and quit
+retain their existing native/governed actions; the duplicate standalone quit
+button and fixed upper-left surface were removed.
+
+The input chord now toggles without clearing the draft. Global registration owns
+the chord when available; the DOM listener is the fallback. Numbered native
+requests deduplicate replay and preserve distinct presses during loading. Only a
+new restoration starts with force-open; a second press during pending restoration
+can cancel it. Applying a close acknowledges it without refocusing the input, and
+an older acknowledgement cannot clear newer pending requests.
+
+Passed: TypeScript; protocol/window-shell/render-sync gates; workspace cargo
+check; two native shortcut mailbox tests; headless React shortcut/input suite
+(including loading-time cancellation, fast pairs, native/DOM deduplication,
+replay, focus, drafts, IME, repeat guards and layered Escape); headless ControlBar
+suite with production CSS (hidden/inert state, real native command payloads,
+shared hit regions, 340 px fit, moved toolbar and hover/cleanup). Web production
+Vite build and Windows debug Tauri build succeeded.
+
+The full npm build is still blocked by unrelated core-boundary checks: three
+local_tts/tests.rs imports into service (now lines 308, 349, 475), one tool_adapter
+AppRuntime test import (line 280) and its stale baseline entry. This change does
+not alter those modules or suppress their gate. Background checks do not prove
+foreground visual quality or OS focus activation in every desktop environment.
+
+Exact debug artifact, hidden `--reliability-smoke`: passed with `ok:true`, 8
+embedded assets, governed settings, 12 loopback fixture requests, 100 seeded rows,
+recall and session isolation true. The frontend references include
+`assets/index-BND5HuWw.js` and `assets/index-D_gdM2f4.css`. Evidence:
+`D:/Temp/elaina-window-toggle-reliability.log`.
+
+The first hidden shortcut smoke could not register Ctrl+Space while an existing
+Startup instance was running. No live user process was stopped. Once the existing
+instance had exited, the deployed Startup executable passed hidden
+`--shortcut-smoke` with native registration/unregistration true and no windows.
+Evidence: `D:/Temp/elaina-window-toggle-shortcut.log`.
+
+Synced the verified debug executable to repository-root
+`Startup/elaina-tauri-debug.exe` using a staged copy and preserving the previous
+executable. Source and deployed SHA-256 both equal
+`ffe4849e478327bb60463be747d0083a861d5733a8d34f98ba90936da1283ff2`.
+Evidence: `D:/Temp/elaina-window-toggle-deploy.log`. Changes take effect at the next
+normal application launch. No foreground desktop automation was performed.
+Commit name: fix(companion): share window controls and toggle summon shortcut.

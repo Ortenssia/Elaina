@@ -1,28 +1,49 @@
-//! Native registration survives main WebView recreation; the UI acknowledges focus.
+//! Native registration queues distinct presses; the UI acknowledges the applied request.
+use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Mutex,
 };
 use tauri::{Emitter, Listener, Manager};
 
+#[derive(Clone, serde::Serialize)]
+struct SummonRequest {
+    id: u64,
+    force_open: bool,
+}
+#[derive(serde::Deserialize)]
+struct SummonAcknowledgement {
+    id: u64,
+}
 #[derive(Default)]
 struct SummonMailbox {
-    pending: AtomicBool,
+    pending: Mutex<VecDeque<SummonRequest>>,
+    sequence: AtomicU64,
     pressed: AtomicBool,
 }
 impl SummonMailbox {
-    fn press(&self) -> bool {
+    fn press(&self, force_open: bool) -> bool {
         if self.pressed.swap(true, Ordering::SeqCst) {
             return false;
         }
-        self.pending.store(true, Ordering::SeqCst);
+        let id = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut pending = self.pending.lock().unwrap();
+        // A second press while restoration is still pending cancels the first.
+        let force_open = force_open && pending.is_empty();
+        pending.push_back(SummonRequest { id, force_open });
         true
     }
     fn release(&self) {
         self.pressed.store(false, Ordering::SeqCst);
     }
-    fn acknowledge(&self) {
-        self.pending.store(false, Ordering::SeqCst);
+    fn acknowledge(&self, id: u64) {
+        self.pending
+            .lock()
+            .unwrap()
+            .retain(|request| request.id > id);
+    }
+    fn pending(&self) -> Vec<SummonRequest> {
+        self.pending.lock().unwrap().iter().cloned().collect()
     }
 }
 
@@ -37,14 +58,17 @@ struct ShortcutRuntime {
 }
 
 fn emit_pending(app: &tauri::AppHandle) {
-    if app
-        .state::<ShortcutRuntime>()
-        .mailbox
-        .pending
-        .load(Ordering::SeqCst)
-    {
-        let _ = app.emit_to("main", "companion-summon", ());
+    for request in app.state::<ShortcutRuntime>().mailbox.pending() {
+        let _ = app.emit_to("main", "companion-summon", request);
     }
+}
+
+fn needs_window_restore(app: &tauri::AppHandle) -> bool {
+    app.get_webview_window("main").is_none_or(|window| {
+        !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(false)
+            || !window.is_focused().unwrap_or(false)
+    })
 }
 
 pub(crate) fn setup(app: &mut tauri::App, show: fn(&tauri::AppHandle)) {
@@ -67,8 +91,13 @@ pub(crate) fn setup(app: &mut tauri::App, show: fn(&tauri::AppHandle)) {
         emit_pending(&handle);
     });
     let handle = app.handle().clone();
-    app.listen("companion-summon-handled", move |_| {
-        handle.state::<ShortcutRuntime>().mailbox.acknowledge();
+    app.listen("companion-summon-handled", move |event| {
+        if let Ok(ack) = serde_json::from_str::<SummonAcknowledgement>(event.payload()) {
+            handle
+                .state::<ShortcutRuntime>()
+                .mailbox
+                .acknowledge(ack.id);
+        }
     });
 
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
@@ -85,7 +114,9 @@ pub(crate) fn setup(app: &mut tauri::App, show: fn(&tauri::AppHandle)) {
                     }
                     let state = app.state::<ShortcutRuntime>();
                     match event.state() {
-                        ShortcutState::Pressed if state.mailbox.press() => {
+                        ShortcutState::Pressed
+                            if state.mailbox.press(needs_window_restore(app)) =>
+                        {
                             show(app);
                             emit_pending(app);
                         }
@@ -128,13 +159,34 @@ mod tests {
     #[test]
     fn summon_waits_for_ui_ack_and_ignores_key_repeat() {
         let mailbox = SummonMailbox::default();
-        assert!(mailbox.press());
-        assert!(!mailbox.press());
+        assert!(mailbox.press(true));
+        assert!(!mailbox.press(false));
         mailbox.release();
-        assert!(mailbox.pending.load(Ordering::SeqCst));
-        mailbox.acknowledge();
-        assert!(!mailbox.pending.load(Ordering::SeqCst));
-        assert!(mailbox.press());
+        assert_eq!(mailbox.pending().len(), 1);
+        assert!(mailbox.pending()[0].force_open);
+        mailbox.acknowledge(1);
+        assert!(mailbox.pending().is_empty());
+        assert!(mailbox.press(false));
+        assert_eq!(mailbox.pending()[0].id, 2);
+    }
+
+    #[test]
+    fn distinct_presses_survive_loading_and_stale_acknowledgements() {
+        let mailbox = SummonMailbox::default();
+        assert!(mailbox.press(true));
+        mailbox.release();
+        assert!(mailbox.press(true));
+        let pending = mailbox.pending();
+        assert_eq!(
+            pending.iter().map(|request| request.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(!pending[1].force_open);
+        mailbox.acknowledge(1);
+        mailbox.acknowledge(1);
+        assert_eq!(mailbox.pending()[0].id, 2);
+        mailbox.acknowledge(2);
+        assert!(mailbox.pending().is_empty());
     }
 }
 

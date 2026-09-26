@@ -7,7 +7,6 @@ import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
 import OfflineJourneyCard from "./UI/OfflineJourneyCard";
-import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
@@ -538,7 +537,8 @@ function MainWindow() {
   });
   useCompanionShortcuts({
     ready: !loadingVisible && !wizard.loading && wizard.completed,
-    onSummon: () => setKeyboardOpen(true),
+    keyboardOpen,
+    onKeyboardOpenChange: setKeyboardOpen,
     onDismiss: () => {
       if (showSettings) setShowSettings(false);
       else if (keyboardOpen) setKeyboardOpen(false);
@@ -592,7 +592,6 @@ function MainWindow() {
           />
         ))}
       />
-      <WindowControls onQuit={windowShell.quitApp} />
     </div>
   );
 }

@@ -1,15 +1,12 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import InteractiveSurface from "../Renderer/InteractiveSurface";
-
-const appWindow = getCurrentWebviewWindow();
 
 export default function WindowControls({ onQuit }: { onQuit: () => void }) {
+  const appWindow = getCurrentWebviewWindow();
   const buttonClass = "flex h-8 w-8 items-center justify-center rounded-full text-violet-100/90 transition-colors hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300";
 
   return (
-    <InteractiveSurface
-      regionId="main_window_controls"
-      className="fixed left-3 top-3 z-[10010] flex gap-1 rounded-full border border-white/15 bg-[#1b1530]/85 p-1 shadow-lg backdrop-blur-md pointer-events-auto"
+    <div
+      className="flex shrink-0 items-center gap-1"
       data-no-drag
       role="group"
       aria-label="窗口控制"
@@ -41,6 +38,6 @@ export default function WindowControls({ onQuit }: { onQuit: () => void }) {
       >
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>
-    </InteractiveSurface>
+    </div>
   );
 }

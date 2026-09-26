@@ -35,6 +35,8 @@ const files = {
   presentation: src("Service", "useCompanionPresentation.ts"),
   windowShell: src("Service", "useWindowShell.ts"),
   windowControls: src("UI", "WindowControls.tsx"),
+  controlBar: src("UI", "ControlBar.tsx"),
+  stage: src("UI", "CompanionStage.tsx"),
   windowManager: tauri("window_manager.rs"),
 };
 
@@ -208,10 +210,12 @@ if (/windowSizePref:\s*runtimeConfig\?\.companion\.window_size\s*\?\?\s*"desktop
   violations.push("main window must not expand to desktop_overlay before runtime config loads");
 }
 
-if (!/<WindowControls onQuit=\{windowShell\.quitApp\}/.test(files.app)
-  || !/regionId="main_window_controls"/.test(files.windowControls)
-  || !/import InteractiveSurface/.test(files.windowControls)) {
-  violations.push("main window controls must use the shared native InteractiveSurface");
+if (/<WindowControls/.test(files.app)
+  || !/<WindowControls onQuit=\{onQuit\}/.test(files.controlBar)
+  || /InteractiveSurface|className="fixed/.test(files.windowControls)
+  || !/inert=\{!isControlsVisible\}/.test(files.controlBar)
+  || !/id="controlBar"[\s\S]*?activeInteraction=\{isControlsVisible\}/.test(files.stage)) {
+  violations.push("window controls must share ControlBar visibility and native hit-region ownership");
 }
 
 if (!/appWindow\.minimize\(\)/.test(files.windowControls)

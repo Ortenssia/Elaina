@@ -5,51 +5,85 @@ import { isDismissKey, isSummonKey } from "./companionKeys";
 
 interface Actions {
   ready: boolean;
-  onSummon: () => void;
+  keyboardOpen: boolean;
+  onKeyboardOpenChange: (open: boolean) => void;
   onDismiss: () => void;
   onNotice: (message: string) => void;
 }
+interface SummonRequest { id: number; force_open: boolean }
+interface Pending { open: boolean; id?: number }
 export function useCompanionShortcuts(actions: Actions) {
   const latest = useRef(actions);
   latest.current = actions;
-  const pending = useRef(false);
+  const pending = useRef<Pending | null>(null);
+  const desiredOpen = useRef(actions.keyboardOpen);
+  if (!pending.current) desiredOpen.current = actions.keyboardOpen;
+  const lastNativeId = useRef(0);
+  const lastAcknowledged = useRef(0);
+  const globalSupported = useRef(false);
   const applyPending = useRef<() => void>(() => {});
   useEffect(() => {
     let disposed = false;
     let frame = 0;
     const cleanup: (() => void)[] = [];
+    const acknowledge = (id: number) => {
+      lastAcknowledged.current = Math.max(id, lastAcknowledged.current);
+      void emit("companion-summon-handled", { id }).catch(console.warn);
+    };
     const apply = () => {
-      if (disposed || !pending.current || !latest.current.ready) return;
-      pending.current = false;
-      latest.current.onSummon();
+      const request = pending.current;
+      if (disposed || !request || !latest.current.ready) return;
+      latest.current.onKeyboardOpenChange(request.open);
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (disposed) return;
-        const input = document.getElementById("companion-chat-input") as HTMLInputElement | null;
-        input?.focus({ preventScroll: true });
-        if (input && document.activeElement === input) {
-          void emit("companion-summon-handled").catch(console.warn);
+        if (disposed || pending.current !== request) return;
+        if (request.open) {
+          const input = document.getElementById("companion-chat-input") as HTMLInputElement | null;
+          input?.focus({ preventScroll: true });
+          if (!input || document.activeElement !== input) return;
         } else {
-          pending.current = true;
+          const input = document.getElementById("companion-chat-input");
+          if (document.activeElement === input) (input as HTMLElement).blur();
         }
+        pending.current = null;
+        if (request.id !== undefined) acknowledge(request.id);
       });
     };
     applyPending.current = apply;
-    const summon = () => { pending.current = true; apply(); };
+    const summon = (request?: SummonRequest) => {
+      if (request) {
+        if (!Number.isSafeInteger(request.id) || request.id <= 0) return;
+        if (request.id <= lastNativeId.current) {
+          if (request.id <= lastAcknowledged.current) acknowledge(request.id);
+          return;
+        }
+        lastNativeId.current = request.id;
+      }
+      desiredOpen.current = request?.force_open ? true : !desiredOpen.current;
+      pending.current = { open: desiredOpen.current, id: request?.id ?? pending.current?.id };
+      apply();
+    };
     const keyDown = (event: KeyboardEvent) => {
-      if (isSummonKey(event)) { event.preventDefault(); summon(); }
-      else if (latest.current.ready && isDismissKey(event)) {
+      if (isSummonKey(event)) {
         event.preventDefault();
+        // OS registration owns this chord when available; DOM is only fallback.
+        if (!globalSupported.current) summon();
+      } else if (latest.current.ready && isDismissKey(event)) {
+        event.preventDefault();
+        if (pending.current?.id !== undefined) acknowledge(pending.current.id);
+        pending.current = null;
+        cancelAnimationFrame(frame);
         latest.current.onDismiss();
       }
     };
     window.addEventListener("keydown", keyDown);
     void (async () => {
-      const summoned = await safeListen("companion-summon", summon);
+      const summoned = await safeListen<SummonRequest>("companion-summon", (event) => summon(event.payload));
       if (disposed) { summoned(); return; }
       cleanup.push(summoned);
       const status = await safeListen<{ state: string; message: string }>("companion-shortcut-status", (event) => {
-        if (event.payload.state !== "supported") latest.current.onNotice(event.payload.message);
+        globalSupported.current = event.payload.state === "supported";
+        if (!globalSupported.current) latest.current.onNotice(event.payload.message);
       });
       if (disposed) { status(); return; }
       cleanup.push(status);
@@ -62,5 +96,5 @@ export function useCompanionShortcuts(actions: Actions) {
       cleanup.forEach(unlisten => unlisten());
     };
   }, []);
-  useEffect(() => { if (actions.ready) applyPending.current(); }, [actions.ready]);
+  useEffect(() => { if (actions.ready) applyPending.current(); }, [actions.ready, actions.keyboardOpen]);
 }

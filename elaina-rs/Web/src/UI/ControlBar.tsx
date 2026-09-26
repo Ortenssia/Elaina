@@ -1,3 +1,4 @@
+import WindowControls from "./WindowControls";
 import React, { useState, useEffect, useRef } from "react";
 import { ttsServiceIdForProvider, type TtsServiceStatus } from "../Service/tts";
 
@@ -37,9 +38,7 @@ const MagicEyeIcon = () => (
 const AstrolabeIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
 );
-const CloseIcon = () => (
-  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-);
+
 
 export default function ControlBar(props: ControlBarProps) {
   const {
@@ -75,12 +74,14 @@ export default function ControlBar(props: ControlBarProps) {
   return (
     <div
       ref={panelRef}
+      inert={!isControlsVisible}
+      aria-hidden={!isControlsVisible}
       data-tauri-drag-region
       title="按住菜单栏空白处拖动窗口"
       onMouseDown={onMouseDown}
       onMouseEnter={() => onHoverChange?.(true)}
       onMouseLeave={() => onHoverChange?.(false)}
-      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-xl border border-[var(--elaina-border-glass)] px-5 py-2.5 rounded-full shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex justify-between items-center z-50 transition-all duration-500 cursor-move ${
+      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-xl border border-[var(--elaina-border-glass)] px-3 py-2.5 rounded-full shadow-[0_8px_32px_rgba(0,0,0,0.5)] flex justify-between items-center z-50 transition-all duration-500 cursor-move ${
         isControlsVisible
           ? "opacity-100 translate-y-0 scale-100 pointer-events-auto"
           : "opacity-0 translate-y-6 scale-95 pointer-events-none"
@@ -159,9 +160,7 @@ export default function ControlBar(props: ControlBarProps) {
       
       <div className="w-[1px] h-6 bg-[var(--elaina-border-glass)] mx-1" />
       
-      <button onClick={onQuit} className={`${btnClass} text-red-400 hover:bg-red-500 hover:text-white`} title="结束旅程 (退出)">
-        <CloseIcon />
-      </button>
+      <WindowControls onQuit={onQuit} />
     </div>
   );
 }

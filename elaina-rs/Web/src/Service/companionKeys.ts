@@ -7,5 +7,5 @@ export function isDismissKey(event: KeyboardEvent) {
 }
 export function isSummonKey(event: KeyboardEvent) {
   return event.code === "Space" && event.ctrlKey && !event.altKey && !event.shiftKey
-    && !event.metaKey && !event.repeat && !isComposingKey(event);
+    && !event.metaKey && !event.repeat && !event.defaultPrevented && !isComposingKey(event);
 }
