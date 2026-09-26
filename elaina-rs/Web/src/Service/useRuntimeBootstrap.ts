@@ -49,6 +49,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
     }
 
     let disposed = false;
+    let statusPollTimer: number | undefined;
     const safeUpdateLoadingStep = (id: string, patch: Partial<BootstrapStep>) => {
       if (!disposed) updateLoadingStep(id, patch);
     };
@@ -130,51 +131,39 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(err) });
       }
 
-      safeUpdateLoadingStep("tts", { status: "loading" });
+      safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在启动语音服务，准备模型与试合成..." });
       const configuredProvider = loadedConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA";
       const configuredServiceId = ttsServiceIdForProvider(configuredProvider);
+      let probing = true;
+      const pollService = async () => {
+        try {
+          const services = await commandBus.getTtsServiceStatus();
+          if (disposed || !probing) return;
+          actions.setTtsServices(services);
+          const service = services.find(item => item.service === configuredServiceId);
+          safeUpdateLoadingStep("tts", { status: "loading", sublabel: service?.online
+            ? `${service.label} 服务已连接，正在加载模型并验证语音合成...`
+            : `正在启动 ${service?.label ?? configuredProvider}...` });
+        } catch { /* The readiness request owns the terminal error. */ }
+        if (!disposed && probing) statusPollTimer = window.setTimeout(() => { void pollService(); }, 1000);
+      };
+      void pollService();
       try {
-        const services = await commandBus.getTtsServiceStatus();
-        if (disposed) return;
-        actions.setTtsServices(services);
-        const configuredService = services.find((service) => service.service === configuredServiceId);
-        if (configuredService?.online) {
-          safeUpdateLoadingStep("tts", { status: "done", sublabel: `已在线：${configuredService.label}` });
-        } else {
-          const label = configuredService?.label ?? configuredProvider;
-          safeUpdateLoadingStep("tts", { status: "loading", sublabel: `正在启动 ${label}，请稍候...` });
-          try {
-            await commandBus.startTtsService(configuredServiceId);
-            const deadline = Date.now() + 60000;
-            let found = false;
-            while (!disposed && Date.now() < deadline) {
-              await new Promise((resolve) => window.setTimeout(resolve, 2000));
-              const fresh = await commandBus.getTtsServiceStatus();
-              if (disposed) return;
-              actions.setTtsServices(fresh);
-              const service = fresh.find((item) => item.service === configuredServiceId);
-              if (service?.online) {
-                safeUpdateLoadingStep("tts", { status: "done", sublabel: `已在线：${service.label}` });
-                found = true;
-                break;
-              }
-            }
-            if (!found) {
-              safeUpdateLoadingStep("tts", {
-                status: "error",
-                sublabel: `${label} 未能在限时内启动，可稍后在设置中手动启动`,
-              });
-            }
-          } catch {
-            safeUpdateLoadingStep("tts", { status: "error", sublabel: "语音引擎启动指令发送失败" });
-          }
-        }
-      } catch (err) {
-        safeUpdateLoadingStep("tts", { status: "error", sublabel: shortError(err) });
+        if (!loadedConfig) throw new Error("运行配置未加载，无法验证语音模型");
+        // A listening port is not model readiness. This only succeeds after an
+        // uncached silent synthesis from this exact primary route has passed.
+        await commandBus.prepareTtsService(configuredServiceId, loadedConfig.tts_primary.model);
+        safeUpdateLoadingStep("tts", { status: "done", sublabel: `${configuredProvider} 模型已就绪，语音试合成通过` });
+      } catch (error) {
+        safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音模型尚未就绪：${shortError(error)}` });
+      } finally {
+        probing = false;
+        window.clearTimeout(statusPollTimer);
       }
+      if (disposed) return;
 
       safeUpdateLoadingStep("persona", { status: "loading" });
-      await new Promise((resolve) => window.setTimeout(resolve, 600));
+
       safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
     };
 
@@ -182,6 +171,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
 
     return () => {
       disposed = true;
+      window.clearTimeout(statusPollTimer);
     };
   }, []);
 

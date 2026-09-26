@@ -11,6 +11,7 @@ import type { Opening } from "./openingGenerator";
 
 interface UseShellPanelsBindingParams {
   closePlatform: () => void;
+  onQuit: () => void;
   launchMode: "prod" | "dev";
   loadingSteps: BootstrapStep[];
   loadingVisible: boolean;
@@ -23,6 +24,7 @@ interface UseShellPanelsBindingParams {
 
 export const useShellPanelsBinding = ({
   closePlatform,
+  onQuit,
   launchMode,
   loadingSteps,
   loadingVisible,
@@ -38,6 +40,7 @@ export const useShellPanelsBinding = ({
     launchMode,
   };
   const loadingActions: LoadingScreenActions = {
+    onQuit,
     onAnimationEnd: (opening) => {
       setLoadingVisible(false);
       onLoadingComplete?.();

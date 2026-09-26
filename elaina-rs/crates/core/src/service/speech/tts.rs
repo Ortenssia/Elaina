@@ -131,6 +131,7 @@ pub struct TtsService {
     activation_lock: Arc<tokio::sync::Mutex<()>>,
     usage: Arc<TtsRuntimeUsage>,
     enabled: AtomicBool,
+    prewarm_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -242,6 +243,7 @@ impl TtsService {
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
             usage: Arc::new(TtsRuntimeUsage::new()),
             enabled: AtomicBool::new(true),
+            prewarm_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -381,6 +383,18 @@ impl TtsService {
         mood: &str,
         params: Option<serde_json::Value>,
         cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<String> {
+        self.synthesize_inner(text, mood, params, cancellation_flag, false)
+            .await
+    }
+
+    async fn synthesize_inner(
+        &self,
+        text: &str,
+        mood: &str,
+        params: Option<serde_json::Value>,
+        cancellation_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+        readiness_probe: bool,
     ) -> Result<String> {
         ensure_tts_enabled(self.is_enabled())?;
         let requested_speed = params
@@ -596,7 +610,7 @@ impl TtsService {
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
-        let cache_hit = crate::infra::audio::wav::is_valid_cached_wav(&cache_path);
+        let cache_hit = !readiness_probe && crate::infra::audio::wav::is_valid_cached_wav(&cache_path);
 
         // Always log every synthesis request (before cache check)
         {
@@ -680,7 +694,7 @@ impl TtsService {
             match primary_result {
                 Ok(b) => (b, provider, false),
                 Err(primary_err) => {
-                    if !config.companion.tts_cross_engine_fallback {
+                    if readiness_probe || !config.companion.tts_cross_engine_fallback {
                         return Err(primary_err);
                     }
 
@@ -1031,6 +1045,9 @@ impl TtsService {
     }
 
     pub async fn prewarm_selected_provider(&self) -> std::result::Result<(), String> {
+        // Bootstrap and explicit readiness checks can overlap. Never run their
+        // cold-model probes concurrently or mistake cached audio for readiness.
+        let _prewarm = self.prewarm_lock.lock().await;
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let config = self.config.read().unwrap().clone();
         let provider = normalize_tts_provider(&config.tts_primary.provider)
@@ -1070,11 +1087,16 @@ impl TtsService {
                 // first to avoid recursive read acquisition behind a writer.
                 drop(provider_usage);
                 drop(session);
-                self.synthesize(
+                self.synthesize_inner(
                     sample,
                     "Normal",
-                    Some(serde_json::json!({ "language": language })),
+                    Some(serde_json::json!({
+                        "provider": config.tts_primary.provider,
+                        "model": config.tts_primary.model,
+                        "language": language,
+                    })),
                     None,
+                    true,
                 )
                 .await
                 .map_err(|error| format!("TTS warm-up synthesis failed: {error}"))?;
@@ -1334,9 +1356,33 @@ impl CommandHandler for TtsService {
                         .ok_or_else(|| {
                             crate::AppError::Parse("Missing 'service' in payload".into())
                         })?;
-                    self.start_tts_service(service)
-                        .await
-                        .map_err(crate::AppError::Other)?;
+                    if command.payload["verify_ready"].as_bool().unwrap_or(false) {
+                        let model = command.payload["model"].as_str().ok_or_else(|| {
+                            crate::AppError::Parse("Missing expected model for readiness check".into())
+                        })?;
+                        let selected = || {
+                            let config = self.config.read().unwrap();
+                            normalize_tts_provider(&config.tts_primary.provider).ok() == Some(service)
+                                && config.tts_primary.model == model
+                        };
+                        if !selected() {
+                            return Err(crate::AppError::Other(
+                                "Selected voice route changed before readiness check".into(),
+                            ));
+                        }
+                        self.prewarm_selected_provider()
+                            .await
+                            .map_err(crate::AppError::Other)?;
+                        if !selected() {
+                            return Err(crate::AppError::Other(
+                                "Selected voice route changed during readiness check".into(),
+                            ));
+                        }
+                    } else {
+                        self.start_tts_service(service)
+                            .await
+                            .map_err(crate::AppError::Other)?;
+                    }
                     Value::Null
                 }
                 CommandKind::SpeechServiceStartAll => {

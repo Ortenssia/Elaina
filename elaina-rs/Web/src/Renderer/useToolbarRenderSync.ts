@@ -30,11 +30,16 @@ const fullViewportBounds = (): Bounds => ({
 export const useToolbarRenderSync = (isFullScreenOverlay: boolean) => {
   useEffect(() => {
     if (isFullScreenOverlay) {
-      const bounds = fullViewportBounds();
-      void syncRenderObject(TOOLBAR_OBJECT_ID, true, TOOLBAR_Z_INDEX, bounds, [
-        { id: "full_screen_overlay", bounds, behavior: "interactive" },
-      ]);
+      const updateOverlay = () => {
+        const bounds = fullViewportBounds();
+        void syncRenderObject(TOOLBAR_OBJECT_ID, true, TOOLBAR_Z_INDEX, bounds, [
+          { id: "full_screen_overlay", bounds, behavior: "interactive" },
+        ]);
+      };
+      updateOverlay();
+      window.addEventListener("resize", updateOverlay);
       return () => {
+        window.removeEventListener("resize", updateOverlay);
         void syncRenderObject(TOOLBAR_OBJECT_ID, false, TOOLBAR_Z_INDEX, null, []);
       };
     }

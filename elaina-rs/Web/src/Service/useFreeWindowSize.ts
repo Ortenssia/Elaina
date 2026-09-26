@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
 
 const STORAGE_KEY = "elaina_window_size";
@@ -6,6 +6,8 @@ const DEFAULT_SIZE = { width: 850, height: 650 };
 
 /** Window geometry is a local presentation preference, in logical pixels. */
 export function useFreeWindowSize() {
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [isWindowReady, setIsWindowReady] = useState(false);
   useEffect(() => {
     const appWindow = getCurrentWindow();
     let disposed = false;
@@ -18,7 +20,9 @@ export function useFreeWindowSize() {
       timer = window.setTimeout(async () => {
         try {
           const maximized = await appWindow.isMaximized();
-          if (disposed || currentRevision !== revision || maximized) return;
+          if (disposed || currentRevision !== revision) return;
+          setIsDesktop(maximized);
+          if (maximized) return;
           const { innerWidth: width, innerHeight: height } = window;
           if (width >= 480 && height >= 360) {
             localStorage.setItem(STORAGE_KEY, JSON.stringify({ width, height }));
@@ -47,12 +51,18 @@ export function useFreeWindowSize() {
             Math.max(360, Math.min(size.height, available?.height ?? 2160)),
           ));
         }
+        if (disposed) return;
+        // Keep a normal restore size, then use the monitor work area for layout.
+        if (!maximized) await appWindow.maximize();
+        if (!disposed) setIsDesktop(await appWindow.isMaximized());
       } catch (error) {
-        console.warn("Unable to restore companion window size:", error);
+        console.warn("Desktop layout unavailable; using a normal window:", error);
+        if (!disposed) setIsDesktop(false);
       } finally {
         if (!disposed) {
           window.addEventListener("resize", save);
           listening = true;
+          setIsWindowReady(true);
         }
       }
     };
@@ -63,4 +73,5 @@ export function useFreeWindowSize() {
       if (listening) window.removeEventListener("resize", save);
     };
   }, []);
+  return { isDesktop, isWindowReady };
 }

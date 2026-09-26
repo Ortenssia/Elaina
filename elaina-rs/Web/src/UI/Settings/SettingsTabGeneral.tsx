@@ -1152,7 +1152,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <span className="text-[var(--elaina-text-main)]">窗口保持最上层</span>
               </label>
               <div className="col-span-2 text-[var(--elaina-text-muted)]">
-                拖动空白处或看板娘移动窗口，拖动窗口边缘调整大小。在看板娘或空白处滚动滚轮，可整体缩放看板娘、气泡和按钮；缩放时浮现大小滑条，停止操作两秒后自动隐藏。尺寸自动记忆。
+                主界面默认使用整个桌面工作区。拖动看板娘或界面内空白处移动整组内容；解锁布局后可在整个工作区摆放组件。还原为普通窗口后可拖动窗口边缘调整大小。在看板娘或空白处滚动滚轮，可整体缩放看板娘、气泡和按钮；缩放时浮现大小滑条，停止操作两秒后自动隐藏。尺寸自动记忆。
               </div>
               <label htmlFor="companion-escape-action" className="text-[var(--elaina-text-muted)]">Esc 最外层操作</label>
               <select id="companion-escape-action" name="companion_escape_action"

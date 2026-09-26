@@ -1770,6 +1770,9 @@ export const commandBus = {
       () => undefined,
     ),
 
+  prepareTtsService: (service: string, model: string) =>
+    dispatchProtocolCommand("service.tts", "speech_service_start", { service, model, verify_ready: true }).then(() => undefined),
+
   startAllTtsServices: () =>
     dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
 

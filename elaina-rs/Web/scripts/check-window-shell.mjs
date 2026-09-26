@@ -227,7 +227,7 @@ if (!/appWindow\.minimize\(\)/.test(files.windowControls)
 }
 
 if (JSON.stringify(mainControlsCapability.windows) !== JSON.stringify(["main"])
-  || !["core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
+  || !["core:window:allow-minimize", "core:window:allow-maximize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
     .every((permission) => mainControlsCapability.permissions.includes(permission))) {
   violations.push("main window controls require scoped Tauri minimize/maximize permissions");
 }

@@ -407,3 +407,28 @@ async fn reaper_stops_only_the_idle_supervised_process() {
     assert_eq!(a_after_expiry, None);
     println!("tts_memory_smoke active_pid={a_pid:?} idle_pid={b_pid:?} idle_stopped=true active_preserved=true final_stopped=true");
 }
+
+
+#[tokio::test]
+async fn readiness_probe_cannot_pass_using_a_cached_waveform() {
+    let fixture = Fixture::new();
+    let provider = fixture.service.config.read().unwrap().tts_primary.provider.clone();
+    let path = fixture.cached_path(&provider);
+    std::fs::write(&path, wav()).unwrap();
+    assert_eq!(fixture.service.synthesize(TEXT, "Normal", None, None).await.unwrap(), path.to_string_lossy());
+    // No provider or supervised service is registered. Ordinary cached playback
+    // succeeds, but readiness must attempt the primary model and report failure.
+    fixture.service.config.write().unwrap().companion.tts_cross_engine_fallback = true;
+    assert!(fixture.service.synthesize_inner(TEXT, "Normal", None, None, true).await.is_err());
+    assert_eq!(std::fs::read(path).unwrap(), wav());
+}
+
+#[tokio::test]
+async fn readiness_command_rejects_a_different_model_without_starting_it() {
+    let fixture = Fixture::new();
+    let provider = fixture.service.config.read().unwrap().tts_primary.provider.clone();
+    let command = AppCommand::new("readiness-route", "test", "service.tts", CommandKind::SpeechServiceStart)
+        .with_payload(json!({"service":provider,"model":"different-model","verify_ready":true}));
+    let error = fixture.service.handle_command(command).await.unwrap_err();
+    assert!(error.to_string().contains("Selected voice route changed"));
+}

@@ -1,0 +1,138 @@
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { resolve, join, sep, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { build } from 'vite';
+
+// Production loading UI and bootstrap with a controllable native readiness boundary.
+// This fixture does not claim real model inference or foreground native input.
+const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const fixture = mkdtempSync(join(tmpdir(), 'elaina-loading-'));
+const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
+const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === 'win32'
+  ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : 'chromium');
+const assets = join(web, 'dist/assets');
+const css = readFileSync(join(assets, readdirSync(assets).find(name => name.endsWith('.css'))));
+writeFileSync(join(fixture, 'index.html'), '<html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><style>*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root"></div><script type="module" src="/entry.tsx"></script></body></html>');
+writeFileSync(join(fixture, 'entry.tsx'), `
+import React from 'react';
+import{createRoot}from'react-dom/client';
+import LoadingScreen from ${source('UI/LoadingScreen.tsx')};
+import{useRuntimeBootstrap}from ${source('Service/useRuntimeBootstrap.ts')};
+import{useToolbarRenderSync}from ${source('Renderer/useToolbarRenderSync.ts')};
+import{HitRegionRegistry}from ${source('Renderer/HitRegionRegistry.ts')};
+window.requestAnimationFrame=callback=>window.setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=id=>window.clearTimeout(id);
+const noop=()=>{};let id=0,mode='prod',minimizes=0,maximizes=0,quits=0,drags=0,completions=0,statusPolls=0;
+const probes=[],updates=[],errors=[],unexpected=[];let current;
+window.addEventListener('error',e=>errors.push(e.message));window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
+const sprite='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="purple"/></svg>');
+window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:noop};
+window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>++id,unregisterCallback:noop,convertFileSrc:()=>sprite,
+ invoke:async(name,args)=>{
+  if(name==='plugin:event|listen')return ++id;
+  if(name==='plugin:event|unlisten')return;
+  if(name==='plugin:window|minimize'){minimizes++;return;}
+  if(name==='plugin:window|toggle_maximize'){maximizes++;return;}
+  if(name==='plugin:window|start_dragging'){drags++;return;}
+  if(name==='dispatch_app_command'){
+   const command=args.command,p=command.payload;let payload;
+   switch(command.kind){
+    case'window_launch_mode_read':payload=mode;break;
+    case'window_quit':quits++;payload={};break;
+    case'settings_read':
+     if(p.scope==='status')payload={intimacy:10,mood:'Normal',level_description:'fixture'};
+     else if(p.scope==='life_state')payload={offline_travel_bridge:null};
+     else if(p.scope==='runtime_config')payload={tts_primary:{provider:'Style-Bert-VITS2-JPEXTRA',model:'fixture'},companion:{tts_speech_language:'ja'},roleplay:{}};
+     else throw Error('Unexpected settings scope '+p.scope);break;
+    case'render_resource_read':payload='fixture-avatar';break;
+    case'speech_service_status':statusPolls++;payload=[{service:'style-bert-vits2-jpextra',label:'Fixture TTS',online:true,model_status:'unknown'}];break;
+    case'speech_service_start':
+     if(p.service!=='style-bert-vits2-jpextra'||p.model!=='fixture'||p.verify_ready!==true)throw Error('Readiness route/flag not bound');
+     return await new Promise((resolve,reject)=>probes.push({resolve:()=>resolve({ok:true,payload:{}}),reject}));
+    case'window_click_through_update':updates.push(p);payload={};break;
+    default:throw Error('Unexpected protocol command '+command.kind);
+   }
+   return{ok:true,payload};
+  }
+  unexpected.push(name);throw Error('Unexpected fixture IPC: '+name);
+ }};
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+const wait=async(fn)=>{for(let i=0;i<250;i++){if(fn())return;await pause(20);}throw Error('condition timeout');};
+const assert=(value,message)=>{if(!value)throw Error(message);};
+const overlay=()=>document.querySelector('[data-loading-window-controls]');
+const skip=()=>document.querySelector('[data-skip-engine-loading]');
+const background=()=>document.querySelector('[data-native-interactive="background_engine_loading"]');
+const stage=()=>current.loadingSteps.find(s=>s.id==='tts');
+const reachable=element=>{assert(element,'Missing control');const r=element.getBoundingClientRect();assert(r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,'Control outside viewport');const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);assert(element===hit||element.contains(hit),'Control is covered');};
+function Fixture(){
+ const boot=useRuntimeBootstrap({setCharacterState:noop,setLevelDesc:noop,setMascotMood:noop,setRuntimeConfig:noop,setStatusText:noop,setTtsServices:noop,showSystemNotice:noop});current=boot;
+ useToolbarRenderSync(boot.loadingVisible);
+ return <><div data-main-ready={!boot.loadingVisible}>Companion</div><LoadingScreen model={{visible:boot.loadingVisible,steps:boot.loadingSteps,launchMode:boot.launchMode}} actions={{onAnimationEnd:()=>{completions++;boot.setLoadingVisible(false);}}}/></>;
+}
+(async()=>{
+ let root=createRoot(document.getElementById('root'));root.render(<Fixture/>);
+ await wait(()=>probes.length===1&&overlay());await pause(100);
+ assert(innerWidth>=480&&innerHeight>=360,'Fixture smaller than supported minimum');
+ for(const label of ['最小化窗口','最大化或还原窗口','退出应用']){
+  const button=document.querySelector('button[aria-label="'+label+'"]');reachable(button);button.dispatchEvent(new MouseEvent('mousedown',{button:0,bubbles:true,cancelable:true}));button.click();
+ }
+ await pause(30);assert(minimizes===1&&maximizes===1&&quits===1&&drags===0,'Loading window controls dispatched incorrectly');reachable(skip());
+ const actualWidth=innerWidth;Object.defineProperty(window,'innerWidth',{configurable:true,value:1920});window.dispatchEvent(new Event('resize'));await pause(30);
+ assert(updates.at(-1).hit_regions[0].bounds.width===1920,'Loading input stays trapped at pre-maximize size');Object.defineProperty(window,'innerWidth',{configurable:true,value:actualWidth});window.dispatchEvent(new Event('resize'));
+ await pause(2200);assert(stage().status==='loading'&&overlay()&&completions===0,'TCP online falsely finished engine readiness');
+ assert(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')==='3','Loading progress not based on completed stages');
+ skip().click();skip().click();await pause(550);
+ assert(!overlay()&&background()&&completions===1&&!current.loadingVisible,'Production skip did not enter exactly once');
+ assert(stage().status==='loading'&&probes.length===1,'Skip restarted or cancelled background loading');
+ assert(background().querySelector('progress').value===3&&background().querySelectorAll('progress').length===2,'Background loading progress missing or inflated');
+ await pause(3200);assert(background()&&stage().status==='loading'&&completions===1&&statusPolls>=4,'Pending model disappeared or finished on a timer');
+ assert(HitRegionRegistry.getAll().some(r=>r.id==='background_engine_loading'),'Background status has no native hit target');
+ assert(!updates.at(-1).hit_regions.some(r=>r.id==='full_screen_overlay'),'Skip retained fullscreen click capture');
+ probes[0].resolve();await wait(()=>stage().status==='done');await pause(100);
+ assert(background().textContent.includes('语音试合成通过')&&background().querySelector('progress').value===5,'Successful uncached synthesis did not complete progress');
+ assert(background().querySelectorAll('progress').length===1,'Completed model still animates as pending');await pause(4100);
+ assert(!background()&&completions===1,'Completion status did not fade or entered twice');root.unmount();await pause(100);
+ assert(HitRegionRegistry.getAll().length===0,'Success unmount leaked hit targets');
+ mode='dev';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===2&&current.launchMode==='dev');await pause(100);reachable(skip());
+ for(const button of overlay().querySelectorAll('button'))reachable(button);
+ skip().click();await pause(550);assert(background()&&completions===2,'Development skip missing');probes[1].reject(Error('fixture model inference failed'));await wait(()=>stage().status==='error');await pause(4200);
+ assert(background()?.textContent.includes('fixture model inference failed'),'Readiness failure lost its diagnostic');assert(background().querySelector('progress').value===4&&!background().textContent.includes('语音试合成通过'),'Failure presented as complete');
+ assert(completions===2,'Readiness failure duplicated completion');background().querySelector('button').click();await pause(40);assert(!background(),'Failed status cannot be dismissed');root.unmount();await pause(100);
+ mode='prod';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===3);root.unmount();const pollsAtUnmount=statusPolls;probes[2].resolve();await pause(1200);
+ assert(statusPolls===pollsAtUnmount&&completions===2&&HitRegionRegistry.getAll().length===0,'Unmount did not cancel polling/late completion');assert(!unexpected.length&&!errors.length,'Unexpected IPC/runtime errors: '+JSON.stringify({unexpected,errors}));
+ const evidence={passed:true,minimizes,maximizes,quits,completions,statusPolls,checks:['minimum-size loading window controls and skip reachability','loading native hit area follows maximize/resize','production and development skip enter exactly once','port-online stays pending until real readiness response','background progress survives skip and delayed readiness','successful readiness fades after four seconds','failed readiness remains visible and below full progress','native click-through restored after skip','unmount polling/timer/region cleanup'],limits:['Native APIs and model response mocked; real uncached synthesis policy covered separately by Rust tests']};
+ document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
+})().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,mode,minimizes,maximizes,quits,completions,statusPolls,steps:current?.loadingSteps,unexpected,errors,viewport:{width:innerWidth,height:innerHeight},dom:document.getElementById('root')?.innerHTML.slice(-1500)});document.body.append(pre);});
+`);
+let server;
+const profile = mkdtempSync(join(tmpdir(), 'elaina-loading-browser-'));
+try {
+  const out = join(fixture, 'dist');
+  await build({ root: fixture, configFile: join(web, 'vite.config.ts'), logLevel: 'warn', build: { outDir: out, emptyOutDir: true, rollupOptions: { input: { index: join(fixture, 'index.html') } } } });
+  server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/style.css') { res.setHeader('Content-Type', 'text/css'); return res.end(css); }
+    const file = resolve(out, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!file.startsWith(out + sep) || !existsSync(file)) { res.writeHead(404); return res.end(); }
+    res.setHeader('Content-Type', file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
+    res.end(readFileSync(file));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  let output = '', errors = '';
+  await new Promise((done, fail) => {
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=500,520', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
+    const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
+    child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });
+  });
+  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
+  if (!match) throw Error('No browser evidence: ' + errors.slice(-1200));
+  const result = JSON.parse(match[1].replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<'));
+  console.log(JSON.stringify(result, null, 2));
+  if (!result.passed) throw Error(result.error);
+} finally {
+  if (server) await new Promise(r => server.close(r));
+  for (const path of [fixture, profile]) try { rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+}

@@ -23,7 +23,8 @@ import CompanionStage from ${source('UI/CompanionStage.tsx')};
 import{HitRegionRegistry}from ${source('Renderer/HitRegionRegistry.ts')};
 import{useToolbarRenderSync}from ${source('Renderer/useToolbarRenderSync.ts')};
 window.requestAnimationFrame=callback=>window.setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=id=>window.clearTimeout(id);
-const noop=()=>{};let id=0,drags=0,clicks=0,maximized=false,updates=[],sizes=[],resizes=[],unexpected=[];
+const desktopViewport={width:window.innerWidth,height:window.innerHeight};
+const noop=()=>{};let maximizes=0,shellDesktop=false;let id=0,drags=0,clicks=0,maximized=false,updates=[],sizes=[],resizes=[],unexpected=[];
 let change,top,remount;const errors=[];const warn=console.warn;console.warn=(...args)=>{errors.push(args.map(String).join(' '));warn(...args);};window.addEventListener('error',e=>errors.push(e.message));window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 const sprite='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><rect width="330" height="500" fill="purple"/></svg>');
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:noop};
@@ -33,6 +34,11 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
   if(name==='plugin:event|listen')return ++id;
   if(name==='plugin:event|unlisten'||name==='plugin:window|set_always_on_top')return;
   if(name==='plugin:window|current_monitor'||name==='plugin:window|primary_monitor')return {name:'fixture',scaleFactor:2,size:{width:3840,height:2160},position:{x:0,y:0},workArea:{position:{x:0,y:0},size:{width:3840,height:2080}}};
+  if(name==='plugin:window|maximize'){
+   maximizes++;await new Promise(resolve=>setTimeout(resolve,80));
+   if(document.querySelector('[data-companion-scene]'))throw Error('Scene restored before native desktop geometry');
+   maximized=true;return;
+  }
   if(name==='plugin:window|is_maximized')return maximized;
   if(name==='plugin:window|set_size'){sizes.push(JSON.parse(JSON.stringify(args.value)).Logical);return;}
   if(name==='plugin:window|start_dragging'){drags++;return;}
@@ -75,14 +81,15 @@ const saved=()=>JSON.parse(localStorage.getItem('elaina_layout_offsets')??'{}');
   const[override,setOverride]=useState({});change=setOverride;
   const[alwaysOnTop,setTop]=useState(true);top=setTop;
   const[key,setKey]=useState(0);remount=()=>setKey(k=>k+1);
-  const shell=useWindowShell({alwaysOnTop});useToolbarRenderSync(false);
+  const shell=useWindowShell({alwaysOnTop});shellDesktop=shell.isDesktop;useToolbarRenderSync(false);
   const refs={cameraPreviewRef:useRef(null),cameraVideoRef:useRef(null),chatPanelRef:useRef(null),controlBarRef:useRef(null),headerBadgesRef:useRef(null)};
-  const model={hasActiveAudio:false,buildMark:'fixture',bubbleActionText:'',bubbleText:'测试整体缩放时气泡和看板娘保持相对位置',bubbleSubtitleText:'',bubbleVisible:true,cameraOpen:false,currentSkinPath:'fixture',skinRenderRevision:0,submissionLocked:false,inputText:'',intimacy:10,isControlsVisible:true,keyboardOpen:false,mascotMood:'Normal',mascotRenderScale:2,mascotOnlyCapture:false,companionCaptureSuppressed:false,mediaBusy:false,micActive:false,motionGroup:'Idle',mouthSignal:CLOSED_MOUTH_SIGNAL,showSettings:false,statusText:'ready',systemNotice:'',userBubbleText:'',userBubbleVisible:false,voiceEnabled:false,ttsServices:[],activeCapabilityBubbles:new Map(),...override};
+  const model={isDesktop:false,hasActiveAudio:false,buildMark:'fixture',bubbleActionText:'',bubbleText:'测试整体缩放时气泡和看板娘保持相对位置',bubbleSubtitleText:'',bubbleVisible:true,cameraOpen:false,currentSkinPath:'fixture',skinRenderRevision:0,submissionLocked:false,inputText:'',intimacy:10,isControlsVisible:true,keyboardOpen:false,mascotMood:'Normal',mascotRenderScale:2,mascotOnlyCapture:false,companionCaptureSuppressed:false,mediaBusy:false,micActive:false,motionGroup:'Idle',mouthSignal:CLOSED_MOUTH_SIGNAL,showSettings:false,statusText:'ready',systemNotice:'',userBubbleText:'',userBubbleVisible:false,voiceEnabled:false,ttsServices:[],activeCapabilityBubbles:new Map(),...override};
   const actions=new Proxy({onStartWindowDrag:shell.startWindowDrag,onMascotPartClick:()=>clicks++},{get:(target,key)=>target[key]??noop});
-  return <CompanionStage key={key} refs={refs} model={model} actions={actions}/>;
+  return shell.isWindowReady ? <CompanionStage key={key} refs={refs} model={model} actions={actions}/> : null;
  }
  const root=createRoot(document.getElementById('root'));root.render(<React.StrictMode><Fixture/></React.StrictMode>);
  await wait(()=>document.querySelector('canvas')&&sizes.length);await pause(600);
+ assert(maximizes===1&&shellDesktop,'startup did not maximize into desktop work area');
  assert(!slider(),'zoom controls visible before zoom');surface().dispatchEvent(new MouseEvent('mousemove',{bubbles:true}));await pause(50);assert(!slider(),'ordinary hover reveals zoom controls');
  assert(zoom()===0.8&&storedZoom()===0.8,'legacy mascot scale not migrated to scene');
  close(saved().mascot.x,-133,'legacy horizontal zoom translation not removed');close(saved().mascot.y,-120,'legacy vertical zoom translation not removed');
@@ -154,6 +161,7 @@ const saved=()=>JSON.parse(localStorage.getItem('elaina_layout_offsets')??'{}');
  assert(drags===dragsBeforeEdit,'layout editing moved native window');
  pointer(edit,'pointerdown',200,200);pointer(edit,'pointercancel',200,200);const position=saved().mascot.x;pointer(edit,'pointermove',300,300);assert(saved().mascot.x===position,'cancelled layout drag continued');
  Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('保存并锁定布局')).click();await pause(40);await range(100);
+ maximized=false;
  const initialSizes=sizes.length;top(false);await pause(60);assert(sizes.length===initialSizes,'always-on-top reset free size');
  Object.defineProperty(window,'innerWidth',{configurable:true,value:520});Object.defineProperty(window,'innerHeight',{configurable:true,value:400});
  window.dispatchEvent(new Event('resize'));await pause(350);
@@ -170,10 +178,32 @@ const saved=()=>JSON.parse(localStorage.getItem('elaina_layout_offsets')??'{}');
  const offscreen=boxes().mascot;wheel(surface());await pause(30);await range(250);await range(110);close(boxes().mascot.left,offscreen.left,'edge-clamped zoom round trip moved x');close(boxes().mascot.top,offscreen.top,'edge-clamped zoom round trip moved y');
  const migrated=JSON.stringify(saved());remount();await pause(100);assert(JSON.stringify(saved())===migrated&&zoom()===1.1,'migration repeated after reload');
  localStorage.removeItem('elaina_companion_zoom');localStorage.setItem('elaina_layout_offsets','null');remount();await pause(100);assert(zoom()===1&&!slider(),'malformed layout broke stage');
+ // A desktop canvas must allow editing beyond the old bottom-right window,
+ // while only companion surfaces consume clicks outside layout edit mode.
+ Object.defineProperty(window,'innerWidth',{configurable:true,value:desktopViewport.width});Object.defineProperty(window,'innerHeight',{configurable:true,value:desktopViewport.height});
+ window.dispatchEvent(new Event('resize'));change({isDesktop:true});await pause(300);
+ assert(!HitRegionRegistry.getAll().some(r=>r.id==='companion_window'),'desktop blank space consumes every click');
+ assert(!document.querySelector('[data-window-resize]'),'desktop mode kept small-window resize edges');
+ wheel(document.querySelector('canvas'));await pause(40);await range(50);
+ document.querySelector('button[title^="微调UI布局"]').click();await pause(80);
+ assert(HitRegionRegistry.getAll().some(r=>r.id==='companion_window'),'desktop edit mode has no full work-area input');
+ const bubble=document.querySelector('[data-native-interactive="draggable_wrapper_bubble"]'),overlay=bubble.querySelector('[data-no-drag]'),br=bubble.getBoundingClientRect();
+ pointer(overlay,'pointerdown',br.left+10,br.top+10);pointer(overlay,'pointermove',90,110);await pause(50);pointer(overlay,'pointerup',90,110);
+ close(bubble.getBoundingClientRect().left,80,'50% layout cannot reach desktop left side');close(bubble.getBoundingClientRect().top,100,'50% layout cannot reach desktop top side');
+ window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(50);
+ assert(!document.querySelector('[data-native-interactive="companion_layout_controls"]'),'Escape did not exit desktop editing');
+ assert(!HitRegionRegistry.getAll().some(r=>r.id==='companion_window'),'exiting edit retained full desktop input');
+ await range(100);const hit=canvasPoint(),beforeScene=boxes(),beforeNative=drags;
+ pointer(hit.canvas,'pointerdown',hit.x,hit.y);pointer(hit.canvas,'pointermove',hit.x-160,hit.y-80);pointer(hit.canvas,'pointerup',hit.x-160,hit.y-80);await pause(50);
+ close(boxes().mascot.left,beforeScene.mascot.left-160,'desktop mascot does not move the scene');close(boxes().bubble.left,beforeScene.bubble.left-160,'desktop drag split scene horizontal positions');
+ close(boxes().mascot.top,beforeScene.mascot.top-80,'desktop scene vertical drag wrong');assert(drags===beforeNative,'desktop drag restored/moved native window');
+ const storedPosition=JSON.parse(localStorage.getItem('elaina_companion_position'));assert(storedPosition.x===-160&&storedPosition.y===-80,'desktop position not remembered');
+ assert(!HitRegionRegistry.getAll().some(r=>r.bounds.x<=20&&r.bounds.x+r.bounds.width>=20&&r.bounds.y<=300&&r.bounds.y+r.bounds.height>=300),'unrelated desktop area is not click-through');
+ change({isDesktop:true,mascotOnlyCapture:true});await pause(60);assert(!HitRegionRegistry.getAll().some(r=>r.id==='companion_window'||r.id==='companion_zoom_controls'),'desktop capture retained chrome');
  root.unmount();await pause(100);assert(HitRegionRegistry.getAll().length===0,'unmount leaked native regions');
  localStorage.setItem('elaina_window_size',JSON.stringify({width:999999,height:999999}));const next=createRoot(document.getElementById('root'));next.render(<Fixture/>);await wait(()=>sizes.at(-1).width===1920);assert(sizes.at(-1).height===1040,'monitor DPI/work area clamp failed');next.unmount();
  assert(unexpected.length===0,'unexpected IPC: '+unexpected.join(','));
- const evidence={passed:true,drags,clicks,resizeDirections:resizes,checks:['full viewport native hit regions','blank and mascot native drag routing','click and drag separation','pointer cancellation','button/input exclusions','all eight resize edges','uniform scene geometry and text scaling','relative positions and edge zoom round trips','post-zoom DOM hit targets and canvas resolution','rapid wheel batching','transient HUD idle/held/cancel timing','continuous 25-300% group zoom','one-time legacy migration and persisted reload','reachable resized layout','layout drag isolation','maximized-size exclusion','logical DPI restore clamp','capture and StrictMode cleanup'],limits:['IPC mocked; no claim of foreground OS pointer ergonomics']};
+ const evidence={passed:true,drags,clicks,resizeDirections:resizes,checks:['full viewport native hit regions','blank and mascot native drag routing','click and drag separation','pointer cancellation','button/input exclusions','all eight resize edges','uniform scene geometry and text scaling','relative positions and edge zoom round trips','post-zoom DOM hit targets and canvas resolution','rapid wheel batching','transient HUD idle/held/cancel timing','continuous 25-300% group zoom','one-time legacy migration and persisted reload','reachable resized layout','layout drag isolation','maximized-size exclusion','logical DPI restore clamp','capture and StrictMode cleanup','native work-area maximize with ordinary restore size','desktop scene drag without native restore','50% editing across the desktop','desktop pass-through and Escape edit cleanup'],limits:['IPC mocked; no claim of foreground OS pointer ergonomics']};
  document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
 })().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,drags,clicks,sizes,resizes,unexpected,errors,dom:document.getElementById('root')?.innerHTML.slice(0,800)});document.body.append(pre);});
 `);
@@ -193,7 +223,7 @@ try {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   let output = '', errors = '';
   await new Promise((done, fail) => {
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=1100,850', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=1920,1200', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
     const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
     child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });

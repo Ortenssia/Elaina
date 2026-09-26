@@ -11,7 +11,7 @@ interface UseWindowShellParams {
 }
 
 export const useWindowShell = ({ alwaysOnTop = true }: UseWindowShellParams) => {
-  useFreeWindowSize();
+  const { isDesktop, isWindowReady } = useFreeWindowSize();
   const platformWindow = useManagedWindowController("platform");
 
   const quitApp = () => {
@@ -34,6 +34,8 @@ export const useWindowShell = ({ alwaysOnTop = true }: UseWindowShellParams) => 
   }, [alwaysOnTop]);
 
   return {
+    isDesktop,
+    isWindowReady,
     showPlatform: platformWindow.isOpen,
     platformWindowResolved: platformWindow.isResolved,
     openPlatform: () => {

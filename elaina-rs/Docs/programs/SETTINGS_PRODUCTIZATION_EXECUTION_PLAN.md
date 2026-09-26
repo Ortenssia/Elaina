@@ -3707,3 +3707,154 @@ HUD and window edges allow recovery. Foreground native drag ergonomics, perceive
 visual quality and Linux/macOS end-to-end behavior remain unverified. The shared
 build includes pre-existing concurrent work; this commit contains only the
 scene-zoom repair, its settings help, regression additions and planning record.
+
+
+## Loading controls and desktop-wide layout (2026-09-26)
+
+Status: completed and verified. The plan below was recorded before implementation.
+
+Scope: add minimize/maximize/quit controls to the loading screen, make the skip
+entry available in production and development, and remove the small native-window
+boundary from companion layout. Default to the current monitor work area, move
+the scene within that desktop canvas, and allow individual widgets to move across
+the work area at any zoom. Preserve desktop clicks outside companion surfaces.
+The confirmed skip behavior enters the UI immediately while engine loading
+proceeds in the background with visible stage progress.
+
+Affected surfaces: loading presentation and shell binding, native window geometry,
+companion scene input/geometry and native hit regions, mascot drag routing,
+General settings help, main-window permissions and executable regressions.
+Preserve unrelated shared-workspace edits.
+
+Path/OS compatibility: use Tauri maximize/work-area APIs without absolute paths.
+Retain explicit native maximize failure diagnostics and a usable windowed fallback;
+the restore button returns to the remembered ordinary window dimensions. Global
+layout refers to the current monitor work area, not an opaque fullscreen overlay
+or a forced multi-monitor window spanning mixed DPI screens.
+
+Implementation steps: keep loading controls outside scrollable content and visible
+at the minimum window size; reuse shared native window actions and guard single
+loading completion. Expose skip in both modes with accurate background-loading
+text. Start the main shell maximized and track actual maximize/restore state.
+In desktop mode drag the scene rather than restoring/moving the native window;
+map widget editing through the scene transform and clamp only at desktop edges,
+without reintroducing position drift during zoom. Register full-viewport input
+only during loading/editing, and visible companion surfaces otherwise. Keep
+layout exit and window buttons reachable outside scene zoom.
+
+Verification: extend the production browser fixture to exercise maximize/restore,
+desktop scene dragging, editing beyond the former 850x650 area at different zooms,
+normal desktop pass-through, edit-mode input and Escape cleanup. Check loading
+buttons and prod/dev skip, exactly-once completion, background completion and
+minimum-size control reachability. Run the full Web build, workspace check and
+Windows Debug build; verify compressed embedded frontend assets and hidden
+exact-artifact lifecycle smoke, then deploy and recheck repository Startup.
+
+Real-run plan: background headless production React tests plus hidden native
+executable smoke. No routine foreground desktop automation or claim of native
+foreground ergonomics from mocked IPC.
+
+Startup sync plan: replace repository Startup/elaina-tauri-debug.exe after
+verification; leave Release and running user processes intact.
+
+Rollback/follow-up risks: native maximize support depends on the desktop
+compositor. Very large zoom can exceed physical screen space, so preserve
+unscaled recovery controls. Legacy window sizes remain useful for explicit
+restore; saved layout/zoom values must survive.
+
+Commit: `fix(companion): verify engine readiness and unlock desktop layout`.
+
+User refinement before code: skipping must enter immediately, keep loading in
+the background, and show a progress bar. Completion must mean the configured
+model can actually synthesize, not merely that a TCP port is listening.
+
+Readiness refinement: reuse the existing selected-provider prewarm path via an
+optional `verify_ready` flag and expected model on `speech_service_start`; default
+start semantics remain unchanged. The verification path performs uncached silent
+synthesis of the selected route, rejects fallback as proof of that route, checks
+valid audio, and detects a changed selection. The frontend awaits this result
+while displaying live service/model preparation stages, including after skip.
+Show completed startup stages plus an indeterminate current-stage bar, not an
+invented model-loading percentage. Failure remains visibly failed and does not
+become success at a timer boundary. Add backend readiness-policy coverage and
+executable frontend tests for port-online-but-probe-pending, delayed success,
+failure, skip continuity and exactly-once completion.
+
+
+Changed: loading and layout-edit chrome reuse native minimize/maximize/quit
+controls outside the scene transform. Both launch modes expose skip, with one
+completion callback. The normal loading screen and background status show actual
+completed stages and an indeterminate active stage. Background success hides
+after four seconds; a failed stage remains failed and visible until dismissed.
+Native overlay hit bounds now follow resize/maximize, so loading controls remain
+clickable beyond the original window bounds.
+
+The configured TTS route must produce valid, uncached silent audio before startup
+marks it ready. Readiness disables cross-engine fallback as proof of the selected
+route, checks the expected provider/model, and serializes overlapping prewarm
+requests. A listening port only changes the preparation label. Skip does not
+cancel or restart the readiness request. Ordinary service-start commands retain
+their previous semantics.
+
+Desktop layout uses the current monitor work area, with scene drag keeping the
+maximized native window in place. Layout editing maps pointer deltas and screen
+bounds through the group zoom and can reach the entire desktop at 50% scale.
+Escape exits editing and clears full-viewport click capture. Visible companion
+surfaces remain interactive while unrelated desktop areas pass through. Ordinary
+restored windows retain native dragging and edge resizing. Scene persistence is
+loaded after native geometry settles, and viewport recovery only runs on display
+size changes or unusable offsets, preserving same-screen zoomed arrangements.
+
+Verified on Windows from WSL, all passed:
+
+- Full Web build (`npm --prefix elaina-rs/Web run build`), including TypeScript,
+  protocol/window/render/speech/startup/release/platform/boundary gates and Vite.
+- `cargo check --workspace --locked --offline` and
+  `cargo build -p elaina-tauri --locked --offline`.
+- `cargo test -p elaina-core --lib readiness_ --locked --offline`: 3 passing
+  tests, including a valid cached WAV that cannot satisfy readiness and a
+  mismatched expected model rejected without starting a service.
+- `node elaina-rs/Web/scripts/check-companion-window.mjs`: real production
+  React/canvas code in hidden headless Edge with an explicit mocked IPC boundary.
+  Checks cover group zoom, transient HUD, persistence, delayed native geometry,
+  whole-desktop editing at 50%, group dragging without native restore, ordinary
+  window input, click-through and cleanup.
+- `node elaina-rs/Web/scripts/check-loading-readiness.mjs`: production bootstrap
+  and loading components at a small viewport. Checks cover reachable window
+  controls, production/development skip, exactly-once entry, native overlay
+  resize, online-but-unready state, delayed success, persistent failure, background
+  hit regions, auto-hide and unmount/polling cleanup.
+
+Real-run result: frozen Windows Debug and deployed Startup artifacts both passed
+hidden `--settings-window-smoke`, including native parent ownership, production
+form submission and acknowledged close. Every current frontend asset was matched
+by decompressed SHA-256 and exact compressed bytes inside the executable; markers
+for loading controls, skip, background status, readiness and desktop placement were
+present. This native smoke verifies packaging and WebView integration, while the
+scenario-specific behavior is covered by the executable browser/Rust tests above.
+
+Startup sync result: repository `Startup/elaina-tauri-debug.exe` was replaced with
+the verified Debug artifact; both share SHA-256
+`94d239ffb9f96b5a9e336189c0988db26da9c5a7456a8e49c601cd01f6db7b34`.
+Evidence: `%TEMP%/elaina-desktop-loading-acceptance-YCxQmY/`, including
+`built-evidence.json`, `startup-evidence.json`, both browser logs, Rust test/check/
+build logs and Web build output. Restart the Debug app to load the new build.
+Release and existing running user processes were left intact.
+
+Problems encountered: the first desktop persistence regression caught individual
+widget recovery rewriting an intentionally zoomed layout on remount. Recovery is
+now keyed to viewport changes and unreasonable offsets; the full fixture passed.
+Review also found that full loading hit regions used initial dimensions; resize
+updates now have executable coverage. Existing Rust unused-code/import warnings,
+Vite chunk-size guidance and the native WebView teardown diagnostic did not fail
+builds or smoke results.
+
+Remaining risks/follow-up: no model-loading percentage API exists, so the UI labels
+stage completion and keeps model preparation indeterminate. Foreground native
+pointer ergonomics, perceived visuals, actual live model cold-start latency and
+Linux/macOS end-to-end behavior were not evaluated by this background pass. Very
+large zoom can exceed physical screen space; unscaled layout/HUD controls provide
+recovery. The shared build includes unrelated existing workspace work; the commit
+stages only this loading/readiness/desktop-layout change and its planning record.
+
+Commit: `fix(companion): verify engine readiness and unlock desktop layout`.

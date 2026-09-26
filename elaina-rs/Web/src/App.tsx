@@ -469,6 +469,7 @@ function MainWindow() {
   };
 
   const companionStage = useCompanionStageBinding({
+    isDesktop: windowShell.isDesktop,
     onStopAudio: handleSpeechStop,
     hasActiveAudio: companionAudio.audioActive,
     baseControlsVisible,
@@ -527,6 +528,7 @@ function MainWindow() {
   });
 
   const shellPanels = useShellPanelsBinding({
+    onQuit: windowShell.quitApp,
     closePlatform: () => {
       if (windowTarget === "platform") {
         import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
@@ -580,7 +582,7 @@ function MainWindow() {
         actions={shellPanels.loading.actions}
         model={shellPanels.loading.model}
       />
-      <CompanionStage
+      {windowShell.isWindowReady && <CompanionStage
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}
@@ -598,7 +600,7 @@ function MainWindow() {
             )}
           />
         ))}
-      />
+      />}
     </div>
   );
 }

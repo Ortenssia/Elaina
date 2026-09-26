@@ -4,6 +4,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { commandBus } from "../Service/commandBus";
 import { LoadingStyles } from "./Loading/LoadingAnimation";
 import { warmupOpeningPool, getRandomOpening, type Opening } from "../Service/openingGenerator";
+import WindowControls from "./WindowControls";
+import BackgroundLoadingStatus from "./Loading/BackgroundLoadingStatus";
 import { LoadingSteps } from "./Loading/LoadingSteps";
 
 export interface LoadingStep {
@@ -20,6 +22,7 @@ export interface LoadingScreenModel {
 }
 
 export interface LoadingScreenActions {
+  onQuit?: () => void;
   onAnimationEnd?: (opening: Opening) => void;
 }
 
@@ -30,7 +33,7 @@ interface Props {
 
 export default function LoadingScreen({ actions, model }: Props) {
   const { steps, visible, launchMode = "prod" } = model;
-  const { onAnimationEnd } = actions ?? {};
+  const { onAnimationEnd, onQuit = () => { void commandBus.quitApp().catch(() => getCurrentWindow().close()); } } = actions ?? {};
   const [fadingOut, setFadingOut] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [opening] = useState(() => {
@@ -167,11 +170,13 @@ export default function LoadingScreen({ actions, model }: Props) {
     prevVisible.current = visible;
   }, [visible]);
 
-  if (!visible || hidden) return null;
+  if (!visible || hidden) return <BackgroundLoadingStatus steps={steps} />;
 
   const totalSteps = steps.length;
   const doneCount = steps.filter((s) => s.status === "done").length;
   const progress = totalSteps > 0 ? doneCount / totalSteps : 0;
+  const currentStep = steps.find(step => step.status === "loading" || step.status === "pending");
+  const failedStep = steps.find(step => step.status === "error");
 
   return (
     <>
@@ -181,11 +186,11 @@ export default function LoadingScreen({ actions, model }: Props) {
         style={{
           position: "fixed",
           inset: 0,
-          zIndex: 9999,
+          zIndex: 20000,
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
-          justifyContent: "center",
+          justifyContent: "flex-start",
           background: "linear-gradient(160deg, #0f0a1e 0%, #1a0f35 45%, #0d1a2e 100%)",
           transition: "opacity 0.7s ease",
           opacity: fadingOut ? 0 : 1,
@@ -203,6 +208,11 @@ export default function LoadingScreen({ actions, model }: Props) {
           void appWindow.startDragging().catch((err) => console.debug("Window drag ignored:", err));
         }}
       >
+        <div data-loading-window-controls style={{ position: "absolute", top: 12, right: 16, zIndex: 2 }}>
+          <WindowControls onQuit={onQuit} />
+        </div>
+        <div data-loading-content style={{ width: "100%", flex: 1, minHeight: 0, overflowY: "auto", padding: "64px 20px 16px", cursor: "default" }}>
+        <div style={{ minHeight: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
         {/* Ambient glow blobs */}
         <div style={{
           position: "absolute", width: 320, height: 320, borderRadius: "50%",
@@ -363,7 +373,7 @@ export default function LoadingScreen({ actions, model }: Props) {
 
         {/* Progress bar */}
         <div style={{ width: 300, marginBottom: 12 }}>
-          <div style={{
+          <div role="progressbar" aria-label="启动阶段进度" aria-valuenow={doneCount} aria-valuemin={0} aria-valuemax={totalSteps} style={{
             height: 4, borderRadius: 99,
             background: "rgba(255,255,255,0.07)",
             overflow: "hidden", position: "relative",
@@ -388,9 +398,13 @@ export default function LoadingScreen({ actions, model }: Props) {
             display: "flex", justifyContent: "space-between", marginTop: 6,
             fontSize: 10, color: "rgba(196,168,245,0.4)", fontFamily: "monospace",
           }}>
-            <span>{doneCount}/{totalSteps} 引擎就绪</span>
+            <span>{doneCount}/{totalSteps} 启动阶段完成</span>
             <span>{Math.round(progress * 100)}%</span>
           </div>
+          <div role="status" style={{ marginTop: 8, fontSize: 12, color: failedStep ? "#fca5a5" : "#c4a8f5" }}>
+            {currentStep?.sublabel ?? failedStep?.sublabel ?? "模型已就绪，语音试合成通过"}
+          </div>
+          {currentStep && <progress aria-label="当前阶段仍在加载" style={{ width: "100%", height: 4, accentColor: "#c4a8f5", marginTop: 6 }} />}
         </div>
 
         {/* Bottom hint */}
@@ -401,38 +415,16 @@ export default function LoadingScreen({ actions, model }: Props) {
           {progress >= 1 ? "本小姐准备好了，稍等一下..." : "正在为本小姐的登场做准备..."}
         </div>
 
-        {/* Developer Bypass Skip Button */}
-        {launchMode === "dev" && (
-          <button
+        </div>
+        </div>
+        <div style={{ flexShrink: 0, padding: "10px 20px 18px", textAlign: "center", cursor: "default" }}>
+          <button type="button" data-skip-engine-loading disabled={fadingOut}
             onClick={handleSkipLoading}
-            style={{
-              width: 300,
-              padding: "8px 12px",
-              background: "rgba(124, 92, 191, 0.2)",
-              border: "1px solid rgba(196, 168, 245, 0.35)",
-              borderRadius: 8,
-              fontSize: 11,
-              color: "#e8d5ff",
-              cursor: "pointer",
-              transition: "all 0.2s ease",
-              marginTop: 14,
-              fontWeight: 600,
-              textAlign: "center",
-              boxShadow: "0 4px 12px rgba(124, 92, 191, 0.15)",
-              pointerEvents: "auto",
-            }}
-            onMouseOver={(e) => {
-              e.currentTarget.style.background = "rgba(124, 92, 191, 0.35)";
-              e.currentTarget.style.borderColor = "rgba(196, 168, 245, 0.65)";
-            }}
-            onMouseOut={(e) => {
-              e.currentTarget.style.background = "rgba(124, 92, 191, 0.2)";
-              e.currentTarget.style.borderColor = "rgba(196, 168, 245, 0.35)";
-            }}
-          >
-            ⚡ 跳过并进入应用 (开发调试)
+            style={{ padding: "9px 24px", background: "rgba(124,92,191,.25)", border: "1px solid rgba(196,168,245,.5)", borderRadius: 8, color: "#e8d5ff", cursor: "pointer", fontSize: 13 }}>
+            跳过引擎加载，先进入
           </button>
-        )}
+          <div style={{ color: "#bba8d6", fontSize: 11, marginTop: 6 }}>引擎会在后台继续加载，进度会保留在桌面上。</div>
+        </div>
       </div>
     </>
   );

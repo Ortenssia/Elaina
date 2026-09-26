@@ -16,6 +16,7 @@ interface MascotCanvasProps {
   motionGroup?: string; // "Idle", "Tap", "Flick"
   renderScale?: number;
   displayScale?: number;
+  onDragBy?: (dx: number, dy: number) => void;
   onDialogueTrigger?: (text: string) => void;
   onPartClick?: (partName: string) => void;
   onHoverChange?: (hovered: boolean) => void;
@@ -32,7 +33,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, displayScale = 1, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", renderScale = 2, displayScale = 1, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -49,6 +50,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     pointerId: number;
     startScreenX: number;
     startScreenY: number;
+    lastClientX: number;
+    lastClientY: number;
     moved: boolean;
   } | null>(null);
 
@@ -448,15 +451,23 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       pointerId: e.pointerId,
       startScreenX: e.screenX,
       startScreenY: e.screenY,
+      lastClientX: e.clientX,
+      lastClientY: e.clientY,
       moved: false,
     };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId || drag.moved) return;
-    if (Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag.moved && Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
     drag.moved = true;
+    if (onDragBy) {
+      onDragBy(e.clientX - drag.lastClientX, e.clientY - drag.lastClientY);
+      drag.lastClientX = e.clientX;
+      drag.lastClientY = e.clientY;
+      return;
+    }
     // The OS owns motion and per-monitor DPI once the gesture exceeds click slop.
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     dragStateRef.current = null;

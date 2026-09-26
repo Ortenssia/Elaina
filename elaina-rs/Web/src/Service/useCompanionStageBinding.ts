@@ -13,6 +13,7 @@ import type { CompanionSpeechStopAction } from "../UI/SpeechBubble";
 
 interface UseCompanionStageBindingParams {
   baseControlsVisible: boolean;
+  isDesktop: boolean;
   buildMark: string;
   bubbleActionText: string;
   bubbleText: string;
@@ -69,6 +70,7 @@ interface UseCompanionStageBindingParams {
 
 export const useCompanionStageBinding = ({
   baseControlsVisible,
+  isDesktop,
   buildMark,
   bubbleActionText,
   bubbleText,
@@ -131,6 +133,7 @@ export const useCompanionStageBinding = ({
   useToolbarRenderSync(isFullScreenOverlay);
 
   const model: CompanionStageModel = {
+    isDesktop,
     buildMark,
     bubbleActionText,
     bubbleText,
