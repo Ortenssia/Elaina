@@ -8,6 +8,7 @@ import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
+import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
 import UserSpeechBubble from "./UserSpeechBubble";
@@ -42,6 +43,7 @@ export interface CompanionStageModel {
   mouthSignal: MouthSignal;
   showSettings: boolean;
   statusText: string;
+  preparationSteps?: BootstrapStep[];
   systemNotice: string;
   userBubbleText: string;
   userBubbleVisible: boolean;
@@ -328,6 +330,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     mouthSignal,
     showSettings,
     statusText,
+    preparationSteps,
     systemNotice,
     userBubbleText,
     userBubbleVisible,
@@ -674,14 +677,15 @@ export default function CompanionStage(props: CompanionStageProps) {
         coordinateScale={sceneScale}
         className="z-50"
         label="顶部徽章"
-        activeInteraction={isControlsVisible}
+        activeInteraction={isControlsVisible || preparationSteps?.some(step => step.status !== "done")}
         interactionQuery=".pointer-events-auto"
       >
         <HeaderBadges
           panelRef={headerBadgesRef}
-          isVisible={isControlsVisible || isLayoutEditable}
+          isVisible={isControlsVisible || isLayoutEditable || !!preparationSteps?.some(step => step.status !== "done")}
           intimacy={intimacy}
           statusText={statusText}
+          preparationSteps={preparationSteps}
           micActive={micActive}
           buildMark={buildMark}
           isLayoutEditable={isLayoutEditable}

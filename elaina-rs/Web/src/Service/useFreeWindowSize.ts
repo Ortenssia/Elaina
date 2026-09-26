@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
 
 import { DESKTOP_LAYOUT_KEY, desktopGeometryChanging, expandToDesktop, isDesktopLayoutSurface } from "./desktopLayout";
@@ -7,9 +7,10 @@ const STORAGE_KEY = "elaina_window_size";
 const DEFAULT_SIZE = { width: 850, height: 650 };
 
 /** Window geometry is a local presentation preference, in logical pixels. */
-export function useFreeWindowSize() {
+export function useFreeWindowSize(startupVisible = false) {
   const [isDesktop, setIsDesktop] = useState(false);
-  const [isWindowReady, setIsWindowReady] = useState(false);
+  const [readyPhase, setReadyPhase] = useState<boolean | null>(null);
+  const transition = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     const appWindow = getCurrentWindow();
     let disposed = false;
@@ -21,7 +22,7 @@ export function useFreeWindowSize() {
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          if (desktopGeometryChanging()) return;
+          if (startupVisible || desktopGeometryChanging()) return;
           const maximized = await appWindow.isMaximized();
           if (disposed || currentRevision !== revision) return;
           const desktop = isDesktopLayoutSurface();
@@ -39,8 +40,9 @@ export function useFreeWindowSize() {
     };
 
     const restore = async () => {
+      if (disposed) return;
       try {
-        if (localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
+        if (!startupVisible && localStorage.getItem(DESKTOP_LAYOUT_KEY) === "true") {
           try {
             await expandToDesktop();
             if (!disposed) setIsDesktop(true);
@@ -57,15 +59,17 @@ export function useFreeWindowSize() {
         const available = monitor?.workArea.size.toLogical(monitor.scaleFactor);
         const maximized = await appWindow.isMaximized();
         if (disposed) return;
-        if (!maximized) {
+        if (startupVisible && maximized) await appWindow.unmaximize();
+        if (disposed) return;
+        if (startupVisible || !maximized) {
           await appWindow.setSize(new LogicalSize(
-            Math.max(480, Math.min(size.width, available?.width ?? 4096)),
-            Math.max(360, Math.min(size.height, available?.height ?? 2160)),
+            Math.max(480, Math.min(size.width, startupVisible ? DEFAULT_SIZE.width : Infinity, available?.width ?? 4096)),
+            Math.max(360, Math.min(size.height, startupVisible ? DEFAULT_SIZE.height : Infinity, available?.height ?? 2160)),
           ));
         }
         if (disposed) return;
-        // Keep a normal restore size, then use the monitor work area for layout.
-        if (!maximized) await appWindow.maximize();
+        // Only the companion surface may expand; loading stays a bounded window.
+        if (!startupVisible && !maximized) await appWindow.maximize();
         if (!disposed) setIsDesktop(await appWindow.isMaximized());
       } catch (error) {
         console.warn("Desktop layout unavailable; using a normal window:", error);
@@ -75,11 +79,13 @@ export function useFreeWindowSize() {
           window.addEventListener("resize", save);
           window.addEventListener("elaina-desktop-geometry-settled", save);
           listening = true;
-          setIsWindowReady(true);
+          setReadyPhase(startupVisible);
         }
       }
     };
-    void restore();
+    // Queue native mutations so a dismissed/StrictMode effect cannot finish late
+    // and resize an already-restored companion desktop.
+    transition.current = transition.current.then(restore, restore);
     return () => {
       disposed = true;
       window.clearTimeout(timer);
@@ -88,6 +94,6 @@ export function useFreeWindowSize() {
         window.removeEventListener("elaina-desktop-geometry-settled", save);
       }
     };
-  }, []);
-  return { isDesktop, isWindowReady };
+  }, [startupVisible]);
+  return { isDesktop, isWindowReady: readyPhase === startupVisible };
 }

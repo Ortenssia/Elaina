@@ -20,11 +20,15 @@ writeFileSync(join(fixture, 'entry.tsx'), `
 import React from 'react';
 import{createRoot}from'react-dom/client';
 import LoadingScreen from ${source('UI/LoadingScreen.tsx')};
+import{commandBus}from ${source('Service/commandBus.ts')};
+import HeaderBadges from ${source('UI/HeaderBadges.tsx')};
+import UserSpeechBubble from ${source('UI/UserSpeechBubble.tsx')};
+import{useShellPanelsBinding}from ${source('Service/useShellPanelsBinding.ts')};
 import{useRuntimeBootstrap}from ${source('Service/useRuntimeBootstrap.ts')};
 import{useToolbarRenderSync}from ${source('Renderer/useToolbarRenderSync.ts')};
 import{HitRegionRegistry}from ${source('Renderer/HitRegionRegistry.ts')};
 window.requestAnimationFrame=callback=>window.setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=id=>window.clearTimeout(id);
-const noop=()=>{};let id=0,mode='prod',minimizes=0,maximizes=0,quits=0,drags=0,completions=0,statusPolls=0;
+const noop=()=>{};let id=0,mode='prod',minimizes=0,maximizes=0,quits=0,drags=0,completions=0,statusPolls=0,welcomes=0;
 const probes=[],updates=[],errors=[],unexpected=[];let current;
 window.addEventListener('error',e=>errors.push(e.message));window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 const sprite='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="purple"/></svg>');
@@ -64,6 +68,7 @@ const assert=(value,message)=>{if(!value)throw Error(message);};
 const overlay=()=>document.querySelector('[data-loading-window-controls]');
 const skip=()=>document.querySelector('[data-skip-engine-loading]');
 const background=()=>document.querySelector('[data-native-interactive="background_engine_loading"]');
+const badge=()=>document.querySelector('[data-engine-preparation]');
 const stage=()=>current.loadingSteps.find(s=>s.id==='tts');
 const reachable=element=>{assert(element,'Missing control');const r=element.getBoundingClientRect();assert(r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,'Control outside viewport');const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);assert(element===hit||element.contains(hit),'Control is covered');};
 const fits=()=>{
@@ -80,7 +85,9 @@ const fits=()=>{
 function Fixture(){
  const boot=useRuntimeBootstrap({setCharacterState:noop,setLevelDesc:noop,setMascotMood:noop,setRuntimeConfig:noop,setStatusText:noop,setTtsServices:noop,showSystemNotice:noop});current=boot;
  useToolbarRenderSync(boot.loadingVisible);
- return <><div data-main-ready={!boot.loadingVisible}>Companion</div><LoadingScreen model={{visible:boot.loadingVisible,steps:boot.loadingSteps,launchMode:boot.launchMode}} actions={{onAnimationEnd:()=>{completions++;boot.setLoadingVisible(false);}}}/></>;
+ const panels=useShellPanelsBinding({...boot,onQuit:()=>commandBus.quitApp(),closePlatform:noop,showPlatform:false,windowReady:true,showWelcomeBubble:()=>welcomes++,onLoadingComplete:()=>completions++});
+ return <><div data-main-ready={!boot.loadingVisible}>Companion</div><LoadingScreen model={panels.loading.model} actions={panels.loading.actions}/>{!boot.loadingVisible&&<><HeaderBadges isVisible intimacy={10} statusText="ready" micActive={false} buildMark="fixture" isLayoutEditable={false} onToggleLayoutEditable={noop} onResetLayout={noop} preparationSteps={boot.loadingSteps}/><div data-user-bubble><UserSpeechBubble bubbleVisible bubbleText="好吧，晚上好啊"/></div></>}</>;
+
 }
 (async()=>{
  let root=createRoot(document.getElementById('root'));root.render(<Fixture/>);
@@ -95,25 +102,30 @@ function Fixture(){
  await pause(2200);fits();assert(stage().status==='loading'&&overlay()&&completions===0,'TCP online falsely finished engine readiness');
  assert(document.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')==='3','Loading progress not based on completed stages');
  skip().click();skip().click();await pause(550);
- assert(!overlay()&&background()&&completions===1&&!current.loadingVisible,'Production skip did not enter exactly once');
+ assert(!overlay()&&!background()&&badge()&&welcomes===0&&completions===1&&!current.loadingVisible,'Production skip did not enter exactly once');
  assert(stage().status==='loading'&&probes.length===1,'Skip restarted or cancelled background loading');
- assert(background().querySelector('progress').value===3&&background().querySelectorAll('progress').length===2,'Background loading progress missing or inflated');
- await pause(3200);assert(background()&&stage().status==='loading'&&completions===1&&statusPolls>=4,'Pending model disappeared or finished on a timer');
- assert(HitRegionRegistry.getAll().some(r=>r.id==='background_engine_loading'),'Background status has no native hit target');
+ assert(badge().textContent.includes('3/5'),'Existing badge must show pending progress');
+ await pause(3200);assert(!background()&&badge()&&welcomes===0&&stage().status==='loading'&&completions===1&&statusPolls>=4,'Pending model disappeared or finished on a timer');
+ assert(!HitRegionRegistry.getAll().some(r=>r.id==='background_engine_loading'),'Independent preparation hit target remains');
  assert(!updates.at(-1).hit_regions.some(r=>r.id==='full_screen_overlay'),'Skip retained fullscreen click capture');
  probes[0].resolve();await wait(()=>stage().status==='done');await pause(100);
- assert(background().textContent.includes('语音试合成通过')&&background().querySelector('progress').value===5,'Successful uncached synthesis did not complete progress');
- assert(background().querySelectorAll('progress').length===1,'Completed model still animates as pending');await pause(4100);
- assert(!background()&&completions===1,'Completion status did not fade or entered twice');root.unmount();await pause(100);
+ assert(!badge()&&!background(),'Completed preparation must restore the ordinary badge');await pause(1000);
+ assert(welcomes===1&&completions===1,'Successful readiness must play the opening exactly once');
+ const user=document.querySelector('[data-user-bubble] p'),bg=getComputedStyle(user.parentElement).backgroundColor,fg=getComputedStyle(user).color;
+ const rgb=value=>value.match(/[\\d.]+/g).map(Number),back=rgb(bg),front=rgb(fg),alpha=back[3]??1;
+ const luminance=values=>values.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
+ const surface=back.slice(0,3).map(v=>v*alpha+255*(1-alpha));
+ assert((luminance(front)+.05)/(luminance(surface)+.05)>=7,'User text loses contrast over a white desktop: '+fg+' on '+bg);
+ root.unmount();await pause(100);
  assert(HitRegionRegistry.getAll().length===0,'Success unmount leaked hit targets');
  mode='dev';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===2&&current.launchMode==='dev');await pause(100);reachable(skip());fits();
  for(const button of overlay().querySelectorAll('button'))reachable(button);
- skip().click();await pause(550);assert(background()&&completions===2,'Development skip missing');probes[1].reject(Error('fixture model inference failed'));await wait(()=>stage().status==='error');await pause(4200);
- assert(background()?.textContent.includes('fixture model inference failed'),'Readiness failure lost its diagnostic');assert(background().querySelector('progress').value===4&&!background().textContent.includes('语音试合成通过'),'Failure presented as complete');
- assert(completions===2,'Readiness failure duplicated completion');background().querySelector('button').click();await pause(40);assert(!background(),'Failed status cannot be dismissed');root.unmount();await pause(100);
+ skip().click();await pause(550);assert(badge()&&!background()&&welcomes===1&&completions===2,'Development skip missing');probes[1].reject(Error('fixture model inference failed'));await wait(()=>stage().status==='error');await pause(4200);
+ assert(badge()?.title.includes('fixture model inference failed'),'Readiness failure lost its diagnostic');assert(badge().textContent.includes('准备失败'),'Failure presented as complete');
+ assert(completions===2&&welcomes===1&&!background(),'Failed readiness played an opening or created a separate panel');root.unmount();await pause(100);
  mode='prod';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===3);root.unmount();const pollsAtUnmount=statusPolls;probes[2].resolve();await pause(1200);
  assert(statusPolls===pollsAtUnmount&&completions===2&&HitRegionRegistry.getAll().length===0,'Unmount did not cancel polling/late completion');assert(!unexpected.length&&!errors.length,'Unexpected IPC/runtime errors: '+JSON.stringify({unexpected,errors}));
- const evidence={passed:true,minimizes,maximizes,quits,completions,statusPolls,checks:['viewport fits without scroll or clipped progress','one central star button with keyboard focus','minimum-size loading window controls and skip reachability','loading native hit area follows maximize/resize','production and development skip enter exactly once','port-online stays pending until real readiness response','background progress survives skip and delayed readiness','successful readiness fades after four seconds','failed readiness remains visible and below full progress','native click-through restored after skip','unmount polling/timer/region cleanup'],limits:['Native APIs and model response mocked; real uncached synthesis policy covered separately by Rust tests']};
+ const evidence={passed:true,minimizes,maximizes,quits,completions,welcomes,statusPolls,checks:['viewport fits without scroll or clipped progress','one central star button with keyboard focus','minimum-size loading window controls and skip reachability','loading native hit area follows maximize/resize','production and development skip enter exactly once','port-online stays pending until real readiness response','preparation uses existing badge after skip','opening waits for successful readiness and plays once','failed readiness has diagnostic and no opening','user text contrast exceeds 7:1 on white desktop','native click-through restored after skip','unmount polling/timer/region cleanup'],limits:['Native APIs and model response mocked; real uncached synthesis policy covered separately by Rust tests']};
  document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
 })().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,mode,minimizes,maximizes,quits,completions,statusPolls,steps:current?.loadingSteps,unexpected,errors,viewport:{width:innerWidth,height:innerHeight},dom:document.getElementById('root')?.innerHTML.slice(-1500)});document.body.append(pre);});
 `);

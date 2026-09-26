@@ -1,5 +1,6 @@
 import { useRef, type RefObject } from "react";
 import type React from "react";
+import type { BootstrapStep } from "./useRuntimeBootstrap";
 import { useToolbarRenderSync } from "../Renderer/useToolbarRenderSync";
 import type { TtsServiceStatus } from "./tts";
 import type { MouthSignal } from "./mouthSignal";
@@ -38,6 +39,7 @@ interface UseCompanionStageBindingParams {
   isFullScreenOverlay: boolean;
   showSettings: boolean;
   statusText: string;
+  preparationSteps?: BootstrapStep[];
   systemNotice: string;
   userBubbleText: string;
   userBubbleVisible: boolean;
@@ -95,6 +97,7 @@ export const useCompanionStageBinding = ({
   isFullScreenOverlay,
   showSettings,
   statusText,
+  preparationSteps,
   systemNotice,
   userBubbleText,
   userBubbleVisible,
@@ -157,6 +160,7 @@ export const useCompanionStageBinding = ({
     mouthSignal,
     showSettings,
     statusText,
+    preparationSteps,
     systemNotice,
     userBubbleText,
     userBubbleVisible,

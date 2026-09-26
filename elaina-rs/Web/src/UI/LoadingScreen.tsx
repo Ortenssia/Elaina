@@ -5,7 +5,6 @@ import { commandBus } from "../Service/commandBus";
 import { LoadingStyles } from "./Loading/LoadingAnimation";
 import { warmupOpeningPool, getRandomOpening, type Opening } from "../Service/openingGenerator";
 import WindowControls from "./WindowControls";
-import BackgroundLoadingStatus from "./Loading/BackgroundLoadingStatus";
 import { LoadingSteps } from "./Loading/LoadingSteps";
 
 export interface LoadingStep {
@@ -170,7 +169,7 @@ export default function LoadingScreen({ actions, model }: Props) {
     prevVisible.current = visible;
   }, [visible]);
 
-  if (!visible || hidden) return <BackgroundLoadingStatus steps={steps} />;
+  if (!visible || hidden) return null;
 
   const totalSteps = steps.length;
   const doneCount = steps.filter((s) => s.status === "done").length;

@@ -224,7 +224,18 @@ function MainWindow() {
     userBubbleVisible,
   } = speechBubbles;
 
+  const { launchMode, loadingSteps, loadingVisible, offlineJourney, setLoadingVisible } = useRuntimeBootstrap({
+    setCharacterState,
+    setLevelDesc,
+    setMascotMood,
+    setRuntimeConfig,
+    setStatusText,
+    setTtsServices,
+    showSystemNotice,
+  });
+
   const windowShell = useWindowShell({
+    startupVisible: loadingVisible,
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
   });
   const { platformWindowResolved, showPlatform } = windowShell;
@@ -359,15 +370,7 @@ function MainWindow() {
   };
 
 
-  const { launchMode, loadingSteps, loadingVisible, offlineJourney, setLoadingVisible } = useRuntimeBootstrap({
-    setCharacterState,
-    setLevelDesc,
-    setMascotMood,
-    setRuntimeConfig,
-    setStatusText,
-    setTtsServices,
-    showSystemNotice,
-  });
+
 
   const waitingSpeech = useCompanionWaitingSpeech({
     audio: companionAudio,
@@ -473,6 +476,7 @@ function MainWindow() {
     onStopAudio: handleSpeechStop,
     hasActiveAudio: companionAudio.audioActive,
     baseControlsVisible,
+    preparationSteps: loadingSteps,
     buildMark: BUILD_MARK,
     bubbleActionText: waitingSpeech.bubble ? "" : bubbleActionText,
     bubbleText: waitingSpeech.bubble?.text ?? bubbleText,
@@ -542,7 +546,8 @@ function MainWindow() {
     setLoadingVisible,
     showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
-    suppressWelcomeBubble: offlineJourney !== null,
+    windowReady: windowShell.isWindowReady,
+    suppressWelcomeBubble: offlineJourney !== null || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
   });
   useCompanionShortcuts({
     ready: !loadingVisible && !wizard.loading && wizard.completed,
@@ -582,7 +587,7 @@ function MainWindow() {
         actions={shellPanels.loading.actions}
         model={shellPanels.loading.model}
       />
-      {windowShell.isWindowReady && <CompanionStage
+      {!loadingVisible && windowShell.isWindowReady && <CompanionStage
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}

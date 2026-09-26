@@ -24,16 +24,22 @@ for(const name of ['setSize','setPosition','maximize','unmaximize','innerSize','
 }
 const pause=ms=>new Promise(r=>setTimeout(r,ms));let beats=0;const clock=setInterval(()=>beats++,50);
 const wait=async(fn,label)=>{for(let i=0;i<200;i++){if(fn())return;await pause(50);}throw Error('timeout '+label);};
-let remount;function Fixture(){
+let remount,enterCompanion,startupReady=false;function Fixture(){
  const[key,setKey]=useState(0);remount=()=>setKey(k=>k+1);
- const shell=useWindowShell({alwaysOnTop:false});
+ const[loading,setLoading]=useState(true);enterCompanion=()=>setLoading(false);
+ const shell=useWindowShell({alwaysOnTop:false,startupVisible:loading});startupReady=loading&&shell.isWindowReady;
  const refs={cameraPreviewRef:useRef(null),cameraVideoRef:useRef(null),chatPanelRef:useRef(null),controlBarRef:useRef(null),headerBadgesRef:useRef(null)};
  const model={isDesktop:shell.isDesktop,hasActiveAudio:false,buildMark:'native-fixture',bubbleActionText:'',bubbleText:'layout',bubbleSubtitleText:'',bubbleVisible:true,cameraOpen:false,currentSkinPath:'fixture',skinRenderRevision:0,submissionLocked:false,inputText:'',intimacy:10,isControlsVisible:true,keyboardOpen:false,mascotMood:'Normal',mascotRenderScale:2,mascotOnlyCapture:false,companionCaptureSuppressed:false,mediaBusy:false,micActive:false,motionGroup:'Idle',mouthSignal:CLOSED_MOUTH_SIGNAL,showSettings:false,statusText:'ready',systemNotice:'',userBubbleText:'',userBubbleVisible:false,voiceEnabled:false,ttsServices:[],activeCapabilityBubbles:new Map()};
- const actions=new Proxy({},{get:()=>noop});return shell.isWindowReady?<CompanionStage key={key} model={model} refs={refs} actions={actions}/>:null;
+ const actions=new Proxy({},{get:()=>noop});return !loading&&shell.isWindowReady?<CompanionStage key={key} model={model} refs={refs} actions={actions}/>:null;
 }
 (async()=>{
- localStorage.clear();localStorage.setItem('elaina_layout_offsets',JSON.stringify({badges:{x:-5000,y:0},chatPanel:{x:-5000,y:0},controlBar:{x:5000,y:300},bubble:{x:0,y:-3000}}));await step('start',{dpr:devicePixelRatio,viewport:[innerWidth,innerHeight]});
+ localStorage.clear();localStorage.setItem('elaina_desktop_layout','true');localStorage.setItem('elaina_layout_offsets',JSON.stringify({badges:{x:-5000,y:0},chatPanel:{x:-5000,y:0},controlBar:{x:5000,y:300},bubble:{x:0,y:-3000}}));await step('start',{dpr:devicePixelRatio,viewport:[innerWidth,innerHeight]});
  const host=document.createElement('div');host.style.cssText='position:fixed;inset:0';document.body.append(host);const root=createRoot(host);root.render(<React.StrictMode><Fixture/></React.StrictMode>);
+ await wait(()=>startupReady,'normal loading window');await pause(400);
+ if(await getCurrentWindow().isMaximized()||innerWidth>851||innerHeight>651)throw Error('loading expanded to desktop');
+ if(host.querySelector('canvas'))throw Error('companion mounted inside loading viewport');
+ if(!localStorage.getItem('elaina_layout_offsets').includes('-5000')||localStorage.getItem('elaina_desktop_layout')!=='true')throw Error('loading rewrote persisted desktop layout');
+ await step('loading_window_ready');enterCompanion();
  await wait(()=>host.querySelector('canvas'),'canvas');await pause(600);await step('scene_ready',{dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],monitors:await availableMonitors()});
  const recovered=localStorage.getItem('elaina_layout_offsets');if(recovered.includes('-5000')||recovered.includes('5000')||recovered.includes('-3000'))throw Error('old offsets not repaired');
  const before=host.querySelector('[data-native-interactive="draggable_wrapper_mascot"]').getBoundingClientRect();
@@ -57,6 +63,6 @@ let remount;function Fixture(){
  if(JSON.parse(localStorage.getItem('elaina_companion_position')).x!==0)throw Error('lost whole scene was not restored as a group');
  const saved=localStorage.getItem('elaina_layout_offsets');remount();await pause(600);if(localStorage.getItem('elaina_layout_offsets')!==saved)throw Error('repaired layout not stable on remount');
  if(errors.length)throw Error(errors.join(';'));
- await emit('layout-smoke-result',{passed:true,recoveredOnRemount:true,method:'private_desktop_real_tauri',beats,before,after,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],nativeSize:await getCurrentWindow().innerSize()});root.unmount();clearInterval(clock);
+ await emit('layout-smoke-result',{passed:true,loadingStayedWindowed:true,desktopRestoreDeferred:true,recoveredOnRemount:true,method:'private_desktop_real_tauri',beats,before,after,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],nativeSize:await getCurrentWindow().innerSize()});root.unmount();clearInterval(clock);
 })().catch(async error=>{clearInterval(clock);await emit('layout-smoke-result',{passed:false,error:String(error),errors,beats,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],status:document.body.textContent.slice(-900)});});
 `},bundle:true,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"development"'},outfile:process.argv[2]});

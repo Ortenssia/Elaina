@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { commandBus } from "../Service/commandBus";
+import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 
 interface HeaderBadgesProps {
   panelRef?: React.RefObject<HTMLDivElement | null>;
   isVisible: boolean;
   intimacy: number;
   statusText: string;
+  preparationSteps?: BootstrapStep[];
   micActive: boolean;
   buildMark: string;
   isLayoutEditable: boolean;
@@ -78,6 +80,14 @@ interface GpuStat {
 
 export default function HeaderBadges(props: HeaderBadgesProps) {
   const { panelRef, isVisible, intimacy, statusText, micActive, isLayoutEditable, onToggleLayoutEditable, onResetLayout } = props;
+
+  const steps = props.preparationSteps ?? [];
+  const failed = steps.find(step => step.status === "error");
+  const preparing = steps.find(step => step.status === "loading" || step.status === "pending");
+  const preparation = failed ?? preparing;
+  const statusLabel = preparation
+    ? failed ? "✦ 准备失败" : `✦ 准备中 ${steps.filter(step => step.status === "done").length}/${steps.length}`
+    : getStatusLabel(statusText, micActive);
 
   const [fps, setFps] = useState<number>(60);
   const [cpu, setCpu] = useState<number>(0);
@@ -183,9 +193,12 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
       </div>
       
       <div
-        className={`flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold font-serif tracking-wide shadow-sm transition-all duration-300 pointer-events-auto ${getStatusColor(statusText, isVisible)}`}
+        className={`flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-bold font-serif tracking-wide shadow-sm transition-all duration-300 pointer-events-auto ${getStatusColor(failed ? "error" : preparing ? "preparing" : statusText, isVisible)}`}
+        role="status"
+        title={preparation ? `${preparation.label}：${preparation.sublabel ?? ""}` : undefined}
+        data-engine-preparation={preparation ? preparation.status : undefined}
       >
-        {getStatusLabel(statusText, micActive)}
+        {statusLabel}
       </div>
 
       <button

@@ -8,10 +8,11 @@ const appWindow = getCurrentWebviewWindow();
 
 interface UseWindowShellParams {
   alwaysOnTop?: boolean;
+  startupVisible?: boolean;
 }
 
-export const useWindowShell = ({ alwaysOnTop = true }: UseWindowShellParams) => {
-  const { isDesktop, isWindowReady } = useFreeWindowSize();
+export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: UseWindowShellParams) => {
+  const { isDesktop, isWindowReady } = useFreeWindowSize(startupVisible);
   const platformWindow = useManagedWindowController("platform");
 
   const quitApp = () => {

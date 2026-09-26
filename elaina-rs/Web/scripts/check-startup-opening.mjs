@@ -103,6 +103,7 @@ function hookHarness() {
   };
   return {
     api,
+    unmount() { slots.forEach(slot => slot?.cleanup?.()); },
     render(fn) {
       cursor = 0;
       const tree = fn();
@@ -157,6 +158,41 @@ function checkLoadingCompletion(skip) {
   assert.deepEqual(calls, [opening], "loading must finish once with the exact selected opening");
 }
 
+function checkReadinessGate() {
+  for (const scenario of ["success", "failure", "interaction", "unmount"]) {
+    const clock = fakeClock();
+    globalThis.window = { ...clock, location: { hash: "", search: "" } };
+    const hooks = hookHarness();
+    const load = loadSource({ react: hooks.api });
+    const { useShellPanelsBinding } = load("src/Service/useShellPanelsBinding.ts");
+    const calls = []; let completions = 0;
+    const props = {
+      closePlatform() {}, onQuit() {}, launchMode: "dev",
+      loadingSteps: [{ id: "tts", label: "TTS", status: "loading" }],
+      loadingVisible: true, windowReady: false,
+      setLoadingVisible(value) { props.loadingVisible = value; },
+      showPlatform: false, showWelcomeBubble(value) { calls.push(value); },
+      suppressWelcomeBubble: false, onLoadingComplete() { completions++; },
+    };
+    const render = () => hooks.render(() => useShellPanelsBinding(props));
+    let panels = render();
+    panels.loading.actions.onAnimationEnd(opening);
+    panels.loading.actions.onAnimationEnd(opening);
+    render(); clock.advance(60_000);
+    assert.equal(completions, 1, "duplicate animation completion must be ignored");
+    assert.equal(calls.length, 0, "skip must not bypass pending engine readiness");
+    if (scenario === "interaction") { props.suppressWelcomeBubble = true; render(); props.suppressWelcomeBubble = false; }
+    props.loadingSteps[0].status = scenario === "failure" ? "error" : "done";
+    render(); clock.advance(1000);
+    assert.equal(calls.length, 0, "opening must wait for companion geometry as well");
+    props.windowReady = true; render();
+    if (scenario === "unmount") hooks.unmount();
+    clock.advance(1000);
+    assert.deepEqual(calls, scenario === "success" ? [opening] : [], "readiness, cancellation and cleanup must gate the exact opening");
+    if (scenario !== "unmount") { render(); clock.advance(1000); assert.equal(calls.length, scenario === "success" ? 1 : 0); hooks.unmount(); }
+  }
+}
+
 async function checkWelcomeIdentityAndLifetime() {
   const clock = fakeClock();
   globalThis.window = clock;
@@ -170,16 +206,7 @@ async function checkWelcomeIdentityAndLifetime() {
       getRandomLongHoverGreeting: () => ({}),
     },
   });
-  const { useShellPanelsBinding } = load("src/Service/useShellPanelsBinding.ts");
-  let selected;
-  const panels = useShellPanelsBinding({
-    closePlatform: () => {}, launchMode: "dev", loadingSteps: [], loadingVisible: true,
-    setLoadingVisible: () => {}, showPlatform: false,
-    showWelcomeBubble: (value) => { selected = value; },
-  });
-  panels.loading.actions.onAnimationEnd(opening);
-  clock.advance(250);
-  assert.strictEqual(selected, opening, "shell binding must preserve the full opening object");
+  const selected = opening;
 
   const { useCompanionInteractions } = load("src/Service/useCompanionInteractions.ts");
   let shown;
@@ -216,6 +243,7 @@ async function checkWelcomeIdentityAndLifetime() {
   assert.equal(hideCount, 0, "command dispatch is not playback completion");
 }
 
+checkReadinessGate();
 checkLoadingCompletion(false);
 checkLoadingCompletion(true);
 await checkWelcomeIdentityAndLifetime();
