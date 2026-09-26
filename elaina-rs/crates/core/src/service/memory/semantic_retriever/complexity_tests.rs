@@ -68,8 +68,11 @@ fn shared_cache_preserves_fifo_refresh_release_and_reader_lifetime() {
     let mut cache = BoundedEmbeddingCache::new(2);
     cache.insert("first".into(), vec![1.0, 2.0].into());
     let original = cache.get("first").unwrap();
-    assert!(Arc::ptr_eq(&original, &cache.get("first").unwrap()));
-    let original_lifetime = Arc::downgrade(&original);
+    assert!(Arc::ptr_eq(
+        &original.values,
+        &cache.get("first").unwrap().values
+    ));
+    let original_lifetime = Arc::downgrade(&original.values);
 
     cache.insert("second".into(), vec![3.0, 4.0].into());
     cache.insert("first".into(), vec![5.0, 6.0].into());
@@ -81,15 +84,17 @@ fn shared_cache_preserves_fifo_refresh_release_and_reader_lifetime() {
         "refresh must not change FIFO order"
     );
     let in_flight = cache.get("second").unwrap();
-    let in_flight_lifetime = Arc::downgrade(&in_flight);
+    let in_flight_lifetime = Arc::downgrade(&in_flight.values);
     assert_eq!(cache.release(), 2);
     assert_eq!(cache.release(), 0);
     assert!(cache.get("second").is_none());
     assert_eq!(&*in_flight, &[3.0, 4.0]);
+    assert_eq!(in_flight.norm, 5.0);
     // The public single-embedding API still returns a separately owned Vec.
     let mut owned = in_flight.to_vec();
     owned[0] = 99.0;
     assert_eq!(&*in_flight, &[3.0, 4.0]);
+    assert_eq!(in_flight.norm, 5.0);
     drop(in_flight);
     drop(original);
     assert!(in_flight_lifetime.upgrade().is_none());
@@ -186,6 +191,48 @@ fn ranking_matches_full_sort_across_candidate_sizes_and_input_orders() {
     }
 }
 
+#[test]
+fn cached_norm_ranking_preserves_dense_vectors_and_adjacent_float_cutoffs() {
+    let mut seed = 77u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 40) as i32 - (1 << 23)) as f32 / (1 << 23) as f32
+    };
+    let query = (0..384).map(|_| random()).collect::<Vec<_>>();
+    let mut vectors = vec![query.clone()];
+    for index in 0..257 {
+        if index > 0 && index % 31 == 0 {
+            vectors.push(vectors[index].clone());
+        } else {
+            let noise = 0.2 + (index % 23) as f32 * 0.055;
+            vectors.push(query.iter().map(|&q| q + noise * random()).collect());
+        }
+    }
+    let cached = vectors
+        .iter()
+        .cloned()
+        .map(SharedEmbedding::from)
+        .collect::<Vec<_>>();
+    let entries = (0..257).map(lore).collect::<Vec<_>>();
+    let boundary = cosine_similarity(&query, &vectors[18]);
+    for threshold in [
+        0.70,
+        0.83,
+        boundary,
+        f32::from_bits(boundary.to_bits() - 1),
+        f32::from_bits(boundary.to_bits() + 1),
+    ] {
+        for limit in [0, 1, 10, 256, 600] {
+            for margin in [None, Some(0.04), Some(0.0)] {
+                assert_same(
+                    &score_lore_embeddings(&entries, &cached, limit, threshold, margin),
+                    &previous_score(&entries, &vectors, limit, threshold, margin),
+                );
+            }
+        }
+    }
+}
+
 fn percentiles(samples: &mut [f64]) -> (f64, f64) {
     samples.sort_by(f64::total_cmp);
     (
@@ -207,12 +254,17 @@ fn compare_cache_and_scoring_complexity() {
             retriever.cache_put(key.clone(), vector.clone().into());
         }
         let previous = RwLock::new(previous);
+        let shared_vectors = vectors
+            .iter()
+            .cloned()
+            .map(SharedEmbedding::from)
+            .collect::<Vec<_>>();
         let mut cache_samples = [Vec::new(), Vec::new()];
         let mut score_samples = [Vec::new(), Vec::new()];
         assert_same(
             &score_lore_embeddings(
                 &entries,
-                &vectors,
+                &shared_vectors,
                 10,
                 LOCAL_E5_THRESHOLD,
                 Some(LOCAL_E5_BEST_MARGIN),
@@ -254,7 +306,7 @@ fn compare_cache_and_scoring_complexity() {
                     } else {
                         black_box(score_lore_embeddings(
                             black_box(&entries),
-                            black_box(&vectors),
+                            black_box(&shared_vectors),
                             10,
                             LOCAL_E5_THRESHOLD,
                             Some(LOCAL_E5_BEST_MARGIN),

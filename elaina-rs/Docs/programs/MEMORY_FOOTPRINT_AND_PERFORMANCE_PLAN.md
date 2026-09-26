@@ -2012,3 +2012,104 @@ Evidence: Data/Runtime/runtime_perf_20260926/renderer-*-final.log,
 renderer-animated-benchmark.log, renderer-{debug,startup}-smoke.log and
 renderer-deployment.json.
 Commit name: perf(renderer): index mascot hit regions.
+
+### Update 4 numerical implementation contract (before edits)
+
+Cache each vector's norm using the original f32 multiplication/addition order.
+Compute query preparation once per ranking pass. The SIMD candidate multiplies
+8 floats together but adds the products in the original left-to-right order;
+no FMA or horizontal reassociation is permitted. Keep scalar fallback and the
+original cosine implementation as an independent parity oracle. Test exact
+finite score bits and ranking decisions, including tails/unaligned slices and
+nonfinite/degenerate inputs. Compare original cosine, cached-norm scalar and
+cached-norm AVX2 separately in two optimized standalone test processes. Enable
+the SIMD route only if measurements justify it; no Release application artifact
+is built or deployed for this numerical probe.
+
+### Update 4 result: cached norms and measured SIMD dispatch
+
+Changed: immutable shared embeddings now retain their original-order f32 norm.
+Warm ranking reuses that norm and prepares the query/kernel once per pass.
+Optimized x86/x86_64 builds select AVX2 at runtime for at least 512 candidates
+and 128 dimensions; other CPUs, small batches and Debug builds use scalar dot
+products. AVX2 multiplies eight floats together and then adds lanes in the
+original order. No FMA or reassociation is allowed. Public owned embedding
+results, durable cache format, FIFO eviction, thresholds and stable ties remain
+unchanged. The test-only LoreEntry import warning from update 2 was removed.
+
+Verified: 14 filtered semantic tests passed (three opt-in fixtures skipped in
+that run), including isolated PostgreSQL cache behavior and dense ranking across
+exact/adjacent-float thresholds, margins, ties and limits. Two standalone kernel
+correctness tests passed in both optimized and Debug builds. Coverage includes
+0..64, 127/128/129, 383/384/385, 768 and 1536 dimensions, offset slices, tails,
+cancellation, subnormals, zero, overflow, NaN/Inf and mismatched dimensions.
+Finite outputs agree with the original cosine implementation bit for bit.
+Assembly inspection confirmed packed vmulps followed by ordered scalar vaddss,
+with no FMA. Core boundary gate, workspace check and Debug Tauri build passed.
+The existing full cache/scorer timing fixture was explicitly run and passed.
+
+Timing: native Windows standalone optimized kernel, dense 384-dimensional
+vectors, two fresh processes, 21 paired/rotating samples after four warmups:
+
+| Candidates | Trial | Original p50 ms | Cached scalar p50 ms | Selected kernel p50 ms |
+| --- | --- | --- | --- | --- |
+| 128 | 1 | 0.04625 | 0.04074 | 0.04073 (scalar) |
+| 128 | 2 | 0.04560 | 0.04096 | 0.04116 (scalar) |
+| 1024 | 1 | 0.39124 | 0.35359 | 0.34044 (AVX2) |
+| 1024 | 2 | 0.37880 | 0.33925 | 0.33041 (AVX2) |
+| 4096 | 1 | 1.61205 | 1.47433 | 1.42801 (AVX2) |
+| 4096 | 2 | 1.69764 | 1.57529 | 1.52846 (AVX2) |
+
+For 4096 candidates, total reduction was 9.97-11.42%; SIMD alone saved
+2.97-3.14% relative to cached scalar. The final Debug kernel deliberately selected
+scalar and measured 20.52185 ms original versus 15.66416 ms prepared. Earlier
+Debug SIMD prototypes regressed due to unoptimized intrinsic/spill overhead, so
+that path was disabled. Small optimized batches showed inconsistent incremental
+SIMD benefit and also retain scalar. Dispatch cutoffs are local workload policy,
+not a universal hardware break-even claim.
+
+The full Debug scorer fixture at 4096 entries / 384 dimensions / K=10 measured
+31.21673 ms original versus 20.57237 ms current p50; cache reads measured
+4.63449 versus 2.73880 ms. This is a cumulative comparison against the frozen
+pre-optimization clone/full-sort baseline, including earlier shared-buffer and
+Top-K changes; it is not the incremental SIMD benefit. Warm norms/preparation
+are outside timed sections. Scoring remains O(N*D + N*log(K)); this batch reduces
+repeated norm work and constant costs, not the vector-scan asymptotic bound.
+
+Real-run result: exact Debug and copied Startup --reliability-smoke passed,
+including isolated PostgreSQL state, session isolation, old-history recall,
+eight embedded assets and 12 deterministic HTTP requests each. These smokes use
+keyword retrieval; numerical/semantic correctness is established separately by
+the fixtures above. Startup sync result: SHA256
+d0af069b16c6c832124ab6c23e2544c7a230ecbaf6e6e70c509d9fb51cb8391e;
+62080512 bytes. No Release application was built or deployed.
+
+CodeGraph sync completed; the subsequent status reported up to date with 8,817
+files, 268,840 nodes and 1,080,536 edges. A structural query returned the new
+CosineQuery and its current constructor/score signatures. Existing third-party
+index scope was retained.
+
+Problems encountered: existing cache equality assertions required Debug and
+PartialEq on the new shared-buffer wrapper; those derives were added and tests
+rerun. Unrelated formatting touched by recursive rustfmt was restored to its
+pre-existing content. Existing unrelated build/test warnings remain. Concurrent
+handbook work and pre-existing provider/configuration edits were excluded from
+this commit; verification used the current working tree with those edits present.
+
+Remaining risks: each cached vector adds one f32 norm plus layout padding and
+pays one norm computation on insertion. SIMD speedup is modest and hardware /
+workload dependent; ordered accumulation intentionally limits it to preserve
+retrieval boundaries. Current Startup uses the faster measured Debug scalar
+path. No live-provider latency, full GUI/audio, whole-app RSS/FPS or long-duration
+acceptance claim is made. RP persistence, file-scan reuse, canvas readback/IPC
+and broader lifecycle redesign remain separate follow-up scope.
+
+Evidence: Data/Runtime/runtime_perf_20260926/vector-{final-tests,final-trial-1,
+final-trial-2,debug-final-tests,debug-final-trial}.log, vector-kernel.s,
+semantic-{tests-passed,scoring-benchmark,boundary,check,build,debug-smoke,
+startup-smoke}.log, semantic-deployment.json, semantic-source-evidence.json and
+codegraph-{live-status,vector-query}.log.
+Commit name: perf(memory): cache vector norms and dispatch SIMD scoring.
+
+Execution status: all four planned runtime batches are implemented, verified,
+committed separately and synchronized to the repository Startup Debug artifact.

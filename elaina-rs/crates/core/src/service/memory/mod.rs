@@ -27,9 +27,11 @@ use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::{MemoryConfig, RuntimeConfig};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+#[cfg(test)]
+use crate::interface::LoreEntry;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    DialogueTurn, LoreEntry, ObjectMetadata, ObjectType,
+    DialogueTurn, ObjectMetadata, ObjectType,
 };
 use crate::Result;
 
@@ -203,7 +205,8 @@ impl MemoryService {
     /// Return the world-book entries, reusing the cached snapshot when it is
     /// newer than [`LORE_CACHE_TTL`] and otherwise doing one fresh full read.
     fn cached_lore_snapshot(&self) -> Result<Arc<lore_snapshot::LoreSnapshot>> {
-        self.lore_cache.get_or_load(LORE_CACHE_TTL, || self.repo.get_all_lore_entries())
+        self.lore_cache
+            .get_or_load(LORE_CACHE_TTL, || self.repo.get_all_lore_entries())
     }
 
     /// Canned replies are limited to a fresh conversation. No embedding work

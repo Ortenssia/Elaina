@@ -3,7 +3,9 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 
-use crate::domain::memory::semantic::{cosine_similarity, stable_text_hash};
+#[cfg(test)]
+use crate::domain::memory::semantic::cosine_similarity;
+use crate::domain::memory::semantic::{stable_text_hash, vector_norm, CosineQuery};
 use crate::infra::database::MemoryRepo;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
@@ -19,7 +21,54 @@ const LOCAL_E5_BEST_MARGIN: f32 = 0.04;
 /// truth; this only avoids repeated DB/network lookups within a session.
 const EMBEDDING_CACHE_CAP: usize = 4096;
 
-type SharedEmbedding = Arc<[f32]>;
+#[derive(Clone, Debug, PartialEq)]
+struct SharedEmbedding {
+    values: Arc<[f32]>,
+    norm: f32,
+}
+
+impl From<Vec<f32>> for SharedEmbedding {
+    fn from(values: Vec<f32>) -> Self {
+        Self {
+            norm: vector_norm(&values),
+            values: values.into(),
+        }
+    }
+}
+
+impl From<&[f32]> for SharedEmbedding {
+    fn from(values: &[f32]) -> Self {
+        Self {
+            norm: vector_norm(values),
+            values: values.into(),
+        }
+    }
+}
+
+impl std::ops::Deref for SharedEmbedding {
+    type Target = [f32];
+    fn deref(&self) -> &[f32] {
+        &self.values
+    }
+}
+
+impl AsRef<[f32]> for SharedEmbedding {
+    fn as_ref(&self) -> &[f32] {
+        &self.values
+    }
+}
+
+trait ScoringVector: AsRef<[f32]> {
+    fn norm(&self) -> f32 {
+        vector_norm(self.as_ref())
+    }
+}
+impl ScoringVector for Vec<f32> {}
+impl ScoringVector for SharedEmbedding {
+    fn norm(&self) -> f32 {
+        self.norm
+    }
+}
 
 #[cfg(test)]
 mod complexity_tests;
@@ -354,7 +403,7 @@ impl PartialEq for RankedCandidate {
 
 impl Eq for RankedCandidate {}
 
-fn score_lore_embeddings<E: AsRef<[f32]>, L: Borrow<LoreEntry>>(
+fn score_lore_embeddings<E: ScoringVector, L: Borrow<LoreEntry>>(
     entries: &[L],
     embeddings: &[E],
     limit: usize,
@@ -364,7 +413,7 @@ fn score_lore_embeddings<E: AsRef<[f32]>, L: Borrow<LoreEntry>>(
     if limit == 0 || entries.is_empty() {
         return Vec::new();
     }
-    let query_emb = embeddings[0].as_ref();
+    let query = CosineQuery::new(embeddings[0].as_ref(), embeddings[0].norm(), entries.len());
 
     let mut selected = BinaryHeap::with_capacity(limit.min(entries.len()));
     for offset in 0..entries.len() {
@@ -372,7 +421,7 @@ fn score_lore_embeddings<E: AsRef<[f32]>, L: Borrow<LoreEntry>>(
         if entry_emb.is_empty() {
             continue;
         }
-        let similarity = cosine_similarity(query_emb, entry_emb);
+        let similarity = query.score(entry_emb, embeddings[offset + 1].norm());
         if similarity > threshold {
             let candidate = RankedCandidate {
                 index: offset,
