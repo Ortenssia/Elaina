@@ -427,6 +427,11 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             event_bus.clone(),
         ),
     );
+    registry.register_capability(Arc::new(
+        crate::service::coding_agent::prepare::PrepareSessionCapability::new(
+            runtime.adapter_registry.clone(), event_bus.clone(),
+        ),
+    ))?;
     registry.register_capability(coding_start_session)?;
     registry.register_capability(coding_send_message)?;
     registry.register_capability(coding_cancel_session)?;

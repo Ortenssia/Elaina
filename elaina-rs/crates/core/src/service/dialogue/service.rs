@@ -26,7 +26,6 @@ use crate::interface::{
     AgentProfile, AgentProfileStore, AgentRuntimePort, AppObject, ObjectMetadata, ObjectType,
     SemanticEvent, SpeechStreamSink,
 };
-use crate::service::dialogue::coding_intent::{detect_coding_intent, CodingSessionPlan};
 use crate::service::dialogue::companion_stream::{
     CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
 };
@@ -686,109 +685,6 @@ impl DialogueService {
             .as_ref()
             .and_then(|store| store.active().ok().flatten())
             .map(|p| p.model_route);
-
-        // Slice E: Check for coding-agent intent before tool intent.
-        // High-confidence coding requests create a visible pre-start plan first.
-        // The local coding tool is spawned only after the user approves the
-        // planned session through capability.coding_agent_approve_step.
-        let coding_detection = allow_direct_routes.then(|| detect_coding_intent(user_prompt));
-        if let Some(coding_detection) = coding_detection.filter(|detection| {
-            detection.is_coding_intent
-                && detection.confidence == "high"
-                && !detection.needs_clarification
-        }) {
-            let workspace_root = crate::infra::loader::paths::get_project_root()
-                .to_string_lossy()
-                .to_string();
-            let plan = CodingSessionPlan::from_detection(&coding_detection, &workspace_root);
-            let preferred = &plan.adapter;
-            let goal = &plan.goal;
-            let session_id = format!("cp_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S"));
-            let correlation_id = event_bus.correlation_id();
-            let card_json = plan
-                .card
-                .as_ref()
-                .map(|c| serde_json::to_value(c).unwrap_or_default());
-            let approval = crate::service::coding_agent::store::create_planned_start_session(
-                &session_id,
-                preferred,
-                goal,
-                &workspace_root,
-                correlation_id.as_deref(),
-                user_prompt,
-                card_json,
-            )?;
-
-            let plan_payload = serde_json::json!({
-                "schema_id": "elaina.coding_agent.pre_start_plan",
-                "schema_version": "0.1",
-                "event": "coding_agent_plan_pending",
-                "session_id": session_id,
-                "plan": plan,
-                "pending_approval": approval,
-            });
-            event_bus.emit_object(
-                crate::interface::ObjectEvent::new(
-                    crate::interface::new_protocol_id("evt_ca_plan"),
-                    "engine.dialogue",
-                    crate::interface::EventKind::StateChanged,
-                )
-                .with_target("ui.frontend")
-                .with_status(crate::interface::OperationStatus::Accepted)
-                .with_payload(plan_payload),
-            );
-
-            let zh = format!(
-                "我已经准备好让 {} 处理这个任务：「{}」。我还没有启动它；请在 OS 控制台确认计划后再开始。",
-                preferred, goal
-            );
-            let ja = format!(
-                "{} で「{}」を実行する計画を用意しました。まだ開始していません。OS Console で承認してください。",
-                preferred, goal
-            );
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                text: zh.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: ja.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                ja.clone(),
-                zh.clone(),
-            ).await?;
-
-            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-                display_zh: zh.clone(),
-                display_ja: ja.clone(),
-                display_en: String::new(),
-                voice_text: derive_voice_text_candidate(
-                    "",
-                    &ja,
-                    &zh,
-                    "",
-                    &config.companion.tts_speech_language,
-                ),
-                voice_language: config.companion.tts_speech_language.clone(),
-                mood: "Normal".to_string(),
-                action_labels: Vec::new(),
-                raw: format!("ZH: {}\nJA: {}", zh, ja),
-                metadata: HashMap::new(),
-                ja_text: ja,
-                zh_text: zh,
-                action_text: "none".to_string(),
-                origin: origin.clone(),
-                tool_executed: false,
-            };
-            let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
-            let _ = pipeline.process(&mut reply);
-            let defer_voice =
-                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
-            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
-            return Ok(());
-        }
 
         // ── Governed tool-capable dialogue path ────────────────────
         // Companion turns receive the active AgentProfile's governed tools;

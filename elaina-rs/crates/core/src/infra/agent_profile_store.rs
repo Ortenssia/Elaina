@@ -132,6 +132,7 @@ impl JsonAgentProfileStore {
                 "capability.read_system_time".into(),
                 "capability.agent_memory".into(),
                 "capability.speech_synthesis".into(),
+                "capability.coding_agent_prepare_session".into(),
             ],
             default_enabled: true,
             created_at: now.clone(),
@@ -271,4 +272,18 @@ mod tests {
             .expect("valid active profile");
         assert_eq!(active.id, DEFAULT_AGENT_PROFILE_ID);
     }
+    #[test]
+    fn coding_prepare_seed_does_not_expand_existing_allowlists() {
+        let store = test_store();
+        store.ensure_default_profile().unwrap();
+        let mut profile = store.get(DEFAULT_AGENT_PROFILE_ID).unwrap().unwrap();
+        assert!(profile.allowed_capabilities.iter().any(|id| id == "capability.coding_agent_prepare_session"));
+        profile.allowed_capabilities.retain(|id| id != "capability.coding_agent_prepare_session");
+        store.upsert(profile).unwrap();
+        store.ensure_default_profile().unwrap();
+        store.load().unwrap();
+        assert!(!store.get(DEFAULT_AGENT_PROFILE_ID).unwrap().unwrap().allowed_capabilities.iter().any(|id| id == "capability.coding_agent_prepare_session"));
+        std::fs::remove_dir_all(store.file_path.parent().unwrap()).unwrap();
+    }
+
 }

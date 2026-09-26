@@ -63,8 +63,16 @@ pub async fn start_session_with_id(
     enable_worktree: bool,
     requested_session_id: Option<&str>,
 ) -> Result<CodingSessionSnapshot> {
+    start_session_with_id_from(registry, adapter_id, goal, workspace_root, correlation_id,
+        enable_worktree, requested_session_id, &store::sessions_dir()).await
+}
+
+pub(super) async fn start_session_with_id_from(
+    registry: &AdapterRegistry, adapter_id: &str, goal: &str, workspace_root: &str,
+    correlation_id: Option<&str>, enable_worktree: bool, requested_session_id: Option<&str>,
+    sessions_dir: &Path,
+) -> Result<CodingSessionSnapshot> {
     let adapter = registry.get(adapter_id)?;
-    let sessions_dir = store::sessions_dir();
 
     // Generate session_id once, before worktree + adapter.
     let session_id = requested_session_id

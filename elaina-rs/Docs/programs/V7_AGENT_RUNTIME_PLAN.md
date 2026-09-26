@@ -3134,3 +3134,51 @@ Step 1 result:
 - Problems: existing unused-test warnings remain. No compilation/test failure.
 - Remaining risks: live model selection and ordered effects await subsequent steps.
 - Commit: `fix(dialogue): constrain direct intent routing`.
+
+### Implementation step 2: governed coding-session preparation
+
+Status: in progress. Scope: prepare-only capability, native schema, shared plan
+card, trusted workspace/correlation binding, idempotent preparation, stored
+approval validation and one-shot start, and removal of keyword routing.
+Affected surfaces: coding_agent prepare/plan/store/runner/capabilities, bootstrap,
+profile defaults, dialogue service/exports, capability inventory and this plan.
+Compatibility: existing plan-card event stays unchanged; existing profile
+permissions remain unchanged; only newly seeded defaults receive preparation.
+Verification: prepare/approval fake-adapter tests, profile admission tests,
+dialogue regressions, workspace checks, Debug build and Startup sync.
+Real-run: isolated test session directories and fake adapter; no external CLI
+spawn or user worktree modification. Existing unrelated dirty edits preserved.
+Rollback risk: retain stored pending records; never restore broad keyword bypass.
+Commit checkpoint: verify, record, commit before the next implementation step.
+
+Step 2 implementation and verification:
+- Added native prepare-only schema and shared card owner; removed coding keyword
+  bypass. Workspace and request/principal identity come from the runtime, while
+  caller-supplied goal/adapter are validated. One persisted proposal per principal
+  and turn prevents retries from overwriting a plan, including after restart.
+- Start approval resolves stored parameters, rejects conflicting caller data,
+  validates the pending identity, and consumes a persistent create-new marker
+  before launching. Denial, stale/replayed approval and concurrent approval do
+  not launch another process. A start failure leaves a terminal record.
+- Repository inspection found no configured default coding adapter; omitted
+  adapter therefore uses deterministic installed preference codex, claude_code,
+  mcp. Explicit unavailable adapters fail. Fake is never automatically selected.
+- Fresh default profiles include prepare; existing/removal-customized profiles
+  retain their allow-list. Existing installations must admit prepare through
+  profile settings; start/approve remain non-agent-usable.
+- Windows executable verification: coding-agent suite 8 passed; profile seed and
+  persisted-removal regression 1 passed; workspace check and Debug Tauri build
+  passed. Protocol boundary gate passed. Logs: Data/Runtime/intent-20260926/step2-*.
+- Core boundary gate reports 3 existing/concurrent TTS test imports under
+  infra/providers/local_tts/tests.rs; no new violation in this step's files.
+  Unrelated source/test work and the running desktop process were preserved.
+- Startup Debug synchronized; build/deployment SHA-256:
+  `6577a8c7a5a0273c70ff3ec98e3b291b3776cf0cb48b7497824a6e5620e9e509`.
+- Real-run uses isolated directories and a recording fake adapter, exercises disk
+  records and concurrent decisions, and never launches Codex/Claude or edits git.
+- Remaining risk: interruption during reservation/approval can leave an incomplete
+  or consumed record; retry fails closed and requires a new reviewed proposal.
+  Live semantic selection remains in step 5.
+- Commit: `feat(coding-agent): expose governed session preparation`.
+- Final executable rerun after adding persisted principal attribution: all 3
+  prepare/approval regressions passed (step2-prepare-executable.log).

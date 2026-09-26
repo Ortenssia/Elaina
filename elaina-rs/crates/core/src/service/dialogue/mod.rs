@@ -1,5 +1,4 @@
 pub mod chat_runner;
-pub mod coding_intent;
 pub mod companion;
 pub mod companion_stream;
 pub mod fast_reply;

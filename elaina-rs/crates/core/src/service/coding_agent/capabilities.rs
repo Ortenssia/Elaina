@@ -890,6 +890,21 @@ impl CommandHandler for ApproveStepCapability {
             let action_kind_str =
                 payload_str_from_app(&command, "action_kind").unwrap_or("dangerous_command");
 
+            if action_kind_str == "start_session" || approval_id.ends_with(":start_session:001") {
+                let output = super::prepare::approve_start(&self._adapter_registry,
+                    &store::sessions_dir(), &command.payload, true).await?;
+                if let Some(snapshot) = output.get("snapshot") {
+                    let snap = serde_json::from_value(snapshot.clone())?;
+                    let correlation = command.correlation_id.as_deref().unwrap_or("");
+                    if output["action_status"] == "action_failed" {
+                        self.event_bus.emit_object(events::session_failed_event(&snap, correlation, &command.id));
+                    } else {
+                        self.event_bus.emit_object(events::session_started_event(&snap, &command.id, correlation));
+                    }
+                }
+                return Ok(CommandResult::finished(&command, output));
+            }
+
             // Parse action kind.
             let action_kind = parse_approval_kind(action_kind_str);
 
@@ -945,65 +960,6 @@ impl CommandHandler for ApproveStepCapability {
             let workspace_root_val =
                 payload_str_from_app(&command, "workspace_root").unwrap_or(".");
 
-            if action_kind == approval::ApprovalKind::StartSession {
-                if granted {
-                    let context = command.payload.get("context").cloned().unwrap_or_default();
-                    let adapter = payload_str_from_app(&command, "adapter")
-                        .or_else(|| context.get("adapter").and_then(Value::as_str))
-                        .unwrap_or("fake");
-                    let goal = context
-                        .get("goal")
-                        .and_then(Value::as_str)
-                        .or_else(|| payload_str_from_app(&command, "goal"))
-                        .unwrap_or("Coding task");
-                    let workspace_root = context
-                        .get("workspace_root")
-                        .and_then(Value::as_str)
-                        .unwrap_or(workspace_root_val);
-
-                    let snap = runner::start_session_with_id(
-                        &self._adapter_registry,
-                        adapter,
-                        goal,
-                        workspace_root,
-                        Some(correlation_id),
-                        true,
-                        Some(session_id),
-                    )
-                    .await?;
-
-                    let started_event =
-                        events::session_started_event(&snap, &command.id, correlation_id);
-                    self.event_bus.emit_object(started_event);
-                    if snap.status == "failed" {
-                        let failed_event =
-                            events::session_failed_event(&snap, correlation_id, &command.id);
-                        self.event_bus.emit_object(failed_event);
-                        action_status = "action_failed";
-                    } else {
-                        action_status = "started";
-                    }
-                } else {
-                    action_status = "rejected";
-                    store::record_approval_decision(
-                        session_id,
-                        false,
-                        action_kind_str,
-                        action_status,
-                    )?;
-                }
-
-                return Ok(CommandResult::finished(
-                    &command,
-                    serde_json::json!({
-                        "session_id": session_id,
-                        "approval_id": approval_id,
-                        "granted": granted,
-                        "action_kind": action_kind_str,
-                        "action_status": action_status,
-                    }),
-                ));
-            }
 
             if granted {
                 let dep_context = command.payload.get("context").cloned();
