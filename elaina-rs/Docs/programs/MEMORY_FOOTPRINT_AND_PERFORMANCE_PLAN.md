@@ -1962,3 +1962,53 @@ now use Arc<LoreSnapshot>; wire protocols and database schema are unchanged.
 Evidence: Data/Runtime/runtime_perf_20260926/memory-{tests,benchmark,check,build,
 debug-smoke,startup-smoke}.log and memory-deployment.json.
 Commit name: perf(memory): share lore snapshots and reuse query preparation.
+
+### Update 3 result: demand-driven native hit lookup
+
+Changed: repeated pointer positions reuse the exact previous region index/miss.
+After 128 distinct-position cache misses on unchanged geometry, a bounded 32x32
+spatial grid narrows candidate scans while preserving original first-match order
+and Bounds::contains. At most min(32 * regions, 1,000,000) references are indexed;
+small, pathological-overlap and nonfinite geometry use the original linear path.
+Immutable render snapshots publish geometry and lookup ownership together.
+Unchanged geometry reuses lookup state across heartbeats; returned region IDs and
+metadata always come from the current snapshot. Scans/index construction happen
+without holding the render publication lock.
+
+Verified: five renderer behavior tests passed, with two timing fixtures invoked
+separately. Dense fractional-coordinate/edge comparisons match linear lookup;
+coverage includes holes, overlap, zero/negative dimensions, nonfinite values,
+visibility, geometry replacement, metadata-only heartbeats and lazy construction.
+Existing executable alpha/sync checks and core boundaries passed. Workspace check
+and Debug Tauri build passed.
+
+Measurement-driven adjustment: eager indexing was rejected because rebuilding
+at 250 ms cadence can cost more than seven 35 ms pointer polls save. The final
+implementation memoizes repeated points and builds the grid only after demand.
+On the local Debug synthetic 80,000-region fixture, 20 changing snapshots with
+seven stationary queries each took p50 83.8915 ms linear versus 11.9652 ms memoized
+(13 paired samples after warmup; common DTO/IPC costs excluded). For stable
+geometry, 256 varied queries took p50 98.2548 versus 0.2947 ms; one grid build cost
+13.04 ms and retained 92,881 indices. These are workload-specific CPU fixtures,
+not end-to-end frame-rate or idle-power measurements.
+
+Real-run result: exact Debug and copied Startup --reliability-smoke passed,
+including embedded assets, isolated state and 12 deterministic HTTP requests.
+Startup sync result: SHA256 fabc0fec7cc79b1be7bcb8365731c65acb91ae30e1170366940aff4b86b0c096; 62021632 bytes.
+
+Problems encountered: concurrent user-owned handbook work briefly referenced two
+not-yet-created test modules; after those files appeared, tests were rerun
+successfully. No handbook files were changed or staged by this update. The first
+memory-update commit attempt was correctly rejected by the planning hook after
+its staging helper hit an append-only merge conflict; the result record was
+staged explicitly and the commit passed without bypassing the hook.
+
+Remaining risks: canvas readback, IPC and polling cadence are unchanged. Lazy grid
+construction has a one-time cost for stable, frequently queried geometry; linear
+fallback and a reference budget avoid pathological index expansion. In-flight
+readers may briefly retain previous snapshots. Foreground visual acceptance and
+whole-app CPU/RSS measurements were not performed.
+Evidence: Data/Runtime/runtime_perf_20260926/renderer-*-final.log,
+renderer-animated-benchmark.log, renderer-{debug,startup}-smoke.log and
+renderer-deployment.json.
+Commit name: perf(renderer): index mascot hit regions.

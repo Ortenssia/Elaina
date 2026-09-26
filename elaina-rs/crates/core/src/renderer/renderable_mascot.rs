@@ -1,5 +1,6 @@
+use super::hit_index::HitLookup;
 use serde_json::Value;
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::renderer::{
@@ -8,7 +9,12 @@ use crate::interface::renderer::{
 
 pub struct RenderableMascot {
     metadata: ObjectMetadata,
-    state: RwLock<RenderState>,
+    state: RwLock<Arc<IndexedState>>,
+}
+
+struct IndexedState {
+    render: RenderState,
+    lookup: Arc<Mutex<HitLookup>>,
 }
 
 impl RenderableMascot {
@@ -28,7 +34,10 @@ impl RenderableMascot {
         };
         Self {
             metadata,
-            state: RwLock::new(initial_state),
+            state: RwLock::new(Arc::new(IndexedState {
+                render: initial_state,
+                lookup: Arc::new(Mutex::new(HitLookup::default())),
+            })),
         }
     }
 
@@ -40,10 +49,31 @@ impl RenderableMascot {
         hit_regions: Vec<HitRegion>,
     ) {
         if let Ok(mut state) = self.state.write() {
-            state.visible = visible;
-            state.z_index = z_index;
-            state.bounds = bounds;
-            state.hit_regions = hit_regions;
+            // The lookup stores indices only. Identical geometry can reuse it
+            // across heartbeats while returned IDs/metadata come from new data.
+            let unchanged = state.render.hit_regions.len() == hit_regions.len()
+                && state
+                    .render
+                    .hit_regions
+                    .iter()
+                    .zip(&hit_regions)
+                    .all(|(old, new)| old.bounds == new.bounds);
+            let lookup = if unchanged {
+                state.lookup.clone()
+            } else {
+                Arc::new(Mutex::new(HitLookup::default()))
+            };
+            *state = Arc::new(IndexedState {
+                render: RenderState {
+                    object_id: state.render.object_id.clone(),
+                    visible,
+                    z_index,
+                    bounds,
+                    hit_regions,
+                    payload: state.render.payload.clone(),
+                },
+                lookup,
+            });
         }
     }
 }
@@ -64,7 +94,7 @@ impl AppObject for RenderableMascot {
 
 impl RenderableObject for RenderableMascot {
     fn render_state(&self) -> RenderState {
-        self.state.read().unwrap().clone()
+        self.state.read().unwrap().render.clone()
     }
 
     fn update_render_state(
@@ -82,23 +112,26 @@ impl RenderableObject for RenderableMascot {
 impl HitTestSource for RenderableMascot {
     fn hit_regions(&self) -> Vec<HitRegion> {
         let state = self.state.read().unwrap();
-        if state.visible {
-            state.hit_regions.clone()
+        if state.render.visible {
+            state.render.hit_regions.clone()
         } else {
             Vec::new()
         }
     }
 
     fn hit_test(&self, point: Point) -> Option<HitRegion> {
-        let state = self.state.read().unwrap();
-        if !state.visible {
+        // Keep a coherent immutable snapshot without holding the publication
+        // lock during a scan or the occasional lazy index build.
+        let state = self.state.read().unwrap().clone();
+        if !state.render.visible {
             return None;
         }
-        for region in &state.hit_regions {
-            if region.bounds.contains(point) {
-                return Some(region.clone());
-            }
-        }
-        None
+        let hit = state
+            .lookup
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .hit(&state.render.hit_regions, point)
+            .cloned();
+        hit
     }
 }
