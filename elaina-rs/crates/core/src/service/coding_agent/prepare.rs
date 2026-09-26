@@ -53,7 +53,7 @@ impl PrepareSessionCapability {
             descriptor: CapabilityDescriptor {
                 id: ID.into(), kind: CapabilityKind::Custom("coding_agent".into()),
                 name: "Prepare Coding Session".into(),
-                description: "Prepare a coding task for visible user approval. Use only for an explicit request to modify or fix this project's code, never for discussion, quotations, negated requests or general troubleshooting. Does not start a process. Ask for clarification if the goal is unclear. Omit adapter unless the user chose one.".into(),
+                description: "Prepare a Codex or Claude Code coding task for visible user approval. The runtime already binds this/current project: a concrete fix or refactor goal is sufficient; do not demand a workspace path or file location before preparing. The approved coding session can investigate implementation details. Use only for an explicit request to modify or fix this project's code, never for discussion, quotations, negated requests or general troubleshooting. Does not start a process. Ask for clarification if the goal is unclear. Omit adapter unless the user chose one.".into(),
                 input_schema: json!({"type":"object","properties":{
                     "goal":{"type":"string","minLength":1,"maxLength":8000},
                     "adapter":{"type":"string","enum":ADAPTERS}},"required":["goal"],"additionalProperties":false}),

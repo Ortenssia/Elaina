@@ -3329,3 +3329,36 @@ Step 5 initial live findings (not accepted):
   These are pre-prompt-repair measurements, not a pre-implementation baseline.
 - Commit checkpoint: `test(dialogue): add isolated live intent acceptance`.
   The overall task remains in progress because the live semantic gate failed.
+
+### Live finding repair 1: request scope and native response exclusivity
+
+Plan before editing: put the shared interpretation policy after the response
+contract, explicitly make NDJSON conditional on not calling a tool, and forbid
+visible content in a native-call response. Clarify that policy examples/persona
+preferences do not request actions; unavailable coding tools cannot be replaced
+by wardrobe/volume calls; a non-system audio target cannot use system volume.
+Make the prepare descriptor explain that the runtime already binds this project
+and that implementation discovery happens after approval. Reinforce separate
+Chinese display and configured speech language even for translation requests.
+No parser weakening, new classifier request, permission widening or automatic
+retry is planned. Add a fresh 30-case paraphrase corpus and category gate to the
+existing isolated harness. Verify the observed failures first, then the held-out
+matrix, Debug build and Startup copy. If unsupported actions remain, the live
+gate remains failed and a further execution guard must be designed from evidence.
+Initial harness Startup sync was completed by retaining the locked running image;
+SHA-256 `da5e12bae5d3c8dc21f5c322017fe6e6bbf79e7934035bcbda57abdd054130e4` matches build.
+
+
+Repair 1 observation: targeted 60-run regression probe passed 18/60 under the
+strict evaluator. Explicit non-system volume no longer dispatched a system
+change; its truthful unavailable responses exposed an overly narrow clarification
+cue in the evaluator. Unrelated wardrobe/search proposals and mixed/prose output
+remain. Transport inspection confirms the current user is preserved, system
+instructions are never budget-trimmed and no required tool choice is injected.
+Do not treat this prompt-only change as accepted. Synthetic API diagnostics will
+compare a concise decision context before designing additional execution gates;
+no provider credentials, real conversation content or actual effects are logged.
+
+Repair 1 verification: Debug build and 3 mock/admission tests passed; live gate
+still failed as above. Startup Debug hash: `479ba79c835bc11e30f198a550268f57fc185a141427a28b83687ffab8f17eb0`.
+Commit checkpoint: `fix(dialogue): clarify native response and request scope`.

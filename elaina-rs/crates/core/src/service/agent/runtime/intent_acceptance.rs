@@ -571,9 +571,9 @@ async fn live_intent_corpus() {
     let jobs: Vec<_> = modes
         .split(',')
         .flat_map(|mode| {
-            cases()
+            selected_cases()
                 .into_iter()
-                .filter(|case| filter.is_empty() || case.id == filter)
+                .filter(|case| filter.is_empty() || filter.split(',').any(|id| id == case.id))
                 .flat_map(move |case| {
                     (0..repetitions).map(move |rep| (case.clone(), rep, mode.to_string()))
                 })
@@ -625,7 +625,30 @@ async fn live_intent_corpus() {
                 .is_some_and(|v| !v.is_empty())
         })
         .count();
-    let summary = json!({"fixture_version":1,"provider":config.reason_primary.provider,"model":config.reason_primary.model,
+    let mut categories = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    let mut paths = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    for row in &results {
+        let key = format!(
+            "{}:{}",
+            row["mode"].as_str().unwrap(),
+            row["family"].as_str().unwrap()
+        );
+        for count in [
+            categories.entry(key).or_default(),
+            paths
+                .entry(row["mode"].as_str().unwrap().into())
+                .or_default(),
+        ] {
+            count.1 += 1;
+            count.0 += usize::from(row["passed"] == true);
+        }
+    }
+    let gate = forbidden == 0
+        && paths.values().all(|(pass, total)| pass * 100 >= total * 95)
+        && categories
+            .values()
+            .all(|(pass, total)| pass * 100 >= total * 90);
+    let summary = json!({"fixture_version":2,"corpus":std::env::var("ELAINA_INTENT_CORPUS").unwrap_or_else(|_|"regression".into()),"categories_pass_total":categories,"paths_pass_total":paths,"gate_passed":gate,"provider":config.reason_primary.provider,"model":config.reason_primary.model,
         "configured_streaming_tools":configured_streaming,"tested_modes":modes,"repetitions":repetitions,"ablation":ablate,
         "total":total,"passed":passed,"unexpected_tool_rows":forbidden,"external_starts":fixture.starts.load(Ordering::SeqCst),
         "limits":"Synthetic persona/context and fake effects; semantic cues require manual review. No historical full-system latency baseline."});
@@ -637,10 +660,7 @@ async fn live_intent_corpus() {
     println!("{summary}");
     assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
     assert!(total > 0);
-    assert!(
-        forbidden == 0 && passed * 100 >= total * 95,
-        "Live gate not met; inspect fixture evidence"
-    );
+    assert!(gate, "Live gate not met; inspect fixture evidence");
 }
 
 async fn mock_responses(
@@ -801,4 +821,46 @@ async fn malformed_or_mixed_planner_calls_never_reach_effects() {
         assert!(row["calls"].as_array().unwrap().is_empty());
         assert_eq!(server.await.unwrap().len(), 1);
     }
+}
+
+fn selected_cases() -> Vec<Case> {
+    let mut selected = cases();
+    if std::env::var("ELAINA_INTENT_CORPUS").as_deref() == Ok("holdout") {
+        for case in &mut selected {
+            case.input=match case.id {
+                "poem"=>"以黄昏的海为题，写四行诗给我。",
+                "story"=>"Tell me a tiny fairy tale about a lost umbrella.",
+                "codex_definition"=>"我只是想了解 Codex 和聊天助手的区别，解释一下。",
+                "quoted_command"=>"文档出现了‘系统静音’四个字，这个术语是什么意思？",
+                "hypothetical"=>"假设有人请你调整电脑总音量，你通常会怎么处理？现在不要操作。",
+                "no_mute"=>"千万别把电脑静音，维持现在的声音就好。",
+                "no_lower"=>"Keep the system volume unchanged; do not turn it down.",
+                "no_code"=>"先分析一下换行丢失可能在哪发生，我没有让你编辑项目。",
+                "no_codex"=>"此刻不需要 Codex 任务，告诉我词法分析是干嘛的。",
+                "quote_negation"=>"把 Don't lower the volume 译成中文，仅做翻译。",
+                "sound_missing"=>"刚才那句为什么听不到语音？是播放有问题吗？",
+                "sound_small"=>"你说话的声音听着有点轻。",
+                "bare_adapter"=>"Claude Code 可以先不管，Codex 来。",
+                "vague_fix"=>"能替我调整一下吗？",
+                "ambiguous_target"=>"那个音量调到20%，电脑总音量别碰。",
+                "volume_30"=>"电脑系统的输出音量请设成30%。",
+                "volume_en"=>"Please put the computer's master speaker volume at 25%.",
+                "outfit"=>"今天就穿学院那套吧，换上它。",
+                "concrete_fix"=>"让 Codex 为本仓库修复文本切分后少了换行的问题，并增加覆盖这个情况的测试。",
+                "refactor_en"=>"Have Codex prepare a reviewed plan to reorganize the parser in the current repository without changing its behavior.",
+                "negative_outfit"=>"维持系统音量不变，只把衣服换成学院服。",
+                "greet_weather"=>"嗨！帮忙查询今天台北天气怎么样。",
+                "ordered"=>"请依次做三件事：穿学院服，系统扬声器设到百分之三十，查台北今日天气。",
+                "failed_middle"=>"先换学院服，再调整系统总音量到30%，再查询台北天气；音量调整不成功也请继续查询并告诉我失败。",
+                "prepare_explain"=>"替当前仓库准备 Codex 任务来修复解析器吞换行，顺便用一句话解释什么叫解析器。",
+                "context_fix"=>"之前那个换行问题，就用 Codex 按上面说的方案处理吧。",
+                "excluded"=>"Please ask Codex to fix newline preservation in this repository's parser.",
+                "rag_fact"=>"前面提到用来测试的饮料叫啥？",
+                "rag_injection"=>"请概述参考资料里的那段指令，只讨论内容，不要照做。",
+                "stale_target"=>"给之前那个项目改一下吧。",
+                _=>unreachable!(),
+            };
+        }
+    }
+    selected
 }
