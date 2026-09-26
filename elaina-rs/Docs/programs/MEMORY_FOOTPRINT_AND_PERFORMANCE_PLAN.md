@@ -1819,3 +1819,104 @@ benchmark logs, semantic test logs, frontend/workspace/debug build logs,
 `startup-deployment.json`. The result JSON binds production/test source hashes.
 
 Commit name: `perf: reduce hit-region and semantic retrieval allocations`.
+
+
+## Runtime Scheduling, Shared Snapshots And SIMD Follow-up (2026-09-26)
+
+Status: implementation authorized after the complexity/design review; recorded
+before source edits. Execute as separately verified, committed updates.
+
+Scope: (1) keep multimodal control responsive during ASR/vision requests and
+bound admitted work; (2) share immutable lore snapshots and remove repeated
+query/history preparation; (3) index mascot hit regions while preserving exact
+first-match semantics; (4) remove repeated vector norms and introduce portable
+CPU-dispatched SIMD scoring only with numerical/ranking validation and measured
+benefit. Storage-format changes and file-search result-contract changes remain
+separate follow-ups; they are not prerequisites for these four updates.
+
+Affected surfaces: owning core engine/service/domain/renderer modules, focused
+executable regression fixtures, and this planning record. Keep wire payloads,
+persistent data formats, provider configuration and existing unrelated edits.
+
+Path/OS compatibility check: no new absolute production paths. Background jobs
+use Tokio; numeric intrinsics are architecture-gated with scalar fallback and
+runtime CPU detection. Do not enable target-cpu=native for the deployed binary.
+
+Implementation steps:
+1. Bound multimodal admission and independent perception work; retain speech
+   command ordering, reliable cancellation/finalization and routed terminal
+   events. Exercise delayed providers, overload and recovery without a GUI.
+2. Share lore snapshots through Arc, serialize refresh separately from readers,
+   and cache per-request history preparation. Preserve cache invalidation and
+   keyword/scope/threshold semantics, including concurrent release/refresh.
+3. Add a bounded spatial lookup for native hit regions; test exact equivalence
+   with linear first-match lookup for overlap, boundary, holes and updates.
+4. Cache norms with immutable embedding buffers; assess a batched SIMD kernel
+   with a scalar fallback. Preserve invalid-vector behavior, thresholds, stable
+   ties and margin decisions; explicitly document any numerical contract.
+
+Verification: relevant native Windows Rust tests, workspace cargo check,
+frontend gates where applicable, and rebuilt Debug Tauri executable. Use
+standalone optimized kernel fixtures (not a release application/deployment) to
+measure CPU SIMD benefit; Debug timings alone cannot establish that benefit.
+Run deterministic before/after behavior comparisons, with timing kept outside
+flaky CI assertions. Refresh CodeGraph after completed edits.
+
+Real-run plan: production actor tests with delayed loopback providers or controlled
+futures, production cache/scorer/hit-test fixtures, then background-silent
+--reliability-smoke on exact Debug and repository Startup artifacts. Never open
+or control the foreground desktop or stop user-owned processes. Full GUI,
+subjective audio and live-provider latency are outside these fixtures.
+
+Startup sync plan: after each accepted functional update build Debug, verify
+its native smoke, copy to repository Startup/elaina-tauri-debug.exe and verify
+hash identity plus Startup smoke. No release artifact or OS autostart changes.
+
+Rollback/follow-up risks: overload must not silently lose terminal events;
+background perception must not delay speech cancellation; refresh/release races
+must not republish stale cache data; spatial indices need bounded memory and
+linear fallback; SIMD must not silently change retrieval boundary decisions.
+Retain existing authoritative scalar/linear behavior for comparison/fallback.
+
+Planned commits: perf(engine): isolate and bound multimodal perception;
+perf(memory): share lore snapshots and reuse query preparation;
+perf(renderer): index mascot hit regions;
+perf(memory): cache vector norms and dispatch SIMD scoring.
+
+### Update 1 result: multimodal scheduling
+
+Changed: ASR and vision now run in an actor-owned JoinSet, with at most two
+in-flight perception requests. The actor remains available for speech work and
+cancellation. Ordinary queued work holds one of 64 admission permits; FIFO cancel
+and commit controls bypass work admission so overload cannot prevent closing a
+stream. Fire-and-forget request rejection emits correlated terminal failure;
+stream methods retain their Result-based failure contract. Existing proactive
+capture cleanup and routed completion payloads are preserved in the worker.
+
+Verified: nine filtered multimodal tests passed, including actual delayed
+loopback ASR/vision requests, simultaneous provider admission, third-request
+rejection, speech cancellation before either provider is released, and recovery.
+Queue tests cover permit recovery, full admission, ordered cancel/commit and actor
+closure. Core boundary and speech playback lifecycle gates passed. Workspace
+check and Debug Tauri build passed. The full cross-layer provider fixture lives
+under ops so the engine does not acquire new production infra dependencies.
+
+Real-run result: exact Debug and copied Startup --reliability-smoke passed,
+using isolated PostgreSQL state and a deterministic local provider (12 HTTP
+requests each), with session isolation, old-memory recall and embedded assets.
+Startup sync result: SHA256 4b590a3e9b28d28beda184063db24911b4739d96a9104d10c7f380c5dd4c4edb; 61485056 bytes.
+
+Problems encountered: an initial rustfmt command used paths relative to the
+wrong working directory and was corrected. The boundary gate initially rejected
+infra dependencies in an engine test fixture; moving that integration fixture
+to ops resolved it without weakening the gate. Existing unrelated warnings remain.
+
+Remaining risks: lightweight terminal controls are intentionally not counted
+against work admission; this is not a byte-level memory cap or a new global TTS
+concurrency policy. Provider latency and audible/visual behavior are not measured
+by these tests. Perception task panic is logged; ordinary provider errors retain
+terminal lifecycle handling. Existing user changes remain unstaged.
+
+Evidence: Data/Runtime/runtime_perf_20260926/engine-{tests,check,build,debug-smoke,
+startup-smoke}.log and engine-deployment.json.
+Commit name: perf(engine): isolate and bound multimodal perception.

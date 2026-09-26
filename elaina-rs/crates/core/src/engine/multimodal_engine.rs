@@ -2,7 +2,13 @@ use futures::StreamExt;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
+
+mod perception;
+mod scheduling;
+use scheduling::{QueuedCommand, COMMAND_CAPACITY, PERCEPTION_CONCURRENCY};
+#[cfg(test)]
+mod scheduling_tests;
 
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::{AppEvent, MultimodalEvent};
@@ -213,7 +219,9 @@ impl ActiveSpeech {
 /// MultimodalEngine handles TTS, ASR, and Vision as an independent actor.
 pub struct MultimodalEngine {
     metadata: ObjectMetadata,
-    command_tx: mpsc::UnboundedSender<MultimodalCommand>,
+    command_tx: mpsc::UnboundedSender<QueuedCommand>,
+    command_slots: Arc<tokio::sync::Semaphore>,
+    event_bus: EventBus,
 }
 
 impl MultimodalEngine {
@@ -223,13 +231,16 @@ impl MultimodalEngine {
         vision: Arc<VisionService>,
         event_bus: EventBus,
     ) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::unbounded_channel::<QueuedCommand>();
+        let command_slots = Arc::new(tokio::sync::Semaphore::new(COMMAND_CAPACITY));
+        let handle_bus = event_bus.clone();
         let (completion_tx, mut completion_rx) = mpsc::unbounded_channel::<SpeechCompletion>();
 
         tokio::spawn(async move {
             tracing::info!("MultimodalEngine actor started");
             let mut active_speech: HashMap<String, ActiveSpeech> = HashMap::new();
             let mut active_streams: HashMap<String, ActiveSpeechStream> = HashMap::new();
+            let mut perception_jobs = JoinSet::new();
 
             loop {
                 tokio::select! {
@@ -494,7 +505,23 @@ impl MultimodalEngine {
                         }
                     }
 
-                    Some(cmd) = rx.recv() => {
+                    Some(result) = perception_jobs.join_next(), if !perception_jobs.is_empty() => {
+                        if let Err(error) = result {
+                            tracing::error!(%error, "Multimodal perception worker failed");
+                        }
+                    }
+                    queued = rx.recv() => {
+                        let Some(queued) = queued else { break; };
+                        let QueuedCommand { command: cmd, _permit } = queued;
+                        drop(_permit);
+                        if matches!(cmd, MultimodalCommand::TranscribeAudio { .. } | MultimodalCommand::AnalyzeVision { .. }) {
+                            if perception_jobs.len() >= PERCEPTION_CONCURRENCY {
+                                scheduling::reject(&event_bus, &cmd, "Multimodal perception workers busy");
+                            } else {
+                                perception_jobs.spawn(perception::execute(cmd, asr.clone(), vision.clone(), event_bus.clone()));
+                            }
+                            continue;
+                        }
                         match cmd {
                             MultimodalCommand::SynthesizeSpeech {
                                 causation_id,
@@ -892,141 +919,8 @@ impl MultimodalEngine {
                                     );
                                 }
                             }
-                            MultimodalCommand::TranscribeAudio {
-                                causation_id,
-                                correlation_id,
-                                pcm_bytes,
-                            } => {
-                                let op_bus = event_bus.with_context(
-                                    "engine.multimodal",
-                                    Some("ui.frontend".into()),
-                                    Some(correlation_id.clone()),
-                                    Some(causation_id.clone()),
-                                );
-                                emit_multimodal_lifecycle(
-                                    &event_bus,
-                                    EventKind::CapabilityStarted,
-                                    OperationStatus::Started,
-                                    &correlation_id,
-                                    &causation_id,
-                                    serde_json::json!({
-                                        "capability_id": "capability.speech_recognition"
-                                    }),
-                                    None,
-                                );
-                                match asr.transcribe_bytes(&pcm_bytes, 16000).await {
-                                    Ok(text) => {
-                                        if !text.is_empty() {
-                                            op_bus.emit(AppEvent::Multimodal(MultimodalEvent::AsrResult {
-                                                text: text.clone(),
-                                            }));
-                                        }
-                                        emit_multimodal_lifecycle(
-                                            &event_bus,
-                                            EventKind::CapabilityFinished,
-                                            OperationStatus::Finished,
-                                            &correlation_id,
-                                            &causation_id,
-                                            serde_json::json!({
-                                                "capability_id": "capability.speech_recognition",
-                                                "text": text
-                                            }),
-                                            None,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        emit_multimodal_lifecycle(
-                                            &event_bus,
-                                            EventKind::CapabilityFailed,
-                                            OperationStatus::Failed,
-                                            &correlation_id,
-                                            &causation_id,
-                                            serde_json::json!({
-                                                "capability_id": "capability.speech_recognition"
-                                            }),
-                                            Some(ProtocolError::from(&e)),
-                                        );
-                                    }
-                                }
-                            }
-                            MultimodalCommand::AnalyzeVision {
-                                causation_id,
-                                correlation_id,
-                                instruction,
-                                image_paths,
-                                follow_up,
-                            } => {
-                                let proactive_capture_path =
-                                    (follow_up.follow_up_kind
-                                        == crate::interface::VisionFollowUpKind::ProactiveRoast)
-                                        .then(|| follow_up.capture_path.clone())
-                                        .flatten();
-                                let op_bus = event_bus.with_context(
-                                    "engine.multimodal",
-                                    Some("ui.frontend".into()),
-                                    Some(correlation_id.clone()),
-                                    Some(causation_id.clone()),
-                                );
-                                emit_multimodal_lifecycle(
-                                    &event_bus,
-                                    EventKind::CapabilityStarted,
-                                    OperationStatus::Started,
-                                    &correlation_id,
-                                    &causation_id,
-                                    serde_json::json!({
-                                        "capability_id": "capability.vision_analysis",
-                                        "image_paths": image_paths,
-                                        "follow_up_kind": follow_up.follow_up_kind.as_str()
-                                    }),
-                                    None,
-                                );
-                                match vision.describe(&instruction, &image_paths).await {
-                                    Ok(summary) => {
-                                        op_bus.emit(AppEvent::Multimodal(MultimodalEvent::VisionResult {
-                                            summary: summary.clone(),
-                                            follow_up_kind: follow_up.follow_up_kind,
-                                            capture_path: follow_up.capture_path.clone(),
-                                        }));
-                                        emit_multimodal_lifecycle(
-                                            &event_bus,
-                                            EventKind::CapabilityFinished,
-                                            OperationStatus::Finished,
-                                            &correlation_id,
-                                            &causation_id,
-                                            serde_json::json!({
-                                                "capability_id": "capability.vision_analysis",
-                                                "summary": summary,
-                                                "follow_up_kind": follow_up.follow_up_kind.as_str(),
-                                                "capture_path": follow_up.capture_path
-                                            }),
-                                            None,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        emit_multimodal_lifecycle(
-                                            &event_bus,
-                                            EventKind::CapabilityFailed,
-                                            OperationStatus::Failed,
-                                            &correlation_id,
-                                            &causation_id,
-                                            serde_json::json!({
-                                                "capability_id": "capability.vision_analysis",
-                                                "follow_up_kind": follow_up.follow_up_kind.as_str(),
-                                                "capture_path": follow_up.capture_path
-                                            }),
-                                            Some(ProtocolError::from(&e)),
-                                        );
-                                    }
-                                }
-                                if let Some(path) = proactive_capture_path {
-                                    if let Err(error) = crate::service::media::cleanup_capture(&path) {
-                                        tracing::warn!(
-                                            capture_path = %path,
-                                            "Failed to clean proactive vision capture after terminal handling: {error}"
-                                        );
-                                    }
-                                }
-                            }
+                            MultimodalCommand::TranscribeAudio { .. }
+                            | MultimodalCommand::AnalyzeVision { .. } => unreachable!(),
                         }
                     }
 
@@ -1042,7 +936,43 @@ impl MultimodalEngine {
                 "Multimodal Engine",
             ),
             command_tx: tx,
+            command_slots,
+            event_bus: handle_bus,
         }
+    }
+
+    fn enqueue(&self, command: MultimodalCommand) -> crate::Result<()> {
+        // Lifecycle controls stay ordered with accepted work and remain usable
+        // when work admission is full. They cannot start expensive operations.
+        let permit = if matches!(
+            command,
+            MultimodalCommand::CancelSpeech { .. } | MultimodalCommand::CommitSpeechStream { .. }
+        ) {
+            None
+        } else {
+            match self.command_slots.clone().try_acquire_owned() {
+                Ok(permit) => Some(permit),
+                Err(_) => {
+                    scheduling::reject(&self.event_bus, &command, "Multimodal command queue full");
+                    return Err(crate::AppError::Other(
+                        "Multimodal command queue full".into(),
+                    ));
+                }
+            }
+        };
+        self.command_tx
+            .send(QueuedCommand {
+                command,
+                _permit: permit,
+            })
+            .map_err(|error| {
+                scheduling::reject(
+                    &self.event_bus,
+                    &error.0.command,
+                    "MultimodalEngine actor is not running",
+                );
+                crate::AppError::Other("MultimodalEngine actor is not running".into())
+            })
     }
 
     pub fn synthesize_tracked(
@@ -1057,7 +987,7 @@ impl MultimodalEngine {
         standalone: bool,
         voice_language: Option<String>,
     ) {
-        let _ = self.command_tx.send(MultimodalCommand::SynthesizeSpeech {
+        let _ = self.enqueue(MultimodalCommand::SynthesizeSpeech {
             causation_id,
             correlation_id,
             text: text.to_string(),
@@ -1081,18 +1011,16 @@ impl MultimodalEngine {
         voice_language: String,
         lookahead: usize,
     ) -> crate::Result<()> {
-        self.command_tx
-            .send(MultimodalCommand::BeginSpeechStream {
-                causation_id,
-                correlation_id: speech_id,
-                turn_id,
-                session_id,
-                surface_mode,
-                display_text,
-                voice_language,
-                lookahead,
-            })
-            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+        self.enqueue(MultimodalCommand::BeginSpeechStream {
+            causation_id,
+            correlation_id: speech_id,
+            turn_id,
+            session_id,
+            surface_mode,
+            display_text,
+            voice_language,
+            lookahead,
+        })
     }
 
     pub fn append_speech_beat(
@@ -1103,27 +1031,23 @@ impl MultimodalEngine {
         mood: &str,
         pause_after_ms: u32,
     ) -> crate::Result<()> {
-        self.command_tx
-            .send(MultimodalCommand::AppendSpeechBeat {
-                speech_id: speech_id.to_string(),
-                sequence,
-                text: text.to_string(),
-                mood: mood.to_string(),
-                pause_after_ms,
-            })
-            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+        self.enqueue(MultimodalCommand::AppendSpeechBeat {
+            speech_id: speech_id.to_string(),
+            sequence,
+            text: text.to_string(),
+            mood: mood.to_string(),
+            pause_after_ms,
+        })
     }
 
     pub fn commit_speech_stream(&self, speech_id: &str) -> crate::Result<()> {
-        self.command_tx
-            .send(MultimodalCommand::CommitSpeechStream {
-                speech_id: speech_id.to_string(),
-            })
-            .map_err(|_| crate::AppError::Other("MultimodalEngine actor is not running".into()))
+        self.enqueue(MultimodalCommand::CommitSpeechStream {
+            speech_id: speech_id.to_string(),
+        })
     }
 
     pub fn cancel_speech(&self, speech_id: &str, turn_id: Option<String>) {
-        let _ = self.command_tx.send(MultimodalCommand::CancelSpeech {
+        let _ = self.enqueue(MultimodalCommand::CancelSpeech {
             speech_id: speech_id.to_string(),
             turn_id,
         });
@@ -1139,7 +1063,7 @@ impl MultimodalEngine {
         correlation_id: CorrelationId,
         pcm: Vec<u8>,
     ) {
-        let _ = self.command_tx.send(MultimodalCommand::TranscribeAudio {
+        let _ = self.enqueue(MultimodalCommand::TranscribeAudio {
             causation_id,
             correlation_id,
             pcm_bytes: pcm,
@@ -1164,7 +1088,7 @@ impl MultimodalEngine {
         image_paths: Vec<String>,
         follow_up: crate::interface::VisionRequestContext,
     ) {
-        let _ = self.command_tx.send(MultimodalCommand::AnalyzeVision {
+        let _ = self.enqueue(MultimodalCommand::AnalyzeVision {
             causation_id,
             correlation_id,
             instruction: instruction.to_string(),

@@ -8,3 +8,6 @@ pub mod v4_release;
 
 #[cfg(test)]
 mod soak_tests;
+
+#[cfg(test)]
+mod multimodal_scheduling_tests;
