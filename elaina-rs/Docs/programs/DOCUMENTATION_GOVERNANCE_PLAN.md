@@ -15,6 +15,85 @@ Keep the engineering documentation usable as a daily work guide:
 - no top-level document unless it is an entry point, status file, or release
   checklist.
 
+## Update Record: README Refresh And Main-Only Branch Cleanup (2026-09-26)
+
+Status: documentation and branch cleanup verified; publication follows the commit.
+
+Scope:
+
+- Refresh the root and Rust workspace READMEs to describe the current PSD/Web
+  Canvas companion, Lumos, Stardust, agent runtime, settings and speech surfaces.
+- Repair stale documentation links and clarify reproducible development commands,
+  working directories, local dependencies and deployment boundaries.
+- Publish the completed documentation update and existing main history; remove
+  local and origin side branches after checking that their work is retained.
+
+Affected surfaces: `README.md`, `elaina-rs/README.md`, this planning record and
+Git branch references. Preserve unrelated staged and unstaged work.
+
+Path/OS compatibility check: use repository-relative documentation links and
+commands; distinguish Windows native Git/worktree paths from WSL paths. Existing
+Windows worktrees must not be pruned as missing merely because WSL cannot resolve
+Windows absolute paths. Preserve worktree files and detached commits if needed.
+
+Implementation steps:
+
+1. Inspect current documentation, version evidence, recent commits and branches.
+2. Update README entry points without changing runtime behavior or release markers.
+3. Check Markdown targets, release documentation contracts and whitespace.
+4. Commit only the documentation scope through the planning guard.
+5. Verify side-branch ancestry or patch equivalence, preserve any unique history,
+   publish main without force, and remove obsolete local/origin branches.
+
+Verification: repository-local Markdown target and anchor audit;
+`npm --prefix elaina-rs/Web run check:release-gate`; scoped `git diff --check`;
+planning guard; final local and remote branch enumeration and main SHA comparison.
+
+Real-run plan: not applicable; documentation and branch maintenance only.
+Startup sync plan: not applicable; no executable is built or deployed.
+Rollback/follow-up risks: concurrent changes in the shared checkout must remain
+untouched. Do not delete unique history or an active worktree. Remote publication
+requires the configured Git credential path; never expose credential contents.
+
+Changed:
+
+- Refreshed both READMEs for the PSD/Web Canvas renderer, current product tracks,
+  settings/speech surfaces, reproducible dependency installation and explicit
+  build/test working directories. Repaired the archived V5 link and added current
+  status, V6/V7 and configuration entry points. Kept the release marker unchanged.
+- Audited all 11 local side branches: all 13 commits outside main ancestry have
+  equivalent patches on main (`git cherry` reports only `-` entries).
+- Saved and verified `.git/branch-cleanup-20260926-205146.bundle` plus its JSON
+  reference map before deletion. The incremental bundle requires the retained
+  main history and can restore the old side-branch tips if needed.
+- Detached the clean companion worktree at its original `45dbf15` commit, keeping
+  its checkout and files intact, then deleted the 11 redundant branch names.
+- Native Windows Git fetch pruned the already-deleted `origin/codex/v3-framework`
+  tracking ref. Remote `ls-remote --heads origin` confirmed only main exists.
+
+Verified:
+
+- Markdown audit: 138 documents, 246 local links and 4 anchors referenced by the
+  edited documents; zero missing targets or anchors.
+- `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+- Scoped `git diff --check`: passed.
+- Recovery bundle validation passed. Local branch enumeration contains only main;
+  the retained secondary worktree is detached. Remote heads contain only main.
+- Commit is restricted to the two READMEs and this planning record; the configured
+  planning hook runs on that commit. Publish main with ordinary `git push`, then
+  compare its SHA with origin/main and the remote main head.
+
+Real-run result: not applicable; no functional change.
+Startup sync result: not applicable; no executable was produced.
+Problems encountered: WSL Git lacked HTTPS credentials; the existing native
+Windows Git credential setup successfully fetched origin. Windows worktree paths
+were inspected using native Git rather than pruning valid Windows checkouts.
+Remaining risks/follow-up: unrelated working-tree edits are retained and excluded
+from this documentation commit. Existing main commits are included in publication;
+this documentation verification does not rerun their functional acceptance.
+
+Commit: `docs: refresh project overview and development guide`.
+
 ## Update Record: Retired Documentation And Configuration (2026-09-24)
 
 Status: complete.
