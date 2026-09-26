@@ -102,6 +102,12 @@ const routeGroups: {
     ],
   },
   {
+    title: "绘图模型",
+    subtitle: "在对话中请伊蕾娜作画，作品会保存到旅途世界。",
+    accent: "from-rose-300/20 to-amber-300/10",
+    routes: [["image_primary", "图片生成", "选择支持通用图片生成接口的模型，也可以不启用。"]],
+  },
+  {
     title: "语音合成",
     subtitle: "决定 Elaina 用哪一种声音回应你。",
     accent: "from-pink-300/20 to-violet-500/10",
@@ -315,7 +321,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   )?.capability;
   const styleCatalog = ttsCatalogEntry?.type === "style-bert" ? ttsCatalogEntry : undefined;
   const weightAvailable = routeKey !== "tts_primary" || Boolean(styleCatalog?.models.includes(route.model));
-  const optional = routeKey === "vision_primary" || routeKey === "asr_primary";
+  const optional = routeKey === "vision_primary" || routeKey === "asr_primary" || routeKey === "image_primary";
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
@@ -932,7 +938,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                   </div>
                   <div className="grid gap-2.5 p-3">
                     {group.routes.map(([key, label, description]) => {
-                      const route = key === "tts_primary" ? ttsDraft : runtimeConfig[key];
+                      const route = key === "tts_primary" ? ttsDraft : (runtimeConfig[key] ?? { provider: "", model: "" });
                       const catalogEntry = key === "tts_primary"
                         ? getTtsCatalogEntry(route.provider)
                         : undefined;

@@ -797,6 +797,7 @@ impl DialogueService {
                             "capability.read_world_artifact".into(),
                             "capability.search_world_artifacts".into(),
                             "capability.manage_todos".into(),
+                            "capability.generate_image".into(),
                             "capability.web_search".into(),
                             "capability.read_web_page".into(),
                             "capability.extract_web_links".into(),
@@ -817,6 +818,9 @@ impl DialogueService {
                 match crate::service::agent::tool_adapter::build_agent_tools(registry, &profile) {
                     Ok(t) => {
                         tools = t;
+                        if !config.image_primary.is_enabled() {
+                            tools.retain(|tool| tool["function"]["name"] != "generate_image");
+                        }
                         tool_profile = Some(profile);
                     }
                     Err(e) => {

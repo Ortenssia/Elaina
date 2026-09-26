@@ -498,6 +498,9 @@ pub struct RuntimeConfig {
     pub reason_backup: ModelRoute,
     pub vision_primary: ModelRoute,
     pub asr_primary: ModelRoute,
+    /// Optional image generation route; absent in older settings means disabled.
+    #[serde(default)]
+    pub image_primary: ModelRoute,
     pub tts_primary: ModelRoute,
     #[serde(default)]
     pub tts_backup: Option<ModelRoute>,

@@ -266,7 +266,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(todo_manage)?;
 
     // Phase 3B: Register web observation capabilities (agent-usable)
-    let web_search = Arc::new(crate::service::agent::capabilities::WebSearchCapability::new());
+    let web_search = Arc::new(
+        crate::service::agent::capabilities::WebSearchCapability::new(shared_config.clone()),
+    );
     let read_web_page = Arc::new(crate::service::agent::capabilities::WebPageReadCapability::new());
     let extract_web_links =
         Arc::new(crate::service::agent::capabilities::WebLinkExtractCapability::new());
@@ -281,6 +283,12 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let clear_browser_page_cache =
         Arc::new(crate::service::agent::capabilities::BrowserClearCacheCapability::new());
     registry.register_capability(web_search)?;
+    registry.register_capability(Arc::new(
+        crate::service::agent::image_generation::ImageGenerationCapability::new(
+            shared_config.clone(),
+            event_bus.clone(),
+        ),
+    ))?;
     registry.register_capability(read_web_page)?;
     registry.register_capability(extract_web_links)?;
     registry.register_capability(clip_web_page_to_world)?;

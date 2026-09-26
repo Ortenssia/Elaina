@@ -89,7 +89,11 @@ impl JsonAgentProfileStore {
                 .allowed_capabilities
                 .retain(|capability_id| capability_id != "capability.search_files");
             changed |= profile.allowed_capabilities.len() != previous_len;
-            for capability_id in ["capability.read_system_time", "capability.agent_memory"] {
+            for capability_id in [
+                "capability.read_system_time",
+                "capability.agent_memory",
+                "capability.generate_image",
+            ] {
                 if !profile
                     .allowed_capabilities
                     .iter()
@@ -119,6 +123,7 @@ impl JsonAgentProfileStore {
                 "capability.read_world_artifact".into(),
                 "capability.search_world_artifacts".into(),
                 "capability.manage_todos".into(),
+                "capability.generate_image".into(),
                 "capability.web_search".into(),
                 "capability.read_web_page".into(),
                 "capability.extract_web_links".into(),

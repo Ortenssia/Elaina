@@ -40,6 +40,7 @@ export const CAPABILITY_BY_ROUTE: Partial<Record<RouteKey, RouteCapability>> = {
   reason_backup: TEXT_CAPABILITY,
   vision_primary: { id: "capability.vision_analysis", label: "视觉理解" },
   asr_primary: { id: "capability.speech_recognition", label: "语音听写" },
+  image_primary: { id: "capability.image_generation", label: "图片生成" },
 };
 
 interface UseModelSettingsParams {
@@ -133,8 +134,8 @@ export function useModelSettings({
     if (!required || !runtimeConfig) return {};
     const provider = runtimeConfig[key]?.provider;
     const entry = provider ? catalogEntryFor(provider) : undefined;
-    if (!entry) return runtimeConfig[key].model
-      ? { [runtimeConfig[key].model]: "尚未验证当前接口的模型列表，请刷新后确认模型" } : {};
+    if (!entry) return runtimeConfig[key]?.model
+      ? { [runtimeConfig[key]?.model]: "尚未验证当前接口的模型列表，请刷新后确认模型" } : {};
     const label = required.label;
     const warnings: Record<string, string> = {};
     for (const model of entry.models) {
@@ -142,7 +143,7 @@ export function useModelSettings({
         warnings[model.id] = `可能不支持${label}`;
       }
     }
-    const selected = runtimeConfig[key].model;
+    const selected = runtimeConfig[key]?.model;
     if (selected && !entry.models.some((model) => model.id === selected)) {
       warnings[selected] = "当前接口未返回此模型，请重新选择或确认手动模型 ID";
     }
@@ -162,7 +163,7 @@ export function useModelSettings({
   const updateRoute = (key: RouteKey, patch: Partial<ModelRoute>) => {
     setRuntimeConfig((current) => {
       if (!current) return current;
-      const currentRoute = current[key];
+      const currentRoute = current[key] ?? { provider: "", model: "" };
       const nextRoute = patchProviderScopedModelRoute(currentRoute, patch);
       if (key === "tts_primary" && patch.provider && patch.model === undefined) {
         const provider = normalizeTtsProvider(patch.provider);
@@ -242,7 +243,7 @@ export function useModelSettings({
 
     if (filtered.length === 0) {
       const options = Object.keys(runtimeConfig.providers);
-      options.push(runtimeConfig[key].provider);
+      options.push(runtimeConfig[key]?.provider);
       return Array.from(new Set(options.filter(Boolean)));
     }
 
@@ -251,7 +252,7 @@ export function useModelSettings({
 
   const routeModelOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
-    const route = runtimeConfig[key];
+    const route = runtimeConfig[key] ?? { provider: "", model: "" };
     const options = modelOptionsForProvider(route.provider, route.model);
     if (!CAPABILITY_BY_ROUTE[key]) return options;
     // Capability-matching models are listed first for the vision/ASR routes.

@@ -78,6 +78,7 @@ runtime:
     systemPromptTokens: 1200
 
   models:
+    image_primary: { provider: "", model: "" } # Optional OpenAI-compatible image generation
     reason_primary:
       provider: MainmodelAPI
       model: deepseek-v4-flash

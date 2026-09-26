@@ -4,6 +4,8 @@ import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
 import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
 import { isDismissKey } from "./Service/companionKeys";
+import GeneratedImageCard from "./UI/GeneratedImageCard";
+import { useGeneratedImages } from "./Service/useGeneratedImages";
 import OfflineJourneyCard from "./UI/OfflineJourneyCard";
 import WindowControls from "./UI/WindowControls";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
@@ -51,6 +53,7 @@ const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
 
 function MainWindow() {
+  const generatedImages = useGeneratedImages();
   const windowTarget = window.location.hash.replace(/^#/, "") || null;
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
@@ -574,7 +577,9 @@ function MainWindow() {
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}
-        renderAside={(mascotRect, viewport) => offlineJourney && !loadingVisible && !showWizard && !showSettings && !showPlatform && (
+        renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && !showPlatform && (
+          generatedImages.visible && generatedImages.drawings.length > 0 ?
+          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : offlineJourney && (
           <OfflineJourneyCard
             key={offlineJourney.resumed_at}
             bridge={offlineJourney}
@@ -585,7 +590,7 @@ function MainWindow() {
               { turnContext: { origin: "direct" } },
             )}
           />
-        )}
+        ))}
       />
       <WindowControls onQuit={windowShell.quitApp} />
     </div>

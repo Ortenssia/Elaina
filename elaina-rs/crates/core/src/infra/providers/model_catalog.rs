@@ -38,6 +38,7 @@ pub const FAILED_REFRESH_RETRY_SECS: i64 = 10 * 60;
 
 pub const CAP_DIALOGUE: &str = "capability.dialogue";
 pub const CAP_TEXT_GENERATION: &str = "capability.text_generation";
+pub const CAP_IMAGE_GENERATION: &str = "capability.image_generation";
 pub const CAP_VISION: &str = "capability.vision_analysis";
 pub const CAP_ASR: &str = "capability.speech_recognition";
 pub const CAP_TTS: &str = "capability.speech_synthesis";
@@ -889,6 +890,8 @@ fn canonical_capability(raw: &str) -> Option<String> {
     }
     let canonical = if value.starts_with("capability.") {
         value
+    } else if value.contains("image_generation") || value.contains("text-to-image") || value.contains("text_to_image") {
+        CAP_IMAGE_GENERATION.to_string()
     } else if value.contains("vision") || value.contains("image") || value.contains("multimodal") {
         CAP_VISION.to_string()
     } else if value.contains("speech_recognition")
@@ -915,6 +918,7 @@ fn canonical_capability(raw: &str) -> Option<String> {
 /// treated as a text/dialogue model rather than being hidden, so a brand new
 /// release still shows up in every route list.
 const CAPABILITY_RULES: &[(&str, &[&str])] = &[
+    (CAP_IMAGE_GENERATION, &["gpt-image", "dall-e", "flux", "sdxl", "stable-diffusion", "imagen", "image-generation", "seedream"]),
     (
         CAP_TTS,
         &[
@@ -992,7 +996,7 @@ pub fn infer_capabilities(model_id: &str) -> (Vec<String>, CapabilityConfidence)
     } else if !capabilities
         .iter()
         .any(|capability| capability == CAP_EMBEDDING)
-        && !capabilities.iter().any(|capability| capability == CAP_TTS)
+        && !capabilities.iter().any(|capability| capability == CAP_TTS || capability == CAP_IMAGE_GENERATION)
     {
         // Multimodal/omni models also answer text prompts.
         capabilities.push(CAP_DIALOGUE.to_string());
@@ -1239,4 +1243,19 @@ mod tests {
         assert!(catalog.needs_refresh("Renamed", DEFAULT_REFRESH_TTL_SECS));
     }
 
+}
+
+#[cfg(test)]
+mod image_capability_tests {
+    use super::*;
+    #[test]
+    fn image_output_is_distinct_from_vision_input() {
+        assert_eq!(canonical_capability("image_generation").as_deref(),Some(CAP_IMAGE_GENERATION));
+        assert_eq!(canonical_capability("vision").as_deref(),Some(CAP_VISION));
+        for model in ["gpt-image-1", "dall-e-3", "FLUX.1-schnell", "seedream-4"] {
+            let (caps,_) = infer_capabilities(model);
+            assert!(caps.iter().any(|cap| cap == CAP_IMAGE_GENERATION));
+            assert!(!caps.iter().any(|cap| cap == CAP_VISION || cap == CAP_TEXT_GENERATION));
+        }
+    }
 }

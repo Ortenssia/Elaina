@@ -19,6 +19,8 @@ struct ConfigFile {
     #[serde(default)]
     asr_primary: Option<ModelRoute>,
     #[serde(default)]
+    image_primary: Option<ModelRoute>,
+    #[serde(default)]
     tts_primary: Option<ModelRoute>,
     #[serde(default)]
     tts_backup: Option<ModelRoute>,
@@ -57,6 +59,8 @@ struct RuntimeModels {
     #[serde(default)]
     asr_primary: Option<ModelRoute>,
     #[serde(default)]
+    image_primary: Option<ModelRoute>,
+    #[serde(default)]
     tts_primary: Option<ModelRoute>,
     #[serde(default)]
     tts_backup: Option<ModelRoute>,
@@ -87,6 +91,7 @@ impl ConfigFile {
             )?,
             asr_primary: route_or_err(models.asr_primary.or(self.asr_primary), "asr_primary")?,
             tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
+            image_primary: models.image_primary.or(self.image_primary).unwrap_or_default(),
             tts_backup: models.tts_backup.or(self.tts_backup),
             providers,
             companion: self.companion,
@@ -133,6 +138,7 @@ pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
                 "reason_backup": config.reason_backup,
                 "vision_primary": config.vision_primary,
                 "asr_primary": config.asr_primary,
+                "image_primary": config.image_primary,
                 "tts_primary": config.tts_primary,
                 "tts_backup": config.tts_backup,
             },
@@ -170,4 +176,21 @@ pub(super) fn with_skin(content: &str, skin: &str) -> Result<String> {
         .ok_or_else(|| crate::AppError::Config("companion settings must be a mapping".into()))?;
     companion.insert(Value::String("skin".into()), Value::String(skin.into()));
     Ok(serde_yaml::to_string(&document)?)
+}
+
+#[cfg(test)]
+mod image_route_tests {
+    use super::*;
+    #[test]
+    fn old_settings_disable_images_and_new_route_round_trips() {
+        let old = encode(&RuntimeConfig::default()).unwrap();
+        let mut value: serde_yaml::Value = serde_yaml::from_str(&old).unwrap();
+        value["runtime"]["models"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String("image_primary".into()));
+        let mut config = decode(&serde_yaml::to_string(&value).unwrap()).unwrap();
+        assert!(!config.image_primary.is_enabled());
+        config.image_primary = ModelRoute { provider:"art".into(),model:"gpt-image-1".into(),..Default::default() };
+        let loaded = decode(&encode(&config).unwrap()).unwrap();
+        assert_eq!(loaded.image_primary.provider,"art");
+        assert_eq!(loaded.image_primary.model,"gpt-image-1");
+    }
 }

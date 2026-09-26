@@ -210,6 +210,7 @@ export interface RuntimeConfig {
   reason_backup: ModelRoute;
   vision_primary: ModelRoute;
   asr_primary: ModelRoute;
+  image_primary: ModelRoute;
   tts_primary: ModelRoute;
   tts_backup?: ModelRoute | null;
   providers: Record<string, ProviderConfig>;
@@ -365,6 +366,7 @@ export function mergeMainSettingsDraft(
 }
 
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
+  config = { ...config, image_primary: config.image_primary ?? { provider: "", model: "" } };
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
 
   const companion = {

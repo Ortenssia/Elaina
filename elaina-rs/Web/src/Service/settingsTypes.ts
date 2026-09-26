@@ -23,6 +23,7 @@ export const MODEL_ROUTE_KEYS = [
   "reason_backup",
   "vision_primary",
   "asr_primary",
+  "image_primary",
   "tts_primary",
 ] as const;
 

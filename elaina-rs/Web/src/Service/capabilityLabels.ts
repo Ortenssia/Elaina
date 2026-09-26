@@ -23,6 +23,7 @@ const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
   },
 
   // ── World Artifacts ─────────────────────────────────────────────────
+  "capability.generate_image": { label: "描绘画作", emoji: "🎨", category: "world" },
   "capability.write_world_artifact": {
     label: "写入知识",
     emoji: "✍️",

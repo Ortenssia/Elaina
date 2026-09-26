@@ -516,13 +516,17 @@ impl Capability for TodoManageCapability {
 // ── Web Search ───────────────────────────────────────────────────────────
 
 pub struct WebSearchCapability {
+    config: std::sync::Arc<std::sync::RwLock<crate::infra::loader::config::RuntimeConfig>>,
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
 }
 
 impl WebSearchCapability {
-    pub fn new() -> Self {
+    pub fn new(
+        config: std::sync::Arc<std::sync::RwLock<crate::infra::loader::config::RuntimeConfig>>,
+    ) -> Self {
         Self {
+            config,
             metadata: ObjectMetadata::new(
                 "capability.web_search",
                 ObjectType::Capability,
@@ -560,12 +564,6 @@ impl WebSearchCapability {
     }
 }
 
-impl Default for WebSearchCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl AppObject for WebSearchCapability {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
@@ -584,7 +582,9 @@ impl Capability for WebSearchCapability {
                 .get("query")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let result = super::web_search::web_search(query).await;
+            let config = self.config.read()
+                .map_err(|_| crate::AppError::Config("Settings lock unavailable".into()))?.clone();
+            let result = super::web_search::configured_web_search(query, &config).await?;
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],

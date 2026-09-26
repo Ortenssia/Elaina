@@ -21,6 +21,7 @@ export function activeRequestModels(config: RuntimeConfig): ActiveRequestModel[]
     const route = config[key];
     if (route) add(route.provider, route.model, use, true);
   }
+  if (config.image_primary) add(config.image_primary.provider, config.image_primary.model, "绘图", false);
   if (config.asr_primary) add(config.asr_primary.provider, config.asr_primary.model, "听写", false);
   if (config.memory) add(config.memory.embeddingProvider, config.memory.embeddingModel, "记忆向量", false);
   return [...models.values()];

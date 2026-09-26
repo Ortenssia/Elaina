@@ -21,18 +21,18 @@ pub struct WebPageReadResult {
     pub truncated: bool,
 }
 
-/// Search the web using a configured backend.
-///
-/// ## Backend selection
-///
-/// The backend is chosen via the `ELAINA_SEARCH_BACKEND` environment variable:
-/// - `brave` — Brave Search API (free tier: 2,000 queries/month).
-///   Requires `ELAINA_SEARCH_API_KEY`.
-/// - unset or empty — web search is disabled; returns a configuration hint.
-///
-/// No third-party HTML scraping is used. Without an explicit API key the
-/// function returns a clear message so the operator can enable search
-/// deliberately.
+/// Reuse the currently selected official DeepSeek provider by default.
+/// ELAINA_SEARCH_BACKEND=brave preserves the explicit legacy search backend;
+/// disabled/off disables network search. Unknown values fail closed.
+pub async fn configured_web_search(query: &str, config: &crate::infra::loader::config::RuntimeConfig) -> crate::Result<String> {
+    match env::var("ELAINA_SEARCH_BACKEND").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "" | "auto" | "deepseek" => crate::infra::providers::deepseek_search::search(config, query).await,
+        "brave" => Ok(web_search(query).await),
+        "disabled" | "off" => Err(crate::AppError::Config("Web search is disabled".into())),
+        _ => Err(crate::AppError::Config("Unsupported search backend (use deepseek or brave)".into())),
+    }
+}
+
 pub async fn web_search(query: &str) -> String {
     let query_trimmed = query.trim();
     if query_trimmed.is_empty() {

@@ -30,6 +30,7 @@ These capabilities may be exposed to the LLM only when the active profile allows
 | 5 | `capability.search_world_artifacts` | world | safe | false | sync | `service/agent/capabilities.rs` |
 | 6 | `capability.manage_todos` | world | safe | false | sync | `service/agent/capabilities.rs` |
 | 7 | `capability.web_search` | web | sensitive | false | sync | `service/agent/capabilities.rs` |
+| — | `capability.generate_image` | image | sensitive | false | sync | `service/agent/image_generation.rs` |
 | 8 | `capability.read_web_page` | web | sensitive | false | sync | `service/agent/capabilities.rs` |
 | 9 | `capability.extract_web_links` | web | sensitive | false | sync | `service/agent/capabilities.rs` |
 | 10 | `capability.clip_web_page_to_world` | web/world | sensitive | false | sync | `service/agent/capabilities.rs` |
@@ -302,3 +303,18 @@ Remaining risks/follow-up:
 Commit:
 
 - `feat(agent): harden V7 runtime foundation`
+
+### Search and image model routes
+
+`web_search` reuses the saved official DeepSeek reasoning provider through the
+Anthropic-compatible server search tool. Explicit `ELAINA_SEARCH_BACKEND=brave`
+retains the legacy backend; `off`/`disabled` disables search. Results must include
+structured search sources; free-form model prose alone is an error.
+
+`generate_image` uses the optional `image_primary` model route in Magic Circuit.
+It is omitted from dialogue tools when disabled, and capability execution also
+checks the current route. OpenAI-compatible image generation accepts one PNG,
+JPEG or WebP via base64 or an unauthenticated URL download, saves the image and
+Markdown drawing record under World/Artifacts/drawing, then emits a standard
+ObjectEvent (`image_generated`) for the shared interactive drawing reminder.
+No automatic image retry is performed. Image downloads never carry API keys.

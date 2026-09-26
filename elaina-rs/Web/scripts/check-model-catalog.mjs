@@ -248,6 +248,12 @@ const html = renderToStaticMarkup(React.createElement(SettingsTabGeneral, {
 }));
 assert.match(html, /接口地址/);
 assert.match(html, /主推理核心/);
+assert.match(html, /绘图模型/);
+assert.match(html, /<select name="image_primary_model"/);
+render().updateRoute("image_primary", { provider: "Unsaved", model: "drawing-model" });
+assert.deepEqual(runtimeConfig.image_primary, { provider: "Unsaved", model: "drawing-model" });
+render().updateRoute("image_primary", { provider: "", model: "" });
+assert.deepEqual(runtimeConfig.image_primary, { provider: "", model: "" });
 assert.match(html, /https:\/\/api.deepseek.com\/models/);
 assert.match(html, /type="password"/);
 assert.match(html, /<select name="vision_primary_model"/);
