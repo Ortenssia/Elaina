@@ -51,6 +51,7 @@ pub(super) fn style_bert_request_values(
         format!("{length:.4}"),
         format!("{:.2}", tuning.rhythm_variation.clamp(0.0, 1.0)),
         format!("{:.2}", tuning.voice_variation.clamp(0.1, 2.0)),
+        // Legacy outfit field: duration noise only, never a silence duration.
         format!("{:.2}", tuning.pause_variation.clamp(0.1, 2.0)),
     )
 }
@@ -210,13 +211,7 @@ pub(super) fn split_oversized_sentence(sentence: &str, max_chars: usize) -> Vec<
     chunks
 }
 
-const STYLE_BERT_DEFAULT_PAUSE_VARIATION: f64 = 0.8;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct StyleBertProsodySegment {
-    pub(super) text: String,
-    pub(super) pause_after_ms: u32,
-}
+pub(super) const STYLE_BERT_MAX_CHARS: usize = 200;
 
 /// The RP frontend expands each ellipsis into three period phones and retains
 /// decorative dashes. Use ordinary punctuation for acoustic pauses instead;
@@ -259,46 +254,17 @@ fn normalize_style_bert_punctuation(text: &str) -> String {
     output.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Preserve a complete spoken beat whenever it fits the synthesis budget. The
-/// model needs both sides of a comma, hesitation or question to plan intonation.
-/// Only oversized beats require independent synthesis and an external pause.
-pub(super) fn plan_style_bert_prosody(
-    text: &str,
-    max_chars: usize,
-    tuning: Option<StyleBertVoiceTuning>,
-) -> Vec<StyleBertProsodySegment> {
+/// Keep a spoken beat, including formatting newlines, in one model context.
+/// Only oversized input is split. The model owns punctuation timing; explicit
+/// rhetorical pauses belong to the outer beat, never to a text-length cut.
+pub(super) fn split_style_bert_text(text: &str, max_chars: usize) -> Vec<String> {
     if !is_speakable_text(text) {
         return Vec::new();
     }
-    let lines: Vec<_> = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.chars().any(char::is_alphanumeric))
-        .collect();
-    let mut segments = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let mut line_segments = plan_style_bert_line(line, max_chars, tuning);
-        if index + 1 < lines.len() {
-            if let Some(last) = line_segments.last_mut() {
-                // A newline is an explicit spoken boundary even without punctuation.
-                last.pause_after_ms = scale_style_bert_pause(320, style_bert_pause_scale(tuning));
-            }
-        }
-        segments.extend(line_segments);
-    }
-    segments
-}
-
-fn plan_style_bert_line(
-    text: &str,
-    max_chars: usize,
-    tuning: Option<StyleBertVoiceTuning>,
-) -> Vec<StyleBertProsodySegment> {
     let normalized = normalize_style_bert_punctuation(text);
     let chars = normalized.chars().collect::<Vec<_>>();
     let max_chars = max_chars.max(1);
-    let pause_scale = style_bert_pause_scale(tuning);
-    let mut segments = Vec::new();
+    let mut chunks = Vec::new();
     let mut start = 0;
     while start < chars.len() {
         let remaining = &chars[start..];
@@ -308,18 +274,12 @@ fn plan_style_bert_line(
             style_bert_bounded_cut(remaining, max_chars)
         };
         let text = remaining[..count].iter().collect::<String>();
-        let pause = style_bert_boundary(remaining, count).map_or(120, |(_, pause)| pause);
-        segments.push(StyleBertProsodySegment {
-            text: text.trim().to_string(),
-            pause_after_ms: if start + count == chars.len() {
-                0
-            } else {
-                scale_style_bert_pause(pause, pause_scale)
-            },
-        });
+        if !text.trim().is_empty() {
+            chunks.push(text.trim().to_string());
+        }
         start += count;
     }
-    segments
+    chunks
 }
 
 /// Prefer the last complete sentence, then the last clause within the budget.
@@ -353,7 +313,7 @@ fn style_bert_bounded_cut(chars: &[char], max_chars: usize) -> usize {
         if !quotes.is_empty() || cut < minimum {
             continue;
         }
-        let Some((strong, _)) = style_bert_boundary(chars, cut) else {
+        let Some(strong) = style_bert_boundary(chars, cut) else {
             continue;
         };
         if !chars[cut..].iter().any(|ch| ch.is_alphanumeric()) {
@@ -400,32 +360,23 @@ fn is_style_bert_boundary_suffix(ch: char) -> bool {
         )
 }
 
-fn style_bert_boundary(chars: &[char], cut: usize) -> Option<(bool, u32)> {
+fn style_bert_boundary(chars: &[char], cut: usize) -> Option<bool> {
     let end = chars[..cut]
         .iter()
         .rposition(|ch| !ch.is_whitespace() && !is_style_bert_closing_quote(*ch))?;
     match chars[end] {
-        '。' => Some((true, 220)),
+        '。' => Some(true),
         '.' if !(end > 0
             && chars[end - 1].is_ascii_alphanumeric()
             && chars.get(end + 1).is_some_and(char::is_ascii_alphanumeric)) =>
         {
-            Some((true, 220))
+            Some(true)
         }
-        '！' | '!' | '？' | '?' => Some((true, 280)),
-        '…' => Some((false, 320)),
-        '；' | ';' => Some((false, 160)),
-        '：' | ':' => Some((false, 130)),
-        '、' | '，' | ',' => Some((false, 90)),
+        '！' | '!' | '？' | '?' => Some(true),
+        '…' => Some(false),
+        '；' | ';' => Some(false),
+        '：' | ':' => Some(false),
+        '、' | '，' | ',' => Some(false),
         _ => None,
     }
-}
-
-pub(super) fn style_bert_pause_scale(tuning: Option<StyleBertVoiceTuning>) -> f64 {
-    let pause_variation = tuning.unwrap_or_default().pause_variation.clamp(0.1, 2.0);
-    (pause_variation / STYLE_BERT_DEFAULT_PAUSE_VARIATION).clamp(0.5, 2.0)
-}
-
-pub(super) fn scale_style_bert_pause(base_pause_ms: u32, pause_scale: f64) -> u32 {
-    ((base_pause_ms as f64 * pause_scale).round() as u32).clamp(50, 600)
 }

@@ -164,9 +164,9 @@ impl Fixture {
             self.root.join("reference.wav").display(),
         );
         let seed = if provider == "style-bert-vits2-jpextra" {
-            format!("sbv-explicit-line-pauses-v3|{seed}")
+            format!("sbv-natural-timing-v4|{seed}")
         } else {
-            format!("spoken-text-lines-v1|{seed}")
+            format!("spoken-text-lines-v2|{seed}")
         };
         self.root
             .join(format!("elaina_rs_{:016x}.wav", fnv1a_64(seed.as_bytes())))

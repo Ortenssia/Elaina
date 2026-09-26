@@ -457,6 +457,17 @@ function queueScenario(surface = "companion") {
 
 for (const surface of ["companion", "roleplay"]) {
   const q = queueScenario(surface);
+  q.play("continuous-first.wav", { pauseAfterMs: 0 });
+  q.play("continuous-next.wav", { pauseAfterMs: 0 });
+  q.clock.advance(1000);
+  q.played[0].settled({ status: "completed" });
+  assert.equal(q.played.length, 2, "continuous beats start without an extra timer");
+  assert.equal(q.played[1].at, 1000);
+  q.played[1].settled({ status: "completed" });
+}
+
+for (const surface of ["companion", "roleplay"]) {
+  const q = queueScenario(surface);
   q.play("first.wav");
   q.clock.advance(1000);
   q.played[0].settled({ status: "completed" });

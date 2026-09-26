@@ -192,61 +192,54 @@ fn style_bert_prosody_preserves_reported_dialogue_beats() {
         "もちろん、旅費が足りて、ベッドが柔らかくて、道中に面倒事が起きないことが前提ですけど。理想と現実は一緒に計算しないと。",
         "……で、これを聞いてどうするんです？ 道案内でもしてくれるんですか、それとも一緒に来ますか。",
     ] {
-        let segments = plan_style_bert_prosody(text, 90, None);
+        let segments = split_style_bert_text(text, 90);
         assert_eq!(segments.len(), 1, "{text}");
         let expected = text.trim_start_matches('…').replace("……", "、").replace("——", "、");
-        assert_eq!(segments[0].text, expected);
-        assert_eq!(segments[0].pause_after_ms, 0);
+        assert_eq!(segments[0], expected);
     }
 }
 
 #[test]
 fn style_bert_prosody_bounds_long_input_at_complete_sentences_or_late_clauses() {
     let text = "今日は晴れです。明日は雨です。傘を忘れないでくださいね。";
-    let segments = plan_style_bert_prosody(text, 20, None);
-    assert_eq!(segments[0].text, "今日は晴れです。明日は雨です。");
-    assert_eq!(segments[0].pause_after_ms, 220);
-    assert_eq!(segments[1].text, "傘を忘れないでくださいね。");
+    let segments = split_style_bert_text(text, 20);
+    assert_eq!(segments[0], "今日は晴れです。明日は雨です。");
+    assert_eq!(segments[1], "傘を忘れないでくださいね。");
 
     let text = "静かな森を歩いて、川を渡って、丘を越えて、遠くにある小さな村まで旅を続けます。";
-    let segments = plan_style_bert_prosody(text, 30, None);
+    let segments = split_style_bert_text(text, 30);
+    assert_eq!(segments[0], "静かな森を歩いて、川を渡って、丘を越えて、");
     assert_eq!(
-        segments[0].text,
-        "静かな森を歩いて、川を渡って、丘を越えて、"
-    );
-    assert_eq!(segments[0].pause_after_ms, 90);
-    assert_eq!(
-        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        segments.iter().map(|s| s.as_str()).collect::<String>(),
         text
     );
-    assert!(segments.iter().all(|s| s.text.chars().count() <= 30));
-    assert_eq!(segments.last().unwrap().pause_after_ms, 0);
+    assert!(segments.iter().all(|s| s.chars().count() <= 30));
 
     let unpunctuated = "あ".repeat(201);
-    let segments = plan_style_bert_prosody(&unpunctuated, 90, None);
+    let segments = split_style_bert_text(&unpunctuated, 90);
     assert_eq!(segments.len(), 3);
-    assert!(segments.iter().all(|s| s.text.chars().count() <= 90));
+    assert!(segments.iter().all(|s| s.chars().count() <= 90));
     assert_eq!(
-        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        segments.iter().map(|s| s.as_str()).collect::<String>(),
         unpunctuated
     );
-    assert!(plan_style_bert_prosody("……！？", 90, None).is_empty());
+    assert!(split_style_bert_text("……！？", 90).is_empty());
 }
 
 #[test]
 fn style_bert_prosody_keeps_punctuation_and_quoted_questions_together() {
     let text = "彼女は「一緒に来ますか？……」と言いました。その後も長い旅の話は続きます。";
-    let segments = plan_style_bert_prosody(text, 24, None);
-    assert_eq!(segments[0].text, "彼女は「一緒に来ますか？」と言いました。");
+    let segments = split_style_bert_text(text, 24);
+    assert_eq!(segments[0], "彼女は「一緒に来ますか？」と言いました。");
     assert_eq!(
-        segments.iter().map(|s| s.text.as_str()).collect::<String>(),
+        segments.iter().map(|s| s.as_str()).collect::<String>(),
         text.replace("……", "")
     );
-    assert!(segments.iter().all(|s| s.text.chars().count() <= 24));
+    assert!(segments.iter().all(|s| s.chars().count() <= 24));
     // A decimal point is not a sentence boundary when the budget forces a cut.
     let text = "値段は3.14で、今日はゆっくり散歩をします。";
-    let segments = plan_style_bert_prosody(text, 17, None);
-    assert_eq!(segments[0].text, "値段は3.14で、");
+    let segments = split_style_bert_text(text, 17);
+    assert_eq!(segments[0], "値段は3.14で、");
 }
 
 #[test]
@@ -266,10 +259,10 @@ fn style_bert_prosody_normalizes_decorations_without_changing_words() {
             "コーヒー、ケーキは3.14です。A-Bです。",
         ),
     ] {
-        let segments = plan_style_bert_prosody(text, 90, None);
+        let segments = split_style_bert_text(text, 90);
         assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].text, expected);
-        assert_eq!(plan_style_bert_prosody(expected, 90, None), segments);
+        assert_eq!(segments[0], expected);
+        assert_eq!(split_style_bert_text(expected, 90), segments);
     }
 }
 
@@ -311,30 +304,51 @@ fn connection(url: &str) -> TtsConnection {
 }
 
 #[test]
-fn explicit_spoken_lines_remain_separate_provider_segments() {
+fn formatting_lines_keep_one_style_bert_model_context() {
     let clean = crate::service::speech::tts_preflight::clean_voice_text(
-        "お帰りなさい 😊\r\n\r\n今日は晴れです (^_^)",
+        "もし明日 😊\r\n\r\n晴れたら、一緒に歩きませんか？ (^_^)",
     );
-    assert_eq!(clean, "お帰りなさい。\n今日は晴れです。");
-    let segments = plan_style_bert_prosody(&clean, 90, None);
-    assert_eq!(segments.len(), 2);
-    assert_eq!(segments[0].text, "お帰りなさい。");
-    assert_eq!(segments[0].pause_after_ms, 320);
-    assert_eq!(segments[1].text, "今日は晴れです。");
-    assert_eq!(segments[1].pause_after_ms, 0);
+    assert_eq!(clean, "もし明日\n晴れたら、一緒に歩きませんか？");
+    assert_eq!(
+        split_style_bert_text(&clean, STYLE_BERT_MAX_CHARS),
+        vec!["もし明日 晴れたら、一緒に歩きませんか？"]
+    );
+    // Other providers retain their own line batching policy.
     assert_eq!(
         split_text_for_tts(&clean, 200),
-        vec!["お帰りなさい。", "今日は晴れです。"]
+        vec!["もし明日", "晴れたら、一緒に歩きませんか？"]
+    );
+
+    let sentence = "明日は朝からゆっくり支度をして、川沿いの道を歩きながら、途中で見つけた小さなお店をのぞいたり、木陰で少し休んだりして、夕方になる前には丘の上まで行き、そこから見える景色を一緒に楽しめたらいいですね。";
+    assert!(sentence.chars().count() > 90 && sentence.chars().count() <= 200);
+    assert_eq!(
+        split_style_bert_text(sentence, STYLE_BERT_MAX_CHARS),
+        vec![sentence]
     );
 }
 
 #[tokio::test]
-async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_silence() {
+async fn streamed_text_reaches_http_without_artificial_silence() {
+    assert_streamed_audio(
+        "お帰りなさい。 🇯🇵 (^_^)\n今日は晴れです。 👩🏽‍💻",
+        vec!["お帰りなさい。 今日は晴れです。".into()],
+        0.4,
+    )
+    .await;
+    assert_streamed_audio(
+        &"今日は晴れです。".repeat(26),
+        vec!["今日は晴れです。".repeat(25), "今日は晴れです。".into()],
+        1.6,
+    )
+    .await;
+}
+
+async fn assert_streamed_audio(input: &str, expected_text: Vec<String>, pause_variation: f64) {
     use crate::infra::audio::wav::parse_wav_layout;
     use crate::interface::provider::TtsSynthesisContext;
     use crate::service::dialogue::companion_stream::CompanionBeatStreamParser;
 
-    // Distinct, non-silent PCM lets us verify ordering and exact inserted silence.
+    // Distinct, non-silent PCM lets us verify ordering and the absence of inserted silence.
     fn tone(sample: i16) -> Vec<u8> {
         let data = sample.to_le_bytes().repeat(800);
         let mut wav = b"RIFF".to_vec();
@@ -354,12 +368,10 @@ async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_si
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let conn = connection(&format!("http://{}", listener.local_addr().unwrap()));
+    let expected_chunks = expected_text.len();
     let server = tokio::spawn(async move {
-        let responses = [
-            br#"{"0":{"style2id":{"Neutral":0}}}"#.to_vec(),
-            tone(1000),
-            tone(2000),
-        ];
+        let responses = std::iter::once(br#"{"0":{"style2id":{"Neutral":0}}}"#.to_vec())
+            .chain((1..=expected_chunks).map(|index| tone(index as i16 * 1000)));
         let mut spoken = Vec::new();
         for (index, response) in responses.into_iter().enumerate() {
             let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
@@ -385,6 +397,8 @@ async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_si
                     .collect::<std::collections::HashMap<_, _>>();
                 assert_eq!(params["auto_split"], "false");
                 assert_eq!(params["language"], "JP");
+                assert_eq!(params["noisew"], format!("{pause_variation:.2}"));
+                assert!(!params.contains_key("split_interval"));
                 spoken.push(params["text"].clone());
             }
             let header = format!(
@@ -400,7 +414,7 @@ async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_si
     let wire = serde_json::json!({
         "type": "companion_beat", "schemaId": "elaina.companion-beat.v1",
         "sequence": 1, "spokenZh": display,
-        "speech": "お帰りなさい 🇯🇵 (^_^)\n今日は晴れです 👩🏽‍💻",
+        "speech": input,
         "speechLanguage": "ja", "emotion": "Normal", "motion": "none",
         "pauseAfterMs": 240, "finalBeat": true,
     })
@@ -421,24 +435,26 @@ async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_si
             cancellation_flag: None,
             speed: None,
             style_weight: None,
-            style_bert_tuning: None,
+            style_bert_tuning: Some(StyleBertVoiceTuning {
+                pause_variation,
+                ..Default::default()
+            }),
         },
     )
     .await
     .unwrap();
-    assert_eq!(
-        server.await.unwrap(),
-        ["お帰りなさい。", "今日は晴れです。"]
-    );
+    assert_eq!(server.await.unwrap(), expected_text);
     let layout = parse_wav_layout(&wav).unwrap();
     let samples: Vec<_> = wav[layout.data_start..layout.data_start + layout.data_len]
         .chunks_exact(2)
         .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
         .collect();
-    assert_eq!(samples.len(), 800 + 2560 + 800);
-    assert!(samples[..800].iter().all(|sample| *sample == 1000));
-    assert!(samples[800..3360].iter().all(|sample| *sample == 0));
-    assert!(samples[3360..].iter().all(|sample| *sample == 2000));
+    assert_eq!(samples.len(), 800 * expected_chunks, "no added PCM silence");
+    for (index, chunk) in samples.chunks_exact(800).enumerate() {
+        assert!(chunk
+            .iter()
+            .all(|sample| *sample == (index as i16 + 1) * 1000));
+    }
     assert_eq!(
         beat.pause_after_ms, 240,
         "outer beat pause remains owned by playback"
@@ -449,13 +465,13 @@ async fn streamed_text_reaches_http_without_decorations_and_wav_contains_line_si
 /// activate engines, persist settings, or stop somebody else's provider.
 #[tokio::test]
 #[ignore = "requires ELAINA_TTS_SMOKE_URL, ELAINA_TTS_SMOKE_MODEL and ELAINA_TTS_SMOKE_OUTPUT"]
-async fn real_style_bert_line_pause_smoke() {
+async fn real_style_bert_continuous_speech_smoke() {
     use crate::infra::audio::wav::parse_wav_layout;
     use crate::interface::provider::TtsSynthesisContext;
     let url = std::env::var("ELAINA_TTS_SMOKE_URL").unwrap();
     let model = std::env::var("ELAINA_TTS_SMOKE_MODEL").unwrap();
     let output = std::path::PathBuf::from(std::env::var_os("ELAINA_TTS_SMOKE_OUTPUT").unwrap());
-    let input = "お帰りなさい 😊 ヽ(・∀・)ﾉ\n今日は晴れです 🇯🇵";
+    let input = "もし明日 😊 ヽ(・∀・)ﾉ\n晴れたら、川沿いの道をゆっくり歩きながら、途中で見つけた小さなお店をのぞいたり、木陰で少し休んだりして、夕方になる前には丘の上まで行き、そこから見える景色を一緒に楽しめたらいいですね。 🇯🇵";
     let clean = crate::service::speech::tts_preflight::clean_voice_text(input);
     let conn = TtsConnection::new(&url, Duration::from_secs(60)).unwrap();
     let started = std::time::Instant::now();
@@ -478,7 +494,6 @@ async fn real_style_bert_line_pause_smoke() {
     .await
     .unwrap();
     let layout = parse_wav_layout(&wav).unwrap();
-    let minimum_silent_frames = layout.sample_rate as usize * 320 / 1000;
     let mut longest = 0;
     let mut run = 0;
     for frame in
@@ -491,13 +506,15 @@ async fn real_style_bert_line_pause_smoke() {
         };
         longest = longest.max(run);
     }
-    assert!(
-        longest >= minimum_silent_frames,
-        "explicit 320 ms pause must exist in real audio"
-    );
+    let segments = split_style_bert_text(&clean, STYLE_BERT_MAX_CHARS);
+    assert_eq!(segments.len(), 1);
+    assert!(segments[0].chars().count() > 90);
+    assert!(layout.data_len > layout.sample_rate as usize * layout.frame_bytes);
+    // Model silence is measured, not constrained: no app-added silence is
+    // proven separately by the HTTP/PCM regression with known provider audio.
     let evidence = serde_json::json!({
         "input": input, "clean_speech": clean, "model": model,
-        "request_segments": plan_style_bert_prosody(&clean, 90, None).iter().map(|s| &s.text).collect::<Vec<_>>(),
+        "request_segments": segments, "app_added_silence_ms": 0,
         "sample_rate": layout.sample_rate, "audio_bytes": wav.len(),
         "longest_zero_run_ms": longest * 1000 / layout.sample_rate as usize,
         "elapsed_ms": started.elapsed().as_millis(), "wav_path": output,

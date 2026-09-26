@@ -306,7 +306,7 @@ mod tests {
         let first = parser.push(&wire[cut..]).unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].spoken_zh, display);
-        assert_eq!(first[0].speech, "お帰りなさい。\n今日は晴れです。");
+        assert_eq!(first[0].speech, "お帰りなさい\n今日は晴れです");
         assert_eq!(first[0].pause_after_ms, 180);
         let second = parser.push(&format!("\n{}", line(2, true))).unwrap();
         assert_eq!(second[0].sequence, 2);

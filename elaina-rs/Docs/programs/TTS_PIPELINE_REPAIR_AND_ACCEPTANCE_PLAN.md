@@ -6273,3 +6273,167 @@ Remaining risks/follow-up:
   a semantic translation validator or a new LLM rewrite path.
 
 Commit: fix(tts): preserve line pauses and sanitize spoken decorations
+
+### Step 44: Let The Model Own Continuous Speech Timing
+
+Status: Complete (2026-09-26). Supersedes Step 43's automatic line pauses.
+
+Scope:
+
+- Keep a continuous spoken beat together, including formatting line breaks,
+  and let the model generate punctuation timing. Remove the application's
+  punctuation-to-millisecond table and automatic inter-line PCM silence.
+- Use the existing explicit beat pause only for an intentional rhetorical or
+  paragraph transition. Continuous beats default to zero additional delay.
+- Keep `pause_variation` compatible with stored outfits, mapping it only to
+  the provider's duration noise (`noisew`), independent of explicit pauses.
+
+Affected surfaces:
+
+- Shared speech sanitization, Style-Bert request segmentation/concatenation,
+  Companion/RP prompt guidance, acoustic cache identity, and focused tests.
+- Preserve decoration filtering, display text, language validation, cancellation,
+  and playback ownership. No event or persisted settings schema changes.
+
+Path/OS compatibility check:
+
+- Production changes are Unicode/text and audio operations using existing
+  platform-neutral helpers. Verification paths derive from the checkout.
+- Preserve unrelated working-tree edits; commit only this step's changes.
+
+Implementation steps:
+
+1. Stop inventing sentence endings from formatting newlines in shared cleaning.
+   Preserve supplied punctuation and the existing speech decoration filtering.
+2. Join Style-Bert formatting lines into continuous text, increase the bounded
+   synthesis budget from 90 to 200 characters, and retain safe sentence/clause
+   splitting only for oversized input. Concatenate without added PCM silence.
+3. Remove the unused split interval request parameter and pause-length scaling.
+   Keep the existing conservative ellipsis/dash cleanup and provider noise map.
+4. Set prompt examples and continuous-beat guidance to zero additional pause;
+   reserve nonzero `pauseAfterMs` for deliberate transitions. Invalidate old
+   acoustic caches and update executable regressions and real-provider smoke.
+
+Verification:
+
+- Windows focused Rust speech preflight, local provider, Companion/RP parser,
+  and cache tests; existing Web playback timing/ownership checks.
+- `cargo check --workspace`, Debug Tauri and service-launcher builds. Review
+  task-only diffs and verify no unrelated modifications enter the commit.
+
+Real-run plan:
+
+- Exercise streamed text through a mock HTTP provider and verify exact requests,
+  continuous PCM bytes, oversized-input order, and retained explicit beat pauses.
+- Reuse an existing Style-Bert listener or start a bounded hidden supervised
+  launcher if offline. Generate a real WAV from the current Elaina RP model,
+  record request segmentation/timing, and stop only a launcher started here.
+- Do not infer perceived cadence from silent tests; provide generated audio for
+  optional listening. No foreground desktop automation.
+
+Startup sync plan:
+
+- Copy the verified Debug executable to repository `Startup`, verify SHA-256,
+  and perform a bounded hidden exact-artifact startup check. Leave release alone.
+
+Rollback/follow-up risks:
+
+- Larger requests trade some first-audio latency for continuous model context;
+  pathological long input still needs bounded splits and may lose cross-cut
+  intonation. Explicit beat pauses remain additive to model-generated silence.
+- Prompt guidance does not enforce a particular live LLM cadence. Subjective
+  naturalness remains unverified without listening to the actual model output.
+
+Commit planned: `fix(tts): preserve natural continuous speech timing`.
+
+
+Result record for Step 44:
+
+Changed:
+
+- Shared cleaning retains supplied punctuation and line formatting without
+  appending a sentence ending to every line. Emoji/kaomoji filtering and display
+  preservation remain covered by parser and sanitizer regressions.
+- Style-Bert receives continuous text with a 200-character request budget. The
+  old line/terminal/clause pause table, pause scaling, and unused split interval
+  parameter were removed. Oversized input retains ordered bounded splitting;
+  its WAV chunks are joined with zero additional PCM silence.
+- Outfit `pause_variation` still maps to `noisew`; it no longer controls any
+  external delay. Both Companion/RP prompt examples use zero extra pause and
+  reserve nonzero values for an intentional transition. Playback still honors
+  explicitly requested pauses and cancellation.
+- Updated Style-Bert and shared-cleaning cache namespaces prevent old audio
+  from retaining the prior automatically inserted pauses or sentence endings.
+
+Verified:
+
+- Windows `cargo test --offline -p elaina-core --lib
+  infra::providers::local_tts::tests`: 17 passed / 1 opt-in smoke ignored.
+- The freshly built core test executable ran speech preflight/cache and
+  Companion/RP parser filters: 22 passed / 2 explicit process/mode fixtures
+  ignored. Total ordinary focused Rust tests: 39 passed.
+- Real HTTP/PCM regression: decorated multiline speech produced one clean
+  provider request; 208-character input produced ordered 200/8-character
+  requests. Returned PCM was concatenated exactly with no inserted frames.
+  Duration-noise values 0.40 and 1.60 reached the provider without extra silence;
+  an explicit outer beat pause of 240 ms remained intact.
+- Web speech lifecycle and Companion ownership checks passed. The actual
+  production queue was exercised on both Companion/RP surfaces: zero-delay
+  beats start together at the preceding completion timestamp; explicit 400-ms
+  pauses still delay both queued and late-arriving audio.
+- `cargo check --offline --workspace` and
+  `cargo build --offline -p elaina-tauri -p elaina-core --bin elaina-tauri
+  --bin tts_service_launcher`: passed. Focused formatting and task diff checks
+  passed. No frontend product code changed.
+
+Real-run result:
+
+- Ran the updated core test against the real Elaina RP ONNX voice on Windows,
+  using the existing supervised launcher with a bounded hidden lifetime.
+  The active runtime reported balanced `spatial-fp32`, without importing Torch.
+- A 97-character Japanese utterance with a formatting newline was synthesized
+  in one request, producing 44.1-kHz mono 16-bit audio (about 15.1 seconds).
+  Initial synthesis took 1090 ms; the harness rerun took 918 ms.
+  The deterministic HTTP test proves zero application-added silence; real
+  audio measurement found no full-millisecond exact-zero run. Model-generated
+  low-amplitude pauses are not ruled out by that metric.
+- Evidence and the listenable sample are under
+  `Data/Runtime/tts-natural-cadence-20260926/`. The selected local settings were
+  hash-checked unchanged. No foreground playback or subjective listening.
+- The owned launcher reached its bounded deadline and exited. Final checks
+  confirmed its PID was absent and port 5000 was closed; no pre-existing voice
+  service was stopped.
+
+Startup sync result:
+
+- Copied the verified Debug executable to repository
+  `Startup/elaina-tauri-debug.exe`; source/destination SHA-256:
+  `2BBECA8850612F44C712DF9A1EAE5DA2220B003B8EE8B9C4C2C78E9F83787D3F`.
+- The copied executable passed `--audio-identity-smoke` with exit code 0:
+  an isolated hidden WebView2 produced zero-gain audio, its owned audio session
+  identity was verified, and five foreign sessions were unchanged. This checks
+  the exact native artifact; full interactive chat cadence is not established
+  by this fixture. Release artifacts were unchanged.
+
+Problems encountered:
+
+- Other builds shared the Windows Cargo output directory; verification waited
+  for their locks without stopping them. Existing unrelated unused-import and
+  dead-code warnings remain.
+- The initial PowerShell runner lost the child process exit code although both
+  tests reported success. Retaining the process handle fixed collection; both
+  the real-provider test and the Startup smoke then completed with exit code 0.
+  The hidden WebView teardown emitted a Chromium class-unregister diagnostic;
+  the fixture's structured result and process exit were successful.
+
+Remaining risks/follow-up:
+
+- Perceived naturalness needs listening; this change verifies text/context and
+  timing ownership, not subjective speech quality. Requests over 200 characters
+  still split, and larger model contexts may increase first-audio latency.
+- Live LLM adherence to zero-pause guidance is not forced by schema validation;
+  deliberate nonzero pauses remain additive to the model's own acoustic timing.
+- GPT-SoVITS retains its existing provider-specific batching/join policy. Shared
+  cleanup/cache behavior was tested, but no live GPT-SoVITS audio was generated.
+
+Commit: `fix(tts): preserve natural continuous speech timing`.

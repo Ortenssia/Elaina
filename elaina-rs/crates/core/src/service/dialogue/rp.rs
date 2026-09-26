@@ -968,7 +968,7 @@ mod tests {
         let (_, output) = parser.finish().unwrap();
         assert_eq!(output.beats[0].speech_zh, "欢迎回来 😊 (^_^)");
         assert_eq!(output.beats[0].narration_zh, "她轻轻扶正帽檐。");
-        assert_eq!(output.beats[0].speech, "お帰りなさい。\n今日は晴れです。");
+        assert_eq!(output.beats[0].speech, "お帰りなさい\n今日は晴れです");
     }
 
     #[test]

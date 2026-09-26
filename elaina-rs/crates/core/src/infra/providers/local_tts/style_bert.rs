@@ -1,6 +1,6 @@
 use super::connection::TtsConnection;
 use super::text::*;
-use crate::infra::audio::wav::{combine_wav_chunks_with_pauses, looks_like_audio};
+use crate::infra::audio::wav::{combine_wav_chunks, looks_like_audio};
 use crate::interface::provider::TtsSynthesisContext;
 use crate::Result;
 use std::sync::OnceLock;
@@ -50,11 +50,11 @@ pub async fn synthesize_style_bert(
 
     let style_weight =
         outfit_style_weight.map_or("1.2".to_string(), |w| format!("{:.2}", w.clamp(0.0, 2.0)));
-    let (length, rhythm_variation, voice_variation, pause_variation) =
+    let (length, rhythm_variation, voice_variation, duration_noise) =
         style_bert_request_values(&speed, outfit_tuning);
 
-    let prosody_segments = plan_style_bert_prosody(text, 90, outfit_tuning);
-    if prosody_segments.is_empty() {
+    let text_chunks = split_style_bert_text(text, STYLE_BERT_MAX_CHARS);
+    if text_chunks.is_empty() {
         tracing::warn!(
             "Skip Style-Bert synthesis because text has no speakable content: {:?}",
             text
@@ -72,9 +72,8 @@ pub async fn synthesize_style_bert(
         );
     }
 
-    let mut audio_chunks = Vec::with_capacity(prosody_segments.len());
-    for segment in &prosody_segments {
-        let chunk = &segment.text;
+    let mut audio_chunks = Vec::with_capacity(text_chunks.len());
+    for chunk in &text_chunks {
         if let Some(flag) = &cancellation_flag {
             if flag.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(crate::AppError::Api(
@@ -99,9 +98,8 @@ pub async fn synthesize_style_bert(
             ("length", length.as_str()),
             ("sdp_ratio", rhythm_variation.as_str()),
             ("noise", voice_variation.as_str()),
-            ("noisew", pause_variation.as_str()),
+            ("noisew", duration_noise.as_str()),
             ("auto_split", "false"),
-            ("split_interval", "0.18"),
         ];
 
         let model_name_str: String;
@@ -170,11 +168,7 @@ pub async fn synthesize_style_bert(
         audio_chunks.push(bytes);
     }
 
-    let pauses_after_ms = prosody_segments
-        .iter()
-        .map(|segment| segment.pause_after_ms)
-        .collect::<Vec<_>>();
-    combine_wav_chunks_with_pauses(&audio_chunks, &pauses_after_ms)
+    combine_wav_chunks(&audio_chunks, 0)
 }
 
 pub(super) async fn resolve_style_bert_style(

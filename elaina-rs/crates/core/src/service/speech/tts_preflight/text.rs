@@ -98,32 +98,15 @@ pub fn clean_voice_text(text: &str) -> String {
         index += 1;
     }
 
-    // Preserve a single explicit boundary, including CRLF and Unicode line
-    // separators. Providers assign silence to it; a space alone is not a pause.
-    let mut lines: Vec<String> = cleaned
+    // Preserve formatting boundaries without inventing sentence endings.
+    // The spoken text supplies punctuation; providers decide how to batch it.
+    let lines: Vec<String> = cleaned
         .replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
         .lines()
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|line| !line.is_empty())
         .collect();
-    if lines.len() > 1 {
-        for line in &mut lines {
-            let spoken = line.trim_end_matches(['」', '』', '”', '"', '’']);
-            if spoken.chars().last().is_some_and(char::is_alphanumeric) {
-                let punctuation = if spoken.chars().any(|ch| {
-                    matches!(ch,
-                        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff66}'..='\u{ff9f}'
-                    )
-                }) {
-                    '。'
-                } else {
-                    '.'
-                };
-                line.insert(spoken.len(), punctuation);
-            }
-        }
-    }
     lines.join("\n")
 }
 
@@ -184,7 +167,7 @@ mod tests {
             let text = format!("お帰りなさい {decoration}\n今日は晴れです");
             assert_eq!(
                 clean_voice_text(&text),
-                "お帰りなさい。\n今日は晴れです。",
+                "お帰りなさい\n今日は晴れです",
                 "{decoration}"
             );
         }
@@ -194,10 +177,14 @@ mod tests {
     fn speech_retains_line_boundaries_words_and_normal_punctuation() {
         let text = "コーヒーは3.14です！\r\n\r\n **Hello** Major AI A-B https://example.com\u{2028}次に行きます？";
         let expected =
-            "コーヒーは3.14です！\nHello Major AI A-B https://example.com.\n次に行きます？";
+            "コーヒーは3.14です！\nHello Major AI A-B https://example.com\n次に行きます？";
         assert_eq!(clean_voice_text(text), expected);
         assert_eq!(clean_voice_text(expected), expected);
         assert_eq!(clean_voice_text("hello😊world"), "hello world");
+        assert_eq!(
+            clean_voice_text("もし明日\n晴れたら、一緒に歩きませんか？"),
+            "もし明日\n晴れたら、一緒に歩きませんか？"
+        );
         assert_eq!(clean_voice_text("こんにちはQAQ"), "こんにちは");
         assert_eq!(clean_voice_text("T_Test QWQuality"), "T_Test QWQuality");
         assert_eq!(

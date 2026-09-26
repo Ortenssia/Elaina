@@ -31,14 +31,14 @@ impl DialoguePromptContract {
 只输出 newline-delimited JSON（NDJSON），每行一个完整 JSON 对象；禁止 Markdown、代码围栏、说明文字、标签协议或数组外壳。
 
 每个角色真正说出口的片段使用：
-{{"type":"companion_beat","schemaId":"{schema_id}","sequence":1,"spokenZh":"自然中文台词","speech":"{voice_name}语音台词","speechLanguage":"{voice_language}","emotion":"Normal","motion":"none","pauseAfterMs":180,"finalBeat":false}}
+{{"type":"companion_beat","schemaId":"{schema_id}","sequence":1,"spokenZh":"自然中文台词","speech":"{voice_name}语音台词","speechLanguage":"{voice_language}","emotion":"Normal","motion":"none","pauseAfterMs":0,"finalBeat":false}}
 
 硬约束：
 1. sequence 从 1 严格递增；本轮最多 {max_beats} 个 beat；只有最后一个 beat 的 finalBeat=true，之后不得输出任何内容。
 2. spokenZh 只写角色真正说出口的简体中文台词，不得含旁白、环境描写、动作说明、舞台指令、导演说明或日语主导文本。
 3. 中文显示字段可遵循情绪风格使用 Emoji 或颜文字；这些装饰只属于显示，绝不能复制进 speech。speechLanguage 必须固定为 "{voice_language}"；speech 必须是与 spokenZh 语义一致、纯净可朗读的{voice_name}，不得含 Markdown、emoji、括号旁白或动作。
 4. emotion 只能是 Normal, Happy, Teasing, Sulking, Angry, Proud；motion 只能是安全的小写英文角色动作 ID。
-5. pauseAfterMs 为 0..1500。先输出首个完整的 spoken beat；如果已经答完，它可以是唯一的 beat。需要继续时再逐段输出，不要把长回答塞进一个超长 beat。独立台词优先另起 beat 并给出自然停顿（通常 180..400ms）；speech 的完整句子必须有句末标点，不能只用空格代替停顿。
+5. pauseAfterMs 为 0..1500。先输出首个完整的 spoken beat；如果已经答完，它可以是唯一的 beat。需要继续时再逐段输出，不要把长回答塞进一个超长 beat。语义连贯的一句或相邻短句应保持在同一个 beat，不要按逗号或排版换行拆开。speech 使用自然口语和正常标点，由语音模型表达句内停顿；不要靠反复省略号、破折号或换行安排节奏。pauseAfterMs 表示音频结束后额外等待的时间，连续说话和最后一个 beat 应为 0；只有明确的段落转折、思考或戏剧性停顿才填写非零值，不要给每句固定追加静音。
 6. 当前表面没有 narrationZh、scene_delta、分支、角色卡或导演字段；不得输出 RP 对象，也不得切换到 RP 表面。
 
 {turn_plan}"#,
@@ -93,7 +93,7 @@ impl DialoguePromptContract {
 只输出 newline-delimited JSON（NDJSON），每行一个完整 JSON 对象；禁止 Markdown、代码围栏、说明文字、标签协议或数组外壳。
 
 每个可见/可说片段使用：
-{{"type":"beat","schemaId":"elaina.rp-beat.v1","sequence":1,"narrationZh":"简短中文旁白或空串","speechZh":"角色中文台词或空串","speech":"{voice_name}语音台词或空串","speechLanguage":"{voice_language}","emotion":"Normal","motion":"none","pauseAfterMs":220,"finalBeat":false}}
+{{"type":"beat","schemaId":"elaina.rp-beat.v1","sequence":1,"narrationZh":"简短中文旁白或空串","speechZh":"角色中文台词或空串","speech":"{voice_name}语音台词或空串","speechLanguage":"{voice_language}","emotion":"Normal","motion":"none","pauseAfterMs":0,"finalBeat":false}}
 
 硬约束：
 1. sequence 从 1 严格递增；最多 {max_beats} 个 beat；只有最后一个 beat 的 finalBeat=true，之后不得输出任何内容。
@@ -102,7 +102,7 @@ impl DialoguePromptContract {
 4. emotion 只能是 Normal, Happy, Teasing, Sulking, Angry, Proud。
 5. motion 只能是安全的小写英文角色动作 ID（如 none, nod, smile_proud, look_away, cover_blush）。{user_agency_rule}
 6. pauseAfterMs 为 0..1500。{narration_rule} narrationZh 永远不得复制、改写或混入 speech；speech 只包含角色真正说出口的话。speechZh 与 speech 必须同时为空或同时非空，旁白 beat 不得单独填写 speech。
-7. 先输出第一个短而完整的 beat，再继续组织后续内容；不要把整段回答塞进一个超长 beat。独立台词优先另起 beat 并给出自然停顿（通常 180..400ms）；speech 的完整句子必须有句末标点，不能只用空格代替停顿。
+7. 先输出第一个短而完整的 beat，再继续组织后续内容；不要把整段回答塞进一个超长 beat。语义连贯的一句或相邻短句应保持在同一个 beat，不要按逗号或排版换行拆开。speech 使用自然口语和正常标点，由语音模型表达句内停顿；不要靠反复省略号、破折号或换行安排节奏。pauseAfterMs 表示音频结束后额外等待的时间，连续说话和最后一个 beat 应为 0；只有明确的段落转折、思考或戏剧性停顿才填写非零值，不要给每句固定追加静音。
 
 {scene_delta_contract}
 
