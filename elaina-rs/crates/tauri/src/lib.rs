@@ -104,19 +104,6 @@ fn set_tray_tooltip(app_handle: &tauri::AppHandle, tooltip: &str) {
     }
 }
 
-fn parse_main_window_size(value: &str) -> (f64, f64) {
-    value
-        .split_once('x')
-        .and_then(|(width, height)| {
-            Some((
-                width.trim().parse::<f64>().ok()?,
-                height.trim().parse::<f64>().ok()?,
-            ))
-        })
-        .filter(|(width, height)| *width >= 320.0 && *height >= 320.0)
-        .unwrap_or((850.0, 650.0))
-}
-
 fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.show();
@@ -148,10 +135,6 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
     let config = app_context
         .as_ref()
         .map(|context| context.runtime.current_runtime_config());
-    let (width, height) = config
-        .as_ref()
-        .map(|config| parse_main_window_size(&config.companion.window_size))
-        .unwrap_or((850.0, 650.0));
     let always_on_top = config
         .as_ref()
         .map(|config| config.companion.always_on_top)
@@ -160,10 +143,11 @@ fn show_or_recreate_main_window(app_handle: &tauri::AppHandle) {
         id: "main".into(),
         title: "Elaina - イレイナ (Rust)".into(),
         url: "index.html".into(),
-        width,
-        height,
-        min_width: None,
-        min_height: None,
+        // The frontend restores the last freely resized logical dimensions.
+        width: 850.0,
+        height: 650.0,
+        min_width: Some(480.0),
+        min_height: Some(360.0),
         resizable: true,
         transparent: true,
         decorations: false,
@@ -666,17 +650,10 @@ fn collect_system_stats_windows() -> String {
 #[cfg(test)]
 mod system_stats_collector_tests {
     use super::{
-        low_memory_discovery_state_ready, parse_main_window_size, run_system_stats_collector,
+        low_memory_discovery_state_ready, run_system_stats_collector,
         SYSTEM_STATS_FALLBACK,
     };
     use elaina_core::domain::life::time_awareness::TimePhase;
-
-    #[test]
-    fn main_window_size_parser_rejects_invalid_or_tiny_values() {
-        assert_eq!(parse_main_window_size("850x650"), (850.0, 650.0));
-        assert_eq!(parse_main_window_size("invalid"), (850.0, 650.0));
-        assert_eq!(parse_main_window_size("100x100"), (850.0, 650.0));
-    }
 
     #[tokio::test]
     async fn system_stats_collector_join_failure_uses_fallback() {

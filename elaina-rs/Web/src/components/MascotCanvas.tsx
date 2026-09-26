@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
 import { MascotLayout, authoredMouthBounds } from "./MascotCanvas/MascotDrawing";
@@ -49,9 +48,6 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     pointerId: number;
     startScreenX: number;
     startScreenY: number;
-    startWindowX: number;
-    startWindowY: number;
-    scaleFactor: number;
     moved: boolean;
   } | null>(null);
 
@@ -441,40 +437,28 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     onHoverChange?.(false);
   };
 
-  const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
-    // React synthetic events clear `currentTarget` to null once propagation ends.
-    // The awaits below yield the microtask, so we must read the node first.
-    const canvas = e.currentTarget;
-    const appWindow = getCurrentWindow();
-    const pos = await appWindow.outerPosition();
-    const scaleFactor = await appWindow.scaleFactor();
-    if (!canvas) return;
-    canvas.setPointerCapture(e.pointerId);
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
       pointerId: e.pointerId,
       startScreenX: e.screenX,
       startScreenY: e.screenY,
-      startWindowX: pos.x,
-      startWindowY: pos.y,
-      scaleFactor,
       moved: false,
     };
   };
 
-  const handlePointerMove = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-
-    const dx = e.screenX - drag.startScreenX;
-    const dy = e.screenY - drag.startScreenY;
-    if (!drag.moved && Math.hypot(dx, dy) <= 5) return;
-
+    if (!drag || drag.pointerId !== e.pointerId || drag.moved) return;
+    if (Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
     drag.moved = true;
-    await getCurrentWindow().setPosition(new PhysicalPosition(
-      Math.round(drag.startWindowX + dx * drag.scaleFactor),
-      Math.round(drag.startWindowY + dy * drag.scaleFactor),
-    ));
+    // The OS owns motion and per-monitor DPI once the gesture exceeds click slop.
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    dragStateRef.current = null;
+    void getCurrentWindow().startDragging()
+      .catch(error => console.warn("Mascot window drag unavailable:", error));
   };
 
   const handlePartClickWithZones = (partName: string) => {
@@ -497,7 +481,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     const drag = dragStateRef.current;
     dragStateRef.current = null;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    e.currentTarget.releasePointerCapture(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
 
     if (!drag.moved) {
       triggerPartAtClientPoint(
@@ -521,12 +505,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       ) : (
         <canvas
           ref={canvasRef}
+          data-no-drag
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={() => {
             dragStateRef.current = null;
           }}
+          onLostPointerCapture={() => { dragStateRef.current = null; }}
           onPointerEnter={handlePointerEnter}
           onPointerLeave={handlePointerLeave}
           className="w-full h-full max-w-full max-h-full bg-transparent cursor-pointer pointer-events-auto"

@@ -1,0 +1,66 @@
+import { useEffect } from "react";
+import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
+
+const STORAGE_KEY = "elaina_window_size";
+const DEFAULT_SIZE = { width: 850, height: 650 };
+
+/** Window geometry is a local presentation preference, in logical pixels. */
+export function useFreeWindowSize() {
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let disposed = false;
+    let timer: number | undefined;
+    let listening = false;
+    let revision = 0;
+    const save = () => {
+      const currentRevision = ++revision;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(async () => {
+        try {
+          const maximized = await appWindow.isMaximized();
+          if (disposed || currentRevision !== revision || maximized) return;
+          const { innerWidth: width, innerHeight: height } = window;
+          if (width >= 480 && height >= 360) {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ width, height }));
+          }
+        } catch (error) {
+          console.warn("Unable to remember companion window size:", error);
+        }
+      }, 180);
+    };
+
+    const restore = async () => {
+      try {
+        let size = DEFAULT_SIZE;
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+          if (saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)
+            && saved.width >= 480 && saved.height >= 360) size = saved;
+        } catch { /* Invalid or unavailable storage falls back to the initial size. */ }
+        const monitor = (await currentMonitor()) ?? (await primaryMonitor());
+        const available = monitor?.workArea.size.toLogical(monitor.scaleFactor);
+        const maximized = await appWindow.isMaximized();
+        if (disposed) return;
+        if (!maximized) {
+          await appWindow.setSize(new LogicalSize(
+            Math.max(480, Math.min(size.width, available?.width ?? 4096)),
+            Math.max(360, Math.min(size.height, available?.height ?? 2160)),
+          ));
+        }
+      } catch (error) {
+        console.warn("Unable to restore companion window size:", error);
+      } finally {
+        if (!disposed) {
+          window.addEventListener("resize", save);
+          listening = true;
+        }
+      }
+    };
+    void restore();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (listening) window.removeEventListener("resize", save);
+    };
+  }, []);
+}

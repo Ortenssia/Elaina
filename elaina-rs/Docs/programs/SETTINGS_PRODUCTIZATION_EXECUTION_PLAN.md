@@ -3464,3 +3464,132 @@ Final artifact acceptance and Startup sync:
   planning/docs, leaving those concurrent changes in place under their owner.
 - The temporary PostgreSQL test fixture was stopped after acceptance; application
   persistence was not changed.
+
+## Free companion window sizing and mascot zoom (2026-09-26)
+
+Status: implemented and verified. The complete frontend build and its gates pass.
+
+Scope: remove the fixed companion window resolution selector and its automatic
+size overrides. Allow native window dragging from blank space and the mascot,
+native edge/corner resizing, and independent mascot zoom without unlocking the
+layout. The user explicitly confirmed blank-space and mascot window dragging.
+
+Affected surfaces: window shell, transparent hit-region ownership, stage layout,
+mascot pointer lifecycle, General settings, main-window permissions/configuration,
+and executable frontend acceptance. Preserve unrelated shared-workspace changes.
+
+Path/OS compatibility check: use Tauri window APIs and logical dimensions; no
+absolute production paths. Keep Linux window-mode compatibility separate from
+removed resolution presets. Native platform rejection must be observable.
+Retain old serialized window_size values as inert backwards-compatible data.
+
+Implementation steps: replace preset enforcement with persisted free window size;
+register the full companion viewport for blank-space dragging and expose resize
+edges; keep buttons/forms/layout editing excluded from window drag; add continuous
+mascot size controls and wheel zoom with durable layout storage, reachable layout
+bounds, and cancellation-safe pointer behavior.
+
+Verification: executable headless React/browser scenarios for drag/resize routing,
+control exclusions, unlocked layout, scaling, persisted reload, malformed saved
+state, viewport resize and capture-mode cleanup; existing window/render gates;
+Web production build, Windows workspace check and Debug executable build.
+
+Real-run plan: use a hidden browser fixture with actual production UI/hooks and
+isolated Tauri IPC responses to exercise the behavior contract. Then run supported
+hidden exact-artifact smoke checks. No foreground desktop automation. Record the
+limits of mocked OS dragging and visual/ergonomic acceptance explicitly.
+
+Startup sync plan: after successful Debug acceptance, copy the verified Windows
+executable to repository Startup/elaina-tauri-debug.exe, compare SHA-256, and run
+its available background smoke. Do not touch the release binary or live processes.
+
+Rollback/follow-up risks: full-window blank-space dragging intentionally consumes
+clicks inside this companion window. Preserve UI controls, layout-edit gestures,
+mascot click reactions, capture suppression, and native maximization behavior.
+Large zoom requires a sufficiently large window; keep controls reachable. Existing
+saved layouts and unrelated staged changes must survive.
+
+Commit: `feat(companion): enable free window sizing and mascot zoom`.
+
+
+Implementation and results:
+
+- Removed the fixed resolution selector and frontend preset enforcement. Legacy
+  serialized window_size fields remain readable but no longer control the main
+  window, including low-memory recreation. The main window starts at 850 x 650,
+  accepts free edge/corner resizing above 480 x 360, and restores its saved logical
+  dimensions within the monitor work area. Maximized dimensions do not overwrite
+  the normal size, and layer changes do not reset dimensions or stop speech.
+- Blank space registers through the existing native hit-region owner and drags
+  the window. All eight edge/corner directions call the native resize API under
+  a main-only permission. Form controls, buttons and layout-edit overlays are
+  excluded. Mascot drag starts only beyond click slop, delegates DPI handling to
+  the OS, and clears state on cancellation/lost capture without firing a reaction.
+- Mascot wheel zoom works with the layout locked; a 1% slider exposes 25%-300%
+  size and a reset action. Zoom retains the bottom-center anchor where possible.
+  Saved layout scale survives reload and offscreen recovery. The range control
+  moves above the controls in narrow windows and above the chat input when open.
+  Viewport changes keep widgets reachable; very large mascots can extend beyond
+  the viewport and can be reduced or accommodated by enlarging the window.
+- Capture-only mode excludes window chrome and the full-window hit region;
+  suppressed capture/unmount cleans up the frame. Existing local preferences,
+  Linux window modes and shared-workspace changes are preserved.
+
+Verified:
+
+- Windows `node Web/scripts/check-companion-window.mjs`: passed the production
+  React/hook/canvas executable fixture. Covers full viewport dispatch, both drag
+  paths, click-versus-drag separation, pointer cancellation/lost capture, input
+  exclusions, eight resize directions, continuous slider and locked wheel zoom,
+  limits/reset, persisted and malformed layouts, offscreen scale preservation,
+  small-window control reachability, layout-edit isolation, maximized-size
+  exclusion, monitor/DPI restore clamping, capture and unmount cleanup. The
+  fixture uses deterministic animation scheduling and isolated storage/IPC.
+- TypeScript compilation, window shell, render sync, protocol, speech lifecycle,
+  roleplay presentation, mouth signal, release gate, Linux compatibility,
+  settings ownership/autosave, model catalog and media routing checks passed.
+- `npm --prefix Web run build`: the final complete run passed TypeScript, all
+  configured gates (including core boundaries), and Vite production bundling.
+  Existing mixed static/dynamic import and bundle-size advisories are non-blocking.
+- `cargo check --workspace --locked --offline`: passed on Windows.
+- `cargo build -p elaina-tauri --locked --offline`: passed on Windows after the
+  final Web output existed. Verified every current frontend asset filename in
+  the frozen executable before running it.
+
+Real-run result: the frozen Debug executable and deployed repository Startup
+executable both passed `--settings-window-smoke` in hidden background execution,
+including native parent ownership, production form submission and acknowledged
+close. This checks executable/WebView integration; the companion feature itself
+is exercised by the production-component fixture above. It does not claim real
+foreground pointer ergonomics, perceived image quality or Linux/macOS acceptance.
+
+Startup sync result: copied the verified Debug executable to repository
+`Startup/elaina-tauri-debug.exe`. Frozen and deployed SHA-256 both equal
+`06aa48beb46e4ffb9a5f3480167cfa654a397a80612867dc41fa3d58a64a37d7`.
+Evidence is in `%TEMP%/elaina-free-window-acceptance-X0NYVb/evidence.json` and
+`startup-evidence.json`. Restart the existing app to load the new build; no live
+process was stopped and the release executable was not changed.
+
+Problems encountered: the first complete `npm run build` stopped at unrelated
+core boundary violations in local-TTS tests and agent runtime/adapter tests (six
+new matches and one stale test baseline). The initial TypeScript run also saw
+in-progress waiting-cue methods, resolved by the concurrent work before the
+passing compilation. The initial native compile overlapped frontend regeneration
+and observed removed old bundles; the sequential retry passed. Browser fixture
+IPC serialization was corrected to the installed Tauri API before acceptance.
+Native smoke printed a WebView teardown diagnostic (1412) but reported success
+and exited zero in both runs.
+
+Final shared-workspace reconciliation: the concurrent speech task resolved the
+boundary gate entries, and the complete frontend build was rerun successfully.
+It also advanced the shared Startup binary after our first sync. Preserved that
+newer artifact, verified its embedded frontend includes all window/zoom controls,
+and reran its hidden native-window smoke successfully. Its final SHA-256 is
+`c5c178a488dc08e203be78dc736e99ea49ad438843bc4cea4c0388cb725691da`;
+`latest-startup-evidence.json` records this final check. The final Web rebuild
+produced the same asset names already verified inside this executable.
+
+Remaining risks/follow-up: the integration artifact includes the shared
+workspace's concurrent work; this commit includes only this window/zoom feature
+and its planning record. Foreground visual/interactive acceptance and Linux/macOS
+native behavior remain unverified under the background-silent engineering policy.

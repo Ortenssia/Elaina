@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
+import WindowResizeHandles from "./WindowResizeHandles";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
 import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
@@ -109,11 +110,11 @@ const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeigh
   controlBar: (vw, vh) => ({ left: vw - 15 - 340, top: vh - 5 - 64, width: 340, height: 64 }),
 };
 
-const MIN_LAYOUT_SCALE = 0.55;
-const MAX_LAYOUT_SCALE = 1.8;
+const MIN_LAYOUT_SCALE = 0.25;
+const MAX_LAYOUT_SCALE = 3;
 
 const clampLayoutScale = (scale: number) =>
-  Math.min(MAX_LAYOUT_SCALE, Math.max(MIN_LAYOUT_SCALE, scale));
+  Number.isFinite(scale) ? Math.min(MAX_LAYOUT_SCALE, Math.max(MIN_LAYOUT_SCALE, scale)) : 1;
 
 const normalizeLayoutScale = (scale: number | undefined) =>
   scale === undefined ? 1 : clampLayoutScale(scale);
@@ -135,57 +136,22 @@ const isOffsetFinite = (offset: unknown): offset is LayoutOffset => {
   );
 };
 
-const isRectOffscreen = (rect: LayoutRect, viewportWidth: number, viewportHeight: number) => {
-  const visibleMargin = 24;
-  const left = rect.left;
-  const right = rect.left + rect.width;
-  const top = rect.top;
-  const bottom = rect.top + rect.height;
-  return (
-    right < visibleMargin ||
-    left > viewportWidth - visibleMargin ||
-    bottom < visibleMargin ||
-    top > viewportHeight - visibleMargin
-  );
-};
-
 const sanitizeLayoutOffsets = (offsets: LayoutOffsets): LayoutOffsets => {
-  const viewportWidth = Math.max(window.innerWidth || 0, 1);
-  const viewportHeight = Math.max(window.innerHeight || 0, 1);
-  const sanitized: LayoutOffsets = {};
-
-  for (const [id, offset] of Object.entries(offsets)) {
-    if (!isOffsetFinite(offset)) continue;
-
-    const getDefaultRect = DEFAULT_LAYOUT_RECTS[id];
-    if (!getDefaultRect) {
-      sanitized[id] = offset;
-      continue;
-    }
-
-    const defaultRect = getDefaultRect(viewportWidth, viewportHeight);
-    const scale = normalizeLayoutScale(offset.scale);
-    const rect = {
-      ...defaultRect,
-      width: defaultRect.width * scale,
-      height: defaultRect.height * scale,
-      left: defaultRect.left + offset.x,
-      top: defaultRect.top + offset.y,
-    };
-
-    if (!isRectOffscreen(rect, viewportWidth, viewportHeight)) {
-      sanitized[id] = normalizeLayoutOffset(offset);
-    }
-  }
-
-  return sanitized;
+  if (!offsets || typeof offsets !== "object" || Array.isArray(offsets)) return {};
+  return Object.fromEntries(Object.entries(offsets)
+    .filter((entry): entry is [string, LayoutOffset] => isOffsetFinite(entry[1]))
+    .map(([id, offset]) => [id, normalizeLayoutOffset(offset)]));
 };
 
 const saveLayoutOffsets = (offsets: LayoutOffsets) => {
-  if (Object.keys(offsets).length === 0) {
-    localStorage.removeItem("elaina_layout_offsets");
-  } else {
-    localStorage.setItem("elaina_layout_offsets", JSON.stringify(offsets));
+  try {
+    if (Object.keys(offsets).length === 0) {
+      localStorage.removeItem("elaina_layout_offsets");
+    } else {
+      localStorage.setItem("elaina_layout_offsets", JSON.stringify(offsets));
+    }
+  } catch (error) {
+    console.warn("Unable to remember companion layout:", error);
   }
 };
 
@@ -197,6 +163,7 @@ interface DraggableWrapperProps {
   onOffsetChange: (id: string, offset: LayoutOffset) => void;
   onScaleChange?: (id: string, scale: number) => void;
   isScalable?: boolean;
+  zoomEnabled?: boolean;
   children: React.ReactNode;
   className?: string;
   label: string;
@@ -212,6 +179,7 @@ function DraggableWrapper({
   onOffsetChange,
   onScaleChange,
   isScalable = false,
+  zoomEnabled = false,
   children,
   className = "",
   label,
@@ -220,6 +188,7 @@ function DraggableWrapper({
 }: DraggableWrapperProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
+    pointerId: number;
     startX: number;
     startY: number;
     startOffsetX: number;
@@ -234,6 +203,7 @@ function DraggableWrapper({
     e.currentTarget.setPointerCapture(e.pointerId);
     
     dragRef.current = {
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       startOffsetX: offset.x,
@@ -243,7 +213,7 @@ function DraggableWrapper({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     
     e.stopPropagation();
     const dx = e.clientX - drag.startX;
@@ -257,30 +227,29 @@ function DraggableWrapper({
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     
     e.stopPropagation();
-    e.currentTarget.releasePointerCapture(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
     dragRef.current = null;
   };
 
   const currentScale = normalizeLayoutScale(offset.scale);
-  const updateScale = (nextScale: number) => {
-    if (!isEditable || !isScalable || !onScaleChange) return;
-    onScaleChange(id, clampLayoutScale(nextScale));
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!isEditable || !isScalable) return;
-    e.preventDefault();
-    e.stopPropagation();
-    updateScale(currentScale + (e.deltaY < 0 ? 0.05 : -0.05));
-  };
-
-  const handleScalePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
+  // React wheel handlers are passive; a native listener also prevents browser zoom.
+  useEffect(() => {
+    const element = wrapperRef.current;
+    if (!element || !isScalable || !zoomEnabled || !onScaleChange) return;
+    const wheel = (event: WheelEvent) => {
+      if (!event.deltaY) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1);
+      const delta = Math.max(-120, Math.min(120, pixels));
+      onScaleChange(id, clampLayoutScale(currentScale * Math.exp(-delta * 0.002)));
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [id, isScalable, zoomEnabled, onScaleChange, currentScale]);
 
   return (
     <InteractiveSurface
@@ -294,14 +263,16 @@ function DraggableWrapper({
         width: `${baseRect.width * currentScale}px`,
         height: `${baseRect.height * currentScale}px`,
       }}
-      className={`absolute ${isEditable ? "transition-none" : "transition-all duration-500"} ${className}`}
+      className={`absolute ${className}`}
     >
       {isEditable && (
         <div 
-          onWheel={handleWheel}
+          data-no-drag
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onLostPointerCapture={() => { dragRef.current = null; }}
           className="absolute inset-0 bg-purple-950/30 backdrop-blur-[1px] border-2 border-dashed border-purple-400/80 rounded-3xl flex flex-col items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_15px_rgba(168,85,247,0.3)] animate-pulse"
         >
           <span className="text-[10px] font-bold text-white bg-purple-700/90 px-2 py-0.5 rounded-lg shadow-md font-serif tracking-wider select-none">
@@ -310,39 +281,6 @@ function DraggableWrapper({
           <span className="text-[8px] text-purple-200 mt-1 select-none font-sans font-semibold">
             {isScalable ? "拖动移动，滚轮缩放" : "拖动以移动位置"}
           </span>
-          {isScalable && (
-            <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-lg bg-slate-950/75 p-1 text-cyan-50 shadow-lg">
-              <button
-                type="button"
-                onPointerDown={handleScalePointerDown}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  updateScale(currentScale - 0.05);
-                }}
-                className="h-6 w-6 rounded-md bg-white/15 text-sm font-bold hover:bg-white/25"
-                aria-label="缩小人物"
-              >
-                -
-              </button>
-              <span className="min-w-[42px] text-center text-[10px] font-semibold">
-                {Math.round(currentScale * 100)}%
-              </span>
-              <button
-                type="button"
-                onPointerDown={handleScalePointerDown}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  updateScale(currentScale + 0.05);
-                }}
-                className="h-6 w-6 rounded-md bg-white/15 text-sm font-bold hover:bg-white/25"
-                aria-label="放大人物"
-              >
-                +
-              </button>
-            </div>
-          )}
         </div>
       )}
       {children}
@@ -426,7 +364,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       }
       return sanitized;
     } catch (e) {
-      localStorage.removeItem("elaina_layout_offsets");
+      saveLayoutOffsets({});
       return {};
     }
   });
@@ -456,6 +394,26 @@ export default function CompanionStage(props: CompanionStageProps) {
     return rects;
   }, [viewportSize.height, viewportSize.width]);
 
+  const visibleOffsets = useMemo(() => {
+    const offsets: LayoutOffsets = {};
+    for (const [id, rect] of Object.entries(baseRects)) {
+      const offset = layoutOffsets[id] ?? { x: 0, y: 0 };
+      const scale = normalizeLayoutScale(offset.scale);
+      const width = rect.width * scale;
+      const height = rect.height * scale;
+      const clampPosition = (position: number, available: number, extent: number) => {
+        const end = available - extent - 8;
+        return Math.min(Math.max(position, Math.min(8, end)), Math.max(8, end));
+      };
+      offsets[id] = {
+        ...offset,
+        x: clampPosition(rect.left + offset.x, viewportSize.width, width) - rect.left,
+        y: clampPosition(rect.top + offset.y, viewportSize.height, height) - rect.top,
+      };
+    }
+    return offsets;
+  }, [baseRects, layoutOffsets, viewportSize]);
+
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setLayoutOffsets((prev) => {
       const previousOffset = prev[id] ?? { x: 0, y: 0 };
@@ -466,9 +424,16 @@ export default function CompanionStage(props: CompanionStageProps) {
   };
 
   const handleScaleChange = (id: string, scale: number) => {
+    const nextScale = clampLayoutScale(scale);
     setLayoutOffsets((prev) => {
-      const previousOffset = prev[id] ?? { x: 0, y: 0 };
-      const updated = { ...prev, [id]: normalizeLayoutOffset({ ...previousOffset, scale }) };
+      const previousOffset = visibleOffsets[id] ?? { x: 0, y: 0 };
+      const delta = normalizeLayoutScale(previousOffset.scale) - nextScale;
+      // Anchor the feet and horizontal center, instead of zooming off the bottom edge.
+      const updated = { ...prev, [id]: normalizeLayoutOffset({
+        x: previousOffset.x + baseRects[id].width * delta / 2,
+        y: previousOffset.y + baseRects[id].height * delta,
+        scale: nextScale,
+      }) };
       saveLayoutOffsets(updated);
       return updated;
     });
@@ -491,7 +456,29 @@ export default function CompanionStage(props: CompanionStageProps) {
   useRegisterHitRegion("camera_preview", cameraOpen, getCameraRegions);
 
   return companionCaptureSuppressed ? null : (
-    <>
+    <InteractiveSurface
+      regionId="companion_window"
+      active={!mascotOnlyCapture}
+      onMouseDown={mascotOnlyCapture ? undefined : onStartWindowDrag}
+      onMouseMove={() => { if (!mascotOnlyCapture) onControlBarHoverChange(true); }}
+      onMouseLeave={() => onControlBarHoverChange(false)}
+      className="absolute inset-0 rounded-lg border border-transparent hover:border-white/15"
+    >
+      {!mascotOnlyCapture && <WindowResizeHandles />}
+      {!mascotOnlyCapture && (isControlsVisible || isLayoutEditable) && (
+        <div data-no-drag className={`absolute ${viewportSize.width < 760 ? "top-20" : keyboardOpen || isLayoutEditable ? "bottom-36" : "bottom-4"} left-4 z-[10000] flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/85 px-3 py-2 text-xs text-violet-100 pointer-events-auto`}>
+          <label htmlFor="mascot-size">看板娘大小</label>
+          <input id="mascot-size" type="range" min="25" max="300" step="1"
+            className="w-28 accent-violet-400" aria-label="看板娘大小"
+            value={Math.round(normalizeLayoutScale(visibleOffsets.mascot?.scale) * 100)}
+            onChange={event => handleScaleChange("mascot", Number(event.target.value) / 100)} />
+          <output htmlFor="mascot-size" className="w-10 text-right tabular-nums">
+            {Math.round(normalizeLayoutScale(visibleOffsets.mascot?.scale) * 100)}%
+          </output>
+          <button type="button" className="rounded px-1.5 py-1 hover:bg-white/15"
+            onClick={() => handleScaleChange("mascot", 1)} title="恢复看板娘默认大小">重置</button>
+        </div>
+      )}
       {isLayoutEditable && !mascotOnlyCapture && (
         <div className="fixed top-4 right-4 z-[10000] flex gap-2 pointer-events-auto">
           <button
@@ -514,7 +501,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         id="badges"
         baseRect={baseRects.badges}
         isEditable={isLayoutEditable}
-        offset={layoutOffsets.badges || { x: 0, y: 0 }}
+        offset={visibleOffsets.badges || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="顶部徽章"
@@ -540,7 +527,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           id="bubble"
           baseRect={baseRects.bubble}
           isEditable={isLayoutEditable}
-          offset={layoutOffsets.bubble || { x: 0, y: 0 }}
+          offset={visibleOffsets.bubble || { x: 0, y: 0 }}
           onOffsetChange={handleOffsetChange}
           className="z-50"
           label="魔女气泡"
@@ -562,7 +549,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         id="userBubble"
         baseRect={baseRects.userBubble}
         isEditable={isLayoutEditable}
-        offset={layoutOffsets.userBubble || { x: 0, y: 0 }}
+        offset={visibleOffsets.userBubble || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="用户气泡"
@@ -584,14 +571,15 @@ export default function CompanionStage(props: CompanionStageProps) {
           id="mascot"
           baseRect={baseRects.mascot}
           isEditable={isLayoutEditable && !mascotOnlyCapture}
-          offset={layoutOffsets.mascot || { x: 0, y: 0 }}
+          offset={visibleOffsets.mascot || { x: 0, y: 0 }}
           onOffsetChange={handleOffsetChange}
           onScaleChange={handleScaleChange}
           isScalable
+          zoomEnabled={!mascotOnlyCapture}
           className="z-10"
           label="看板娘"
         >
-          <div className="relative w-full h-full">
+          <div className="relative w-full h-full" data-no-drag title="拖动移动窗口，滚轮缩放看板娘">
             <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
               mouthSignal={mouthSignal}
@@ -606,17 +594,17 @@ export default function CompanionStage(props: CompanionStageProps) {
       </DraggableWrapper>
 
       {!mascotOnlyCapture && props.renderAside?.({
-        left: baseRects.mascot.left + (layoutOffsets.mascot?.x ?? 0),
-        top: baseRects.mascot.top + (layoutOffsets.mascot?.y ?? 0),
-        width: baseRects.mascot.width * (layoutOffsets.mascot?.scale ?? 1),
-        height: baseRects.mascot.height * (layoutOffsets.mascot?.scale ?? 1),
+        left: baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0),
+        top: baseRects.mascot.top + (visibleOffsets.mascot?.y ?? 0),
+        width: baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1),
+        height: baseRects.mascot.height * (visibleOffsets.mascot?.scale ?? 1),
       }, viewportSize)}
 
       {!mascotOnlyCapture && (
         <CapabilityBubbleContainer
           activeCapabilities={activeCapabilityBubbles}
           mascotRect={baseRects.mascot}
-          mascotOffset={layoutOffsets.mascot || { x: 0, y: 0 }}
+          mascotOffset={visibleOffsets.mascot || { x: 0, y: 0 }}
           viewportSize={viewportSize}
         />
       )}
@@ -626,7 +614,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         id="chatPanel"
         baseRect={baseRects.chatPanel}
         isEditable={isLayoutEditable}
-        offset={layoutOffsets.chatPanel || { x: 0, y: 0 }}
+        offset={visibleOffsets.chatPanel || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="输入框"
@@ -663,7 +651,7 @@ export default function CompanionStage(props: CompanionStageProps) {
         id="controlBar"
         baseRect={baseRects.controlBar}
         isEditable={isLayoutEditable}
-        offset={layoutOffsets.controlBar || { x: 0, y: 0 }}
+        offset={visibleOffsets.controlBar || { x: 0, y: 0 }}
         onOffsetChange={handleOffsetChange}
         className="z-50"
         label="控制栏"
@@ -691,6 +679,6 @@ export default function CompanionStage(props: CompanionStageProps) {
         />
       </DraggableWrapper>
       )}
-    </>
+    </InteractiveSurface>
   );
 }

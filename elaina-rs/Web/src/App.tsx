@@ -226,9 +226,6 @@ function MainWindow() {
 
   const windowShell = useWindowShell({
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
-    audio: companionAudio,
-    setStatusText,
-    windowSizePref: runtimeConfig?.companion.window_size,
   });
   const { platformWindowResolved, showPlatform } = windowShell;
 

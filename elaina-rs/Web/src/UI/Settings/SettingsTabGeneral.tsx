@@ -1151,14 +1151,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <input type="checkbox" checked={runtimeConfig.companion.always_on_top ?? true} onChange={(e) => onUpdateCompanion({ always_on_top: e.target.checked })} />
                 <span className="text-[var(--elaina-text-main)]">窗口保持最上层</span>
               </label>
-              <div className="text-[var(--elaina-text-muted)]">窗口尺寸</div>
-              <select value={runtimeConfig.companion.window_size || "850x650"} onChange={(e) => onUpdateCompanion({ window_size: e.target.value })} className={modelInputClass}>
-                <option value="desktop_overlay">桌面画布</option>
-                <option value="850x650">默认 (850 x 650)</option>
-                <option value="800x600">小 (800 x 600)</option>
-                <option value="900x675">中 (900 x 675)</option>
-                <option value="1000x750">大 (1000 x 750)</option>
-              </select>
+              <div className="col-span-2 text-[var(--elaina-text-muted)]">
+                拖动空白处或看板娘移动窗口，拖动窗口边缘调整大小。看板娘可用滚轮或左下角大小滑条独立缩放；尺寸自动记忆。
+              </div>
               <label htmlFor="companion-escape-action" className="text-[var(--elaina-text-muted)]">Esc 最外层操作</label>
               <select id="companion-escape-action" name="companion_escape_action"
                 value={runtimeConfig.companion.escape_action ?? "minimize"}

@@ -205,9 +205,11 @@ if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loading
   violations.push("Main overlay hit-region expression changed; review window state separation");
 }
 
-if (/windowSizePref:\s*runtimeConfig\?\.companion\.window_size\s*\?\?\s*"desktop_overlay"/.test(files.app)
-  || !/if\s*\(!windowSizePref\)\s*return/.test(files.windowShell)) {
-  violations.push("main window must not expand to desktop_overlay before runtime config loads");
+if (/windowSizePref|companion\.window_size/.test(files.windowShell + files.settingsGeneral + files.app)) {
+  violations.push("free companion window sizing must not enforce legacy resolution presets");
+}
+if (!mainControlsCapability.permissions.includes("core:window:allow-start-resize-dragging")) {
+  violations.push("main window requires scoped native resize permission");
 }
 
 if (/<WindowControls/.test(files.app)
