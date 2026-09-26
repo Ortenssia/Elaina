@@ -37,6 +37,10 @@ pub(crate) fn run() -> i32 {
                 finished.store(true, Ordering::SeqCst);
                 handle.exit(if ok { 0 } else { 1 });
             });
+            app.listen("layout-smoke-memory", |event| {
+                println!("MEMORY {}", serde_json::json!({"phase":event.payload(),
+                    "group":crate::memory_release::process_group_memory()}));
+            });
             app.listen("layout-smoke-step", |event| {
                 println!("STEP {}", event.payload());
             });

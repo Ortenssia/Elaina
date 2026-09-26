@@ -45,11 +45,15 @@ export function characterHitRegions(canvas: HTMLCanvasElement, sample: HTMLCanva
   const rect = canvas.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return [];
   // At most one sample per CSS pixel; source resolution is the upper bound.
-  sample.width = Math.min(canvas.width, Math.ceil(rect.width));
-  sample.height = Math.min(canvas.height, Math.ceil(rect.height));
+  const width = Math.min(canvas.width, Math.ceil(rect.width));
+  const height = Math.min(canvas.height, Math.ceil(rect.height));
+  if (sample.width !== width) sample.width = width;
+  if (sample.height !== height) sample.height = height;
   const ctx = sample.getContext("2d", { willReadFrequently: true });
   if (!ctx || !sample.width || !sample.height) return [];
   try {
+    // Reusing the surface requires clearing the previous silhouette before draw.
+    ctx.clearRect(0, 0, sample.width, sample.height);
     ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
     const runs = alphaRuns(ctx.getImageData(0, 0, sample.width, sample.height).data, sample.width, sample.height);
     const sx = rect.width / sample.width, sy = rect.height / sample.height;

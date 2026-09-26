@@ -7,6 +7,7 @@ import { useMascotMotion } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
+import { canvasBackingSize } from "./MascotCanvas/CanvasBudget";
 import type { MouthSignal } from "../Service/mouthSignal";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
@@ -43,6 +44,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   const [images, setImages] = useState<Record<string, HTMLImageElement>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [renderActive, setRenderActive] = useState(!document.hidden);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup);
@@ -94,13 +96,17 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     return () => { disposed = true; };
   }, []);
 
-  // Pre-load all image layers
+  // Decode only authored visible layers; cancel stale loads on skin change/unmount.
   useEffect(() => {
     if (!layout) return;
 
+    let disposed = false;
+    setLoading(true);
+    setImages({});
     let loadedCount = 0;
     const loadedImages: Record<string, HTMLImageElement> = {};
-    const layers = layout.layers;
+    const pending: HTMLImageElement[] = [];
+    const layers = layout.layers.filter(layer => layer.visible !== false && (layer.opacity ?? 1) > 0);
 
     if (layers.length === 0) {
       setLoading(false);
@@ -109,6 +115,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
     layers.forEach((layer) => {
       const img = new Image();
+      pending.push(img);
       img.crossOrigin = "anonymous";
       let fullPath = `${layout.cache_dir}/${layer.filename}`;
       if (fullPath.startsWith("//?/")) {
@@ -117,8 +124,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         fullPath = fullPath.substring(4);
       }
       fullPath = fullPath.replace(/\\/g, "/");
-      img.src = convertFileSrc(fullPath);
       img.onload = () => {
+        if (disposed) return;
         loadedCount++;
         loadedImages[layer.filename] = img;
         if (loadedCount === layers.length) {
@@ -127,6 +134,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         }
       };
       img.onerror = (e) => {
+        if (disposed) return;
         console.error(`Failed to load image: ${fullPath}`, e);
         loadedCount++;
         if (loadedCount === layers.length) {
@@ -137,7 +145,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           setLoading(false);
         }
       };
+      img.src = convertFileSrc(fullPath);
     });
+    return () => {
+      disposed = true;
+      pending.forEach(img => { img.onload = null; img.onerror = null; img.removeAttribute("src"); });
+    };
   }, [layout]);
 
   // Cache the canvas content rect. Reading getBoundingClientRect() inside the
@@ -157,9 +170,25 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     return () => ro.disconnect();
   }, [loading, displayScale]);
 
+  // Suspend both painting and alpha readback when the WebView or canvas is hidden.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let inViewport = true;
+    const update = () => setRenderActive(!document.hidden && inViewport);
+    const observer = new IntersectionObserver(entries => {
+      inViewport = entries.some(entry => entry.isIntersecting);
+      update();
+    });
+    observer.observe(canvas);
+    document.addEventListener("visibilitychange", update);
+    update();
+    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", update); };
+  }, [loading]);
+
   // Main rendering loop
   useEffect(() => {
-    if (loading || !layout || Object.keys(images).length === 0) return;
+    if (loading || !renderActive || !layout || Object.keys(images).length === 0) return;
 
     let animId: number;
     const canvas = canvasRef.current;
@@ -247,9 +276,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
       const now = Date.now() / 1000;
       const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
-      const dpr = Math.min(3, Math.max(2, renderScale));
-      const displayWidth = Math.floor(rect.width * dpr);
-      const displayHeight = Math.floor(rect.height * dpr);
+      const { width: displayWidth, height: displayHeight } = canvasBackingSize(
+        rect.width, rect.height, renderScale, window.devicePixelRatio,
+      );
       if (displayWidth > 0 && displayHeight > 0) {
         if (canvas.width !== displayWidth || canvas.height !== displayHeight) {
           canvas.width = displayWidth;
@@ -394,12 +423,17 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
     animId = requestAnimationFrame(render);
 
-    return () => cancelAnimationFrame(animId);
-  }, [loading, images, layout, renderScale, updateMotion]);
+    return () => {
+      cancelAnimationFrame(animId);
+      canvas.width = 1;
+      canvas.height = 1;
+      renderedLayersRef.current = [];
+    };
+  }, [loading, renderActive, images, layout, renderScale, updateMotion]);
 
   // Sync mascot bounds and hit regions to backend compositor
   useEffect(() => {
-    if (loading || !layout || Object.keys(images).length === 0) return;
+    if (loading || !renderActive || !layout || Object.keys(images).length === 0) return;
 
     const sample = document.createElement("canvas");
     const syncInterval = setInterval(() => {
@@ -421,9 +455,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
     return () => {
       clearInterval(syncInterval);
+      sample.width = 1;
+      sample.height = 1;
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
-  }, [loading, layout, images, interactionEnabled]);
+  }, [loading, renderActive, layout, images, interactionEnabled]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

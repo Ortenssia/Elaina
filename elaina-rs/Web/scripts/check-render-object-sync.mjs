@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import "./check-alpha-hit-test.mjs";
+import "./check-mascot-residency.mjs";
 
 const sourcePath = fileURLToPath(
   new URL("../src/Renderer/RenderObjectSyncCoordinator.ts", import.meta.url),

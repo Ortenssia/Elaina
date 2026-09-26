@@ -2236,3 +2236,39 @@ and reports that status rather than claiming immediate termination. OS allocator
 and WebView remain separate from this worker measurement; Linux was not run.
 Evidence: Data/Runtime/residency_20260926/e5-*.log and e5-deployment.json.
 Commit: perf(memory): load E5 on demand and release idle workers.
+
+### Batch 3 result (2026-09-27)
+
+Changed: canvas density follows physical display density up to the configured
+quality ceiling, with a 4-megapixel/4096-dimension backing budget. Hidden canvases
+stop painting and alpha sampling and release their backing pixels. Image loading
+skips invisible/zero-opacity layers and cancels stale callbacks. Reused alpha
+sample surfaces are cleared without resetting their dimensions each sample.
+Verified: full Web build and its executable gates (including new budget cases),
+workspace check and Debug rebuild. Real private-desktop WebView fixtures passed
+for both baseline and current components, plus the copied Startup binary.
+At devicePixelRatio 1.5, normal backing pixels changed from 990x1500 to 495x750;
+3x zoom changed from 2970x4500 to 1485x2250. Hidden current renderer recorded zero
+paints/readbacks and a 1x1 surface, compared with 19 paints/2 readbacks and retained
+2970x4500 baseline pixels. Opaque/transparent hit behavior, resume, unmount and
+sample-silhouette replacement assertions passed. Only one visible fixture image
+was decoded instead of two layers. Authored images/stack and alpha threshold are
+unchanged; perceived visual quality has not been evaluated by foreground review.
+Process-group sample (host plus all owned descendants): small baseline/current
+485732352/449335296 working-set bytes, zoom 534351872/513384448 bytes. These are
+single synthetic native-scene samples, include shared pages, and do not establish
+full-bootstrap savings or steady-state averages. Startup repeat was within the
+same range; E5/TTS were absent by fixture design.
+Exact Debug and Startup reliability smokes passed. Startup SHA256:
+0dedb00922e177e4e17ae03d6f379063487166620c83581a76e742bdc04a4ba9 (62226432 bytes).
+Problems: WebView emitted its existing unregister-class warning on teardown;
+all harness exit codes were zero. Existing build warnings remain. Large zoom may
+reach the explicit pixel cap, so maximum magnification has a quality tradeoff.
+Evidence: Data/Runtime/residency_20260926/canvas-*.log, frozen before component,
+fixture bundles, and canvas-deployment.json.
+Commit: perf(renderer): bound canvas residency and pause hidden rendering.
+
+Batch 4 clarification before implementation: in addition to placement, remove
+redundant delayed video attachment and invalidate pending camera opens on close.
+Verify synthetic stream track cleanup and capture through the existing media
+hook, without accessing a physical camera or external vision provider.
