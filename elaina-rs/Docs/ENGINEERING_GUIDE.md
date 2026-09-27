@@ -42,9 +42,10 @@ These rules apply before every code change.
    Windows shell login Startup folder: never deploy Elaina through
    `[Environment]::GetFolderPath("Startup")`, `$APPDATA/.../Programs/Startup`,
    `shell:startup`, or an equivalent OS autostart location unless a separate,
-   explicit autostart feature plan requires it. Resolve the repository Startup
-   path through the documented deployment script or from the project root;
-   never hard-code a user profile path.
+   explicit autostart feature plan requires it. Use the deployment script
+   `elaina-rs/scripts/deploy-debug.ps1` (double-click `elaina-rs/build_debug.bat`),
+   which resolves the repository Startup path from its own location; never
+   hard-code a user profile path.
 
 ## Default Workflow
 
@@ -56,9 +57,11 @@ These rules apply before every code change.
 5. Run the smallest automated gate that covers the touched surface.
 6. For functional changes, rebuild and verify the app through the strongest
    available background-silent executable route.
-7. For successful Windows Tauri builds, sync the verified `.exe` to the
-   repository-root `Startup` deployment directory through the documented
-   project path or script, never the Windows shell login Startup folder.
+7. For Windows Tauri changes, run `elaina-rs/build_debug.bat` (or
+   `pwsh -File elaina-rs/scripts/deploy-debug.ps1`): it rebuilds a stale
+   frontend with all gates, builds the debug client, verifies that the
+   embedded UI is current, and syncs the `.exe` to the repository-root
+   `Startup` directory, never the Windows shell login Startup folder.
 8. Update the plan with results, problems, Startup sync status, and remaining
    risks.
 9. Commit the completed small update before beginning the next one.
@@ -198,9 +201,11 @@ debug build to the repository Startup directory after verification. Build or
 replace the release artifact only when the user explicitly requests release
 preparation or release verification:
 ```bash
-cd elaina-rs
-cargo build -p elaina-tauri                  # debug
-cp target/debug/elaina-tauri.exe ../Startup/elaina-tauri-debug.exe
+elaina-rs\build_debug.bat                    # debug build + Startup deploy (Windows)
+pwsh -File elaina-rs/scripts/deploy-debug.ps1 # same, from any shell
+#   -NoRestart  do not relaunch a copy stopped for the deploy
+#   -SkipWeb    leave the frontend to the Tauri build script
+#   -NoSync     build and verify only;  -Sync  also copy on Linux/macOS
 
 # Explicit release request only:
 cargo build -p elaina-tauri --release
@@ -208,7 +213,12 @@ cp target/release/elaina-tauri.exe ../Startup/elaina-tauri.exe
 ```
 The `Startup/` directory at the project root contains the supported Rust
 launcher entry point (`启动Rust版本.bat`). Failing to deploy here means the
-launcher runs a stale binary and the latest changes are invisible. The legacy
+launcher runs a stale binary and the latest changes are invisible. The
+deployment script stops a running Startup copy (Windows locks the file),
+keeps the replaced binary as `elaina-tauri-debug.previous.exe`, copies through
+a temporary file, verifies SHA-256, and relaunches the stopped copy with its
+original arguments. Its background fixtures live in
+`scripts/test_launch_entrypoints.py` (`DeployDebugTests`). The legacy
 Python character workshop is retired; character definitions are maintained as
 reviewed manifests under `Characters/<id>/`.
 

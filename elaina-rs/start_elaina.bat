@@ -39,7 +39,7 @@ if /i "%~1"=="--check" (
     echo [Check] Project root: "%ELAINA_ROOT%"
     echo [Check] Debug executable: "%ELAINA_EXE%"
     if not exist "%ELAINA_EXE%" (
-        echo [Error] Debug executable not found. Build debug and sync it to Startup first.
+        echo [Error] Debug executable not found. Run elaina-rs\build_debug.bat first.
         exit /B 1
     )
     if exist "%SOCIAL_CONNECTOR_ENV%" (
@@ -55,7 +55,7 @@ rem 4. Start the synchronized debug client with a deterministic project root and
 echo [Start] Launching Elaina Tauri Client...
 if not exist "%ELAINA_EXE%" (
     echo [Error] Debug executable not found: "%ELAINA_EXE%"
-    echo         Run cargo build -p elaina-tauri, then sync target\debug\elaina-tauri.exe to Startup.
+    echo         Run elaina-rs\build_debug.bat to build and deploy the debug client.
     exit /B 1
 )
 start "" /D "%SCRIPT_DIR%" "%ELAINA_EXE%"
