@@ -80,13 +80,17 @@ export function useCompanionWaitingSpeech(options: Options) {
   useEffect(() => { controller.current?.configure(identity, language); }, [identity, language]);
   useEffect(() => {
     if (!options.voiceEnabled) controller.current?.cancel();
-    else if (options.statusText === "ready") controller.current?.answerReady();
+    // "ready" also occurs between final reply text and its synthesized voice,
+    // so it only retires a turn that never produced reply text.
+    else if (options.statusText === "ready") controller.current?.idle();
     controller.current?.refresh();
   }, [options.voiceEnabled, options.statusText, options.audio.audioActive]);
 
   return {
     bubble,
     begin: (turnId: string) => controller.current?.begin(turnId),
+    textArrived: () => controller.current?.textArrived(),
+    speechStarted: () => controller.current?.speechStarted(),
     answerReady: () => controller.current?.answerReady(),
     cancel: () => controller.current?.cancel(),
   };

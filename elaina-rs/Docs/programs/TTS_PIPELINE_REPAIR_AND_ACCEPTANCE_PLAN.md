@@ -6619,3 +6619,76 @@ Remaining risks/follow-up:
   audio; controlled-clock tests establish priority and cancellation behavior.
 
 Commit: `feat(speech): add cached Companion waiting cues`.
+
+
+## Step 46 - Waiting Speech Covers The First Synthesis (2026-09-28)
+
+Status: Complete (2026-09-28); Windows listening test pending.
+
+Scope (revises Step 45 after user acceptance):
+
+- User report: the waiting voice plays at most once and then leaves silence
+  until the TTS model finishes its first inference. Causes in Step 45's
+  contract: waiting ended at the first reply *text* (`useCompanionEventBridge`
+  first-beat branch) although voice arrives only after synthesis; the hook
+  also ended it whenever status became "ready", which happens between final
+  text and synthesized voice; one cue per turn; a 15 s cross-turn cooldown;
+  three very short phrases.
+- New contract: waiting lasts until reply audio exists. Phases: thinking (no
+  text) → voice pending (text arrived, voice on; waits at most 2.5 s for the
+  turn's speech operation to start, otherwise the turn is text-only and waiting
+  ends) → synthesizing (speech confirmed; waits for the first WAV/segment).
+  Up to three cues per turn, paced by the later of 1.5/4.5/9 s from the turn
+  start or 2.5 s after the previous cue ends; no cue after 20 s. Phrase pools
+  by phase (thinking/voicing/lingering, 11 phrases per language), no repeat
+  within a turn or back to back across turns; the cross-turn cooldown is
+  removed. The whole pool is prepared back to back while idle (backend
+  acoustic cache makes later launches cheap). Voicing cues are audio-only so
+  they never cover reply text. Unchanged from Step 45: cues never synthesize
+  at deadlines, never queue behind replies, an audible cue finishes then the
+  reply starts with no added gap, and mute/replacement/surface/identity
+  changes retire them.
+
+Affected surfaces: `Web/src/Service/waitingSpeech.ts`,
+`useCompanionWaitingSpeech.ts`, `useCompanionEventBridge.ts` (speech-start
+confirmation, text hand-off, speech-failure and voice-watchdog cancellation),
+`Web/scripts/check-companion-speech-ownership.mjs`. No backend, protocol or
+settings change.
+
+Path/OS compatibility check: frontend timing only; no paths or platform code.
+
+Verification: controlled-clock production checks for pacing, phases, grace,
+early speech confirmation, idle handling, horizon, busy audio, per-turn cap,
+rotation, and all Step 45 cases that still apply; full `npm run build`; TTS
+regression matrix.
+
+Real-run plan: user rebuilds with `build_debug.bat` and listens to a slow
+first synthesis (for example a cold GPT-SoVITS start).
+
+Startup sync plan: `build_debug.bat`.
+
+Rollback/follow-up risks: revert restores Step 45. More cues can feel chatty
+on slow providers; constants live at the top of `waitingSpeech.ts`. A tool
+phase ("我查一下…") is not included yet.
+
+Result record for Step 46:
+
+Changed: as scoped. `WaitingSpeechControl` gains `textArrived` and
+`speechStarted`; the hook maps status "ready" to `idle()`, which only retires
+a turn that never produced reply text.
+
+Verified (Linux, Node 22):
+- `check-companion-speech-ownership.mjs`: waiting phases, pacing (4.8 s and
+  9 s slots from the gap and earliest-time rules), three-cue cap, lingering
+  phrase on long waits, no repeats, voicing pool after text, audible cue
+  finishing before the first segment with zero added gap, text-only grace
+  exit, early speech confirmation, idle semantics, horizon, busy audio, and
+  the Step 45 invalidation/priority/adapter cases passed. The cross-turn
+  cooldown assertion was replaced by its opposite.
+- Full `npm run build` (all gates) and `vite build` passed.
+- `npm run check:tts-regression` passed (Rust cases with an isolated
+  PostgreSQL schema).
+
+Real-run result: pending; perceived pacing and phrasing need listening.
+
+Commit: `feat(speech): keep waiting cues until the first reply audio`.

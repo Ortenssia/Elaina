@@ -693,6 +693,11 @@ export const useCompanionEventBridge = ({
       }
       activeSpeechOperationIdRef.current = effect.operationId;
       activeSpeechIntentEpochRef.current = intentEpoch;
+      // Confirms that this turn's voice is being synthesized, so waiting
+      // cues may keep covering the first inference after reply text.
+      if (effect.turnId === currentTurnId && voiceEnabledRef.current) {
+        waitingSpeechRef.current?.speechStarted();
+      }
       if (
         effect.turnId === currentTurnId
         && (streamOpenRef.current || finishedStreamTurnRef.current === currentTurnId)
@@ -708,6 +713,7 @@ export const useCompanionEventBridge = ({
       }
     }
     if (currentSpeechFailure) {
+      waitingSpeechRef.current?.cancel();
       activeSpeechOperationIdRef.current = null;
       activeSpeechIntentEpochRef.current = null;
     }
@@ -747,7 +753,11 @@ export const useCompanionEventBridge = ({
     }
     if (effect.operationId === dialogueStream.getCurrentTurnId()
       && (effect.zhText || effect.jaText || effect.enText || effect.streamFinished)) {
-      waitingSpeechRef.current?.answerReady();
+      // Reply text is not reply audio: with voice on, waiting continues
+      // through the first synthesis (the controller verifies that speech
+      // actually starts); without voice, the text itself ends the wait.
+      if (voiceEnabledRef.current) waitingSpeechRef.current?.textArrived();
+      else waitingSpeechRef.current?.answerReady();
     }
     if (effect.zhText) {
       streamOpenRef.current = true;
@@ -795,6 +805,7 @@ export const useCompanionEventBridge = ({
         pendingVoiceFinishTimerRef.current = window.setTimeout(() => {
           pendingVoiceFinishTimerRef.current = null;
           if (!awaitingVoiceTextRef.current) return;
+          waitingSpeechRef.current?.cancel();
           showSystemNotice("语音结果等待超时，已改为显示文字。", 5000);
           finishPendingDialogueTurn({ text: "" });
         }, VOICE_OUTCOME_WATCHDOG_MS);

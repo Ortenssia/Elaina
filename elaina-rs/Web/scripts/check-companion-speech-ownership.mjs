@@ -552,6 +552,9 @@ function waitingScenario(prepare) {
     async warm() {
       for (let i = 0; i < 3; i++) { q.clock.advance(3000); await flushPromises(); }
     },
+    async warmAll() {
+      for (let i = 0; i < 20; i++) { q.clock.advance(3000); await flushPromises(); }
+    },
   };
 }
 
@@ -634,20 +637,108 @@ for (const action of ["answer", "cancel", "mute", "replace", "dispose", "identit
   assert.equal(w.played.length, 0, "late preparation cannot publish into a new voice cache");
 }
 {
+  // Consecutive turns each get a cue (no cross-turn cooldown) and never
+  // repeat the previous turn's phrase.
   const w = waitingScenario(); await w.warm(); w.begin("first"); w.clock.advance(1500);
   w.played[0].started(); w.played[0].settled({ status: "completed" }); w.speech.answerReady();
-  w.begin("too-soon"); w.clock.advance(1500);
-  assert.equal(w.played.length, 1, "nearby turns respect the cooldown");
-  w.speech.answerReady(); w.clock.advance(15000); w.begin("third"); w.clock.advance(1500);
+  w.begin("second"); w.clock.advance(1500);
+  assert.equal(w.played.length, 2, "a nearby turn still gets a waiting cue");
   w.played[1].started();
   assert.deepEqual(w.shown, ["hmm", "thinking"], "adjacent audible cues use different phrases");
   w.played[1].settled({ status: "completed" }); w.speech.answerReady();
-  w.clock.advance(15000); w.begin("third"); w.clock.advance(1500);
+  w.begin("second"); w.clock.advance(1500);
   assert.equal(w.played.length, 2, "duplicate begin cannot rearm a completed turn");
-  w.begin("fourth"); w.clock.advance(1500); w.played[2].started();
-  assert.deepEqual(w.shown, ["hmm", "thinking", "moment"], "all prepared phrases participate in rotation");
+  w.begin("third"); w.clock.advance(1500); w.played[2].started();
+  assert.deepEqual(w.shown, ["hmm", "thinking", "moment"], "prepared phrases rotate");
   w.played[2].started();
   assert.equal(w.shown.length, 3, "buffer recovery does not repeat a cue presentation");
+}
+{
+  // A long silent wait is covered by up to three paced cues, then stays quiet.
+  const w = waitingScenario(); await w.warmAll();
+  assert.equal(w.requests.length, 11, "the whole phrase pool is prepared while idle");
+  const t0 = w.clock.now(); w.begin("slow-think");
+  w.clock.advance(1500); assert.equal(w.played.length, 1);
+  w.played[0].started(); w.clock.advance(800); w.played[0].settled({ status: "completed" });
+  // Ended at 2.3 s: the 2.5 s gap outweighs the 4.5 s earliest slot.
+  w.clock.advance(2499); assert.equal(w.played.length, 1, "second cue waits for the pacing gap");
+  w.clock.advance(1); assert.equal(w.played.length, 2);
+  assert.equal(w.played[1].at - t0, 4800);
+  w.played[1].started(); w.clock.advance(1000); w.played[1].settled({ status: "completed" });
+  // Ended at 5.8 s: the 9 s earliest slot outweighs the gap.
+  w.clock.advance(3199); assert.equal(w.played.length, 2);
+  w.clock.advance(1); assert.equal(w.played.length, 3, "third cue at the 9 s mark");
+  assert.equal(w.played[2].at - t0, 9000);
+  w.played[2].started();
+  assert.equal(new Set(w.shown).size, 3, "no phrase repeats within a turn");
+  assert(["patience", "still", "slow"].includes(w.shown[2]), "a long wait uses a lingering phrase");
+  w.played[2].settled({ status: "completed" }); w.clock.advance(30000);
+  assert.equal(w.played.length, 3, "at most three cues per turn");
+  assert.equal(w.requests.length, 11, "waiting never dispatches synthesis");
+}
+{
+  // Reply text with voice confirmed: keep covering the first synthesis until
+  // reply audio exists; voicing cues do not cover the reply text.
+  const w = waitingScenario(); await w.warmAll();
+  w.begin("voiced"); w.clock.advance(1500); w.played[0].started();
+  assert.deepEqual(w.shown, ["hmm"]);
+  w.clock.advance(300); w.speech.speechStarted(); w.speech.textArrived();
+  assert.equal(w.clears(), 1, "reply text replaces the thinking overlay");
+  w.played[0].settled({ status: "completed" });
+  w.clock.advance(2700);
+  assert.equal(w.played.length, 2, "text arrival does not end waiting while voice is synthesizing");
+  w.played[1].started();
+  assert.equal(w.shown.length, 1, "voicing cues are audio only");
+  const spoken = w.requests[Number(w.played[1].path.match(/-(\d+)\.wav$/)[1]) - 1].text;
+  assert(["言葉を選んでいるところです。", "もうすぐですよ。", "ええと、つまりですね……。"].includes(spoken),
+    `voicing cue comes from the voicing pool, got ${spoken}`);
+  w.speech.answerReady();
+  w.play("first-segment.wav", { pauseAfterMs: 0 });
+  assert.equal(w.played.length, 2, "an audible voicing cue finishes before the reply");
+  w.clock.advance(400); w.played[1].settled({ status: "completed" });
+  assert.equal(w.played[2].path, "first-segment.wav");
+  assert.equal(w.played[2].at, w.clock.now(), "no added silence before the reply");
+  w.clock.advance(30000); assert.equal(w.played.length, 3);
+}
+{
+  // Voice on but no speech operation follows the text: stop after the grace.
+  const w = waitingScenario(); await w.warmAll();
+  w.begin("text-only"); w.clock.advance(1000); w.speech.textArrived();
+  w.clock.advance(2500);
+  w.clock.advance(30000);
+  assert.equal(w.played.length, 0, "no cue when no voice is coming");
+}
+{
+  // Speech confirmed before the text arrives goes straight to synthesizing.
+  const w = waitingScenario(); await w.warmAll();
+  w.begin("early-speech"); w.speech.speechStarted(); w.clock.advance(800); w.speech.textArrived();
+  w.clock.advance(5000);
+  assert.equal(w.played.length, 1, "early speech confirmation keeps waiting through synthesis");
+}
+{
+  // Idle retires only a turn that never produced reply text.
+  const w = waitingScenario(); await w.warmAll();
+  w.begin("idle-voiced"); w.speech.speechStarted(); w.speech.textArrived(); w.speech.idle();
+  w.clock.advance(1500); assert.equal(w.played.length, 1, "status ready between text and voice keeps waiting");
+  w.speech.answerReady();
+  const t = waitingScenario(); await t.warmAll();
+  t.begin("idle-thinking"); t.speech.idle(); t.clock.advance(30000);
+  assert.equal(t.played.length, 0, "an idle runtime ends a turn without reply text");
+}
+{
+  // The horizon bounds a stalled turn even when cues settle late.
+  const w = waitingScenario(); await w.warmAll();
+  w.begin("stalled"); w.clock.advance(1500); w.played[0].started();
+  w.clock.advance(18500); w.played[0].settled({ status: "completed" });
+  w.clock.advance(30000);
+  assert.equal(w.played.length, 1, "no cue starts after the waiting horizon");
+}
+{
+  // A reply already playing refuses a cue; the turn then stays quiet.
+  const w = waitingScenario(); await w.warmAll();
+  w.play("reply-already.wav"); w.begin("busy"); w.clock.advance(1500);
+  w.played[0].settled({ status: "completed" }); w.clock.advance(30000);
+  assert.equal(w.played.length, 1, "waiting speech cannot queue behind a reply");
 }
 for (const language of ["ja", "zh", "en"]) {
   const w = waitingScenario(); w.speech.configure(`voice-${language}`, language); await w.warm();
@@ -658,15 +749,16 @@ for (const language of ["ja", "zh", "en"]) {
   const events = [];
   const s = companionScenario({
     begin: (turn) => events.push(["begin", turn]),
+    textArrived: () => events.push(["text"]), speechStarted: () => events.push(["speech"]),
     answerReady: () => events.push(["answer"]), cancel: () => events.push(["cancel"]),
   });
   s.begin();
-  assert.deepEqual(events.slice(0, 2), [["begin", "turn-original"], ["answer"]],
-    "the routed first Companion beat cancels waiting before rendering reply text");
+  assert.deepEqual(events.slice(0, 2), [["begin", "turn-original"], ["text"]],
+    "the routed first Companion beat hands waiting over to the voice phase");
   s.emit(false, "", "failed");
   assert(events.some(([event]) => event === "cancel"), "dialogue failure cancels waiting");
 }
-console.log("cached waiting speech timing, priority, invalidation and lifecycle checks passed");
+console.log("cached waiting speech phases, pacing, voice coverage, priority, invalidation and lifecycle checks passed");
 
 // Exercise the React adapter and its existing service.tts command boundary.
 {
