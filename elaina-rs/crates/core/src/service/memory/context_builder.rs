@@ -382,13 +382,21 @@ fn rank_user_facts_for_query(
         return facts;
     }
 
+    let Some(mut scorer) = FactQueryScorer::new(&query) else {
+        // No scorable characters: nothing can reach the relevance floor.
+        return Vec::new();
+    };
+
+    // One linear pass per fact; relevance filtering happens before sorting so
+    // only candidates that can be returned are ordered. Filtering is per-item,
+    // so the stable sort yields the same order as sorting everything first.
     let mut scored = facts
         .drain(..)
-        .map(|fact| {
+        .filter_map(|fact| {
             let searchable =
                 format!("{} {}", fact.key.replace('_', " "), fact.value).to_lowercase();
-            let score = character_ngram_overlap(&query, &searchable);
-            (fact, score)
+            let (score, shares_bigram) = scorer.score(&searchable);
+            (score >= 0.10 && shares_bigram).then_some((fact, score))
         })
         .collect::<Vec<_>>();
     scored.sort_by(|(a, a_score), (b, b_score)| {
@@ -403,20 +411,96 @@ fn rank_user_facts_for_query(
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
 
-    scored
-        .into_iter()
-        .filter(|(fact, score)| {
-            *score >= 0.10
-                && meaningful_fact_overlap(
-                    &query,
-                    &format!("{} {}", fact.key.replace('_', " "), fact.value).to_lowercase(),
-                )
-        })
-        .take(12)
-        .map(|(fact, _)| fact)
-        .collect()
+    scored.into_iter().take(12).map(|(fact, _)| fact).collect()
 }
 
+/// Packs a character unigram (`second == None`) or bigram into one hashable
+/// key. `u32::MAX` is not a valid `char`, so unigrams never collide with
+/// bigrams.
+fn gram_key(first: char, second: Option<char>) -> u64 {
+    ((first as u64) << 32) | second.map_or(u32::MAX as u64, |ch| ch as u64)
+}
+
+/// Query-side character n-grams prepared once per turn.
+///
+/// Equivalent to `character_ngram_overlap` plus `meaningful_fact_overlap`,
+/// but the query set is built once (instead of once per fact) from packed
+/// integer keys (instead of heap strings), and each candidate is scanned once
+/// with no allocation: `O(Q + ΣC)` instead of `O(F·(Q + C) + F·Q·C)`.
+struct FactQueryScorer {
+    index: std::collections::HashMap<u64, usize>,
+    is_bigram: Vec<bool>,
+    seen_in: Vec<u32>,
+    generation: u32,
+}
+
+impl FactQueryScorer {
+    fn new(query: &str) -> Option<Self> {
+        let chars = query
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && !ch.is_ascii_punctuation())
+            .collect::<Vec<_>>();
+        if chars.is_empty() {
+            return None;
+        }
+        let mut scorer = Self {
+            index: std::collections::HashMap::with_capacity(chars.len() * 2),
+            is_bigram: Vec::with_capacity(chars.len() * 2),
+            seen_in: Vec::new(),
+            generation: 0,
+        };
+        let mut insert = |key: u64, bigram: bool| {
+            let next = scorer.is_bigram.len();
+            scorer.index.entry(key).or_insert_with(|| {
+                scorer.is_bigram.push(bigram);
+                next
+            });
+        };
+        for &ch in &chars {
+            insert(gram_key(ch, None), false);
+        }
+        for pair in chars.windows(2) {
+            insert(gram_key(pair[0], Some(pair[1])), true);
+        }
+        scorer.seen_in = vec![0; scorer.is_bigram.len()];
+        Some(scorer)
+    }
+
+    /// Returns (fraction of distinct query n-grams present in `candidate`,
+    /// whether any query bigram occurs contiguously in `candidate`).
+    fn score(&mut self, candidate: &str) -> (f64, bool) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.seen_in.fill(0);
+            self.generation = 1;
+        }
+        let generation = self.generation;
+        let mut hits = 0usize;
+        let mut shares_bigram = false;
+        let mut visit = |key: u64| {
+            if let Some(&slot) = self.index.get(&key) {
+                if self.seen_in[slot] != generation {
+                    self.seen_in[slot] = generation;
+                    hits += 1;
+                }
+                shares_bigram |= self.is_bigram[slot];
+            }
+        };
+        let mut previous = None;
+        for ch in candidate.chars() {
+            visit(gram_key(ch, None));
+            if let Some(prev) = previous {
+                visit(gram_key(prev, Some(ch)));
+            }
+            previous = Some(ch);
+        }
+        (hits as f64 / self.is_bigram.len() as f64, shares_bigram)
+    }
+}
+
+/// Reference implementation kept as the equivalence oracle for
+/// [`FactQueryScorer`].
+#[cfg(test)]
 fn meaningful_fact_overlap(query: &str, candidate: &str) -> bool {
     let chars = query
         .chars()
@@ -442,6 +526,9 @@ fn is_general_memory_query(query: &str) -> bool {
     .any(|marker| query.contains(marker))
 }
 
+/// Reference implementation kept as the equivalence oracle for
+/// [`FactQueryScorer`].
+#[cfg(test)]
 fn character_ngram_overlap(query: &str, candidate: &str) -> f64 {
     let query_chars = query
         .chars()
@@ -677,6 +764,132 @@ mod tests {
 
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].key, "user_favorite_drink");
+    }
+
+    #[test]
+    fn prepared_fact_scorer_matches_reference_ngram_overlap() {
+        // Deterministic pseudo-random strings over CJK, ASCII, digits,
+        // whitespace and punctuation, including repeated grams.
+        const ALPHABET: &[char] = &[
+            '我', '喜', '欢', '红', '茶', '喝', '什', '么', '住', '在', '杭', '州', 'a', 'b', 'c',
+            'd', '1', '2', ' ', '\t', '？', '?', '!', ',', '_', '。', 'é', 'ß',
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |len: usize| {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    ALPHABET[(state % ALPHABET.len() as u64) as usize]
+                })
+                .collect::<String>()
+        };
+        let mut compared = 0;
+        for round in 0..400 {
+            let query = next(1 + round % 12).trim().to_lowercase();
+            let Some(mut scorer) = FactQueryScorer::new(&query) else {
+                assert_eq!(character_ngram_overlap(&query, "任何"), 0.0);
+                continue;
+            };
+            for len in [0usize, 1, 2, 5, 17, 40] {
+                let candidate = next(len).to_lowercase();
+                let (score, shares_bigram) = scorer.score(&candidate);
+                assert_eq!(
+                    score,
+                    character_ngram_overlap(&query, &candidate),
+                    "overlap {query:?} / {candidate:?}"
+                );
+                assert_eq!(
+                    shares_bigram,
+                    meaningful_fact_overlap(&query, &candidate),
+                    "bigram {query:?} / {candidate:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 1000);
+    }
+
+    #[test]
+    fn prepared_fact_ranking_matches_reference_ranking() {
+        fn reference(
+            mut facts: Vec<crate::interface::UserFact>,
+            user_query: &str,
+        ) -> Vec<crate::interface::UserFact> {
+            let query = user_query.trim().to_lowercase();
+            if query.is_empty() || is_general_memory_query(&query) {
+                return facts;
+            }
+            let text = |f: &crate::interface::UserFact| {
+                format!("{} {}", f.key.replace('_', " "), f.value).to_lowercase()
+            };
+            let mut scored = facts
+                .drain(..)
+                .map(|f| {
+                    let score = character_ngram_overlap(&query, &text(&f));
+                    (f, score)
+                })
+                .collect::<Vec<_>>();
+            scored.sort_by(|(a, x), (b, y)| {
+                y.partial_cmp(x)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.confidence
+                            .partial_cmp(&a.confidence)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+            });
+            scored
+                .into_iter()
+                .filter(|(f, s)| *s >= 0.10 && meaningful_fact_overlap(&query, &text(f)))
+                .take(12)
+                .map(|(f, _)| f)
+                .collect()
+        }
+
+        let values = [
+            "喜欢红茶",
+            "喜欢绿茶和红茶",
+            "正在制作桌宠",
+            "住在杭州",
+            "喜欢喝咖啡",
+            "平时喝水",
+            "什么都喜欢",
+            "Likes black tea",
+            "red tea lover",
+            "茶",
+        ];
+        let facts = (0..40)
+            .map(|i| {
+                fact(
+                    &format!("user_fact_{i}"),
+                    values[i % values.len()],
+                    0.5 + (i % 5) as f64 / 10.0,
+                )
+            })
+            .collect::<Vec<_>>();
+        for query in [
+            "我平时喜欢喝什么？",
+            "红茶",
+            "tea?",
+            "  ",
+            "？！",
+            "关于我",
+            "杭州的天气",
+            "Do I like TEA",
+        ] {
+            let expected = reference(facts.clone(), query)
+                .into_iter()
+                .map(|f| f.key)
+                .collect::<Vec<_>>();
+            let actual = rank_user_facts_for_query(facts.clone(), query)
+                .into_iter()
+                .map(|f| f.key)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "query {query:?}");
+        }
     }
 
     #[test]

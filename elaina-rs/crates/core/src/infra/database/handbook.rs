@@ -72,6 +72,19 @@ impl HandbookStore {
     }
 
     pub fn read(&self, character: &str) -> Result<Handbook> {
+        self.with(character, |doc| Ok(doc.clone()))
+    }
+
+    /// Runs `view` against the cached document without cloning it.
+    ///
+    /// The document carries its full edit history, which grows with every
+    /// change; per-turn and polling readers should borrow here and copy only
+    /// what they return instead of deep-cloning through [`Self::read`].
+    pub fn with<T>(
+        &self,
+        character: &str,
+        view: impl FnOnce(&Handbook) -> Result<T>,
+    ) -> Result<T> {
         let mut docs = self
             .documents
             .lock()
@@ -79,7 +92,7 @@ impl HandbookStore {
         if !docs.contains_key(character) {
             docs.insert(character.into(), self.load(character)?);
         }
-        Ok(docs[character].clone())
+        view(&docs[character])
     }
 
     pub fn update<T>(

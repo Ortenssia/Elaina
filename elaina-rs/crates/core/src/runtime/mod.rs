@@ -917,7 +917,11 @@ impl AgentRuntimePort for AppRuntime {
     }
 
     fn handbook_context(&self, query: &str) -> Result<serde_json::Value> {
-        Ok(self.handbook.read(&self.get_active_character_id())?.dialogue_context(query))
+        // Borrow: a full read clones the ever-growing edit history every turn.
+        self.handbook
+            .with(&self.get_active_character_id(), |doc| {
+                Ok(doc.dialogue_context(query))
+            })
     }
 
     fn effective_skin(&self) -> String {

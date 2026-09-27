@@ -1,5 +1,5 @@
 //! Desktop-owned handbook commands; model output cannot mutate canonical records.
-use crate::domain::handbook::{DrawingJob, DrawingStatus, EntryDraft};
+use crate::domain::handbook::{DrawingJob, DrawingStatus, EntryDraft, Handbook};
 use crate::interface::{
     new_protocol_id, AppCommand, CapabilityInput, CommandKind, EventKind, ObjectEvent,
     OperationStatus,
@@ -12,9 +12,20 @@ impl super::super::AppRuntime {
     pub(super) fn handbook_snapshot(&self, command: &AppCommand) -> Result<Value> {
         desktop(command)?;
         let character = self.get_active_character_id();
-        let mut document = self.handbook.read(&character)?;
-        let total_changes = document.history.len();
-        document.history = document.history.into_iter().rev().take(100).collect();
+        // Copy only the newest 100 changes; the full history is unbounded.
+        let (document, total_changes) = self.handbook.with(&character, |doc| {
+            Ok((
+                Handbook {
+                    version: doc.version,
+                    character_id: doc.character_id.clone(),
+                    revision: doc.revision,
+                    entries: doc.entries.clone(),
+                    history: doc.history.iter().rev().take(100).cloned().collect(),
+                    drawings: doc.drawings.clone(),
+                },
+                doc.history.len(),
+            ))
+        })?;
         let route = self.current_runtime_config().image_primary;
         let (sources, source_error) = match self.handbook_memory_sources(&character) {
             Ok(sources) => (sources, None),
@@ -72,10 +83,11 @@ impl super::super::AppRuntime {
         if action == "save_handbook_entry" {
             let draft: EntryDraft = serde_json::from_value(command.payload["entry"].clone())?;
             if let Some(reference) = &draft.source_ref {
-                let existing = self.handbook.read(&character)?;
-                let preserved = existing.entries.iter().any(|e| {
-                    e.data.id == draft.id && e.data.source_ref.as_ref() == Some(reference)
-                });
+                let preserved = self.handbook.with(&character, |existing| {
+                    Ok(existing.entries.iter().any(|e| {
+                        e.data.id == draft.id && e.data.source_ref.as_ref() == Some(reference)
+                    }))
+                })?;
                 if !preserved
                     && !self
                         .handbook_memory_sources(&character)?
@@ -117,14 +129,19 @@ impl super::super::AppRuntime {
                 "绘图描述需要 1–12000 字，且必须带有效请求标识。".into(),
             ));
         }
-        let doc = self.handbook.read(character)?;
-        if let Some(job) = doc.drawings.iter().find(|j| j.request_id == request_id) {
-            if job.entry_id != entry_id || job.prompt != prompt {
-                return Err(AppError::Parse("请求标识已用于另一幅画。".into()));
+        let existing_or_title = self.handbook.with(character, |doc| {
+            if let Some(job) = doc.drawings.iter().find(|j| j.request_id == request_id) {
+                if job.entry_id != entry_id || job.prompt != prompt {
+                    return Err(AppError::Parse("请求标识已用于另一幅画。".into()));
+                }
+                return Ok(Err(json!(job)));
             }
-            return Ok(json!(job));
-        }
-        let title = doc.entry(entry_id)?.data.title.clone();
+            Ok(Ok(doc.entry(entry_id)?.data.title.clone()))
+        })?;
+        let title = match existing_or_title {
+            Ok(title) => title,
+            Err(existing_job) => return Ok(existing_job),
+        };
         let route = self.current_runtime_config().image_primary;
         if !route.is_enabled() {
             return Err(AppError::Config(

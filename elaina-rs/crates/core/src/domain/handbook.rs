@@ -162,7 +162,8 @@ impl Handbook {
         // Relations are undirected. A single atomic edit updates both ends.
         for entry in &mut self.entries {
             let had = entry.data.links.contains(&draft.id);
-            let has = draft.links.contains(&entry.data.id);
+            // `draft.links` was sorted and deduplicated above.
+            let has = draft.links.binary_search(&entry.data.id).is_ok();
             entry.data.links.retain(|id| id != &draft.id);
             if has {
                 entry.data.links.push(draft.id.clone());
@@ -218,7 +219,9 @@ impl Handbook {
 
     pub fn dialogue_context(&self, query: &str) -> serde_json::Value {
         let mut entries: Vec<_> = self.entries.iter().filter(|e| !e.archived).collect();
-        entries.sort_by_key(|e| {
+        // Cached keys: one `query.contains(title)` per entry rather than one
+        // per comparison. Same stable order as `sort_by_key`.
+        entries.sort_by_cached_key(|e| {
             (
                 std::cmp::Reverse(query.contains(&e.data.title)),
                 std::cmp::Reverse(e.locked),
@@ -230,5 +233,74 @@ impl Handbook {
                 "kind":e.data.kind,"title":e.data.title,"body":e.data.body.chars().take(400).collect::<String>(),
                 "quantity":e.data.quantity,"locked":e.locked,"updated_at":e.updated_at
             })).collect::<Vec<_>>()})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(id: &str, title: &str, links: &[&str]) -> EntryDraft {
+        EntryDraft {
+            id: id.into(),
+            kind: EntryKind::Item,
+            title: title.into(),
+            body: format!("{title} body"),
+            group: String::new(),
+            quantity: 1,
+            links: links.iter().map(|l| l.to_string()).collect(),
+            source_ref: None,
+        }
+    }
+
+    fn titles(context: &serde_json::Value) -> Vec<String> {
+        context["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["title"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn dialogue_context_orders_mentioned_then_locked_then_recent() {
+        let mut book = Handbook::new("elaina");
+        for (i, title) in ["书签", "扫帚", "帽子", "胸针"].iter().enumerate() {
+            book.save(draft("", title, &[]), "test").unwrap();
+            // Deterministic, distinct timestamps (later index = newer).
+            book.entries.last_mut().unwrap().updated_at = format!("2026-09-27T00:00:0{i}Z");
+        }
+        book.entries[1].locked = true; // 扫帚
+        book.entries[3].archived = true; // 胸针 is hidden
+
+        // Mentioned title first, then locked, then newest first.
+        assert_eq!(
+            titles(&book.dialogue_context("我的帽子呢")),
+            ["帽子", "扫帚", "书签"]
+        );
+        assert_eq!(titles(&book.dialogue_context("")), ["扫帚", "帽子", "书签"]);
+    }
+
+    #[test]
+    fn save_reconciles_undirected_links_on_both_ends() {
+        let mut book = Handbook::new("elaina");
+        for title in ["a", "b", "c"] {
+            book.save(draft("", title, &[]), "test").unwrap();
+        }
+        let ids: Vec<String> = book.entries.iter().map(|e| e.data.id.clone()).collect();
+        let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+
+        // Unsorted, duplicated links are normalized before reconciliation.
+        book.save(draft(a, "a", &[c, b, c]), "test").unwrap();
+        let links_of = |book: &Handbook, id: &str| book.entry(id).unwrap().data.links.clone();
+        let mut expected = vec![b.clone(), c.clone()];
+        expected.sort();
+        assert_eq!(links_of(&book, a), expected);
+        assert_eq!(links_of(&book, b), vec![a.clone()]);
+        assert_eq!(links_of(&book, c), vec![a.clone()]);
+
+        book.save(draft(a, "a", &[b]), "test").unwrap();
+        assert_eq!(links_of(&book, b), vec![a.clone()]);
+        assert!(links_of(&book, c).is_empty());
     }
 }
