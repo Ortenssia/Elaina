@@ -179,3 +179,164 @@ Remaining risks/follow-up:
   changes; this commit stages only the handbook and its narrow integration hunks.
 
 Commit: `feat(lumos): add persistent companion handbook`.
+
+## Iteration 2 — journey archive, memory hygiene, resizable journal (2026-09-27)
+
+### Planning record
+
+Scope:
+Fix three user-reported problems.
+1. The "旅途捎来一页手记" reminder is transient: the offline story lives only in
+   the single `offline_travel_bridge` slot of Lumos state (overwritten on the
+   next resume) and the frontend shows it only within five minutes of startup.
+   Archive every organized story as a durable handbook journey page with
+   read/unread state; drive the reminder from unread pages so it persists
+   across restarts until opened; add a 旅途 chapter that keeps all pages.
+2. The 记忆 chapter lists operational audit rows ("Action loop completed…",
+   "Scheduler queued startup self-check") as memories, because
+   `episodic_milestones` doubles as the memory-audit log. Exclude audit event
+   types when reading memory sources, deduplicate identical descriptions and
+   hide sources already curated into the handbook. Audit rows stay stored.
+3. The handbook panel has a fixed size and a flat look. Make it movable and
+   resizable (edges and corner, keyboard-accessible grip), remember geometry
+   per viewer, and redesign the reading surfaces.
+
+Affected surfaces:
+- `domain/handbook.rs`: `journeys: Vec<JourneyPage>` (serde default; document
+  version stays 1, older files load unchanged), archive and mark-read rules,
+  limit 200 pages (oldest read pages dropped first).
+- `domain/memory`: one list of audit milestone event types.
+- `MemoryRepo::get_recent_memory_milestones` (SQL filter on event type).
+- `runtime/settings/handbook.rs`: snapshot includes journeys and filtered,
+  deduplicated sources; new read scope `lumos_journey_inbox`; new desktop-only
+  write action `mark_journey_read` (`character_id`, `journey_id`).
+- `AppRuntime::archive_offline_journey`; called by the Tauri startup story
+  organizer after persistence, and as idempotent backfill on handbook reads.
+- Web: `lumosHandbook.ts`, `LumosHandbook.tsx/.css`, `OfflineJourneyCard.tsx`,
+  a `useJourneyInbox` hook, `App.tsx` wiring, and the handbook UI harness.
+
+Path/OS compatibility check:
+No new paths; journeys live in the existing handbook document. Window geometry
+is a per-viewer convenience stored in `localStorage` behind try/catch (durable
+product state stays in the handbook document). Pointer-capture drag with a
+temporary full-viewport interactive region so the native click-through layer
+cannot drop the gesture on either WebView2 or WebKitGTK.
+
+Implementation steps:
+1. Domain + persistence + tests (archive idempotence, cap, mark-read, serde
+   compatibility with iteration-1 documents).
+2. Memory source filter + dedupe + curated exclusion, with repository test.
+3. Runtime scope/action + Tauri hook; integration test extension.
+4. Frontend: inbox hook and persistent reminder; 旅途 chapter; resizable,
+   movable panel; visual redesign; harness extension.
+
+Verification:
+- `cargo test -p elaina-core --lib handbook memory` and
+  `--test lumos_handbook` with an isolated PostgreSQL schema.
+- `npm run build` gates reachable on Linux, `vite build`,
+  `check-lumos-handbook-ui.mjs` (extended: journey chapter, mark read,
+  audit rows absent, drag-resize/move bounds, geometry clamp on narrow
+  viewport), `check-loading-readiness.mjs`.
+- Headless screenshots of the redesigned chapters for review.
+
+Real-run plan:
+User rebuilds on Windows, launches from Startup after a long gap (or with an
+existing stored story), confirms the reminder survives a restart until opened,
+the 旅途 chapter lists it, 记忆 shows no audit rows, and the panel moves and
+resizes.
+
+Startup sync plan:
+Windows debug build copied to `Startup/elaina-tauri-debug.exe` by the user.
+
+Rollback/follow-up risks:
+Reverting restores iteration 1. `Handbook` does not deny unknown fields, so
+iteration-1 code still loads documents with journeys, but its next write would
+drop the `journeys` array. Dialogue context does not yet include journey pages.
+
+### Delivered contract additions
+
+- Document field `journeys` (serde default): pages with `id` (resume instant,
+  RFC 3339), `scene`, `scene_label`, `last_observed_at`, `resumed_at`,
+  `premise`, `beats`, `lingering_thought`, `archived_at`, `read_at`. At most
+  200 pages; past the cap the oldest read page is dropped, never an unread one.
+- `settings_read / lumos_journey_inbox` (desktop only) returns
+  `{character_id, unread (newest first), total}` and backfills the live story.
+- `settings_write / mark_journey_read` (desktop only) accepts `character_id`
+  and `journey_id`; idempotent, no revision check, emits `handbook_changed`,
+  returns the inbox.
+- `settings_read / lumos_handbook` now includes `document.journeys`, and each
+  source carries `curated`. Milestone sources exclude
+  `AUDIT_MILESTONE_EVENT_TYPES` (`action_loop`, `scheduler`, `life_intent`,
+  `memory_audit`) and repeat descriptions. Audit rows remain stored and
+  visible to the memory profile/audit views.
+- Journey pages are archived only for the Elaina companion (same scope rule
+  as Lumos state), by the startup story organizer and on handbook reads.
+
+### Result record (iteration 2, 2026-09-27)
+
+Changed:
+- Backend: `JourneyPage` archive/mark-read/unread rules on `Handbook`;
+  `OfflineTravelScene::label`; `MemoryRepo::get_recent_memory_milestones`;
+  audit event-type list in `domain::memory::rules`; runtime journey inbox,
+  mark-read action, `AppRuntime::archive_offline_journey`, filtered and
+  deduplicated memory sources with `curated` flags; Tauri startup organizer
+  archives the story after persisting it.
+- Frontend: `useJourneyInbox` drives `OfflineJourneyCard` from archived
+  unread pages (read = opened then closed, or "在手记中查看全部"); unread count
+  and archive link on the card; `requestHandbook` opens the handbook on the
+  旅途 chapter. Handbook: new 旅途 timeline chapter with reader and unread
+  seals; 此刻 page with a time-of-day sky header, localized mood/energy/need
+  labels (the runtime reports English labels), energy meter and latest-journey
+  teaser; 记忆 sources section hides curated sources behind a toggle and
+  explains that run logs are excluded; move by header, resize from edges,
+  corner grip or arrow keys (Shift for larger steps), double-click header to
+  reset; geometry remembered per viewer; layout adapts to panel width through
+  container queries (chapter rail and two-column pages at 700 px and wider);
+  full visual pass of the panel.
+
+Verified (Linux, rustc 1.95, PostgreSQL 16 isolated schema, Node 22,
+Playwright 1.56 with Chromium 140):
+- `cargo test -p elaina-core --lib -- handbook memory --test-threads=1`:
+  64 passed, 1 failed. The failure,
+  `natural_travel_question_reaches_canonical_lore_and_dialogue_prompt`,
+  asserts prompt text and failed identically before these changes.
+  New tests: journey archive order/idempotence/mark-read, cap keeps unread
+  pages, iteration-1 documents load, audit milestones excluded while the
+  trail is preserved.
+- `cargo test -p elaina-core --test lumos_handbook`: 2 passed, including the
+  new end-to-end scenario (archive, idempotence, page survives the live
+  bridge being cleared, inbox, snapshot journeys, audit rows and duplicates
+  absent from sources, remote mark-read denied, mark-read, persisted after
+  drop). The two scenarios now serialize on `ELAINA_ROOT`.
+- `cargo check -p elaina-tauri` (Linux, placeholder icons/resources in the
+  scratch copy only) passed.
+- `tsc`; `check:protocol`, `check:window-shell`, `check:render-sync`,
+  `check:release-gate`, `check:linux-compat`, `check:core-boundaries`,
+  `check:settings-boundary`; `vite build`: passed.
+- `check-lumos-handbook-ui.mjs` (extended): passed, covering corner/edge/
+  keyboard resize, header move, viewport clamping, remembered geometry and
+  double-click reset, drag-region cleanup, journey chapter and mark-read,
+  curated sources hidden, plus every iteration-1 scenario.
+- New `check-journey-reminder.mjs`: passed (survives remount until read,
+  opening alone keeps it, closing marks read, next unread page follows,
+  archive link targets the 旅途 chapter, read pages stay dismissed).
+- `check-loading-readiness.mjs`: passed.
+- Screenshots of side, wide 此刻/旅途/记忆 and narrow layouts and of the open
+  reminder were reviewed; one wide 此刻 layout gap was fixed.
+
+Problems encountered:
+- Harness found that `"move".includes("e")` made header moves also resize;
+  replaced by explicit edge sets. The panel root lacked `border-box`, so the
+  border pushed a clamped panel 2 px past the viewport; fixed.
+- A narrow-viewport assertion ran before the script re-layout; the phone
+  layout is again guaranteed by CSS as in iteration 1.
+
+Real-run result: not run; needs the Windows build. Startup sync result: not
+performed from Linux.
+
+Remaining risks/follow-up:
+- Drag behaviour over the real WebView2 click-through layer, subjective look
+  over real desktops, and English labels elsewhere in the runtime remain for
+  user acceptance. Journey pages are not yet offered to dialogue context.
+
+Commit: `feat(lumos): archive journeys, keep audit logs out of memories, resizable journal`.

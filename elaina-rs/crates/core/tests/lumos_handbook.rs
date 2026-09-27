@@ -12,6 +12,9 @@ use std::sync::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+/// Both scenarios set the process-wide `ELAINA_ROOT`; run them one at a time.
+static ROOT_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct RootGuard(Option<std::ffi::OsString>);
 impl Drop for RootGuard {
     fn drop(&mut self) {
@@ -25,6 +28,7 @@ impl Drop for RootGuard {
 
 #[tokio::test]
 async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
+    let _env = ROOT_ENV.lock().await;
     let root = std::env::temp_dir().join(new_protocol_id("handbook-protocol"));
     let _root_guard = RootGuard(std::env::var_os("ELAINA_ROOT"));
     std::env::set_var("ELAINA_ROOT", &root);
@@ -173,5 +177,136 @@ async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
     );
     assert_eq!(persisted.drawings[0].entry_id, id);
     server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
+    use elaina_core::domain::life::state::{OfflineStory, OfflineTravelBridge, OfflineTravelScene};
+    use elaina_core::infra::database::MemoryRepo;
+    let _env = ROOT_ENV.lock().await;
+    let root = std::env::temp_dir().join(new_protocol_id("handbook-journeys"));
+    let _root_guard = RootGuard(std::env::var_os("ELAINA_ROOT"));
+    std::env::set_var("ELAINA_ROOT", &root);
+    let repo = Arc::new(PostgresMemoryRepository::new(Arc::new(
+        elaina_core::infra::database::postgres::PostgresDatabase::isolated_from_env().unwrap(),
+    )));
+    repo.add_episodic_milestone("memory_maintenance", "一起看过港口的日落")
+        .unwrap();
+    repo.add_episodic_milestone("memory_maintenance", "一起看过港口的日落")
+        .unwrap();
+    repo.add_episodic_milestone("scheduler", "Scheduler queued startup self-check")
+        .unwrap();
+    repo.add_episodic_milestone("action_loop", "Action loop completed for task 'x': 3 steps")
+        .unwrap();
+    let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
+    let (bus, _events) = elaina_core::interface::bus::EventBus::new(128);
+    let runtime = elaina_core::runtime::AppRuntime::new_with_root(
+        elaina_core::infra::loader::config::RuntimeConfig::default(),
+        repo,
+        bus,
+        Arc::new(elaina_core::infra::vfs::VfsMount::new()),
+        &root,
+        activity,
+    );
+    runtime.set_active_character_id("elaina");
+    let resumed_at = chrono::Utc::now();
+    runtime.lumos.write().unwrap().state.offline_travel_bridge = Some(OfflineTravelBridge {
+        last_observed_at: resumed_at - chrono::Duration::hours(9),
+        resumed_at,
+        scene: OfflineTravelScene::EveningStop,
+        friend_thread: None,
+        story: Some(OfflineStory {
+            premise: "在河边小镇歇脚".into(),
+            beats: vec!["买了一袋刚出炉的面包".into(), "在旅店写旅行笔记".into()],
+            lingering_thought: "明天想去看看钟楼".into(),
+            based_on_chat_at: None,
+        }),
+    });
+    let command = |kind: CommandKind, payload: Value| {
+        AppCommand::new(
+            new_protocol_id("cmd_test"),
+            "ui.frontend",
+            "runtime.elaina",
+            kind,
+        )
+        .with_payload(payload)
+    };
+
+    assert!(runtime.archive_offline_journey());
+    assert!(
+        !runtime.archive_offline_journey(),
+        "archiving must be idempotent"
+    );
+
+    // The live bridge is replaced by the next resume; the page must survive.
+    runtime.lumos.write().unwrap().state.offline_travel_bridge = None;
+    let inbox = runtime
+        .dispatch(command(
+            CommandKind::SettingsRead,
+            json!({"scope":"lumos_journey_inbox"}),
+        ))
+        .await
+        .unwrap();
+    assert!(inbox.ok, "{:?}", inbox.error);
+    let unread = inbox.payload["unread"].as_array().unwrap();
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0]["scene_label"], "傍晚歇脚");
+    assert_eq!(unread[0]["beats"].as_array().unwrap().len(), 2);
+    let journey_id = unread[0]["id"].as_str().unwrap().to_string();
+
+    let snapshot = runtime
+        .dispatch(command(
+            CommandKind::SettingsRead,
+            json!({"scope":"lumos_handbook"}),
+        ))
+        .await
+        .unwrap();
+    assert!(snapshot.ok, "{:?}", snapshot.error);
+    assert_eq!(
+        snapshot.payload["document"]["journeys"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let bodies: Vec<&str> = snapshot.payload["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|source| source["label"] == "Memora · 经历")
+        .map(|source| source["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        bodies,
+        ["一起看过港口的日落"],
+        "audit rows or duplicates leaked"
+    );
+
+    let mut remote = command(
+        CommandKind::SettingsWrite,
+        json!({"action":"mark_journey_read","character_id":"elaina","journey_id":journey_id}),
+    );
+    remote.source = "mobile.social.fixture".into();
+    let denied = runtime.dispatch(remote).await;
+    assert!(denied.is_err() || !denied.unwrap().ok);
+
+    let read = runtime
+        .dispatch(command(
+            CommandKind::SettingsWrite,
+            json!({"action":"mark_journey_read","character_id":"elaina","journey_id":journey_id}),
+        ))
+        .await
+        .unwrap();
+    assert!(read.ok, "{:?}", read.error);
+    assert!(read.payload["unread"].as_array().unwrap().is_empty());
+    assert_eq!(read.payload["total"], 1);
+
+    drop(runtime);
+    let persisted = elaina_core::infra::database::handbook::HandbookStore::new(&root)
+        .read("elaina")
+        .unwrap();
+    assert_eq!(persisted.journeys.len(), 1);
+    assert!(persisted.journeys[0].read_at.is_some());
     std::fs::remove_dir_all(root).unwrap();
 }

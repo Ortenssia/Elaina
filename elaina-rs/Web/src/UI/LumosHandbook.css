@@ -1,8 +1,246 @@
-.lumos-handbook{--lh-ink:#e9e5ee;--lh-muted:#aca5ba;--lh-gold:#d4bb82;position:fixed;z-index:1200;left:24px;top:32px;width:min(428px,calc(100vw - 32px));height:min(790px,calc(100vh - 64px));display:flex;flex-direction:column;background:linear-gradient(145deg,#292731,#22212a 65%,#302a39);color:var(--lh-ink);border:1px solid #746a855c;border-radius:18px;box-shadow:0 24px 80px #08081070,0 1px 0 #e7daff16 inset;font:13px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden;text-align:left;isolation:isolate}
-.lumos-handbook.is-expanded{left:50%;transform:translateX(-50%);width:min(1040px,calc(100vw - 40px));height:min(860px,calc(100vh - 64px))}
-.lumos-handbook *{box-sizing:border-box}.lumos-handbook button,.lumos-handbook input,.lumos-handbook textarea,.lumos-handbook select{font:inherit;color:inherit}.lumos-handbook button{border:1px solid transparent;border-radius:7px;padding:5px 10px;background:#ffffff08;cursor:pointer}.lumos-handbook button:hover{background:#ffffff12;color:#fff}.lumos-handbook button:disabled{opacity:.45;cursor:default}.lumos-handbook :focus-visible{outline:2px solid #d4bb82;outline-offset:2px}.lumos-handbook h1,.lumos-handbook h2,.lumos-handbook h3{font-family:Georgia,"Noto Serif SC","Songti SC",serif;font-weight:500;margin:0}.lumos-handbook h2{font-size:23px;line-height:1.5;margin-bottom:14px}.lumos-handbook h3{font-size:16px}.lumos-handbook p{margin:8px 0 14px}.lumos-handbook small{font-size:11px}.lumos-handbook strong{font-weight:500}
-.lh-header{display:flex;align-items:center;justify-content:space-between;padding:24px 24px 16px}.lh-eyebrow{font-size:9px;letter-spacing:2px;color:var(--lh-gold)}.lh-header h1{font-size:28px;letter-spacing:3px;margin-top:3px}.lh-header h1 span{font-size:15px;margin-left:14px;color:var(--lh-gold)}.lh-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.lh-tabs{display:flex;gap:4px;margin:0 24px;border-bottom:1px solid #ffffff12;flex-shrink:0}.lh-tabs button{flex:1;padding:9px 4px;background:transparent;border-radius:0;color:var(--lh-muted)}.lh-tabs button[aria-current=page]{color:var(--lh-gold);border-bottom:2px solid var(--lh-gold)}.lh-heading{padding:12px 24px;display:flex;align-items:center;justify-content:space-between;color:var(--lh-muted);font-size:11px}.lh-heading small{display:block;font-size:10px;color:#938b9e}.lh-content{padding:4px 24px 24px;overflow:auto;min-height:0;flex:1;scrollbar-width:thin;scrollbar-color:#756b8155 transparent}.lh-footer{border-top:1px solid #ffffff10;padding:12px 24px;display:flex;justify-content:space-between;font-size:10px;color:var(--lh-muted);gap:12px;flex-shrink:0}.lh-error{margin:0 20px 12px;background:#78383b44;border:1px solid #cf777655;border-radius:8px;padding:10px;max-height:130px;overflow:auto;font-size:12px;overflow-wrap:anywhere}.lh-empty{padding:28px 10px;color:var(--lh-muted);font-size:12px}.lh-muted{color:var(--lh-muted)}
-.lh-now{padding-top:20px}.lh-time{color:var(--lh-gold);font-size:11px;margin-bottom:12px;letter-spacing:3px}.lh-now>p{max-width:580px;color:#c2bacd}.lh-state{display:flex;gap:48px;padding:20px 0 12px}.lh-state small{display:block;color:var(--lh-muted);margin-bottom:5px}.lh-state strong{font-size:20px;font-family:Georgia,"Songti SC",serif}.lh-index{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:28px 0;margin:12px 0 24px;border-top:1px solid #ffffff10;border-bottom:1px solid #ffffff10}.lh-index button{background:transparent;text-align:left;padding:0}.lh-index strong{font:30px Georgia,serif;color:var(--lh-gold);display:block;margin-bottom:10px}.lh-index span{font-size:11px;color:var(--lh-muted)}.lh-recent{display:flex!important;justify-content:space-between;width:100%;text-align:left;padding:12px 0!important;background:transparent!important;border-bottom:1px solid #ffffff0b!important;gap:12px}.lh-recent small{color:var(--lh-muted);flex-shrink:0}
-.lh-toolbar{display:flex;gap:8px;margin-bottom:10px}.lumos-handbook input:not([type=checkbox]),.lumos-handbook textarea,.lumos-handbook select{width:100%;border:1px solid #ffffff19;border-radius:7px;background:#17141d66;padding:8px 10px;min-width:0;outline-offset:1px}.lumos-handbook textarea{resize:vertical;min-height:90px}.lumos-handbook select option{background:#282530}.lumos-handbook .lh-primary{background:#d4bb82;color:#292431;border:1px solid #eedcb066;white-space:nowrap}.lumos-handbook .lh-primary:hover{background:#e1c892;color:#211d27}.lh-filters{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--lh-muted);gap:12px;margin-bottom:14px}.lh-filters select{max-width:145px;padding:4px 7px}.lh-filters label{white-space:nowrap;display:flex;align-items:center;gap:5px}.lh-pages{display:flex;flex-direction:column;gap:20px}.lh-list{display:flex;flex-direction:column;gap:1px;max-height:245px;overflow:auto;scrollbar-width:thin}.lh-list>button{text-align:left;padding:12px 10px;background:transparent;border-bottom:1px solid #ffffff0b;border-radius:0;flex-shrink:0}.lh-list>button.is-selected{background:#bda2e116;border-left:2px solid #bea5dc}.lh-list small{display:block;color:var(--lh-muted);font-size:10px}.lh-list strong{display:block;font-size:15px;margin-top:4px}.lh-list em{float:right;font-style:normal;color:var(--lh-gold);font-size:12px}.lh-list p{font-size:12px;color:#b5aebe;margin:4px 0 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.lh-detail{border-top:1px solid #ffffff14;padding-top:22px;min-width:0;overflow-wrap:anywhere}.lh-body{white-space:pre-wrap;line-height:1.9;font-size:13px}.lh-entry-actions{margin-top:14px}.lh-links{margin:25px 0}.lh-links h3{margin-bottom:10px}.lh-links button{display:block;width:100%;text-align:left;font-size:12px;margin-bottom:5px;color:#d2bbef}.lh-detail form>label,.lh-illustration label{display:flex;flex-direction:column;gap:6px;color:var(--lh-muted);margin-bottom:15px}.lh-detail fieldset{border:0;border-top:1px solid #ffffff18;padding:12px 0;margin:18px 0;max-height:200px;overflow:auto}.lh-detail legend{color:var(--lh-muted);font-size:11px;padding-right:10px}.lh-check{display:flex;align-items:center;gap:8px;margin-bottom:8px}.lh-check small{color:var(--lh-muted)}.lh-illustration{margin-top:26px;border-top:1px solid #ffffff18;padding-top:20px}.lh-section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.lh-section-heading span{font-size:8px;color:#938698;letter-spacing:1px}.lh-drawing{margin:20px 0 0;background:#19161f44;border-radius:8px;padding:8px}.lh-drawing img{display:block;width:100%;height:auto;max-height:350px;object-fit:contain;border-radius:5px}.lh-drawing figcaption{font-size:10px;color:var(--lh-muted);padding:8px 3px}.lumos-handbook details{font-size:11px;color:var(--lh-muted);white-space:pre-wrap;margin-top:10px;overflow-wrap:anywhere}.lumos-handbook summary{cursor:pointer;color:var(--lh-gold)}.lh-source{border-left:2px solid #aa91bd66;padding-left:12px}.lh-history article{padding:18px 0 18px 18px;border-left:1px solid #bda2e144;margin-left:3px}.lh-history time{font-size:10px;color:var(--lh-gold)}.lh-history h3{margin-top:5px}.lh-history p{font-size:12px;color:var(--lh-muted);margin-bottom:6px}.lh-sources{margin-top:28px;border-top:1px solid #ffffff16;padding-top:20px}.lh-sources article{padding:14px 0;border-bottom:1px solid #ffffff12}.lh-sources article>small{color:var(--lh-muted)}
-@media(min-width:760px){.is-expanded .lh-header{padding:28px 36px 20px}.is-expanded .lh-tabs{margin:0 36px;max-width:470px}.is-expanded .lh-content{padding-left:36px;padding-right:36px}.is-expanded .lh-heading{padding-left:36px;padding-right:36px}.is-expanded .lh-pages{display:grid;grid-template-columns:260px minmax(0,1fr);gap:32px}.is-expanded .lh-list{max-height:490px}.is-expanded .lh-detail{border-top:0;border-left:1px solid #ffffff14;padding:4px 0 0 30px}.is-expanded .lh-now{padding:32px 45px}.is-expanded .lh-state{gap:100px}.is-expanded .lh-index{gap:50px}.is-expanded .lh-toolbar{max-width:550px}.is-expanded .lh-filters{max-width:550px}}
-@media(max-width:480px){.lumos-handbook,.lumos-handbook.is-expanded{left:12px;top:12px;transform:none;width:calc(100vw - 24px);height:calc(100vh - 24px)}.lh-header{padding:18px 18px 12px}.lh-content{padding-left:18px;padding-right:18px}.lh-tabs{margin:0 18px}.lh-footer{padding:10px 18px}}
+/* Lumos companion journal.
+   Ink-violet leather with a gilt edge; paper-like reading surfaces inside.
+   Layout follows the panel's own width (container queries), so resizing the
+   panel changes the layout, not only the viewport. */
+.lumos-handbook {
+  --lh-ink: #ece6f3;
+  --lh-muted: #aba2ba;
+  --lh-faint: #857c95;
+  --lh-gold: #d9bd84;
+  --lh-gold-bright: #f3dca5;
+  --lh-lilac: #c6b1e6;
+  --lh-bg: #1f1a2a;
+  --lh-raised: #2a2437;
+  --lh-raised-2: #332c42;
+  --lh-line: #ffffff14;
+  --lh-line-strong: #ffffff24;
+  position: fixed;
+  z-index: 1200;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  color: var(--lh-ink);
+  background:
+    radial-gradient(1px 1px at 18% 12%, #fff6d655 50%, transparent 51%),
+    radial-gradient(1px 1px at 72% 7%, #fff6d644 50%, transparent 51%),
+    radial-gradient(1.4px 1.4px at 88% 22%, #fff6d633 50%, transparent 51%),
+    radial-gradient(120% 60% at 100% 0%, #6b4f9a33, transparent 60%),
+    radial-gradient(90% 50% at 0% 100%, #d9bd8412, transparent 60%),
+    linear-gradient(165deg, #2a2338, var(--lh-bg) 45%, #1a1624);
+  border: 1px solid #8a7aa35c;
+  border-radius: 18px;
+  box-shadow:
+    0 28px 80px #07050d80,
+    0 2px 0 #f3dca514 inset,
+    0 0 0 4px #1a1624 inset,
+    0 0 0 5px #d9bd8421 inset;
+  font: 13px/1.65 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  overflow: hidden;
+  text-align: left;
+  isolation: isolate;
+  outline: none;
+}
+.lumos-handbook.is-dragging { user-select: none; box-shadow: 0 34px 90px #07050d99, 0 0 0 1px #d9bd8455; }
+.lumos-handbook * { box-sizing: border-box; }
+.lumos-handbook button, .lumos-handbook input, .lumos-handbook textarea, .lumos-handbook select { font: inherit; color: inherit; }
+.lumos-handbook button { border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; background: #ffffff09; cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease; }
+.lumos-handbook button:hover { background: #ffffff14; color: #fff; }
+.lumos-handbook button:disabled { opacity: .45; cursor: default; }
+.lumos-handbook :focus-visible { outline: 2px solid var(--lh-gold); outline-offset: 2px; }
+.lumos-handbook h1, .lumos-handbook h2, .lumos-handbook h3 { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-weight: 500; margin: 0; text-wrap: balance; }
+.lumos-handbook h2 { font-size: 22px; line-height: 1.45; margin-bottom: 12px; }
+.lumos-handbook h3 { font-size: 15px; }
+.lumos-handbook p { margin: 8px 0 14px; }
+.lumos-handbook small { font-size: 11px; }
+.lumos-handbook strong { font-weight: 500; }
+.lh-glyph { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+.lh-shell { container-type: inline-size; container-name: journal; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+/* Header doubles as the move handle. */
+.lh-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 22px 14px; cursor: grab; touch-action: none; }
+.is-dragging .lh-header { cursor: grabbing; }
+.lh-eyebrow { font-size: 9px; letter-spacing: .24em; color: var(--lh-gold); text-transform: uppercase; }
+.lh-header h1 { font-size: 26px; letter-spacing: .14em; margin-top: 2px; color: #f5eefb; }
+.lh-header h1 span { font-size: 14px; margin-left: 12px; color: var(--lh-gold); vertical-align: middle; }
+.lh-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.lh-header .lh-actions button { min-width: 34px; height: 32px; }
+
+.lh-body-grid { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.lh-main { flex: 1; min-height: 0; display: flex; flex-direction: column; min-width: 0; }
+
+/* Chapters: horizontal ribbon when narrow, left rail when wide. */
+.lh-tabs { display: flex; gap: 2px; margin: 0 16px; padding-bottom: 1px; border-bottom: 1px solid var(--lh-line); flex-shrink: 0; overflow-x: auto; scrollbar-width: none; }
+.lh-tabs::-webkit-scrollbar { display: none; }
+.lh-tabs button { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 52px; padding: 8px 6px 9px; background: transparent !important; border-radius: 0; color: var(--lh-muted); font-size: 12px; }
+.lh-tabs button:hover { color: var(--lh-ink); }
+.lh-tabs button[aria-current=page] { color: var(--lh-gold-bright); }
+.lh-tabs button[aria-current=page]::after { content: ""; position: absolute; left: 22%; right: 22%; bottom: -1px; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--lh-gold), transparent); }
+.lh-dot { position: absolute; top: 6px; right: calc(50% - 14px); width: 7px; height: 7px; border-radius: 50%; background: var(--lh-gold-bright); box-shadow: 0 0 6px var(--lh-gold); }
+
+.lh-heading { padding: 12px 22px 10px; display: flex; align-items: center; justify-content: space-between; color: var(--lh-muted); font-size: 12px; }
+.lh-heading > div > span { color: var(--lh-ink); font-family: "Noto Serif SC", Georgia, serif; font-size: 14px; }
+.lh-heading small { display: block; font-size: 10px; color: var(--lh-faint); }
+.lh-content { padding: 4px 22px 22px; overflow: auto; min-height: 0; flex: 1; scrollbar-width: thin; scrollbar-color: #756b8155 transparent; }
+.lh-footer { border-top: 1px solid var(--lh-line); padding: 10px 22px; display: flex; justify-content: space-between; font-size: 10px; color: var(--lh-faint); gap: 12px; flex-shrink: 0; }
+.lh-footer span:last-child { color: var(--lh-gold); }
+.lh-error { margin: 0 20px 12px; background: #78383b44; border: 1px solid #cf777655; border-radius: 8px; padding: 10px; max-height: 130px; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
+.lh-empty { padding: 26px 8px; color: var(--lh-muted); font-size: 12px; list-style: none; }
+.lh-muted { color: var(--lh-muted); }
+
+/* 此刻 */
+.lh-now { display: flex; flex-direction: column; gap: 14px; padding-top: 6px; }
+.lh-sky { position: relative; border-radius: 14px; padding: 18px 18px 6px; overflow: hidden; border: 1px solid var(--lh-line); background: var(--sky); }
+.lh-sky::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(1px 1px at 20% 30%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 65% 18%, #fff 50%, transparent 51%), radial-gradient(1.2px 1.2px at 85% 45%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 40% 60%, #fff 50%, transparent 51%); opacity: var(--stars, 0); }
+.lh-sky[data-phase=Morning]   { --sky: linear-gradient(160deg, #f0c9a5 -10%, #b8a3d8 55%, #6f5f9c); --stars: 0; }
+.lh-sky[data-phase=Afternoon] { --sky: linear-gradient(160deg, #efdca8 -10%, #9fb2dd 55%, #5f6ea0); --stars: 0; }
+.lh-sky[data-phase=Evening]   { --sky: linear-gradient(160deg, #e9a67f -10%, #a76b9c 45%, #43305f); --stars: .25; }
+.lh-sky[data-phase=Night]     { --sky: linear-gradient(165deg, #3a3470 -10%, #231d42 50%, #16122a); --stars: .75; }
+.lh-sky > * { position: relative; z-index: 1; }
+.lh-sky[data-phase=Morning], .lh-sky[data-phase=Afternoon] { color: #231b33; }
+.lh-sky[data-phase=Morning] p, .lh-sky[data-phase=Afternoon] p { color: #3a2f4f; }
+.lh-sky[data-phase=Morning] .lh-time, .lh-sky[data-phase=Afternoon] .lh-time { color: #5b3f12; }
+.lh-time { color: var(--lh-gold); font-size: 11px; letter-spacing: .3em; }
+.lh-sky h2 { font-size: 24px; margin: 8px 0 2px; }
+.lh-sky p { color: #d9d0e6; }
+.lh-state { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.lh-state > div { background: var(--lh-raised); border: 1px solid var(--lh-line); border-radius: 12px; padding: 10px 12px; }
+.lh-state small { display: block; color: var(--lh-muted); margin-bottom: 2px; }
+.lh-state strong { font-size: 18px; font-family: "Noto Serif SC", Georgia, serif; }
+.lh-meter { display: block; height: 4px; border-radius: 4px; background: #ffffff12; margin-top: 8px; overflow: hidden; }
+.lh-meter > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #8a6fc0, var(--lh-gold)); }
+.lh-journey-teaser { position: relative; display: grid !important; gap: 4px; text-align: left; padding: 12px 40px 12px 14px !important; border: 1px solid #d9bd8433 !important; border-radius: 12px !important; background: linear-gradient(120deg, #d9bd8414, #ffffff05) !important; }
+.lh-journey-teaser:hover { border-color: #d9bd8477 !important; }
+.lh-teaser-label { color: var(--lh-gold); font-size: 11px; letter-spacing: .08em; }
+.lh-teaser-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--lh-ink); font-family: "Noto Serif SC", Georgia, serif; }
+.lh-seal { position: absolute; top: 10px; right: 10px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; color: #2a1d0e; background: radial-gradient(circle at 35% 30%, #f7e2b0, #c99a4b); box-shadow: 0 2px 6px #00000055; }
+.lh-seal .lh-glyph { width: 12px; height: 12px; fill: currentColor; stroke: none; }
+.lh-index { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.lh-index button { display: grid; justify-items: start; gap: 4px; text-align: left; padding: 12px; border: 1px solid var(--lh-line) !important; border-radius: 12px; background: var(--lh-raised) !important; }
+.lh-index button:hover { border-color: #d9bd8455 !important; }
+.lh-index .lh-glyph { color: var(--lh-lilac); }
+.lh-index strong { font: 26px/1 Georgia, "Noto Serif SC", serif; color: var(--lh-gold-bright); font-variant-numeric: tabular-nums; }
+.lh-index span { font-size: 11px; color: var(--lh-muted); }
+.lh-now > h3 { margin-top: 4px; }
+.lh-recent { display: flex !important; justify-content: space-between; width: 100%; text-align: left; padding: 10px 2px !important; background: transparent !important; border-bottom: 1px solid var(--lh-line) !important; border-radius: 0 !important; gap: 12px; }
+.lh-recent small { color: var(--lh-muted); flex-shrink: 0; }
+
+/* Lists, detail and editor (shared by 行囊 / 记忆 / 世界 / 旅途) */
+.lh-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.lumos-handbook input:not([type=checkbox]), .lumos-handbook textarea, .lumos-handbook select { width: 100%; border: 1px solid var(--lh-line-strong); border-radius: 8px; background: #15121c88; padding: 8px 10px; min-width: 0; outline-offset: 1px; }
+.lumos-handbook textarea { resize: vertical; min-height: 90px; }
+.lumos-handbook select option { background: #282530; }
+.lumos-handbook .lh-primary { background: linear-gradient(180deg, #e6cd95, #cfae6c); color: #2a2230; border: 1px solid #f3dca566; white-space: nowrap; font-weight: 600; }
+.lumos-handbook .lh-primary:hover { background: linear-gradient(180deg, #f0d9a4, #d9ba7a); color: #211d27; }
+.lh-filters { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--lh-muted); gap: 12px; margin-bottom: 12px; }
+.lh-filters select { max-width: 145px; padding: 4px 7px; }
+.lh-filters label { white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+.lh-pages { display: flex; flex-direction: column; gap: 18px; }
+.lh-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow: auto; scrollbar-width: thin; padding-right: 2px; }
+.lh-list > button { text-align: left; padding: 10px 12px; background: var(--lh-raised); border: 1px solid var(--lh-line); border-radius: 10px; flex-shrink: 0; }
+.lh-list > button:hover { border-color: var(--lh-line-strong); }
+.lh-list > button.is-selected { background: #bda2e11c; border-color: #bea5dc88; }
+.lh-list small { display: block; color: var(--lh-muted); font-size: 10px; letter-spacing: .06em; }
+.lh-list strong { display: block; font-size: 14px; margin-top: 2px; }
+.lh-list em { float: right; font-style: normal; color: var(--lh-gold); font-size: 12px; }
+.lh-list p { font-size: 12px; color: #b5aebe; margin: 3px 0 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lh-detail { border-top: 1px solid var(--lh-line); padding-top: 20px; min-width: 0; overflow-wrap: anywhere; }
+.lh-body { white-space: pre-wrap; line-height: 1.9; font-size: 13.5px; }
+.lh-entry-actions { margin-top: 14px; }
+.lh-links { margin: 22px 0; }
+.lh-links h3 { margin-bottom: 10px; }
+.lh-links button { display: block; width: 100%; text-align: left; font-size: 12px; margin-bottom: 5px; color: #d2bbef; }
+.lh-detail form > label, .lh-illustration label { display: flex; flex-direction: column; gap: 6px; color: var(--lh-muted); margin-bottom: 14px; }
+.lh-detail fieldset { border: 0; border-top: 1px solid var(--lh-line-strong); padding: 12px 0; margin: 18px 0; max-height: 200px; overflow: auto; }
+.lh-detail legend { color: var(--lh-muted); font-size: 11px; padding-right: 10px; }
+.lh-check { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
+.lh-check small { color: var(--lh-muted); }
+.lh-illustration { margin-top: 24px; border-top: 1px solid var(--lh-line-strong); padding-top: 18px; }
+.lh-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lh-section-heading > span { font-size: 8px; color: #938698; letter-spacing: .14em; }
+.lh-section-heading h3 small { font: 11px/1 "Segoe UI", sans-serif; color: var(--lh-gold); margin-left: 6px; }
+.lh-drawing { margin: 18px 0 0; background: #19161f44; border-radius: 10px; padding: 8px; }
+.lh-drawing img { display: block; width: 100%; height: auto; max-height: 350px; object-fit: contain; border-radius: 6px; }
+.lh-drawing figcaption { font-size: 10px; color: var(--lh-muted); padding: 8px 3px; }
+.lumos-handbook details { font-size: 11px; color: var(--lh-muted); white-space: pre-wrap; margin-top: 10px; overflow-wrap: anywhere; }
+.lumos-handbook summary { cursor: pointer; color: var(--lh-gold); }
+.lh-source { border-left: 2px solid #aa91bd66; padding-left: 12px; }
+.lh-history article { padding: 16px 0 16px 18px; border-left: 1px solid #bda2e144; margin-left: 3px; position: relative; }
+.lh-history article::before { content: ""; position: absolute; left: -4px; top: 21px; width: 7px; height: 7px; border-radius: 50%; background: var(--lh-lilac); }
+.lh-history time { font-size: 10px; color: var(--lh-gold); }
+.lh-history h3 { margin-top: 4px; }
+.lh-history p { font-size: 12px; color: var(--lh-muted); margin-bottom: 6px; }
+
+/* 记忆 · sources waiting to be curated */
+.lh-sources { margin-top: 24px; border-top: 1px solid var(--lh-line-strong); padding-top: 16px; }
+.lh-sources .lh-section-heading button { font-size: 11px; padding: 3px 9px; }
+.lh-sources > p { font-size: 11px; margin: 6px 0 10px; }
+.lh-source-list { display: grid; gap: 8px; }
+.lh-source-list article { padding: 10px 12px; border: 1px dashed #d9bd843a; border-radius: 10px; background: #ffffff05; }
+.lh-source-list article.is-curated { border-style: solid; border-color: var(--lh-line); opacity: .7; }
+.lh-source-list article > small { color: var(--lh-muted); }
+.lh-source-list article p { margin: 4px 0 8px; font-size: 12.5px; }
+.lh-source-list article button { font-size: 11px; color: var(--lh-gold-bright); border-color: #d9bd8444; }
+
+/* 旅途 · timeline of archived journey pages */
+.lh-timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 1px solid #d9bd8433; display: grid; gap: 8px; max-height: 300px; overflow: auto; scrollbar-width: thin; }
+.lh-timeline li { position: relative; }
+.lh-timeline li:not(.lh-empty)::before { content: ""; position: absolute; left: -18.5px; top: 16px; width: 8px; height: 8px; border-radius: 50%; background: var(--lh-bg); border: 1.5px solid var(--lh-gold); }
+.lh-timeline button { position: relative; display: grid; gap: 3px; width: 100%; text-align: left; padding: 10px 38px 10px 12px; border: 1px solid var(--lh-line); border-radius: 10px; background: var(--lh-raised); }
+.lh-timeline button.is-selected { border-color: #d9bd8466; background: #d9bd8412; }
+.lh-timeline small { color: var(--lh-gold); font-size: 10px; letter-spacing: .06em; }
+.lh-timeline strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; }
+.lh-journey h2 { font-size: 18px; }
+.lh-beats { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 10px; }
+.lh-beats li { display: grid; grid-template-columns: 52px 1fr; gap: 10px; align-items: baseline; }
+.lh-beats span { color: var(--lh-gold); font-size: 11px; letter-spacing: .08em; }
+.lh-beats p { margin: 0; line-height: 1.85; }
+.lh-lingering { margin: 16px 0 12px; padding: 12px 16px; border-left: 2px solid var(--lh-gold); background: #d9bd840d; border-radius: 0 10px 10px 0; font-family: "Noto Serif SC", Georgia, serif; font-style: italic; color: #efe4cc; }
+
+/* Resize handles (inside the panel so they stay in its hit region). */
+.lh-resize { position: absolute; z-index: 3; touch-action: none; }
+.lh-resize-n { top: 0; left: 14px; right: 14px; height: 5px; cursor: ns-resize; }
+.lh-resize-s { bottom: 0; left: 14px; right: 14px; height: 6px; cursor: ns-resize; }
+.lh-resize-e { top: 14px; bottom: 14px; right: 0; width: 6px; cursor: ew-resize; }
+.lh-resize-w { top: 14px; bottom: 14px; left: 0; width: 6px; cursor: ew-resize; }
+.lh-resize-sw { bottom: 0; left: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.lh-resize-se { bottom: 0; right: 0; width: 16px; height: 16px; cursor: nwse-resize; }
+.lumos-handbook .lh-grip { position: absolute; z-index: 4; right: 3px; bottom: 3px; width: 18px; height: 18px; padding: 0; border: 0; background: transparent; color: #d9bd8488; cursor: nwse-resize; touch-action: none; }
+.lumos-handbook .lh-grip:hover { background: transparent; color: var(--lh-gold-bright); }
+.lh-grip svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.lh-drag-shield { position: fixed; inset: 0; z-index: 1199; background: transparent; }
+
+/* Wide journal: chapter rail on the left, list and page side by side. */
+@container journal (min-width: 700px) {
+  .lh-header { padding: 24px 30px 16px; }
+  .lh-body-grid { flex-direction: row; }
+  .lh-tabs { flex-direction: column; gap: 2px; margin: 4px 0 16px 16px; padding: 0 10px 0 0; width: 128px; border-bottom: 0; border-right: 1px solid var(--lh-line); overflow: visible; }
+  .lh-tabs button { flex: 0 0 auto; flex-direction: row; justify-content: flex-start; gap: 10px; padding: 9px 12px; border-radius: 10px; font-size: 13px; }
+  .lh-tabs button[aria-current=page] { background: #d9bd8414 !important; }
+  .lh-tabs button[aria-current=page]::after { left: auto; right: -11px; top: 8px; bottom: 8px; width: 2px; height: auto; background: var(--lh-gold); }
+  .lh-dot { position: static; margin-left: auto; }
+  .lh-heading, .lh-content { padding-left: 26px; padding-right: 30px; }
+  .lh-pages { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 28px; align-items: start; }
+  .lh-list, .lh-timeline { max-height: none; }
+  .lh-detail { border-top: 0; border-left: 1px solid var(--lh-line); padding: 2px 0 0 26px; }
+  .lh-now { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 14px 18px; }
+  .lh-now > .lh-sky { grid-column: 1 / -1; padding: 26px 26px 10px; }
+  .lh-now > .lh-sky h2 { font-size: 30px; }
+  .lh-now > * { grid-column: 1 / -1; }
+  .lh-now.has-teaser > .lh-state { grid-column: 1; grid-row: 2; }
+  .lh-now.has-teaser > .lh-journey-teaser { grid-column: 2; grid-row: 2; align-self: stretch; align-content: center; }
+}
+@container journal (min-width: 980px) {
+  .lh-pages { grid-template-columns: 320px minmax(0, 1fr); }
+  .lh-detail > article, .lh-detail > form { max-width: 640px; }
+}
+
+/* Phone-sized windows: the panel always fills the viewport with a gutter,
+   applied by CSS so it holds before any script-driven re-layout. */
+@media (max-width: 480px) {
+  .lumos-handbook { left: 12px !important; top: 12px !important; width: calc(100vw - 24px) !important; height: calc(100vh - 24px) !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lumos-handbook button { transition: none; }
+}

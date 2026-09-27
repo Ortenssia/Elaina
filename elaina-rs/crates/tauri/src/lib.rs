@@ -92,6 +92,10 @@ async fn organize_startup_offline_story(context: &Arc<AppContext>) {
     if let Ok(mut shared) = context.offline_travel_bridge.write() {
         *shared = updated;
     }
+    // Keep the story after the next resume replaces the live bridge.
+    if context.runtime.archive_offline_journey() {
+        tracing::info!("Offline travel story archived to the Lumos handbook");
+    }
     tracing::info!("Contextual offline travel story organized");
 }
 

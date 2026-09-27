@@ -7,6 +7,8 @@ import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
 import OfflineJourneyCard from "./UI/OfflineJourneyCard";
+import { useJourneyInbox } from "./Service/useJourneyInbox";
+import { requestHandbook } from "./Service/lumosHandbook";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
@@ -233,6 +235,8 @@ function MainWindow() {
     setTtsServices,
     showSystemNotice,
   });
+  // Archived journey pages outlive the startup window until they are read.
+  const journeyInbox = useJourneyInbox(!loadingVisible);
 
   const windowShell = useWindowShell({
     startupVisible: loadingVisible,
@@ -547,7 +551,7 @@ function MainWindow() {
     showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     windowReady: windowShell.isWindowReady,
-    suppressWelcomeBubble: offlineJourney !== null || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
+    suppressWelcomeBubble: offlineJourney !== null || journeyInbox.latest !== null || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
   });
   useCompanionShortcuts({
     ready: !loadingVisible && !wizard.loading && wizard.completed,
@@ -593,12 +597,15 @@ function MainWindow() {
         refs={companionStage.refs}
         renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && !showPlatform && (
           generatedImages.visible && generatedImages.drawings.length > 0 ?
-          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : offlineJourney && (
+          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : journeyInbox.latest && (
           <OfflineJourneyCard
-            key={offlineJourney.resumed_at}
-            bridge={offlineJourney}
+            key={journeyInbox.latest.id}
+            page={journeyInbox.latest}
+            unreadCount={journeyInbox.unreadCount}
             mascotRect={mascotRect}
             viewport={viewport}
+            onRead={(id) => { void journeyInbox.markRead(id); }}
+            onOpenArchive={(id) => requestHandbook({ page: "journey", journeyId: id })}
             onAsk={(scene) => submitUserPrompt(
               `你愿意聊聊旅途手记里的这一幕吗：「${scene.slice(0, 100)}」`,
               { turnContext: { origin: "direct" } },

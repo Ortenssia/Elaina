@@ -1,5 +1,5 @@
 //! Desktop-owned handbook commands; model output cannot mutate canonical records.
-use crate::domain::handbook::{DrawingJob, DrawingStatus, EntryDraft, Handbook};
+use crate::domain::handbook::{DrawingJob, DrawingStatus, EntryDraft, Handbook, JourneyPage};
 use crate::interface::{
     new_protocol_id, AppCommand, CapabilityInput, CommandKind, EventKind, ObjectEvent,
     OperationStatus,
@@ -12,8 +12,11 @@ impl super::super::AppRuntime {
     pub(super) fn handbook_snapshot(&self, command: &AppCommand) -> Result<Value> {
         desktop(command)?;
         let character = self.get_active_character_id();
+        // Idempotent backfill: a story organized before this build, or while
+        // the handbook store was unavailable, is archived on the next read.
+        self.archive_offline_journey_for(&character);
         // Copy only the newest 100 changes; the full history is unbounded.
-        let (document, total_changes) = self.handbook.with(&character, |doc| {
+        let (document, total_changes, curated) = self.handbook.with(&character, |doc| {
             Ok((
                 Handbook {
                     version: doc.version,
@@ -22,13 +25,24 @@ impl super::super::AppRuntime {
                     entries: doc.entries.clone(),
                     history: doc.history.iter().rev().take(100).cloned().collect(),
                     drawings: doc.drawings.clone(),
+                    journeys: doc.journeys.clone(),
                 },
                 doc.history.len(),
+                doc.entries
+                    .iter()
+                    .filter_map(|entry| entry.data.source_ref.clone())
+                    .collect::<std::collections::HashSet<_>>(),
             ))
         })?;
         let route = self.current_runtime_config().image_primary;
         let (sources, source_error) = match self.handbook_memory_sources(&character) {
-            Ok(sources) => (sources, None),
+            Ok(mut sources) => {
+                for source in &mut sources {
+                    let is_curated = source["id"].as_str().is_some_and(|id| curated.contains(id));
+                    source["curated"] = json!(is_curated);
+                }
+                (sources, None)
+            }
             Err(error) => (vec![], Some(error.to_string())),
         };
         // Current Lumos and Memora are the Elaina companion's existing stores.
@@ -56,16 +70,99 @@ impl super::super::AppRuntime {
                 "group":"user","at":fact.updated_at.to_string(),"label":"Memora · 用户事实"}),
             );
         }
-        for milestone in self.repo.get_recent_milestones(40)? {
+        // Experiences only: audit rows (scheduler, action loops, life-intent
+        // resolution) share the table but are not memories. Repeated
+        // descriptions collapse to their newest occurrence.
+        let mut seen = std::collections::HashSet::new();
+        for milestone in self.repo.get_recent_memory_milestones(40)? {
+            let body = milestone["event_description"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if body.is_empty() || !seen.insert(body.clone()) {
+                continue;
+            }
             let encoded = serde_json::to_vec(&milestone)?;
             sources.push(
                 json!({"id":format!("milestone:{:x}",Sha256::digest(encoded)),
-                "title":milestone["event_type"].as_str().unwrap_or("共同经历"),
-                "body":milestone["event_description"].as_str().unwrap_or_default(),"group":"shared",
+                "title":milestone_title(milestone["event_type"].as_str().unwrap_or_default()),
+                "body":body,"group":"shared",
                 "at":milestone["timestamp"],"label":"Memora · 经历"}),
             );
         }
         Ok(sources)
+    }
+
+    /// Unread archived journey pages for the persistent reminder, newest first.
+    pub(super) fn journey_inbox(&self, command: &AppCommand) -> Result<Value> {
+        desktop(command)?;
+        let character = self.get_active_character_id();
+        self.archive_offline_journey_for(&character);
+        self.handbook.with(&character, |doc| {
+            let unread = doc.unread_journeys();
+            Ok(json!({"character_id":doc.character_id,"unread":unread,
+                "total":doc.journeys.len()}))
+        })
+    }
+
+    /// Archives the current Lumos offline story into the active character's
+    /// handbook. Returns whether a new page was stored.
+    ///
+    /// The story describes Elaina's travels, so it is archived only while the
+    /// Elaina companion is active (the same scope rule as Lumos state).
+    pub fn archive_offline_journey(&self) -> bool {
+        let character = self.get_active_character_id();
+        self.archive_offline_journey_for(&character)
+    }
+
+    fn archive_offline_journey_for(&self, character: &str) -> bool {
+        if !character.eq_ignore_ascii_case("elaina") {
+            return false;
+        }
+        let bridge = self
+            .lumos
+            .read()
+            .ok()
+            .and_then(|engine| engine.state.offline_travel_bridge.clone());
+        let Some(bridge) = bridge else { return false };
+        let Some(story) = bridge.story.as_ref() else {
+            return false;
+        };
+        let page = JourneyPage {
+            id: bridge.resumed_at.to_rfc3339(),
+            scene: serde_json::to_value(bridge.scene)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            scene_label: bridge.scene.label().to_string(),
+            last_observed_at: bridge.last_observed_at.to_rfc3339(),
+            resumed_at: bridge.resumed_at.to_rfc3339(),
+            premise: story.premise.clone(),
+            beats: story.beats.clone(),
+            lingering_thought: story.lingering_thought.clone(),
+            archived_at: chrono::Utc::now().to_rfc3339(),
+            read_at: None,
+        };
+        let already = self
+            .handbook
+            .with(character, |doc| {
+                Ok(doc.journeys.iter().any(|p| p.id == page.id))
+            })
+            .unwrap_or(true);
+        if already {
+            return false;
+        }
+        match self
+            .handbook
+            .update(character, |doc| Ok(doc.archive_journey(page)))
+        {
+            Ok(stored) => stored,
+            Err(error) => {
+                tracing::warn!("Could not archive offline journey page: {error}");
+                false
+            }
+        }
     }
 
     pub(super) fn write_handbook(&self, action: &str, command: &AppCommand) -> Result<Value> {
@@ -76,6 +173,15 @@ impl super::super::AppRuntime {
         }
         if action == "illustrate_handbook" {
             return self.start_handbook_drawing(command, &character);
+        }
+        if action == "mark_journey_read" {
+            // Reading is not an edit: no revision check, idempotent.
+            let id = super::super::helpers::payload_str(command, "journey_id")?;
+            let now = chrono::Utc::now().to_rfc3339();
+            self.handbook
+                .update(&character, |doc| doc.mark_journey_read(id, &now))?;
+            self.emit_handbook_change(command, &character);
+            return self.journey_inbox(command);
         }
         let revision = command.payload["revision"]
             .as_u64()
@@ -281,6 +387,13 @@ impl super::super::AppRuntime {
             .with_correlation(command.correlation_id.clone().unwrap_or_default())
             .with_payload(json!({"event":"handbook_changed","character_id":character})),
         );
+    }
+}
+
+fn milestone_title(event_type: &str) -> &'static str {
+    match event_type {
+        "relationship" | "relationship_milestone" => "关系的里程碑",
+        _ => "共同经历",
     }
 }
 

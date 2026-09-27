@@ -455,6 +455,30 @@ impl MemoryRepo for PostgresMemoryRepository {
             .collect())
     }
 
+    fn get_recent_memory_milestones(&self, limit: usize) -> Result<Vec<serde_json::Value>> {
+        let audit: Vec<String> = crate::domain::memory::rules::AUDIT_MILESTONE_EVENT_TYPES
+            .iter()
+            .map(|kind| kind.to_string())
+            .collect();
+        let mut conn = self.database.connection()?;
+        Ok(conn
+            .query(
+                "SELECT event_type,event_description,timestamp FROM episodic_milestones
+                 WHERE NOT (event_type = ANY($2))
+                 ORDER BY id DESC LIMIT $1",
+                &[&(limit as i64), &audit],
+            )?
+            .into_iter()
+            .map(|row| {
+                serde_json::json!({
+                    "event_type": row.get::<_,String>(0),
+                    "event_description": row.get::<_,String>(1),
+                    "timestamp": row.get::<_,String>(2),
+                })
+            })
+            .collect())
+    }
+
     fn add_lore_entry(
         &self,
         key: &str,
@@ -1317,5 +1341,22 @@ mod tests {
         assert_eq!(snapshot["counts"]["dialogue_history"], 1);
         assert_eq!(snapshot["dialogue_history"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn memory_milestones_exclude_the_audit_trail() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        repo.add_episodic_milestone("memory_maintenance", "一起在雨里等过车")
+            .unwrap();
+        for kind in crate::domain::memory::rules::AUDIT_MILESTONE_EVENT_TYPES {
+            repo.add_episodic_milestone(kind, "Scheduler queued startup self-check")
+                .unwrap();
+        }
+        let memories = repo.get_recent_memory_milestones(10).unwrap();
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0]["event_description"], "一起在雨里等过车");
+        // The audit trail itself is preserved.
+        assert_eq!(repo.get_recent_milestones(10).unwrap().len(), 5);
+    }
+
 
 }

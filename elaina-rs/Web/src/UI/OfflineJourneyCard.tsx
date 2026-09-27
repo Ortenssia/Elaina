@@ -1,18 +1,23 @@
 import { isDismissKey } from "../Service/companionKeys";
 import { useEffect, useRef, useState } from "react";
-import type { OfflineTravelBridgeSnapshot } from "../Service/commandBus";
+import { journeyScenes, type JourneyPage } from "../Service/lumosHandbook";
 import { placeJourney, type JourneyRect } from "../Service/offlineJourneyLayout";
 import InteractiveSurface from "../Renderer/InteractiveSurface";
 import "./OfflineJourneyCard.css";
 
 interface Props {
-  bridge: OfflineTravelBridgeSnapshot;
+  page: JourneyPage;
+  /** Unread pages including this one. */
+  unreadCount: number;
   mascotRect: JourneyRect;
   viewport: { width: number; height: number };
   onAsk: (scene: string) => Promise<boolean>;
+  /** Called once the user has opened and then closed this page. */
+  onRead: (id: string) => void;
+  onOpenArchive: (id: string) => void;
 }
 
-export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk }: Props) {
+export default function OfflineJourneyCard({ page, unreadCount, mascotRect, viewport, onAsk, onRead, onOpenArchive }: Props) {
   const [open, setOpen] = useState(false);
   const [visited, setVisited] = useState(false);
   const [sceneIndex, setSceneIndex] = useState(0);
@@ -21,12 +26,7 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
   const askingRef = useRef(false);
   const reminderRef = useRef<HTMLButtonElement>(null);
   const readerRef = useRef<HTMLElement>(null);
-  const story = bridge.story;
-  const scenes = story ? [
-    { label: "缘起", text: story.premise },
-    ...story.beats.map((text, index) => ({ label: `第${index + 1}幕`, text })),
-    { label: "余韵", text: story.lingering_thought },
-  ] : [];
+  const scenes = journeyScenes(page);
   const current = scenes[Math.min(sceneIndex, scenes.length - 1)];
   const layout = placeJourney(mascotRect, viewport, open);
 
@@ -37,13 +37,15 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
   const close = () => {
     setOpen(false);
     reminderRef.current?.focus({ preventScroll: true });
+    // The page stays in the handbook; reading only clears the reminder.
+    if (visited) onRead(page.id);
   };
   const selectScene = (index: number) => {
     setSceneIndex(Math.max(0, Math.min(scenes.length - 1, index)));
     setNotice("");
   };
 
-  if (!story || !current) return null;
+  if (!current) return null;
 
   const ask = async () => {
     if (askingRef.current) return;
@@ -85,7 +87,7 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
         <span className="journey-seal" aria-hidden="true">✦</span>
         <span className="journey-reminder-copy">
           <strong>旅途捎来一页手记</strong>
-          <span>{open ? "点击收起" : visited ? "点击继续翻阅" : "有一段新见闻 · 点击展开"}</span>
+          <span>{open ? "点击收起 · 已收进手记" : visited ? "点击继续翻阅" : `${page.scene_label} · 点击展开`}{unreadCount > 1 && !open ? ` · 还有 ${unreadCount - 1} 页` : ""}</span>
         </span>
         <span aria-hidden="true">{open ? "⌃" : "›"}</span>
       </button>
@@ -109,7 +111,7 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
             <div><span>灰之魔女 · 旅途片段</span><h2>不在一起的时光</h2></div>
             <button type="button" className="journey-close" aria-label="收起旅途手记" onClick={close}>×</button>
           </header>
-          <p className="journey-hint">一段可能的旅途，留待你慢慢翻阅。</p>
+          <p className="journey-hint">一段可能的旅途，已收进 Lumos 手记 · 旅途，随时可以再翻开。</p>
           <nav aria-label="旅途片段" className="journey-tabs">
             {scenes.map((scene, index) => (
               <button key={scene.label} type="button" onClick={() => selectScene(index)}
@@ -128,9 +130,14 @@ export default function OfflineJourneyCard({ bridge, mascotRect, viewport, onAsk
             <button type="button" disabled={sceneIndex === scenes.length - 1} onClick={() => selectScene(sceneIndex + 1)}>下一幕 →</button>
           </nav>
           {notice && <p className="journey-hint" role="status">{notice}</p>}
-          <button type="button" className="journey-ask" disabled={asking} onClick={() => { void ask(); }}>
-            {asking ? "正在向伊蕾娜提问…" : "聊聊这一幕"}
-          </button>
+          <div className="journey-actions">
+            <button type="button" className="journey-ask" disabled={asking} onClick={() => { void ask(); }}>
+              {asking ? "正在向伊蕾娜提问…" : "聊聊这一幕"}
+            </button>
+            <button type="button" className="journey-archive" onClick={() => { onRead(page.id); onOpenArchive(page.id); }}>
+              在手记中查看全部
+            </button>
+          </div>
         </section>
       )}
     </InteractiveSurface>

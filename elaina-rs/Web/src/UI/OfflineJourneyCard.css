@@ -64,3 +64,6 @@
 .journey-paging span { font-size: 11px; color: #b4a2c2; white-space: nowrap; }
 .journey-ask { width: 100%; border: 1px solid #b698cf55; border-radius: 10px; background: #725099; color: #fff1ff; padding: 9px 12px; font-size: 13px; }
 .journey-ask:hover:not(:disabled) { background: #8560b1; }
+.journey-actions { display: grid; gap: 6px; }
+.journey-archive { width: 100%; border: 1px solid #d6b67844; border-radius: 10px; background: transparent; color: #e9d3a0; padding: 8px 12px; font-size: 12px; }
+.journey-archive:hover { background: #d6b67814; border-color: #d6b67899; }

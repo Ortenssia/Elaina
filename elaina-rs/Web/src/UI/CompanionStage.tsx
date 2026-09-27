@@ -9,6 +9,7 @@ import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import LumosHandbook from "./LumosHandbook";
+import { onHandbookRequest } from "../Service/lumosHandbook";
 import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
@@ -302,6 +303,11 @@ function DraggableWrapper({
 
 export default function CompanionStage(props: CompanionStageProps) {
   const [handbookOpen, setHandbookOpen] = useState(false);
+  const [handbookRequest, setHandbookRequest] = useState<{ page?: string; journeyId?: string; seq: number } | undefined>();
+  useEffect(() => onHandbookRequest(request => {
+    setHandbookRequest(previous => ({ ...request, seq: (previous?.seq ?? 0) + 1 }));
+    setHandbookOpen(true);
+  }), []);
   const {
     actions,
     model,
@@ -877,6 +883,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
+        request={handbookRequest}
         onClose={() => setHandbookOpen(false)} anchor={{
           left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
           right: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0) + baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1)) * sceneScale,

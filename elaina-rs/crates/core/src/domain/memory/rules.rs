@@ -37,3 +37,14 @@ pub fn sanitize_memory_key(raw: &str) -> String {
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect()
 }
+
+/// `episodic_milestones` also stores the memory-audit trail written by the
+/// scheduler, action loops and life-intent resolution. These rows record what
+/// the runtime did; they are not remembered experiences and must not be
+/// offered as memories.
+pub const AUDIT_MILESTONE_EVENT_TYPES: &[&str] =
+    &["action_loop", "scheduler", "life_intent", "memory_audit"];
+
+pub fn is_audit_milestone(event_type: &str) -> bool {
+    AUDIT_MILESTONE_EVENT_TYPES.contains(&event_type)
+}

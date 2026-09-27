@@ -70,6 +70,28 @@ pub struct DrawingJob {
     pub error: Option<String>,
 }
 
+/// One archived offline-travel story. It is fictional continuity inferred for
+/// time the companion was not running, kept so it is never lost when the next
+/// resume replaces the live bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JourneyPage {
+    /// Stable identity: the resume instant (RFC 3339) of the originating bridge.
+    pub id: String,
+    pub scene: String,
+    pub scene_label: String,
+    pub last_observed_at: String,
+    pub resumed_at: String,
+    pub premise: String,
+    pub beats: Vec<String>,
+    pub lingering_thought: String,
+    pub archived_at: String,
+    #[serde(default)]
+    pub read_at: Option<String>,
+}
+
+/// Upper bound on archived journey pages per character.
+pub const MAX_JOURNEY_PAGES: usize = 200;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Handbook {
     pub version: u32,
@@ -78,6 +100,9 @@ pub struct Handbook {
     pub entries: Vec<Entry>,
     pub history: Vec<Change>,
     pub drawings: Vec<DrawingJob>,
+    /// Added in iteration 2; absent in older documents.
+    #[serde(default)]
+    pub journeys: Vec<JourneyPage>,
 }
 
 impl Handbook {
@@ -89,7 +114,56 @@ impl Handbook {
             entries: vec![],
             history: vec![],
             drawings: vec![],
+            journeys: vec![],
         }
+    }
+
+    /// Stores a journey page once. Returns whether the document changed.
+    ///
+    /// Pages are kept in resume order. Past the cap, the oldest already-read
+    /// page is dropped first so an unread page is never silently discarded.
+    pub fn archive_journey(&mut self, page: JourneyPage) -> bool {
+        if page.premise.trim().is_empty()
+            || page.lingering_thought.trim().is_empty()
+            || page.beats.is_empty()
+            || self.journeys.iter().any(|existing| existing.id == page.id)
+        {
+            return false;
+        }
+        let at = self
+            .journeys
+            .partition_point(|existing| existing.resumed_at <= page.resumed_at);
+        self.journeys.insert(at, page);
+        while self.journeys.len() > MAX_JOURNEY_PAGES {
+            let drop_at = self
+                .journeys
+                .iter()
+                .position(|existing| existing.read_at.is_some())
+                .unwrap_or(0);
+            self.journeys.remove(drop_at);
+        }
+        true
+    }
+
+    pub fn mark_journey_read(&mut self, id: &str, at: &str) -> Result<()> {
+        let page = self
+            .journeys
+            .iter_mut()
+            .find(|page| page.id == id)
+            .ok_or_else(|| AppError::NotFound("这页旅途手记已不存在。".into()))?;
+        if page.read_at.is_none() {
+            page.read_at = Some(at.to_string());
+        }
+        Ok(())
+    }
+
+    /// Unread pages, newest first.
+    pub fn unread_journeys(&self) -> Vec<&JourneyPage> {
+        self.journeys
+            .iter()
+            .rev()
+            .filter(|page| page.read_at.is_none())
+            .collect()
     }
 
     pub fn check_revision(&self, revision: u64) -> Result<()> {
@@ -302,5 +376,73 @@ mod tests {
         book.save(draft(a, "a", &[b]), "test").unwrap();
         assert_eq!(links_of(&book, b), vec![a.clone()]);
         assert!(links_of(&book, c).is_empty());
+    }
+
+    fn page(id: &str, read: bool) -> JourneyPage {
+        JourneyPage {
+            id: id.into(),
+            scene: "evening_stop".into(),
+            scene_label: "傍晚歇脚".into(),
+            last_observed_at: "2026-09-26T08:00:00+00:00".into(),
+            resumed_at: id.into(),
+            premise: "在河边小镇歇脚".into(),
+            beats: vec!["买了一袋面包".into()],
+            lingering_thought: "明天去看看钟楼".into(),
+            archived_at: id.into(),
+            read_at: read.then(|| "2026-09-27T00:00:00+00:00".into()),
+        }
+    }
+
+    #[test]
+    fn journeys_archive_once_in_resume_order_and_track_reading() {
+        let mut book = Handbook::new("elaina");
+        assert!(book.archive_journey(page("2026-09-26T10:00:00+00:00", false)));
+        assert!(book.archive_journey(page("2026-09-25T10:00:00+00:00", false)));
+        assert!(!book.archive_journey(page("2026-09-26T10:00:00+00:00", false)));
+        let mut blank = page("2026-09-27T10:00:00+00:00", false);
+        blank.beats.clear();
+        assert!(!book.archive_journey(blank));
+        let ids: Vec<_> = book.journeys.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["2026-09-25T10:00:00+00:00", "2026-09-26T10:00:00+00:00"]
+        );
+        assert_eq!(book.unread_journeys()[0].id, "2026-09-26T10:00:00+00:00");
+
+        book.mark_journey_read("2026-09-26T10:00:00+00:00", "first")
+            .unwrap();
+        book.mark_journey_read("2026-09-26T10:00:00+00:00", "second")
+            .unwrap();
+        assert_eq!(book.journeys[1].read_at.as_deref(), Some("first"));
+        assert_eq!(book.unread_journeys().len(), 1);
+        assert!(book.mark_journey_read("missing", "x").is_err());
+    }
+
+    #[test]
+    fn journey_cap_drops_oldest_read_page_before_any_unread_page() {
+        let mut book = Handbook::new("elaina");
+        for i in 0..MAX_JOURNEY_PAGES {
+            // The oldest page stays unread; every other page is read.
+            book.archive_journey(page(
+                &format!("2026-01-01T00:{:02}:{:02}+00:00", i / 60, i % 60),
+                i != 0,
+            ));
+        }
+        assert!(book.archive_journey(page("2026-12-31T00:00:00+00:00", false)));
+        assert_eq!(book.journeys.len(), MAX_JOURNEY_PAGES);
+        assert_eq!(book.journeys[0].id, "2026-01-01T00:00:00+00:00");
+        assert!(book.journeys[0].read_at.is_none());
+        assert!(!book
+            .journeys
+            .iter()
+            .any(|p| p.id == "2026-01-01T00:00:01+00:00"));
+    }
+
+    #[test]
+    fn iteration_one_documents_load_without_journeys() {
+        let old = r#"{"version":1,"character_id":"elaina","revision":3,"entries":[],"history":[],"drawings":[]}"#;
+        let book: Handbook = serde_json::from_str(old).unwrap();
+        assert!(book.journeys.is_empty());
+        assert_eq!(book.revision, 3);
     }
 }

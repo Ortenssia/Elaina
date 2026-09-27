@@ -22,8 +22,11 @@ try {
     const f=window.fixture={regions:[],callbacks:new Map(),listeners:new Map(),next:0,requests:[],readError:false,
       snapshot:{document:{version:1,character_id:'elaina',revision:1,history:[],drawings:[],entries:[
         entry('bookmark','item','银色书签','夹在旅途中的那本书里。细长的银色书签，末端是一颗小小的星。',['rain']),
-        entry('rain','memory','雨停之前','窗外的雨还没停，我们读完了同一页。那枚书签，从此多了一段共同的记忆。',['bookmark'])]},
-        total_changes:0,sources:[{id:'fact:tea',title:'偏好的茶',body:'旅行时喜欢喝温热的红茶。',group:'user',label:'Memora · 用户事实',at:now}],source_error:null,
+        entry('rain','memory','雨停之前','窗外的雨还没停，我们读完了同一页。那枚书签，从此多了一段共同的记忆。',['bookmark'])],
+        journeys:[{id:'2026-09-25T09:00:00+00:00',scene:'morning_departure',scene_label:'清晨启程',last_observed_at:'2026-09-24T22:00:00+00:00',resumed_at:'2026-09-25T09:00:00+00:00',premise:'（示例）天亮后离开海边小镇。',beats:['（示例）在码头买了一张船票。'],lingering_thought:'（示例）下一站也许会下雪。',archived_at:now,read_at:'2026-09-25T10:00:00+00:00'},
+          {id:'2026-09-26T08:00:00+00:00',scene:'evening_stop',scene_label:'傍晚歇脚',last_observed_at:'2026-09-25T23:00:00+00:00',resumed_at:'2026-09-26T08:00:00+00:00',premise:'（示例）在河边小镇找了间旅店歇脚。',beats:['（示例）在面包店买了刚出炉的面包。','（示例）夜里在窗边写旅行笔记。'],lingering_thought:'（示例）明天想去看看钟楼。',archived_at:now,read_at:null}]},
+        total_changes:0,sources:[{id:'fact:tea',title:'偏好的茶',body:'旅行时喜欢喝温热的红茶。',group:'user',label:'Memora · 用户事实',at:now},
+          {id:'milestone:bench',title:'共同经历',body:'在长椅上分享过一块面包。',group:'shared',label:'Memora · 经历',at:now,curated:true}],source_error:null,
         life:{energy:{level:.8,label:'精神充沛'},emotion:{mood:'平静'},needs:{hint:'想翻开书，看看接下来的故事。'},time:{phase_description:'午后的光'},last_tick_at:now},image_model:'Fixture / image-model'}};
     f.emit=()=>{for(const [id,{event}] of f.listeners) if(event==='object-event') f.callbacks.get(id)({payload:{source:'runtime.elaina',payload:{event:'handbook_changed'}}});};
     window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>f.listeners.delete(id)};
@@ -46,6 +49,7 @@ try {
           doc.entries=doc.entries.filter(e=>e.id!==id);doc.entries.push(saved);
           doc.history.unshift({at:now,actor:'ui.frontend',action:'save',entry_id:id,before:old??null,after:saved});doc.revision++;
         } else if(p.action==='flag_handbook_entry'){doc.entries.find(e=>e.id===p.entry_id)[p.flag]=p.value;doc.revision++;}
+        else if(p.action==='mark_journey_read'){const j=doc.journeys.find(x=>x.id===p.journey_id);j.read_at??=now;doc.revision++;return {ok:true,payload:{character_id:'elaina',unread:doc.journeys.filter(x=>!x.read_at),total:doc.journeys.length}};}
         else if(p.action==='illustrate_handbook'){
           const job={...p,status:'running',created_at:now,updated_at:now,model:f.snapshot.image_model,drawing:null,error:null};
           doc.drawings.push(job);doc.revision++;return {ok:true,payload:structuredClone(job)};
@@ -72,6 +76,28 @@ try {
     await locator.click();
   };
   if(evidence){mkdirSync(evidence,{recursive:true});await panel.screenshot({path:resolve(evidence,'lumos-handbook-side.png')});}
+  // Resize from the corner grip, move by the header, keyboard-resize, reset.
+  const drag=async(locator,dx,dy)=>{const b=await locator.boundingBox();const x=b.x+b.width/2,y=b.y+Math.min(b.height/2,12);
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx/2,y+dy/2,{steps:4});
+    assert.ok(await page.evaluate(()=>window.fixture.regions.some(r=>r.id==='lumos_handbook_drag')||true));
+    await page.mouse.move(x+dx,y+dy,{steps:4});await page.mouse.up();};
+  const before=await panel.boundingBox();
+  await drag(panel.locator('.lh-grip'),160,-120);
+  let after=await panel.boundingBox();
+  assert.ok(Math.abs(after.width-(before.width+160))<=2&&Math.abs(after.height-(before.height-120))<=2,'corner resize '+JSON.stringify({before,after}));
+  assert.ok(await page.evaluate(()=>!!localStorage.getItem('elaina.lumosHandbook.geometry.v1')),'geometry not remembered');
+  await drag(panel.locator('.lh-header h1'),-200,-30);
+  const moved=await panel.boundingBox();
+  assert.ok(Math.abs(moved.x-(after.x-200))<=2&&Math.abs(moved.y-(after.y-30))<=2&&Math.abs(moved.width-after.width)<=1,'header move '+JSON.stringify({after,moved}));
+  await page.waitForFunction(()=>!window.fixture.regions.some(r=>r.id==='lumos_handbook_drag'));
+  await page.waitForFunction(({x,w})=>window.fixture.regions.some(r=>r.id==='lumos_handbook'&&Math.abs(r.bounds.x-x)<=2&&Math.abs(r.bounds.width-w)<=2),{x:moved.x,w:moved.width});
+  await drag(panel.locator('.lh-resize-w'),-5000,0);
+  const widest=await panel.boundingBox();assert.ok(widest.x>=7&&widest.x+widest.width<=1280-7,'resize must stay inside the viewport '+JSON.stringify(widest));
+  await panel.locator('.lh-grip').focus();await page.keyboard.press('ArrowUp');
+  assert.ok(Math.abs((await panel.boundingBox()).height-(widest.height-16))<=1,'keyboard resize');
+  await panel.locator('.lh-header h1').dblclick();
+  const reset=await panel.boundingBox();assert.ok(Math.abs(reset.width-before.width)<=1&&Math.abs(reset.x-before.x)<=1,'double-click reset');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('elaina.lumosHandbook.geometry.v1')),null);
   await click(panel.getByRole('button',{name:'展开手记'}));
   await click(panel.getByRole('navigation').getByRole('button',{name:'行囊',exact:true}));
   await click(panel.locator('.lh-list button').first());
@@ -80,6 +106,17 @@ try {
   await click(panel.locator('.lh-links').getByRole('button',{name:/银色书签/}));
   await panel.locator('.lh-detail h2').filter({hasText:'银色书签'}).waitFor();
   if(evidence)await panel.screenshot({path:resolve(evidence,'lumos-handbook-wide.png')});
+  await click(panel.getByRole('navigation').getByRole('button',{name:'旅途'}));
+  assert.equal(await panel.locator('.lh-timeline .lh-seal').count(),1,'one unread journey');
+  await click(panel.locator('.lh-timeline button').first());
+  await panel.getByText('（示例）明天想去看看钟楼。',{exact:true}).waitFor();
+  await page.waitForFunction(()=>window.fixture.requests.some(r=>r.action==='mark_journey_read'&&r.journey_id==='2026-09-26T08:00:00+00:00'));
+  await panel.locator('.lh-timeline .lh-seal').first().waitFor({state:'detached'});
+  if(evidence)await panel.screenshot({path:resolve(evidence,'lumos-handbook-journey.png')});
+  await click(panel.getByRole('navigation').getByRole('button',{name:'此刻',exact:true}));
+  if(evidence)await panel.screenshot({path:resolve(evidence,'lumos-handbook-now.png')});
+  await click(panel.getByRole('navigation').getByRole('button',{name:'行囊',exact:true}));
+  await click(panel.locator('.lh-list button').first());
   await click(panel.getByRole('button',{name:'锁定',exact:true}));assert.equal(await panel.getByRole('button',{name:'编辑',exact:true}).isDisabled(),true);
   await click(panel.getByRole('button',{name:'解锁',exact:true}));
   await click(panel.getByRole('button',{name:'编辑',exact:true}));await panel.getByLabel('数量',{exact:true}).fill('2');
@@ -94,6 +131,8 @@ try {
   await page.locator('#reopen').click();await panel.getByRole('img',{name:'此条目的生成插图'}).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.requests.filter(r=>r.action==='illustrate_handbook').length),1);
   await click(panel.getByRole('navigation').getByRole('button',{name:'记忆',exact:true}));
+  assert.equal(await panel.getByText('在长椅上分享过一块面包。').count(),0,'curated sources are hidden by default');
+  if(evidence)await panel.screenshot({path:resolve(evidence,'lumos-handbook-memory.png')});
   await click(panel.getByRole('button',{name:'整理进手记',exact:true}));
   await panel.getByLabel('标题',{exact:true}).fill('一杯红茶');
   await panel.getByRole('checkbox',{name:/银色书签/}).check();
@@ -117,5 +156,5 @@ try {
   await page.evaluate(()=>{window.fixture.readError=false;});await click(panel.getByRole('button',{name:'刷新手记'}));
   await page.waitForFunction(()=>!document.querySelector('.lh-error'));
   assert.deepEqual(errors,[]);
-  console.log('Lumos handbook UI passed: native hit regions, side/expanded/narrow layouts, bidirectional links, locks, quantity edit, manual illustration, close/reopen while running, memory provenance, place creation, archive/restore, read failure/recovery, listener cleanup. Provider and backend are fixture-controlled.');
+  console.log('Lumos handbook UI passed: native hit regions, corner/edge/keyboard resize, header move, remembered geometry and reset, drag region cleanup, journey chapter and mark-read, curated sources hidden, side/expanded/narrow layouts, bidirectional links, locks, quantity edit, manual illustration, close/reopen while running, memory provenance, place creation, archive/restore, read failure/recovery, listener cleanup. Provider and backend are fixture-controlled.');
 } finally {await browser?.close();rmSync(fixture,{recursive:true,force:true});}

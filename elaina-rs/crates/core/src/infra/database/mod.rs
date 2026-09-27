@@ -151,6 +151,9 @@ pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
     // ── Episodic milestones ──────────────────────────────────────
     fn add_episodic_milestone(&self, event_type: &str, description: &str) -> Result<()>;
     fn get_recent_milestones(&self, limit: usize) -> Result<Vec<serde_json::Value>>;
+    /// Recent milestones that are experiences, excluding the audit event
+    /// types in [`crate::domain::memory::rules::AUDIT_MILESTONE_EVENT_TYPES`].
+    fn get_recent_memory_milestones(&self, limit: usize) -> Result<Vec<serde_json::Value>>;
 
     // ── World Book lore ──────────────────────────────────────────
     fn add_lore_entry(

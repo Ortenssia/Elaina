@@ -74,6 +74,16 @@ pub enum OfflineTravelScene {
 }
 
 impl OfflineTravelScene {
+    /// Short chapter label for archived journey pages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RoadsidePause => "路旁小憩",
+            Self::EveningStop => "傍晚歇脚",
+            Self::MorningDeparture => "清晨启程",
+            Self::LongJourney => "漫长旅途",
+        }
+    }
+
     pub fn hint(self) -> &'static str {
         match self {
             Self::RoadsidePause => "沿途停步片刻，记下路上的小见闻，然后继续赶路",
