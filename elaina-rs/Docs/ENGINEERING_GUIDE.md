@@ -167,20 +167,25 @@ actually touch.
 ## Build Constraints
 
 Every code change requires rebuilding the affected layer before the change can be
-verified. The build tooling only rebuilds what it is told to rebuild — there is no
-automatic cross-layer detection.
+verified. The only automatic cross-layer step is the Tauri build script's
+frontend refresh described below.
 
 | Layer modified | Minimum build before verification |
 |---|---|
 | Rust only (`.rs`, `Cargo.toml`) | `cargo build` (debug) — rebuilds Rust crates, links binary |
 | Frontend only (`.tsx`, `.ts`, `.css` in `Web/src/`) | `npm --prefix elaina-rs/Web run build` — regenerates `Web/dist/` |
-| Both Rust and Frontend | `cargo build` in `crates/tauri/` — triggers `beforeBuildCommand` which invokes `npm run build` |
-| Python scripts (`Tool/image/psd/*.py`) | No build step; run the script directly to verify |
+| Both Rust and Frontend | `cargo build -p elaina-tauri` — its build script regenerates `Web/dist/` first when stale |
 
-**Critical rule**: Running `cargo build` (or `cargo build -p elaina-core`) does **not**
-rebuild the frontend. If you have modified any TSX/TS/CSS file and only run
-`cargo build`, the running app will load the **stale** `Web/dist/` and your
-frontend changes will appear not to work. Always check the dist timestamp:
+**Frontend bundle rule**: `elaina-tauri` embeds `Web/dist/` at compile time, and
+plain `cargo build` never runs Tauri's `beforeBuildCommand`. The Tauri build
+script (`crates/tauri/build.rs`) therefore compares `Web/dist/index.html` with
+the frontend inputs (`Web/src`, `public`, `index.html`, `package*.json`, Vite
+and TypeScript configs) and runs `npm --prefix Web run build`, including all of
+its gates, whenever any input is newer. A failing gate fails the Cargo build
+with the npm output. `ELAINA_SKIP_WEB_BUILD=1` opts out and prints a warning
+if the embedded bundle is stale. `Web/node_modules` must exist (`npm --prefix
+Web ci` once). `cargo build -p elaina-core` does not involve the frontend.
+Confirm the embedded bundle with:
 ```bash
 stat elaina-rs/Web/dist/index.html
 ```

@@ -340,3 +340,61 @@ Remaining risks/follow-up:
   user acceptance. Journey pages are not yet offered to dialogue context.
 
 Commit: `feat(lumos): archive journeys, keep audit logs out of memories, resizable journal`.
+
+## Iteration 3 — acceptance follow-up: stale bundle and build warnings (2026-09-27)
+
+### Planning record
+
+Scope:
+User acceptance on Windows showed the pre-iteration-2 UI: the old status
+pills, "night / Happy / 00" and no 旅途 chapter, and the panel could not be
+moved or resized. Cause: `cargo build -p elaina-tauri` embeds `Web/dist`, which
+was last built 2026-09-26 16:29; Cargo never runs Tauri's `beforeBuildCommand`.
+The build also warned about an unused `HashMap` import.
+- Make the Tauri build script refresh `Web/dist` when any frontend input is
+  newer (opt-out `ELAINA_SKIP_WEB_BUILD=1` with a stale warning).
+- Remove the unused import, and the two Unix-only unused `CommandExt`
+  imports so the library builds without warnings on either platform.
+- The refreshed build runs every npm gate, so fix the `check-model-catalog`
+  gate's fixed-tick wait, which flaked because `crypto.subtle.digest`
+  completes on the thread pool.
+
+Affected surfaces: `crates/tauri/build.rs`, `service/dialogue/service.rs`,
+`infra/coding_agent/process.rs`, `Web/scripts/check-model-catalog.mjs`,
+`Docs/ENGINEERING_GUIDE.md` (Build Constraints).
+
+Path/OS compatibility check: paths derive from `CARGO_MANIFEST_DIR`; the npm
+launcher is `npm.cmd` on Windows hosts and `npm` elsewhere, chosen by the
+build host.
+
+Verification: Linux `cargo check -p elaina-tauri` from a stale bundle
+(rebuilds `Web/dist`, runs every gate), a repeat run (no frontend work),
+`cargo check -p elaina-core --lib --tests` warning count, 15 repeated
+`check:model-catalog` runs, failure-path message when a gate fails.
+
+Real-run plan: user runs `cargo build -p elaina-tauri` once on Windows; the
+build refreshes the bundle, then the handbook is moved and resized.
+
+Rollback/follow-up risks: the first `cargo build`/`cargo check` after any
+frontend edit now takes the npm build time (~30 s plus gates).
+
+### Result record
+
+Changed: as planned.
+
+Verified (Linux, rustc 1.95, Node 22):
+- Stale bundle: `cargo check -p elaina-tauri` ran the full npm build (all
+  gates passed) and rewrote `Web/dist` (index.html 14:31 → 15:36); the new
+  settings headings are present in the emitted bundle.
+- Repeat `cargo check -p elaina-tauri` after touching a Rust file: 3.1 s,
+  `Web/dist` untouched.
+- Failure path: with gate inputs missing from the scratch copy, the build
+  failed with the npm output and the `build.rs` message naming the command.
+- `cargo check -p elaina-core --lib`: 0 warnings (was 1 on Windows, 3 on
+  Linux). Test-only warnings are unchanged and outside `cargo build`.
+- `check:model-catalog`: 0/15 failures after the change; 1/3 before on the
+  unmodified tree.
+
+Real-run result: pending the user's Windows build. Startup sync: pending.
+
+Commit: `build(tauri): refresh the embedded frontend when stale; clear warnings`.

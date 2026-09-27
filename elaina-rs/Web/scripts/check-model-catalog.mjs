@@ -144,8 +144,9 @@ pending[0].resolve(newEntry);
 await refresh;
 initialLoad.resolve({ version: 1, providers: { MultimodelAPI: oldEntry } });
 await tick();
-// Await source hashing as well as command promises.
-for (let i = 0; i < 20 && !render().catalogEntryFor("MultimodelAPI"); i++) await tick();
+// Source hashing uses crypto.subtle on the thread pool, so wait by time,
+// not by a fixed number of event-loop turns.
+for (const deadline = Date.now() + 3000; Date.now() < deadline && !render().catalogEntryFor("MultimodelAPI");) await new Promise((resolve) => setTimeout(resolve, 5));
 model = render();
 assert.deepEqual(model.routeModelOptions("reason_primary"), ["brand-new-model"]);
 assert.match(model.routeModelWarnings("reason_primary")["qwen-old"], /未返回/);
@@ -183,7 +184,7 @@ await tick();
 const secondRefresh = render().syncProvider('Second:"[]"');
 pending[5].resolve(newEntry);
 await secondRefresh;
-for (let i = 0; i < 20 && !render().catalogEntryFor('Second:"[]"'); i++) await tick();
+for (const deadline = Date.now() + 3000; Date.now() < deadline && !render().catalogEntryFor('Second:"[]"');) await new Promise((resolve) => setTimeout(resolve, 5));
 let groups = render().routeModelGroups("vision_primary");
 assert.deepEqual(groups.filter((group) => group.models.length).map((group) => group.provider), ["Unsaved", 'Second:"[]"']);
 const { ModelRouteSelect, modelChoiceValue } = pure("src/UI/Settings/ModelRouteSelect.tsx");
@@ -406,7 +407,7 @@ const capabilityConfig = {
 const capabilityRender = () => capabilityHarness.render(() => capabilitySettings({
   runtimeConfig: capabilityConfig, registeredProviders: [], setRuntimeConfig: () => {}, showSystemNotice: (message) => assert.fail(message),
 }));
-for (let i = 0; i < 50 && !capabilityRender().catalogEntryFor("Test"); i++) await tick();
+for (const deadline = Date.now() + 3000; Date.now() < deadline && !capabilityRender().catalogEntryFor("Test");) await new Promise((resolve) => setTimeout(resolve, 5));
 assert.ok(capabilityRender().catalogEntryFor("Test"));
 for (const [route, matching, label] of [
   ["reason_primary", "arbitrary-a", "文本生成"], ["reason_backup", "arbitrary-a", "文本生成"],

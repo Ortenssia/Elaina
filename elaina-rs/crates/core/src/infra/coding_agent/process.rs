@@ -110,7 +110,6 @@ pub async fn spawn_logged_command(
 
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
 
@@ -215,7 +214,6 @@ impl SessionProcess {
 
         #[cfg(unix)]
         {
-            use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
 
