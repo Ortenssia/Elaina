@@ -63,7 +63,8 @@ use crate::Result;
 /// Accepts a tool name (short form, without `capability.` prefix) and
 /// a JSON-serialized arguments string. Returns the result string to feed
 /// back to the LLM.
-pub type ToolDispatchFn = Box<dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync>;
+pub type ToolDispatchFn =
+    Box<dyn Fn(&str, &str) -> BoxFuture<'static, Result<String>> + Send + Sync>;
 
 #[cfg(test)]
 fn append_skipped_tool_results(messages: &mut Vec<Value>, tool_calls: &[Value], reason: &str) {

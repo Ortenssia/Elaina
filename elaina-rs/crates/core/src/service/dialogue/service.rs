@@ -15,7 +15,7 @@ use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::models::LoreEntry;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::infra::loader::paths::get_config_dir;
-use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::client_factory::build_clients;
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
 use crate::interface::event_types::{
@@ -46,7 +46,6 @@ pub struct DialogueService {
     config: Arc<RwLock<RuntimeConfig>>,
     system_prompt: String,
     memory_service: Arc<MemoryService>,
-    clients: HashMap<String, OpenAiCompatClient>,
     /// Cancellation flag for in-progress streaming dialogue.
     /// Set to `true` when the user interrupts; checked at yield points
     /// in streaming loops to terminate the operation early.
@@ -67,8 +66,7 @@ pub struct DialogueService {
     speech_streaming_enabled: AtomicBool,
     discovery_memory:
         std::sync::RwLock<Option<Arc<crate::infra::database::agent_memory::AgentMemoryStore>>>,
-    offline_travel_bridge:
-        Arc<RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
+    offline_travel_bridge: Arc<RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
 }
 
 impl DialogueService {
@@ -76,21 +74,14 @@ impl DialogueService {
         config: RuntimeConfig,
         system_prompt: String,
         memory_service: Arc<MemoryService>,
-        clients: HashMap<String, OpenAiCompatClient>,
     ) -> Self {
-        Self::new_shared(
-            Arc::new(RwLock::new(config)),
-            system_prompt,
-            memory_service,
-            clients,
-        )
+        Self::new_shared(Arc::new(RwLock::new(config)), system_prompt, memory_service)
     }
 
     pub fn new_shared(
         config: Arc<RwLock<RuntimeConfig>>,
         system_prompt: String,
         memory_service: Arc<MemoryService>,
-        clients: HashMap<String, OpenAiCompatClient>,
     ) -> Self {
         Self {
             metadata: ObjectMetadata::new(
@@ -101,7 +92,6 @@ impl DialogueService {
             config,
             system_prompt,
             memory_service,
-            clients,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             registry: None,
             agent_profile_store: None,
@@ -261,6 +251,7 @@ impl DialogueService {
         audio_context: &str,
     ) -> Result<crate::service::dialogue::reply_pipeline::ParsedReply> {
         let config = self.current_config();
+        let clients = build_clients(&config);
         let system_prompt = self.effective_system_prompt();
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
         let prompt = build_dialogue_prompt(
@@ -278,8 +269,7 @@ impl DialogueService {
             Err(error) => { tracing::warn!("Lumos handbook reference unavailable: {error}"); prompt }
         };
 
-        let client = self
-            .clients
+        let client = clients
             .get(&config.reason_primary.provider)
             .ok_or_else(|| crate::AppError::NotFound("Primary client not found".into()))?;
 
@@ -325,11 +315,13 @@ impl DialogueService {
         let _ = pipeline.process(&mut reply);
 
         // Async memory consolidation
-        self.memory_service.consolidate_async(
-            user_prompt.to_string(),
-            reply.ja_text.clone(),
-            reply.zh_text.clone(),
-        ).await?;
+        self.memory_service
+            .consolidate_async(
+                user_prompt.to_string(),
+                reply.ja_text.clone(),
+                reply.zh_text.clone(),
+            )
+            .await?;
 
         Ok(reply)
     }
@@ -348,6 +340,7 @@ impl DialogueService {
     ) -> Result<()> {
         let turn_started = std::time::Instant::now();
         let mut config = self.current_config();
+        let clients = build_clients(&config);
         let is_roleplay_surface = matches!(
             turn_context.rp.as_ref().map(|rp| rp.mode),
             Some(crate::domain::rp::RpMode::Roleplay)
@@ -406,11 +399,9 @@ impl DialogueService {
                     text: ja.clone(),
                 }));
                 event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-                self.memory_service.consolidate_async(
-                    user_prompt.to_string(),
-                    ja.clone(),
-                    zh.clone(),
-                ).await?;
+                self.memory_service
+                    .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
+                    .await?;
                 let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                     display_zh: zh.clone(),
                     display_ja: ja.clone(),
@@ -437,7 +428,7 @@ impl DialogueService {
                     crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
                 let _ = pipeline.process(&mut reply);
                 let defer_voice =
-                    validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+                    validate_and_rewrite_voice_text(&config, &clients, &event_bus, &mut reply);
                 emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
                 return Ok(());
             }
@@ -513,11 +504,9 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                ja.clone(),
-                zh.clone(),
-            ).await?;
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
+                .await?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -545,7 +534,7 @@ impl DialogueService {
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
-                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+                validate_and_rewrite_voice_text(&config, &clients, &event_bus, &mut reply);
             emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
 
             return Ok(());
@@ -653,11 +642,9 @@ impl DialogueService {
             }));
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
-            self.memory_service.consolidate_async(
-                user_prompt.to_string(),
-                ja.clone(),
-                zh.clone(),
-            ).await?;
+            self.memory_service
+                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
+                .await?;
 
             let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
                 display_zh: zh.clone(),
@@ -685,7 +672,7 @@ impl DialogueService {
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut reply);
             let defer_voice =
-                validate_and_rewrite_voice_text(&config, &self.clients, &event_bus, &mut reply);
+                validate_and_rewrite_voice_text(&config, &clients, &event_bus, &mut reply);
             emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
 
             return Ok(());
@@ -1008,7 +995,7 @@ impl DialogueService {
                 let streaming_result =
                     crate::service::dialogue::chat_runner::run_agent_streaming_loop(
                         &config,
-                        &self.clients,
+                        &clients,
                         &prompt.system_prompt,
                         &mut messages,
                         tool_schemas,
@@ -1046,7 +1033,7 @@ impl DialogueService {
                 let planning_started = std::time::Instant::now();
                 let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
                     &config,
-                    &self.clients,
+                    &clients,
                     &prompt.system_prompt,
                     &mut messages,
                     tool_schemas,
@@ -1087,7 +1074,7 @@ impl DialogueService {
                 let final_request_started = std::time::Instant::now();
                 let mut stream = stream_agent_chat_with_route(
                     &config,
-                    &self.clients,
+                    &clients,
                     &prompt.system_prompt,
                     &messages,
                     active_model_route.as_deref(),
@@ -1225,12 +1212,7 @@ impl DialogueService {
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut final_reply);
             let defer_voice = stream_emitter.voice_started()
-                || validate_and_rewrite_voice_text(
-                    &config,
-                    &self.clients,
-                    &event_bus,
-                    &mut final_reply,
-                );
+                || validate_and_rewrite_voice_text(&config, &clients, &event_bus, &mut final_reply);
             emit_semantic_events(
                 &event_bus,
                 &mut final_reply,
@@ -1247,16 +1229,17 @@ impl DialogueService {
                         | crate::service::dialogue::turn_policy::DialogueTurnOrigin::IdleGreeting
                         | crate::service::dialogue::turn_policy::DialogueTurnOrigin::LifeIntent
                 ) {
-                    self.memory_service.record_proactive_reply_async(
-                        &final_reply.ja_text,
-                        &final_reply.zh_text,
-                    ).await?;
+                    self.memory_service
+                        .record_proactive_reply_async(&final_reply.ja_text, &final_reply.zh_text)
+                        .await?;
                 } else {
-                    self.memory_service.consolidate_async(
-                        user_prompt.to_string(),
-                        final_reply.ja_text.clone(),
-                        final_reply.zh_text.clone(),
-                    ).await?;
+                    self.memory_service
+                        .consolidate_async(
+                            user_prompt.to_string(),
+                            final_reply.ja_text.clone(),
+                            final_reply.zh_text.clone(),
+                        )
+                        .await?;
                 }
             }
             return Ok(());
@@ -1277,6 +1260,7 @@ impl DialogueService {
         participant_id: Option<&str>,
     ) -> Result<String> {
         let config = self.current_config();
+        let clients = build_clients(&config);
         let provider = if provider.is_empty() {
             &config.reason_primary.provider
         } else {
@@ -1288,7 +1272,7 @@ impl DialogueService {
             model
         };
 
-        let client = self.clients.get(provider).ok_or_else(|| {
+        let client = clients.get(provider).ok_or_else(|| {
             crate::AppError::NotFound(format!("Client not found for provider: {}", provider))
         })?;
 
@@ -1300,12 +1284,9 @@ impl DialogueService {
                 });
         let room_context = custom_agent_room_context(messages);
         let scoped_memory = if let Some((conversation, participant)) = room_scope {
-            self.memory_service.scoped_room_memory_async(
-                conversation,
-                participant,
-                &room_context,
-                16,
-            ).await?
+            self.memory_service
+                .scoped_room_memory_async(conversation, participant, &room_context, 16)
+                .await?
         } else {
             Vec::new()
         };
@@ -1342,12 +1323,9 @@ impl DialogueService {
         };
         let reply = extract_custom_agent_reply(&res);
         if let Some((conversation, participant)) = room_scope {
-            self.memory_service.record_room_exchange_async(
-                conversation,
-                participant,
-                &room_context,
-                &reply,
-            ).await?;
+            self.memory_service
+                .record_room_exchange_async(conversation, participant, &room_context, &reply)
+                .await?;
         }
         Ok(reply)
     }
@@ -1833,13 +1811,22 @@ async fn dispatch_dialogue_tool_call(
         return Err(crate::AppError::Other("Error executing tool: capability registry is not attached; runtime-governed tool execution is required".into()));
     };
     let Some(profile) = profile else {
-        return Err(crate::AppError::Other("Error executing tool: no active agent profile; refusing unaudited tool execution".into()));
+        return Err(crate::AppError::Other(
+            "Error executing tool: no active agent profile; refusing unaudited tool execution"
+                .into(),
+        ));
     };
     let Some(weak_runtime) = runtime else {
-        return Err(crate::AppError::Other("Error executing tool: AppRuntime is not attached; refusing unaudited tool execution".into()));
+        return Err(crate::AppError::Other(
+            "Error executing tool: AppRuntime is not attached; refusing unaudited tool execution"
+                .into(),
+        ));
     };
     let Some(runtime) = weak_runtime.upgrade() else {
-        return Err(crate::AppError::Other("Error executing tool: AppRuntime is unavailable; refusing unaudited tool execution".into()));
+        return Err(crate::AppError::Other(
+            "Error executing tool: AppRuntime is unavailable; refusing unaudited tool execution"
+                .into(),
+        ));
     };
 
     let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
@@ -2603,7 +2590,9 @@ mod tests {
             json!({"query": "Elaina"}),
             Some("turn-test".into()),
         )
-        .await.unwrap_err().to_string();
+        .await
+        .unwrap_err()
+        .to_string();
 
         assert!(result.contains("capability registry is not attached"));
         assert!(result.contains("runtime-governed tool execution is required"));
@@ -2619,7 +2608,9 @@ mod tests {
             json!({"query": "Elaina"}),
             Some("turn-test".into()),
         )
-        .await.unwrap_err().to_string();
+        .await
+        .unwrap_err()
+        .to_string();
 
         assert!(result.contains("no active agent profile"));
         assert!(result.contains("refusing unaudited tool execution"));
@@ -2669,7 +2660,9 @@ mod tests {
             json!({"query": "Elaina"}),
             Some("turn-test".into()),
         )
-        .await.unwrap_err().to_string();
+        .await
+        .unwrap_err()
+        .to_string();
 
         assert!(result.contains("AppRuntime is unavailable"));
         assert!(result.contains("refusing unaudited tool execution"));

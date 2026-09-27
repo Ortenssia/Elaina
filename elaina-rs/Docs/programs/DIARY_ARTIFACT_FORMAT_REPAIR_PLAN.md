@@ -2,6 +2,10 @@
 
 ## Status
 
+The improvement proposal dated 2026-09-25 below reopens this record for
+planning. Its implementation and runtime verification have not started.
+Earlier completed repairs retain their historical results.
+
 Completed on 2026-06-13. User inspection showed that recent diary artifacts
 named `*.md` contained a Markdown metadata preamble followed by a complete HTML
 document.
@@ -394,3 +398,216 @@ Remaining risks/follow-up:
   this repair.
 
 Commit: `fix(diary): repair governed narration synthesis and WAV output`.
+
+
+## 2026-09-25: Diary Reliability, Reading, and Runtime Improvement Proposal
+
+### Status and architecture context
+
+Planning only, based on source inspection at HEAD `02bb01a`. Existing unrelated
+working-tree changes are preserved. This update changes only this planning
+record. The intended outcome is a readable diary grounded in the selected day's
+available records, with independently recoverable narration and reflection.
+
+Read `../README.md`, `../ENGINEERING_GUIDE.md`, and this existing repair record.
+Source paths below are relative to `elaina-rs/`. Follow existing World artifact
+ownership, typed command dispatch, portable paths, and background-silent
+verification. Current engineering rules supersede historical release-build or
+foreground-interaction instructions earlier in this record.
+
+### Diagnosis and uncertainty
+
+Confirmed from current source:
+
+- `crates/core/src/runtime/diary.rs` collects the active session's last 50
+  dialogue turns, the last 50 monologues, and current tasks without a daily
+  time window. The prompt presents this material as today's events.
+- The LLM returns annotated HTML. A strict regular expression extracts speech
+  segments; the prompts and HTML template are embedded in Rust.
+- The body is published before narration. Failed speech segments are skipped,
+  and any successful subset can become the final WAV without completeness
+  metadata. The daily completion marker can advance after narration fails.
+- Reflection failures return a generic reflection string that is persisted as
+  a result. Reflection uses a UTC date while scheduling uses a local-day concept.
+- `Web/src/UI/Settings/SettingsTabLumos.tsx` renders the artifact as escaped text,
+  displaying HTML source instead of a formatted diary.
+- Defaults include 21:00 generation and 12-month retention;
+  `crates/core/src/runtime/mod.rs` initializes Life configuration from defaults.
+
+Inference and limitations:
+
+- Retrying after body publication can allocate another Day number because it
+  is recalculated from existing files. Reproduce with a failure harness before
+  claiming this occurred in a user's historical diaries.
+- Task timestamps identify state snapshots; the task list does not establish
+  a complete event history. Missing historical audio does not identify its cause.
+- Source inspection proves no speedup or live voice quality. Cross-session
+  ownership and actual provider bottlenecks require focused verification.
+
+### Scope and boundaries
+
+Include daily source selection, structured output/reading, durable stage
+recovery, typed settings, and measured runtime improvements. Exclude model
+training, semantic personality learning, a new database service, automatic
+historical rewrites, and an always-running OS service.
+
+Keep the selected session as the initial source boundary and expose coverage;
+do not silently merge unrelated sessions. Diaries remain World artifacts.
+Preserve legacy Markdown/HTML and Day filenames. Derive every storage path from
+the existing World root; keep platform-specific publication behind helpers.
+
+Runtime owns admission/scheduling; diary domain/service code owns validated
+records and orchestration; repositories own queries; the existing TTS service
+owns provider execution; React renders typed data and requests actions. Split
+files by these responsibilities, without introducing a general workflow system.
+
+### Steps and commit cadence
+
+For every small implementation update: run scoped verification, update this
+record with results/problems/risks and applicable Startup evidence, then commit
+before starting the next update. Repeat the cycle if a step needs several
+commits. Stage only that update and this record, preserving unrelated edits.
+
+1. **Collect the actual daily evidence.** Add a bounded repository query using
+   explicit session scope and a UTC half-open interval derived from the local
+   date and time-zone policy. Apply the interval to monologues; include tasks
+   created/updated in it as timestamped state snapshots. Capture source IDs,
+   coverage cutoff, and truncation information before generation. Bound input
+   after time filtering rather than loading unlimited history. A 21:00 diary
+   explicitly covers records available up to its capture time. Distinguish an
+   empty day from failed source retrieval; neither permits invented events.
+   Surfaces: `crates/core/src/infra/database/mod.rs`,
+   `crates/core/src/infra/database/postgres_memory/mod.rs`, and diary runtime.
+   Verification: midnight/non-UTC boundaries, more than 50 turns, session
+   isolation, truncation, empty day, source failure, and timestamp query behavior.
+   Checkpoint: verify, update this record, commit.
+
+2. **Introduce structured content and a readable diary view.** Define a
+   versioned record containing date/scope/coverage, paragraphs and sentence IDs,
+   text, validated mood/speed, and available source references. Request JSON,
+   validate before publication, and render both React content and HTML export
+   from the canonical record. Escape export text. Convert supported legacy
+   prose without executing scripts or fetching embedded remote resources;
+   preserve the originals. Display paragraphs, date, coverage, narration state,
+   and a player only when usable audio exists. Invalid output gets a bounded
+   repair attempt and an explicit failure, not a partially valid publication.
+   Source IDs support traceability but do not prove factual interpretation.
+   Surfaces: diary domain/service modules,
+   `crates/core/src/service/agent/world_artifacts.rs`,
+   `crates/core/src/runtime/settings/life.rs`, settings reader, and existing
+   typed frontend command contracts.
+   Verification: invalid schemas, Unicode/paragraphs, legacy compatibility,
+   markup as data, missing/valid audio, and executable reader actions.
+   Checkpoint: verify, update this record, commit.
+
+3. **Recover each stage independently.** Use a stable owner/local-date identity,
+   capture source scope, and allocate DayN once. The durable diary record owns
+   revision, source hash, and body/narration/reflection results; the existing
+   Lumos queue schedules attempts and reconciles from that record on restart.
+   Add bounded retry/backoff, duplicate-work protection, and atomic publication
+   through platform-aware helpers. Narration retry reuses the successful body
+   and segment audio. Cache identity includes revision/text, voice/model/
+   reference, language, mood, and speed. Expose partial narration explicitly;
+   publish a complete track only when all required segments exist. Preserve
+   the last valid revision during regeneration. Reflection failure stays
+   failed/pending; retain the separately dated last successful reflection.
+   Growth-marker application is idempotent per reflection revision.
+   Surfaces: diary persistence/orchestration,
+   `crates/core/src/runtime/mod.rs`,
+   `crates/core/src/domain/life/narrative.rs`, and World/TTS service boundaries.
+   Verification: restart at publication boundaries, duplicate ticks, exhausted
+   retries, partial audio, write failure, and failed-stage retry without another
+   successful body-generation call.
+   Checkpoint: verify, update this record, commit.
+
+4. **Expose diary settings and externalize templates.** Extend the existing
+   diary/Lumos settings with enablement, local generation time, narration
+   toggle/language, and retention. Preserve current effective defaults on
+   migration. Keep source budgets, retry limits, and an optional model-route
+   override in validated advanced configuration; default to the existing
+   reasoning route. Use one documented time-zone policy. Move prompts/export
+   styling into the existing versioned resource/config ownership structure.
+   Specify disabled, no-activity, and missed-day behavior; initially keep
+   automatic historical backfill disabled. An empty day can skip generation
+   with a visible reason. New settings apply to subsequent jobs; resumable
+   jobs retain captured parameters unless explicitly regenerated.
+   Surfaces: existing configuration schema/load-save path, Life initialization,
+   settings command contracts, and diary settings UI.
+   Verification: migration defaults, save/reload, invalid ranges, time-zone
+   changes, disabled TTS, and no accidental historical deletion.
+   Checkpoint: verify, update this record, commit.
+
+5. **Measure and improve runtime speed.** Measure source collection, body and
+   reflection calls, TTS queue wait/inference, assembly, and peak memory.
+   Schedule narration and reflection independently once the body is available.
+   Prioritize foreground conversation ahead of pending diary speech chunks;
+   an in-flight GPU kernel is not assumed preemptible. Reuse existing provider
+   caches and runtime modes, with bounded chunks of compatible language/mood/
+   speed. Produce explicit spoken text when display and speech languages differ;
+   changing the language tag alone is insufficient. Benchmark extra concurrency
+   or a combined body/reflection request before adopting either approach.
+   Surfaces: diary scheduling/chunks and existing speech queue/cache contracts;
+   keep provider optimizations local to the relevant adapter.
+   Verification: matched representative inputs, active engines and both
+   supported runtime modes measured independently, completion time, time to
+   readable body, foreground speech delay, peak RAM/VRAM, and segment completeness.
+   Require improvement beyond observed timing variation without completeness
+   loss. Record any voice-quality limitation rather than inferring it from logs.
+   Checkpoint: verify, update this record, commit.
+
+### Verification and runtime acceptance
+
+Use Windows-native tools for Windows executable evidence when working in WSL.
+Resolve tools/paths from the environment; a Linux build alone does not verify
+Windows behavior. From `elaina-rs/`, use the applicable focused checks:
+
+```text
+cargo test -p elaina-core --lib runtime::diary --offline -- --test-threads=1
+cargo test -p elaina-core --lib service::speech::tts:: --offline -- --test-threads=1
+cargo test -p elaina-core --lib infra::audio::wav --offline -- --test-threads=1
+cargo check --workspace --offline
+cargo build -p elaina-tauri --offline
+```
+
+Adjust filters after module extraction and verify test counts; zero matched
+tests do not establish success. Explicitly rebuild changed frontend assets with
+`npm --prefix elaina-rs/Web run build` from the repository root, then rebuild the
+consuming executable. Run applicable release/planning gates for each commit.
+
+Use deterministic clocks, isolated storage/database schemas, and failing fake
+providers through real typed commands. Assert persisted revisions, stage states,
+model-call counts, queue order, and complete decoded audio. Exercise the reader
+and settings save/reload through executable frontend/protocol tests. Run bounded
+live-provider timing checks separately; fixtures cannot establish live speed or
+perceived audio quality. Do not play audio or operate the foreground desktop
+as part of routine verification.
+
+After successful Windows functional builds, sync the verified debug executable
+to repository-root `Startup` and record matching SHA-256 values. Stop only
+verification-owned processes. Planning work requires no build or Startup update.
+
+### Rollback and risks
+
+Add versioned metadata without rewriting old diaries; preserve the last valid
+export and a recoverable revision on regeneration. Never renumber historical
+files. Treat new sidecars/audio revisions as one diary for retention and keep
+the current policy until migration is verified. Older code can read compatible
+exports but may not understand stage metadata: disable new jobs before rollback
+and preserve the metadata.
+
+Source history can be incomplete, particularly tasks or truncated monologues;
+expose coverage rather than claiming a full-day reconstruction. JSON compliance
+varies by provider; larger speech chunks can change prosody or latency. Keep
+bounded fallback paths and measure these tradeoffs.
+
+### Result record
+
+- Changed: Pending implementation; this turn updates the planning record only.
+- Verified: Pending implementation; no functional acceptance claimed.
+- Problems encountered: CodeGraph tools were unavailable; known source paths
+  were inspected directly. Existing unrelated edits are preserved.
+- Remaining risks: Source completeness, provider/schema compatibility,
+  crash-safe recovery, and actual runtime/voice behavior require verification.
+- Real-run result: Pending implementation.
+- Startup sync result: Not applicable to this planning-only update.
+- Commit: Pending implementation; this proposal is not staged or committed.

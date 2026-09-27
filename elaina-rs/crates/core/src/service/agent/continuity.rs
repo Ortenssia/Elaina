@@ -1,6 +1,5 @@
 //! Contextual decisions for lived (idle) and unobserved (offline) time.
 
-use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Duration as StdDuration;
 
@@ -11,6 +10,7 @@ use crate::domain::life::state::{LifeState, OfflineStory, OfflineTravelBridge};
 use crate::infra::database::agent_memory::AgentMemoryStore;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::providers::client_factory::build_client_for_provider;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::DialogueTurn;
 
@@ -54,7 +54,6 @@ pub struct ContinuityPlanner {
     repo: Arc<dyn MemoryRepo>,
     memory: Arc<AgentMemoryStore>,
     config: Arc<RwLock<RuntimeConfig>>,
-    clients: HashMap<String, OpenAiCompatClient>,
 }
 
 /// A substantial absence merits a completed outline before the main window
@@ -72,13 +71,11 @@ impl ContinuityPlanner {
         repo: Arc<dyn MemoryRepo>,
         memory: Arc<AgentMemoryStore>,
         config: Arc<RwLock<RuntimeConfig>>,
-        clients: HashMap<String, OpenAiCompatClient>,
     ) -> Self {
         Self {
             repo,
             memory,
             config,
-            clients,
         }
     }
 
@@ -89,7 +86,7 @@ impl ContinuityPlanner {
             return None;
         }
         Some((
-            self.clients.get(&route.provider)?.clone(),
+            build_client_for_provider(&config, &route.provider)?,
             route.model.clone(),
             config.companion.session_id.clone(),
         ))

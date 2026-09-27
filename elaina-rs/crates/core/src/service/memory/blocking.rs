@@ -58,7 +58,7 @@ mod tests {
         use crate::infra::loader::config::RuntimeConfig;
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
         let database = repo.database().clone();
-        let service = MemoryService::new(repo, std::collections::HashMap::new(), RuntimeConfig::default());
+        let service = MemoryService::new(repo, RuntimeConfig::default());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let blocker = tokio::task::spawn_blocking(move || {
             let mut connection = database.connection().unwrap();

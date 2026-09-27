@@ -13,7 +13,6 @@ use crate::infra::loader::paths::get_config_dir;
 use crate::infra::loader::paths::get_project_root;
 use crate::infra::loader::persona::load_persona_system_prompt;
 use crate::infra::providers::catalog::build_provider_catalog;
-use crate::infra::providers::client_factory::build_clients;
 use crate::interface::bus::EventBus;
 use crate::interface::coding_adapter::CodingToolAdapter;
 use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
@@ -119,8 +118,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         "Canonical character World Book synchronized"
     );
 
-    let clients = build_clients(&config);
-
     let system_prompt = load_persona_system_prompt(&config.companion.skin)?;
 
     let repo_dyn = repo.clone() as Arc<dyn MemoryRepo>;
@@ -149,7 +146,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     let memory_service = Arc::new(MemoryService::new_shared(
         repo.clone(),
-        clients.clone(),
         shared_config.clone(),
     ));
     memory_service.start_consolidation_worker();
@@ -159,7 +155,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             shared_config.clone(),
             system_prompt.clone(),
             memory_service.clone(),
-            clients.clone(),
         )
         .with_rp_store(runtime.rp_session_store.clone())
         .with_offline_travel_bridge(offline_travel_bridge.clone())
@@ -210,10 +205,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         config.companion.skin.clone(),
         move || runtime_clone_for_renderer.get_active_character_id(),
     ));
-    let vision_service = Arc::new(VisionService::new_shared(
-        clients.clone(),
-        shared_config.clone(),
-    ));
+    let vision_service = Arc::new(VisionService::new_shared(shared_config.clone()));
     let desktop_capture = Arc::new(DesktopCaptureCapability::new());
     let camera_capture = Arc::new(CameraCaptureCapability::new());
     registry.register_object(runtime.clone() as Arc<dyn AppObject>)?;
@@ -328,7 +320,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         repo.clone() as Arc<dyn MemoryRepo>,
         agent_memory_store.clone(),
         shared_config.clone(),
-        clients.clone(),
     ));
     let autonomous_discovery_service = Arc::new(
         crate::service::agent::autonomous_discovery::AutonomousDiscoveryService::new(

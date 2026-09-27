@@ -163,13 +163,6 @@ pub async fn run_activation_transaction(
     let mut target_started = false;
 
     let activation_result = async {
-        if provider != previous.provider && previous_was_online && target_was_online {
-            return Err(crate::AppError::Other(format!(
-                "Both the previous TTS engine '{}' and target '{}' are already listening; stop the target service before switching engines",
-                previous.provider, provider
-            )));
-        }
-
         if provider != previous.provider && previous_was_online {
             emit_state(
                 &ctx.event_bus,
@@ -217,8 +210,10 @@ pub async fn run_activation_transaction(
             tracing::info!(target_provider = %provider, "Starting target TTS engine");
             ctx.supervisor.start(target_spec.id).await?;
             target_started = true;
+            wait_for_service_ready(&ctx.supervisor, target_spec).await?;
+        } else {
+            wait_for_port_state(target_spec.port, true, Duration::from_secs(5)).await?;
         }
-        wait_for_port_state(target_spec.port, true, Duration::from_secs(45)).await?;
 
         emit_state(
             &ctx.event_bus,
@@ -468,9 +463,7 @@ async fn rollback(
         };
         if !is_port_online(spec.port)
             && (ctx.supervisor.start(spec.id).await.is_err()
-                || wait_for_port_state(spec.port, true, Duration::from_secs(45))
-                    .await
-                    .is_err())
+                || wait_for_service_ready(&ctx.supervisor, spec).await.is_err())
         {
             return "failed_restart_previous".to_string();
         }
@@ -501,12 +494,21 @@ async fn stop_previous_service_for_switch(
 ) -> Result<()> {
     let status = supervisor.status(provider)?;
     if status.pid.is_none() && is_port_online(port) {
-        return Err(crate::AppError::Other(format!(
-            "Previous TTS engine '{provider}' is listening on port {port} but is not managed by this application; close it before switching engines"
-        )));
+        let recovery = service_spec(provider)
+            .and_then(crate::infra::providers::local_tts::orphan_process::stop_verified_orphan);
+        if let Err(error) = recovery {
+            return Err(crate::AppError::Other(format!(
+                "Previous TTS engine '{provider}' is listening on port {port} but is not managed by this application; verified orphan recovery failed: {error}"
+            )));
+        }
+        tracing::info!(
+            provider,
+            port,
+            "Recovered orphaned project TTS listener before switching engines"
+        );
+    } else {
+        supervisor.stop(provider).await?;
     }
-
-    supervisor.stop(provider).await?;
     wait_for_port_state(port, false, timeout).await.map_err(|_| {
         crate::AppError::Other(format!(
             "Previous TTS engine '{provider}' is still listening on port {port} after stop; the new engine was not started"
@@ -525,6 +527,41 @@ async fn wait_for_port_state(port: u16, expected_online: bool, timeout: Duration
     Err(crate::AppError::Other(format!(
         "TTS service port {port} did not become {} before timeout",
         if expected_online { "online" } else { "offline" }
+    )))
+}
+
+async fn wait_for_service_ready(
+    supervisor: &crate::infra::supervisor::ExternalProcessSupervisor,
+    spec: &TtsServiceSpec,
+) -> Result<()> {
+    // GPT-SoVITS loads several large weights before binding its HTTP port.
+    // A short fixed port deadline rejects an otherwise healthy cold start.
+    let startup_timeout = if spec.id == "gpt-sovits-v2proplus" {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(90)
+    };
+    let deadline = tokio::time::Instant::now() + startup_timeout;
+    while tokio::time::Instant::now() < deadline {
+        if is_port_online(spec.port) {
+            return Ok(());
+        }
+        let status = supervisor.status(spec.id)?;
+        if status.pid.is_none() {
+            return Err(crate::AppError::Other(format!(
+                "TTS engine '{}' exited before port {} became ready: {}",
+                spec.id,
+                spec.port,
+                status.last_error.as_deref().unwrap_or("process stopped")
+            )));
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
+    Err(crate::AppError::Other(format!(
+        "TTS engine '{}' did not open port {} within {} seconds",
+        spec.id,
+        spec.port,
+        startup_timeout.as_secs()
     )))
 }
 

@@ -76,9 +76,10 @@ impl MemoryService {
             return Ok(MemoryDelta::default());
         }
         let config = self.current_config();
-        let client = self
-            .clients
-            .get(&config.reason_primary.provider)
+        let client = crate::infra::providers::client_factory::build_client_for_provider(
+            &config,
+            &config.reason_primary.provider,
+        )
             .ok_or_else(|| AppError::Config("Memory reasoning provider is unavailable".into()))?;
         let repo = self.repo.clone();
         let states = database_work(move || repo.get_all_character_states()).await?;
@@ -88,7 +89,7 @@ impl MemoryService {
             .map(|s| s.val_text.as_str())
             .unwrap_or("Normal");
         consolidator::extract_memory_delta(
-            client,
+            &client,
             &config.reason_primary.model,
             config.reason_primary.effective_thinking_mode(),
             &job.user_input,
@@ -123,7 +124,6 @@ mod tests {
         // A newly constructed service has no in-memory history of this job.
         let service = Arc::new(MemoryService::new(
             repo.clone(),
-            Default::default(),
             RuntimeConfig::default(),
         ));
         service.start_consolidation_worker();

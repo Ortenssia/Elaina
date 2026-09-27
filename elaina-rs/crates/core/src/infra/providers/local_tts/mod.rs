@@ -6,6 +6,7 @@ mod export_process;
 pub mod connection;
 pub mod gpt_sovits;
 pub mod identity;
+pub mod orphan_process;
 pub mod runtime_mode;
 pub mod service;
 pub mod style_bert;

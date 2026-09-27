@@ -140,12 +140,11 @@ pub async fn run(quick: bool) -> Result<Value> {
             }
         }
 
-        let memory = Arc::new(MemoryService::new(repo.clone(), crate::infra::providers::client_factory::build_clients(&config), config.clone()));
+        let memory = Arc::new(MemoryService::new(repo.clone(), config.clone()));
         let dialogue = DialogueService::new(
             config.clone(),
             "You are Elaina. Follow the companion beat protocol.".into(),
             memory.clone(),
-            crate::infra::providers::client_factory::build_clients(&config),
         );
         let recalled = memory.get_memory_context(QUERY).await?;
         if !recalled

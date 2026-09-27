@@ -298,7 +298,7 @@ export function useModelSettings({
       ++mutationRef.current;
       setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: entry } }));
       showSystemNotice(entry.status === "ok"
-        ? `已从当前接口刷新 ${provider} 的 ${entry.models.length} 个模型。连接改动请保存后重启应用。`
+        ? `已从当前接口刷新 ${provider} 的 ${entry.models.length} 个模型。选择模型并保存后，下一次请求会使用新连接。`
         : `${provider} 刷新失败：${entry.last_error ?? "未知原因"}${entry.models.length ? `（保留同一接口的 ${entry.models.length} 个模型）` : ""}`,
         entry.status === "ok" ? 3500 : 6000);
     } catch (err) {

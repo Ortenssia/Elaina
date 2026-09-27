@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
 use std::sync::{Arc, RwLock};
 
 use crate::infra::loader::config::RuntimeConfig;
-use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::client_factory::build_client_for_provider;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     ObjectMetadata, ObjectType,
@@ -33,20 +31,15 @@ fn validate_visual_model(model: &str) -> Result<()> {
 pub struct VisionService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
-    clients: HashMap<String, OpenAiCompatClient>,
-    #[allow(dead_code)]
     config: Arc<RwLock<RuntimeConfig>>,
 }
 
 impl VisionService {
-    pub fn new(clients: HashMap<String, OpenAiCompatClient>, config: RuntimeConfig) -> Self {
-        Self::new_shared(clients, Arc::new(RwLock::new(config)))
+    pub fn new(config: RuntimeConfig) -> Self {
+        Self::new_shared(Arc::new(RwLock::new(config)))
     }
 
-    pub fn new_shared(
-        clients: HashMap<String, OpenAiCompatClient>,
-        config: Arc<RwLock<RuntimeConfig>>,
-    ) -> Self {
+    pub fn new_shared(config: Arc<RwLock<RuntimeConfig>>) -> Self {
         Self {
             metadata: ObjectMetadata::new("service.vision", ObjectType::Service, "Vision Service"),
             capability: CapabilityDescriptor {
@@ -79,7 +72,6 @@ impl VisionService {
                     "execution_model": "sync",
                 }),
             },
-            clients,
             config,
         }
     }
@@ -101,7 +93,7 @@ impl VisionService {
             ));
         }
         validate_visual_model(&provider.model)?;
-        if let Some(client) = self.clients.get(&provider.provider) {
+        if let Some(client) = build_client_for_provider(&config, &provider.provider) {
             client
                 .chat_vision(
                     &provider.model,
@@ -122,13 +114,12 @@ impl VisionService {
 mod tests {
     use super::{validate_visual_model, VisionService};
     use crate::infra::loader::config::RuntimeConfig;
-    use std::collections::HashMap;
     use std::sync::{Arc, RwLock};
 
     #[test]
     fn shared_config_switches_the_next_vision_route_without_restart() {
         let config = Arc::new(RwLock::new(RuntimeConfig::default()));
-        let service = VisionService::new_shared(HashMap::new(), config.clone());
+        let service = VisionService::new_shared(config.clone());
 
         config.write().unwrap().vision_primary.model = "vision-hot-model".into();
 
@@ -141,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_vision_route_rejects_before_client_or_file_access() {
         let config = Arc::new(RwLock::new(RuntimeConfig::default()));
-        let service = VisionService::new_shared(HashMap::new(), config.clone());
+        let service = VisionService::new_shared(config.clone());
         for (provider, model) in [("", ""), ("configured", " "), (" ", "image-model")] {
             let mut route = config.write().unwrap();
             route.vision_primary.provider = provider.into();

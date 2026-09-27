@@ -1,7 +1,0 @@
-id: template_character
-name: TemplateCharacter
-display_name: 角色显示名
-system_prompt: ""
-languages:
-  - zh
-  - ja

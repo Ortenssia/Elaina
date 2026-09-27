@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::{MemoryConfig, RuntimeConfig};
+use crate::infra::providers::client_factory::{build_client_for_provider, build_clients};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 #[cfg(test)]
 use crate::interface::LoreEntry;
@@ -58,7 +59,6 @@ pub struct MemoryService {
     metadata: ObjectMetadata,
     capability: CapabilityDescriptor,
     repo: Arc<dyn MemoryRepo>,
-    clients: HashMap<String, OpenAiCompatClient>,
     config: Arc<RwLock<RuntimeConfig>>,
     retriever: Arc<SemanticMemoryRetriever>,
     local_e5: LocalE5Embedder,
@@ -69,19 +69,11 @@ pub struct MemoryService {
 }
 
 impl MemoryService {
-    pub fn new(
-        repo: Arc<dyn MemoryRepo>,
-        clients: HashMap<String, OpenAiCompatClient>,
-        config: RuntimeConfig,
-    ) -> Self {
-        Self::new_shared(repo, clients, Arc::new(RwLock::new(config)))
+    pub fn new(repo: Arc<dyn MemoryRepo>, config: RuntimeConfig) -> Self {
+        Self::new_shared(repo, Arc::new(RwLock::new(config)))
     }
 
-    pub fn new_shared(
-        repo: Arc<dyn MemoryRepo>,
-        clients: HashMap<String, OpenAiCompatClient>,
-        config: Arc<RwLock<RuntimeConfig>>,
-    ) -> Self {
+    pub fn new_shared(repo: Arc<dyn MemoryRepo>, config: Arc<RwLock<RuntimeConfig>>) -> Self {
         Self {
             metadata: ObjectMetadata::new("service.memory", ObjectType::Service, "Memory Service"),
             capability: CapabilityDescriptor {
@@ -114,7 +106,6 @@ impl MemoryService {
                 }),
             },
             repo,
-            clients,
             config,
             retriever: Arc::new(SemanticMemoryRetriever::new()),
             local_e5: LocalE5Embedder::new(),
@@ -220,9 +211,10 @@ impl MemoryService {
         let service = self.clone();
         let query = user_query.to_owned();
         let scope = outfit_scope.to_vec();
-        blocking::run_async(move || async move {
-            service.build_context_on_worker(&query, &scope).await
-        }).await
+        blocking::run_async(
+            move || async move { service.build_context_on_worker(&query, &scope).await },
+        )
+        .await
     }
 
     async fn build_context_on_worker(
@@ -238,10 +230,11 @@ impl MemoryService {
         if use_local && !user_query.trim().is_empty() {
             self.warm_local_embeddings();
         }
+        let clients = build_clients(&config);
         let client = if use_local {
             None
         } else {
-            resolve_embedding_client(&config.memory, &self.clients, embedding_model.as_str())
+            resolve_embedding_client(&config.memory, &clients, embedding_model.as_str())
         };
         if config.memory.effective_embedding_provider().is_some() && client.is_none() && !use_local
         {
@@ -340,9 +333,16 @@ impl MemoryService {
     ) -> Result<()> {
         let config = self.current_config();
         let repo = self.repo.clone();
-        blocking::run(move || repo.record_memory_exchange(
-            &user_input, &ja_text, &zh_text, &config.companion.session_id, true,
-        )).await?;
+        blocking::run(move || {
+            repo.record_memory_exchange(
+                &user_input,
+                &ja_text,
+                &zh_text,
+                &config.companion.session_id,
+                true,
+            )
+        })
+        .await?;
         self.start_consolidation_worker();
         Ok(())
     }
@@ -362,8 +362,8 @@ impl MemoryService {
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
-            lore_builder::generate_lore_from_seed(client, &config.reason_primary.model, seed_word)
+        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
+            lore_builder::generate_lore_from_seed(&client, &config.reason_primary.model, seed_word)
                 .await
         } else {
             Err(crate::AppError::NotFound(
@@ -374,8 +374,8 @@ impl MemoryService {
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
-            lore_builder::extract_lore_from_text(client, &config.reason_primary.model, raw_text)
+        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
+            lore_builder::extract_lore_from_text(&client, &config.reason_primary.model, raw_text)
                 .await
         } else {
             Err(crate::AppError::NotFound(
@@ -388,15 +388,16 @@ impl MemoryService {
         let service = self.clone();
         blocking::run_async(move || async move {
             service.maintenance_on_worker(apply_safe_updates).await
-        }).await
+        })
+        .await
     }
 
     async fn maintenance_on_worker(&self, apply_safe_updates: bool) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = self.clients.get(&config.reason_primary.provider) {
+        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
             maintenance::run_memory_maintenance(
                 self.repo.as_ref(),
-                client,
+                &client,
                 &config.reason_primary.model,
                 apply_safe_updates,
             )
@@ -409,19 +410,42 @@ impl MemoryService {
     }
 
     pub async fn scoped_room_memory_async(
-        &self, conversation: &str, participant: &str, query: &str, limit: usize,
+        &self,
+        conversation: &str,
+        participant: &str,
+        query: &str,
+        limit: usize,
     ) -> Result<Vec<DialogueTurn>> {
-        let (conversation, participant, query) = (conversation.to_owned(), participant.to_owned(), query.to_owned());
+        let (conversation, participant, query) = (
+            conversation.to_owned(),
+            participant.to_owned(),
+            query.to_owned(),
+        );
         let service = self.clone();
-        blocking::run(move || service.get_scoped_room_memory(&conversation, &participant, &query, limit)).await
+        blocking::run(move || {
+            service.get_scoped_room_memory(&conversation, &participant, &query, limit)
+        })
+        .await
     }
 
     pub async fn record_room_exchange_async(
-        &self, conversation: &str, participant: &str, context: &str, reply: &str,
+        &self,
+        conversation: &str,
+        participant: &str,
+        context: &str,
+        reply: &str,
     ) -> Result<()> {
-        let (conversation, participant, context, reply) = (conversation.to_owned(), participant.to_owned(), context.to_owned(), reply.to_owned());
+        let (conversation, participant, context, reply) = (
+            conversation.to_owned(),
+            participant.to_owned(),
+            context.to_owned(),
+            reply.to_owned(),
+        );
         let service = self.clone();
-        blocking::run(move || service.record_scoped_room_exchange(&conversation, &participant, &context, &reply)).await
+        blocking::run(move || {
+            service.record_scoped_room_exchange(&conversation, &participant, &context, &reply)
+        })
+        .await
     }
 
     pub async fn record_proactive_reply_async(&self, ja_text: &str, zh_text: &str) -> Result<()> {
@@ -494,7 +518,7 @@ mod tests {
     #[test]
     fn scoped_room_memory_isolated_by_participant() {
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+        let service = MemoryService::new(repo, RuntimeConfig::default());
 
         service
             .record_scoped_room_exchange(
@@ -559,7 +583,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+        let service = MemoryService::new(repo, RuntimeConfig::default());
 
         let context = service
             .get_memory_context("灰之魔女今天在做什么？")
@@ -595,7 +619,7 @@ mod tests {
             )
             .unwrap();
         }
-        let service = MemoryService::new(repo, HashMap::new(), RuntimeConfig::default());
+        let service = MemoryService::new(repo, RuntimeConfig::default());
         let query = "她为什么成为魔女？";
         let first = service.get_memory_context(query).await.unwrap();
         assert!(first.lore_entries.is_empty());
@@ -632,7 +656,7 @@ mod tests {
         repo.sync_managed_lore_entries(&book.source, &book.entries)
             .expect("sync isolated canonical lore");
         let config = RuntimeConfig::default();
-        let service = MemoryService::new(repo, HashMap::new(), config.clone());
+        let service = MemoryService::new(repo, config.clone());
 
         let travel = service
             .get_memory_context("你以前去过哪里？讲讲你的旅途。")
@@ -683,7 +707,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let service = MemoryService::new(repo.clone(), HashMap::new(), RuntimeConfig::default());
+        let service = MemoryService::new(repo.clone(), RuntimeConfig::default());
 
         let context = service.get_memory_context("内存整理测试").await.unwrap();
         assert!(context
@@ -703,11 +727,7 @@ mod tests {
     #[tokio::test]
     async fn raw_exchange_is_visible_before_derived_consolidation_runs() {
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let service = Arc::new(MemoryService::new(
-            repo.clone(),
-            HashMap::new(),
-            RuntimeConfig::default(),
-        ));
+        let service = Arc::new(MemoryService::new(repo.clone(), RuntimeConfig::default()));
 
         service
             .consolidate_async(

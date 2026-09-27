@@ -1,5 +1,132 @@
 # Settings Productization Execution Plan
 
+## Follow-up: Recover Orphaned Voice Service During GPT Switch (2026-09-25)
+
+Scope: Repair voice activation when a previous Style-Bert or GPT-SoVITS service
+still listens after its supervising application exits. Preserve the current voice
+route if the process cannot be identified or the target fails validation.
+
+Affected surfaces: the speech activation handoff and a Windows-specific local
+service process inspector; focused ownership and activation regressions.
+
+Path/OS compatibility check: Derive executable and script locations from the
+project root and service manifest. Windows may reclaim only a listener whose
+command line matches the exact registered project service and port. On other
+platforms, keep the existing explicit unsupported/unmanaged error until an
+equivalent verified process inspector is available.
+
+Implementation steps:
+
+1. Identify the listening process for the previous local TTS port and verify
+   its command line against the project-owned service manifest.
+2. When the supervisor has no live child but the verified previous service is
+   still listening, stop only that verified listener and wait for the port to
+   close before starting GPT-SoVITS. Keep unrelated listeners untouched.
+3. Allow the installed GPT-SoVITS engine enough time for its actual cold start,
+   and surface an early child exit distinctly from a slow startup. Retain
+   rollback when GPT activation fails after the handoff.
+4. Verify the recovered switch path and ownership rejection using background
+   tests.
+
+Verification: Focused Rust speech activation tests, `cargo check --workspace`,
+Debug Tauri rebuild, background local-service switch smoke, and
+`git diff --check`.
+
+Real-run plan: Use the current orphaned Style-Bert listener as a read-only
+identity fixture first. After the new Debug build, run a bounded background
+switch smoke with the selected installed GPT/SoVITS pair; preserve and restore
+the user's selected voice route and service state.
+
+Startup sync plan: Copy a verified Windows Debug executable to repository-root
+Startup and compare hashes. Leave Release artifacts untouched.
+
+Rollback/follow-up risks: Process inspection can fail under restricted Windows
+permissions; report this failure and leave the listener running. Never kill a
+listener solely because it occupies the expected port. Preserve unrelated
+working-tree changes.
+
+Results (2026-09-25):
+- The Windows inspector matched the existing port-5000 Style-Bert ONNX process
+  to this project's script, engine root and port. Activation reclaimed it and
+  started GPT-SoVITS on port 9880. A first live attempt exposed the old 45-second
+  cold-start deadline; readiness now allows up to 180 seconds for GPT and
+  reports an early child exit without waiting for the whole deadline.
+- The second live switch loaded the installed GPT/SoVITS weights, passed the
+  activation audio probe and synthesized a WAV through GPT with fallback=false
+  (`Data/Runtime/release_evidence/tts_provider_smoke_20260924_211303.json`).
+  Reverse activation reclaimed the GPT listener, started Style-Bert and passed
+  its Japanese audio probe. The reverse smoke's extra synthesis used a Chinese
+  test sentence with Japanese selected, so language validation rejected that
+  final test-harness request after activation succeeded.
+- The user's Style-Bert model/language selection and port-5000 service were
+  restored. The config serializer did not preserve the original file hash;
+  activation-added lowercase language-preference entries were removed, and
+  the original provider spelling, model and language were restored.
+- Focused activation and process-ownership tests passed; the Debug Tauri build
+  and `git diff --check` passed. Startup sync: `Startup/elaina-tauri-debug.exe`
+  matches `target/debug/elaina-tauri.exe` at SHA-256
+  `03fe6040be328ed6858593f199ea785a7c0f1b6abb2add0a032cf45bd0aaea61`.
+- Remaining risk: Windows process inspection requires access to the listener's
+  command line. Unverified listeners remain untouched and report an error.
+  Commit name: none; unrelated concurrent edits in the shared worktree prevent
+  a clean isolated commit for this change.
+
+## Follow-up: Apply Model Connections After Saving (2026-09-25)
+
+Scope: Make a saved model route usable on the next request, including a newly
+added provider or changed endpoint/key under an existing provider name. Keep
+the selected provider and model explicit; do not silently substitute another
+model when a selected connection fails.
+
+Affected surfaces: the provider client factory and the dialogue, vision,
+memory, and continuity consumers of model connections; Magic Circuit save and
+connection guidance; focused runtime and UI regression checks.
+
+Path/OS compatibility check: Reuse the existing portable runtime configuration
+and HTTP client. No fixed paths, platform-specific behavior, schema changes, or
+production credentials are required.
+
+Implementation steps:
+
+1. Resolve clients from the current configuration snapshot at each model
+   request boundary, preserving one stable snapshot for an in-flight request.
+2. Keep route selection as a draft until the existing Save action succeeds;
+   update the UI guidance to state when saved cloud routes become active.
+3. Cover switching to a newly added provider and changing the endpoint/key of
+   an existing provider with local HTTP fixtures. Verify that failed saves do
+   not claim activation.
+
+Verification: Focused Rust tests, `cargo check --workspace`, frontend model
+catalog gate and production build, Debug Tauri rebuild, and `git diff --check`.
+
+Real-run plan: Exercise an actual model HTTP call against local mock providers
+with no production credentials, then run the exact Debug artifact hidden for a
+bounded lifecycle check. Record any limits of background verification.
+
+Startup sync plan: After a successful Windows Debug Tauri build, copy only the
+verified executable to repository-root Startup and compare source/destination
+hashes. Leave Release artifacts untouched.
+
+Rollback/follow-up risks: Constructing clients on demand may lose HTTP pool
+reuse; measure only if this is observed as a performance issue. Existing
+in-flight requests finish against their captured connection. Preserve any
+unrelated working-tree changes.
+
+Results (2026-09-25):
+- Dialogue, vision, memory and continuity now resolve provider clients from the
+  current saved runtime-config snapshot when starting a request. The settings
+  command publishes successful saves to that shared config; the UI states that
+  saved cloud routes take effect on the next request.
+- A local HTTP regression passed for a changed endpoint/key/model under the
+  same provider and for a newly added provider. The frontend production build
+  and its model/settings gates, workspace check, Debug Tauri build, and
+  `git diff --check` passed. A bounded hidden lifecycle check of the earlier
+  exact Debug artifact passed; no visual UI check was performed.
+- Startup sync: the final Debug Tauri artifact and Startup copy match the hash
+  recorded above. Existing in-flight requests retain their captured client;
+  subsequent requests use the saved connection. Commit name: none for the
+  shared-worktree isolation reason recorded above.
+
 ## Voice Runtime Mode Settings (2026-09-24)
 
 Status: implemented and verified; available after launching the updated application.
@@ -3238,6 +3365,7 @@ These protocol choices do not add ASR/TTS adapters. Existing voice services reta
 their own configuration. Independent TTS, client reload and other concurrent work
 remains unstaged by this update.
 
+
 ## Active model request parameters and provider preset correction (2026-09-25)
 
 Status: implemented and verified.
@@ -3464,6 +3592,7 @@ Final artifact acceptance and Startup sync:
   planning/docs, leaving those concurrent changes in place under their owner.
 - The temporary PostgreSQL test fixture was stopped after acceptance; application
   persistence was not changed.
+
 
 ## Free companion window sizing and mascot zoom (2026-09-26)
 
@@ -3858,6 +3987,7 @@ recovery. The shared build includes unrelated existing workspace work; the commi
 stages only this loading/readiness/desktop-layout change and its planning record.
 
 Commit: `fix(companion): verify engine readiness and unlock desktop layout`.
+
 
 ## Consistent bilingual capability presentation (2026-09-26)
 
