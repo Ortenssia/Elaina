@@ -725,7 +725,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
         <div className="flex flex-col gap-4 text-sm mb-6">
           <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
             <div>
-              <div className="text-sm font-bold text-[var(--elaina-text-main)]">1 · 连接与模型列表</div>
+              <h3 className="m-0 text-[17px] font-bold leading-snug tracking-wide text-[var(--elaina-text-main)]">连接与模型列表</h3>
               <div className="mt-0.5 text-[10px] text-[var(--elaina-text-muted)]">修改后自动保存。刷新使用当前地址和密钥，下一次对话会使用已保存的连接。</div>
             </div>
             <button
@@ -890,7 +890,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 px-3.5 py-2.5">
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[var(--elaina-text-main)]">2 · 模型用途与路由</div>
+                  <h3 className="m-0 text-[17px] font-bold leading-snug tracking-wide text-[var(--elaina-text-main)]">模型用途与路由</h3>
                   <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
                     {catalogLoading
                       ? "正在读取模型目录…"

@@ -4080,3 +4080,19 @@ Commit: fix(settings): unify bilingual capability presentation.
 Inspection note: the category sorter also omits registered coding and unfamiliar
 plugin categories entirely. Keep known categories ordered and retain unknown
 categories so every registered capability receives the bilingual presentation.
+
+## 魔力回路 section headings (2026-09-27)
+
+Planning record — Scope: the Models tab headings "1 · 连接与模型列表" and
+"2 · 模型用途与路由" drop the numeric prefix (the order is not a procedure the
+user must follow) and become larger section headings (`h3`, 17 px, bold) so
+they separate clearly from provider fields; previously the second heading was
+smaller than the first. Affected surface: `SettingsTabGeneral.tsx`. No
+behaviour, protocol or settings-shape change. Verification: `tsc`, frontend
+gates, `vite build`, heading text present in the bundle. No gate references
+the old strings.
+
+Result record — Changed: both headings as planned. Verified: `tsc`, all
+`npm run build` gates and `vite build` passed through the Tauri build script
+on Linux. Real-run: pending the user's Windows build. Commit:
+`fix(settings): unnumbered, larger 魔力回路 section headings`.
