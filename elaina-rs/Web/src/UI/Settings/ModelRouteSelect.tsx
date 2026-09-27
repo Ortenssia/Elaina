@@ -9,6 +9,9 @@ interface ModelRouteSelectProps {
   route: ModelRoute;
   groups: ModelChoiceGroup[];
   optional?: boolean;
+  /** Label and hint for the empty choice of an optional route. */
+  emptyLabel?: string;
+  emptyHint?: string;
   disabled?: boolean;
   className?: string;
   localWeights?: boolean;
@@ -17,7 +20,9 @@ interface ModelRouteSelectProps {
 
 // Encode both fields so identical model IDs at different providers stay distinct.
 export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
-  name, route, groups, optional = false, disabled, className, localWeights = false, onChange,
+  name, route, groups, optional = false, emptyLabel = "不启用",
+  emptyHint = "保存后不再使用此功能；选择模型可重新启用。",
+  disabled, className, localWeights = false, onChange,
 }) => {
   if (localWeights) {
     const providers = [...new Map(groups.map((group) => [normalizeTtsProvider(group.provider), group])).values()];
@@ -59,7 +64,7 @@ export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
           }
         }}
       >
-        <option value="" disabled={!optional}>{optional ? "不启用" : "请选择模型"}</option>
+        <option value="" disabled={!optional}>{optional ? emptyLabel : "请选择模型"}</option>
         {visibleGroups.map((group) => (
           <optgroup key={group.provider} label={group.provider}>
             {bound && !selected && group.provider === route.provider && (
@@ -76,7 +81,7 @@ export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
         ))}
       </select>
       {!bound && optional ? (
-        <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">保存后不再使用此功能；选择模型可重新启用。</span>
+        <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">{emptyHint}</span>
       ) : bound && !selected && !localWeights ? (
         <span className="mt-1 block text-[10px] text-amber-200/85">当前绑定已保留，但当前接口列表中没有此模型。请刷新列表、重新选择，或在连接设置中添加手动模型。</span>
       ) : selected?.warning ? (

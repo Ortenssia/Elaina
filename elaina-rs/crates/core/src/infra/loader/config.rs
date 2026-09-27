@@ -492,6 +492,32 @@ impl Default for TravelerConfig {
     }
 }
 
+/// Lumos language-model roles, divided by function. Each non-chat role
+/// follows the chat model until a route is assigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelRole {
+    /// Speak as Elaina (live replies, RP, greetings, fused tool stream).
+    Chat,
+    /// Plan and run tools with the neutral planner prompt.
+    Agent,
+    /// Turn conversations into durable knowledge.
+    Memory,
+    /// Write Elaina's own texts (diary, offline journeys).
+    Narrative,
+}
+
+impl ModelRole {
+    /// Settings key of the route that serves this role.
+    pub fn route_key(self) -> &'static str {
+        match self {
+            Self::Chat => "reason_primary",
+            Self::Agent => "agent_primary",
+            Self::Memory => "memory_primary",
+            Self::Narrative => "narrative_primary",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RuntimeConfig {
     pub reason_primary: ModelRoute,
@@ -504,6 +530,16 @@ pub struct RuntimeConfig {
     pub tts_primary: ModelRoute,
     #[serde(default)]
     pub tts_backup: Option<ModelRoute>,
+    /// Lumos Agent role: plans and runs tools with the neutral planner
+    /// prompt. Empty means "follow the chat model" (`reason_primary`).
+    #[serde(default)]
+    pub agent_primary: ModelRoute,
+    /// Lumos Memory role: consolidation, lore extraction and maintenance.
+    #[serde(default)]
+    pub memory_primary: ModelRoute,
+    /// Lumos Narrative role: diary and offline journey stories.
+    #[serde(default)]
+    pub narrative_primary: ModelRoute,
     #[serde(default)]
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
@@ -714,6 +750,32 @@ impl RuntimeConfig {
         }
         self.companion.dialogue.normalize();
         self.roleplay.normalize();
+    }
+
+    /// The route that serves a Lumos role. Unassigned roles follow the chat
+    /// model, so configurations without role routes behave as before.
+    pub fn route_for(&self, role: ModelRole) -> &ModelRoute {
+        let assigned = match role {
+            ModelRole::Chat => return &self.reason_primary,
+            ModelRole::Agent => &self.agent_primary,
+            ModelRole::Memory => &self.memory_primary,
+            ModelRole::Narrative => &self.narrative_primary,
+        };
+        if assigned.is_enabled() {
+            assigned
+        } else {
+            &self.reason_primary
+        }
+    }
+
+    /// Whether a role has its own model rather than following the chat model.
+    pub fn role_is_assigned(&self, role: ModelRole) -> bool {
+        match role {
+            ModelRole::Chat => false,
+            ModelRole::Agent => self.agent_primary.is_enabled(),
+            ModelRole::Memory => self.memory_primary.is_enabled(),
+            ModelRole::Narrative => self.narrative_primary.is_enabled(),
+        }
     }
 }
 
@@ -979,4 +1041,41 @@ mod tests {
         assert_eq!(config.effective_emotion_decoration_style(), "lively");
     }
 
+}
+
+#[cfg(test)]
+mod model_role_tests {
+    use super::{ModelRole, ModelRoute, RuntimeConfig};
+
+    fn route(provider: &str, model: &str) -> ModelRoute {
+        ModelRoute { provider: provider.into(), model: model.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn unassigned_roles_follow_the_chat_model() {
+        let mut config = RuntimeConfig::default();
+        config.reason_primary = route("main", "chat");
+        for role in [ModelRole::Chat, ModelRole::Agent, ModelRole::Memory, ModelRole::Narrative] {
+            assert_eq!(config.route_for(role).model, "chat", "{role:?}");
+            assert!(!config.role_is_assigned(role));
+        }
+        // A half-filled route is not an assignment.
+        config.memory_primary = route("cheap", "");
+        assert_eq!(config.route_for(ModelRole::Memory).model, "chat");
+    }
+
+    #[test]
+    fn assigned_roles_use_their_own_model_independently() {
+        let mut config = RuntimeConfig::default();
+        config.reason_primary = route("main", "chat");
+        config.memory_primary = route("cheap", "memory-model");
+        config.narrative_primary = route("writer", "story-model");
+        assert_eq!(config.route_for(ModelRole::Memory).provider, "cheap");
+        assert_eq!(config.route_for(ModelRole::Narrative).model, "story-model");
+        assert_eq!(config.route_for(ModelRole::Agent).model, "chat");
+        assert_eq!(config.route_for(ModelRole::Chat).model, "chat");
+        assert!(config.role_is_assigned(ModelRole::Memory));
+        assert!(!config.role_is_assigned(ModelRole::Agent));
+        assert_eq!(ModelRole::Narrative.route_key(), "narrative_primary");
+    }
 }

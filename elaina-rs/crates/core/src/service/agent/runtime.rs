@@ -98,6 +98,7 @@ fn resolve_model_route<'a>(config: &'a RuntimeConfig, model_route: Option<&str>)
     match model_route.unwrap_or("reason_primary") {
         "reason_primary" => &config.reason_primary,
         "reason_backup" => &config.reason_backup,
+        "agent_primary" => config.route_for(crate::infra::loader::config::ModelRole::Agent),
         "vision_primary" => {
             tracing::warn!(
                 "vision_primary route not supported for agent loop; falling back to reason_primary"

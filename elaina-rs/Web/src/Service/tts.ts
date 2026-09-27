@@ -213,6 +213,10 @@ export interface RuntimeConfig {
   image_primary: ModelRoute;
   tts_primary: ModelRoute;
   tts_backup?: ModelRoute | null;
+  /** Lumos roles; an empty route follows reason_primary. */
+  agent_primary: ModelRoute;
+  memory_primary: ModelRoute;
+  narrative_primary: ModelRoute;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
   roleplay: RpConfig;
@@ -366,7 +370,14 @@ export function mergeMainSettingsDraft(
 }
 
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
-  config = { ...config, image_primary: config.image_primary ?? { provider: "", model: "" } };
+  const unset = () => ({ provider: "", model: "" });
+  config = {
+    ...config,
+    image_primary: config.image_primary ?? unset(),
+    agent_primary: config.agent_primary ?? unset(),
+    memory_primary: config.memory_primary ?? unset(),
+    narrative_primary: config.narrative_primary ?? unset(),
+  };
   const ttsProvider = normalizeTtsProvider(config.tts_primary.provider);
 
   const companion = {

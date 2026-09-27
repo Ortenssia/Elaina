@@ -65,7 +65,10 @@ pub fn should_use_streaming_tool_loop(
     tools: Option<&[Value]>,
     required_first_tool: Option<&str>,
 ) -> bool {
+    // An assigned Agent model plans tools itself; the fused stream would
+    // have the chat model plan and speak in one request instead.
     required_first_tool.is_none()
+        && !config.role_is_assigned(crate::infra::loader::config::ModelRole::Agent)
         && tools.is_some_and(|schemas| !schemas.is_empty())
         && selected_reason_route(config, model_route).supports_streaming_tools()
         && config
@@ -187,6 +190,12 @@ pub async fn run_agent_loop(
         single_use_tools,
     );
     let planning_system_prompt = tool_planning_system_prompt(system_prompt);
+    // Planning is the Agent function; the chat model still writes the reply.
+    let planner_route = if config.role_is_assigned(crate::infra::loader::config::ModelRole::Agent) {
+        Some(crate::infra::loader::config::ModelRole::Agent.route_key())
+    } else {
+        model_route
+    };
     runtime
         .run(
             config,
@@ -195,7 +204,7 @@ pub async fn run_agent_loop(
             messages,
             tools,
             dispatch_tool,
-            model_route,
+            planner_route,
         )
         .await
 }
@@ -365,6 +374,49 @@ mod tests {
             assert_eq!(
                 should_use_streaming_tool_loop(&config, None, Some(&tools), None),
                 api.supports_streaming_tools()
+            );
+        }
+    }
+
+    fn role_config(agent_assigned: bool) -> RuntimeConfig {
+        let mut config = RuntimeConfig::default();
+        config.reason_primary = make_route("chat-provider", "chat-model");
+        config.reason_primary.streaming_tools = true;
+        if agent_assigned {
+            config.agent_primary = make_route("agent-provider", "agent-model");
+        }
+        config
+    }
+
+    #[test]
+    fn assigned_agent_model_replaces_the_fused_stream_with_the_planner() {
+        let tools = vec![serde_json::json!({ "type": "function" })];
+        assert!(should_use_streaming_tool_loop(&role_config(false), None, Some(&tools), None));
+        assert!(!should_use_streaming_tool_loop(&role_config(true), None, Some(&tools), None));
+    }
+
+    #[tokio::test]
+    async fn planner_uses_the_agent_model_only_when_assigned() {
+        let tools = vec![serde_json::json!({ "type": "function" })];
+        for (assigned, provider) in [(false, "chat-provider"), (true, "agent-provider")] {
+            let mut messages = user_messages();
+            let error = run_agent_loop(
+                &role_config(assigned),
+                &HashMap::new(),
+                "system",
+                &mut messages,
+                Some(&tools),
+                &unused_dispatch,
+                None,
+                None,
+                None,
+                &[],
+            )
+            .await
+            .expect_err("no client is registered in this fixture");
+            assert!(
+                error.to_string().contains(&format!("'{provider}'")),
+                "planner must ask for {provider}: {error}"
             );
         }
     }

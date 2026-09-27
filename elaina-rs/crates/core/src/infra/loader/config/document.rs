@@ -25,6 +25,12 @@ struct ConfigFile {
     #[serde(default)]
     tts_backup: Option<ModelRoute>,
     #[serde(default)]
+    agent_primary: Option<ModelRoute>,
+    #[serde(default)]
+    memory_primary: Option<ModelRoute>,
+    #[serde(default)]
+    narrative_primary: Option<ModelRoute>,
+    #[serde(default)]
     providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     traveler: TravelerConfig,
@@ -64,6 +70,12 @@ struct RuntimeModels {
     tts_primary: Option<ModelRoute>,
     #[serde(default)]
     tts_backup: Option<ModelRoute>,
+    #[serde(default)]
+    agent_primary: Option<ModelRoute>,
+    #[serde(default)]
+    memory_primary: Option<ModelRoute>,
+    #[serde(default)]
+    narrative_primary: Option<ModelRoute>,
 }
 
 impl ConfigFile {
@@ -93,6 +105,13 @@ impl ConfigFile {
             tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
             image_primary: models.image_primary.or(self.image_primary).unwrap_or_default(),
             tts_backup: models.tts_backup.or(self.tts_backup),
+            // Optional Lumos roles: absent means "follow the chat model".
+            agent_primary: models.agent_primary.or(self.agent_primary).unwrap_or_default(),
+            memory_primary: models.memory_primary.or(self.memory_primary).unwrap_or_default(),
+            narrative_primary: models
+                .narrative_primary
+                .or(self.narrative_primary)
+                .unwrap_or_default(),
             providers,
             companion: self.companion,
             roleplay: self.roleplay,
@@ -141,6 +160,9 @@ pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
                 "image_primary": config.image_primary,
                 "tts_primary": config.tts_primary,
                 "tts_backup": config.tts_backup,
+                "agent_primary": config.agent_primary,
+                "memory_primary": config.memory_primary,
+                "narrative_primary": config.narrative_primary,
             },
             "memory": config.memory,
             "agent_runtime": config.agent_runtime,
@@ -192,5 +214,26 @@ mod image_route_tests {
         let loaded = decode(&encode(&config).unwrap()).unwrap();
         assert_eq!(loaded.image_primary.provider,"art");
         assert_eq!(loaded.image_primary.model,"gpt-image-1");
+    }
+
+    #[test]
+    fn lumos_role_routes_round_trip_and_default_to_unassigned() {
+        // A settings file from before the roles existed has none of the keys.
+        let mut value: serde_yaml::Value = serde_yaml::from_str(&encode(&RuntimeConfig::default()).unwrap()).unwrap();
+        for key in ["agent_primary", "memory_primary", "narrative_primary"] {
+            value["runtime"]["models"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String(key.into()));
+        }
+        let mut config = decode(&serde_yaml::to_string(&value).unwrap()).unwrap();
+        assert!(!config.agent_primary.is_enabled());
+        assert!(!config.memory_primary.is_enabled());
+        assert!(!config.narrative_primary.is_enabled());
+        config.memory_primary = ModelRoute { provider: "cheap".into(), model: "memory-model".into(), ..Default::default() };
+        config.agent_primary = ModelRoute { provider: "tools".into(), model: "planner".into(), ..Default::default() };
+        let yaml = encode(&config).unwrap();
+        assert!(yaml.contains("memory_primary"));
+        let loaded = decode(&yaml).unwrap();
+        assert_eq!(loaded.memory_primary.model, "memory-model");
+        assert_eq!(loaded.agent_primary.provider, "tools");
+        assert!(!loaded.narrative_primary.is_enabled());
     }
 }

@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
-use crate::infra::loader::config::{MemoryConfig, RuntimeConfig};
+use crate::infra::loader::config::{MemoryConfig, ModelRole, RuntimeConfig};
 use crate::infra::providers::client_factory::{build_client_for_provider, build_clients};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 #[cfg(test)]
@@ -362,24 +362,24 @@ impl MemoryService {
 
     pub async fn generate_lore_from_seed(&self, seed_word: &str) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
-            lore_builder::generate_lore_from_seed(&client, &config.reason_primary.model, seed_word)
-                .await
+        let route = config.route_for(ModelRole::Memory);
+        if let Some(client) = build_client_for_provider(&config, &route.provider) {
+            lore_builder::generate_lore_from_seed(&client, &route.model, seed_word).await
         } else {
             Err(crate::AppError::NotFound(
-                "No primary reasoning client configured".into(),
+                "No memory model client configured".into(),
             ))
         }
     }
 
     pub async fn extract_lore_from_text(&self, raw_text: &str) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
-            lore_builder::extract_lore_from_text(&client, &config.reason_primary.model, raw_text)
-                .await
+        let route = config.route_for(ModelRole::Memory);
+        if let Some(client) = build_client_for_provider(&config, &route.provider) {
+            lore_builder::extract_lore_from_text(&client, &route.model, raw_text).await
         } else {
             Err(crate::AppError::NotFound(
-                "No primary reasoning client configured".into(),
+                "No memory model client configured".into(),
             ))
         }
     }
@@ -394,17 +394,18 @@ impl MemoryService {
 
     async fn maintenance_on_worker(&self, apply_safe_updates: bool) -> Result<Value> {
         let config = self.current_config();
-        if let Some(client) = build_client_for_provider(&config, &config.reason_primary.provider) {
+        let route = config.route_for(ModelRole::Memory);
+        if let Some(client) = build_client_for_provider(&config, &route.provider) {
             maintenance::run_memory_maintenance(
                 self.repo.as_ref(),
                 &client,
-                &config.reason_primary.model,
+                &route.model,
                 apply_safe_updates,
             )
             .await
         } else {
             Err(crate::AppError::NotFound(
-                "No primary reasoning client configured".into(),
+                "No memory model client configured".into(),
             ))
         }
     }

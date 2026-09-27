@@ -76,9 +76,12 @@ impl MemoryService {
             return Ok(MemoryDelta::default());
         }
         let config = self.current_config();
+        let route = config
+            .route_for(crate::infra::loader::config::ModelRole::Memory)
+            .clone();
         let client = crate::infra::providers::client_factory::build_client_for_provider(
             &config,
-            &config.reason_primary.provider,
+            &route.provider,
         )
             .ok_or_else(|| AppError::Config("Memory reasoning provider is unavailable".into()))?;
         let repo = self.repo.clone();
@@ -90,8 +93,8 @@ impl MemoryService {
             .unwrap_or("Normal");
         consolidator::extract_memory_delta(
             &client,
-            &config.reason_primary.model,
-            config.reason_primary.effective_thinking_mode(),
+            &route.model,
+            route.effective_thinking_mode(),
             &job.user_input,
             &job.ja_text,
             &job.zh_text,

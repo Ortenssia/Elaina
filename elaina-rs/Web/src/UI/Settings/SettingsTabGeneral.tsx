@@ -30,7 +30,7 @@ import {
   type TtsProviderMatrixEntry,
 } from "../../Service/tts";
 import { type useNavigationConfig, type CustomNavigationConfig } from "./useNavigationConfig";
-import type { RouteKey, SettingsTab } from "../../Service/settingsTypes";
+import { LUMOS_ROLE_ROUTE_KEYS, type RouteKey, type SettingsTab } from "../../Service/settingsTypes";
 import type {
   ProviderDescriptor,
   CapabilityDescriptor,
@@ -84,11 +84,14 @@ const routeGroups: {
   routes: [RouteKey, string, string][];
 }[] = [
   {
-    title: "推理模型",
-    subtitle: "决定 Elaina 怎样理解、推理与回应。",
+    title: "Lumos 模型分工",
+    subtitle: "按职能分配模型。未指定的职能跟随主推理核心，行为与以前相同。",
     accent: "from-amber-300/22 to-purple-400/10",
     routes: [
-      ["reason_primary", "主推理核心", "日常对话、角色回应和主要推理都会先经过这里。"],
+      ["reason_primary", "对话 · 主推理核心", "以伊蕾娜的身份开口：日常对话、角色扮演、主动问候，以及一边调用工具一边回答。"],
+      ["agent_primary", "行动", "判断是否需要工具并规划调用。指定后先由此模型规划，再由对话模型开口，每轮多一次请求。"],
+      ["memory_primary", "记忆", "把对话整理成长期记忆、用户事实与世界设定，并做记忆维护。"],
+      ["narrative_primary", "叙事", "撰写伊蕾娜自己的文字：旅行日记与不在一起时的旅途手记。"],
       ["reason_backup", "备用推理核心", "主模型失败或需要更稳妥输出时接管。"],
     ],
   },
@@ -114,6 +117,14 @@ const routeGroups: {
     routes: [["tts_primary", "语音合成", "把日语或双语文本炼成角色语音。"]],
   },
 ];
+
+/** Latency and cost are attributes of a role, shown next to it. */
+const ROLE_TRAITS: Partial<Record<RouteKey, { label: string; live: boolean; hint: string }>> = {
+  reason_primary: { label: "在线 · 影响回复速度", live: true, hint: "每次回复都会等待这个模型。" },
+  agent_primary: { label: "在线 · 影响回复速度", live: true, hint: "需要工具的回合会先等待它完成规划。" },
+  memory_primary: { label: "后台 · 可选经济模型", live: false, hint: "在回复之后运行，不影响回复速度；需要稳定输出 JSON。" },
+  narrative_primary: { label: "后台 · 看重文笔", live: false, hint: "在启动整理或写日记时运行，不影响回复速度。" },
+};
 
 const modelInputClass =
   "min-w-0 w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
@@ -321,13 +332,20 @@ const RouteCard: React.FC<RouteCardProps> = ({
   )?.capability;
   const styleCatalog = ttsCatalogEntry?.type === "style-bert" ? ttsCatalogEntry : undefined;
   const weightAvailable = routeKey !== "tts_primary" || Boolean(styleCatalog?.models.includes(route.model));
-  const optional = routeKey === "vision_primary" || routeKey === "asr_primary" || routeKey === "image_primary";
+  const followsChat = (LUMOS_ROLE_ROUTE_KEYS as readonly string[]).includes(routeKey);
+  const optional = followsChat || routeKey === "vision_primary" || routeKey === "asr_primary" || routeKey === "image_primary";
+  const roleTrait = ROLE_TRAITS[routeKey];
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
       <div className="mb-2.5 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</span>
+            {roleTrait && <span className={`rounded-full border px-1.5 py-px text-[9px] font-bold ${roleTrait.live
+              ? "border-amber-300/30 bg-amber-300/10 text-amber-200"
+              : "border-sky-300/25 bg-sky-300/10 text-sky-200"}`} title={roleTrait.hint}>{roleTrait.label}</span>}
+          </div>
           <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
         </div>
         <div className="flex flex-shrink-0 items-center gap-1.5">
@@ -348,7 +366,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
               ? "border-[var(--elaina-border-glass)] bg-white/5 text-[var(--elaina-text-muted)]"
               : routeStatusClass(route)
           }`}>
-            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : (optional && !isModelRouteEnabled(route) ? "未启用" : routeStatusLabel(route))}
+            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : (optional && !isModelRouteEnabled(route) ? (followsChat ? "跟随主模型" : "未启用") : routeStatusLabel(route))}
           </span>
         </div>
       </div>
@@ -358,6 +376,10 @@ const RouteCard: React.FC<RouteCardProps> = ({
           route={route}
           groups={modelGroups}
           optional={optional}
+          {...(followsChat ? {
+            emptyLabel: "跟随主推理核心",
+            emptyHint: "未指定：使用主推理核心。选择模型即可让此职能单独使用它。",
+          } : {})}
           localWeights={routeKey === "tts_primary"}
           disabled={activationBusy}
           className={modelInputClass}

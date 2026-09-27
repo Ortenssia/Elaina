@@ -262,6 +262,26 @@ assert.match(html, /<optgroup label="Unsaved"/);
 assert.match(html, />不启用<\/option>/);
 assert.doesNotMatch(html, /name="(?:vision_primary|asr_primary|tts_primary)_provider"|<datalist/);
 
+// Lumos roles: unassigned roles follow the chat model and say so.
+assert.match(html, /Lumos 模型分工/);
+for (const key of ["agent_primary", "memory_primary", "narrative_primary"]) {
+  assert.match(html, new RegExp(`<select name="${key}_model"`), `${key} is editable`);
+}
+assert.equal((html.match(/>跟随主推理核心<\/option>/g) ?? []).length, 3, "each role offers following the chat model");
+assert.equal((html.match(/>跟随主模型</g) ?? []).length, 3, "unassigned roles are labelled, not 未启用");
+assert.match(html, /在线 · 影响回复速度/);
+assert.match(html, /后台 · 可选经济模型/);
+assert.doesNotMatch(html, /1 · |2 · /, "section headings are unnumbered");
+render().updateRoute("memory_primary", { provider: "MultimodelAPI", model: "cheap-memory" });
+assert.deepEqual(runtimeConfig.memory_primary, { provider: "MultimodelAPI", model: "cheap-memory" });
+render().updateRoute("memory_primary", { provider: "", model: "" });
+assert.deepEqual(runtimeConfig.memory_primary, { provider: "", model: "" }, "a role can return to following");
+{
+  const { rebindProviderRoutes } = pure("src/Service/settings/modelRoutePolicy.ts");
+  const rebound = rebindProviderRoutes({ ...runtimeConfig, narrative_primary: { provider: "Old", model: "story" } }, "Old", "New");
+  assert.equal(rebound.narrative_primary.provider, "New", "provider rename carries role routes");
+}
+
 // Local speech synthesis keeps both real Style-Bert models and explicit GPT pairs.
 render().mergeTtsCatalog([
   { type: "style-bert", provider: "Style-Bert-VITS2-JPEXTRA", models: ["voice-a", "voice-b"], supported_languages: ["ja"], is_ready: true },
@@ -337,7 +357,7 @@ assert.ok(activeStops >= 2);
 assert.equal(renderMedia().micActive, false);
 assert.equal(renderMedia().cameraOpen, false);
 assert.ok(mediaCalls.every((call) => typeof call !== "string"), "disabling active media must not send it to any model");
-console.log("Magic Circuit executable regressions passed: source isolation, grouped selection, optional routes, media guards/races, refresh, persistence payloads and rendering.");
+console.log("Magic Circuit executable regressions passed: source isolation, grouped selection, optional routes, Lumos role routes, media guards/races, refresh, persistence payloads and rendering.");
 
 
 // Provider mutations must keep every persisted route, including optional backup

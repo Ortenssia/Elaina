@@ -282,10 +282,10 @@ impl AppRuntime {
 
         // 4. Retrieve LLM Client
         let clients = crate::infra::providers::client_factory::build_clients(&config);
-        let route = &config.reason_primary;
+        let route = config.route_for(crate::infra::loader::config::ModelRole::Narrative);
         let client = clients.get(&route.provider).ok_or_else(|| {
             crate::AppError::Other(format!(
-                "Primary reasoning provider client '{}' not found",
+                "Narrative model provider client '{}' not found",
                 route.provider
             ))
         })?;

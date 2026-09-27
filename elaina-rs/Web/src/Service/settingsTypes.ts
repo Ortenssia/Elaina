@@ -25,7 +25,14 @@ export const MODEL_ROUTE_KEYS = [
   "asr_primary",
   "image_primary",
   "tts_primary",
+  // Lumos roles: optional; an empty route follows reason_primary.
+  "agent_primary",
+  "memory_primary",
+  "narrative_primary",
 ] as const;
+
+/** Lumos role routes that follow the chat model while unassigned. */
+export const LUMOS_ROLE_ROUTE_KEYS = ["agent_primary", "memory_primary", "narrative_primary"] as const;
 
 export type RouteKey = (typeof MODEL_ROUTE_KEYS)[number];
 

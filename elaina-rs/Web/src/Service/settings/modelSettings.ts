@@ -41,6 +41,9 @@ export const CAPABILITY_BY_ROUTE: Partial<Record<RouteKey, RouteCapability>> = {
   vision_primary: { id: "capability.vision_analysis", label: "视觉理解" },
   asr_primary: { id: "capability.speech_recognition", label: "语音听写" },
   image_primary: { id: "capability.image_generation", label: "图片生成" },
+  agent_primary: TEXT_CAPABILITY,
+  memory_primary: TEXT_CAPABILITY,
+  narrative_primary: TEXT_CAPABILITY,
 };
 
 interface UseModelSettingsParams {

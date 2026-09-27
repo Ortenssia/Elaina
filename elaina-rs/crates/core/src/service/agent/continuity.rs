@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::domain::life::state::{LifeState, OfflineStory, OfflineTravelBridge};
 use crate::infra::database::agent_memory::AgentMemoryStore;
 use crate::infra::database::MemoryRepo;
-use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::config::{ModelRole, RuntimeConfig};
 use crate::infra::providers::client_factory::build_client_for_provider;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::DialogueTurn;
@@ -79,9 +79,11 @@ impl ContinuityPlanner {
         }
     }
 
-    fn route(&self) -> Option<(OpenAiCompatClient, String, String)> {
+    /// Idle decisions are conversational initiative (Chat); offline stories
+    /// are Elaina's own writing (Narrative).
+    fn route(&self, role: ModelRole) -> Option<(OpenAiCompatClient, String, String)> {
         let config = self.config.read().ok()?;
-        let route = &config.reason_primary;
+        let route = config.route_for(role);
         if route.model.trim().is_empty() {
             return None;
         }
@@ -103,7 +105,7 @@ impl ContinuityPlanner {
         if idle_minutes < 30 {
             return IdleDecision::silent();
         }
-        let Some((client, model, session_id)) = self.route() else {
+        let Some((client, model, session_id)) = self.route(ModelRole::Chat) else {
             return IdleDecision::silent();
         };
         let Some(last_user_interaction_at) = last_user_interaction_at else {
@@ -190,7 +192,7 @@ impl ContinuityPlanner {
             );
             return None;
         }
-        let Some((client, model, session_id)) = self.route() else {
+        let Some((client, model, session_id)) = self.route(ModelRole::Narrative) else {
             return None;
         };
         let turns = match self.repo.get_recent_dialogue_turns(8, &session_id) {
