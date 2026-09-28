@@ -134,9 +134,11 @@ async fn diary_narration_keeps_valid_segments_after_provider_failure() {
     let fixture = Fixture::new();
     let good = fixture.audio("good.wav", 1_000, &[21, 22]);
     fixture.replies([Reply::Error, Reply::Finished(json!({"wav_path": good}))]);
+    let (segments, rewrites) = collect_diary_narration_segments(CONTENT, "zh").unwrap();
+    assert!(rewrites.is_empty());
     let result = fixture
         .runtime
-        .synthesize_diary_narration(CONTENT, &fixture.root.join("assets"))
+        .synthesize_diary_narration(&segments, "zh", &fixture.root.join("assets"))
         .await
         .unwrap();
     assert_eq!(std::fs::read(result).unwrap(), std::fs::read(good).unwrap());
@@ -185,17 +187,94 @@ async fn diary_narration_rejects_incompatible_formats_and_empty_content() {
         Reply::Finished(json!({"wav_path": second})),
     ]);
     let assets = fixture.root.join("assets");
+    let (segments, _) = collect_diary_narration_segments(CONTENT, "zh").unwrap();
     let error = fixture
         .runtime
-        .synthesize_diary_narration(CONTENT, &assets)
+        .synthesize_diary_narration(&segments, "zh", &assets)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("incompatible formats"));
     assert!(!assets.join("narration.wav").exists());
     assert!(fixture
         .runtime
-        .synthesize_diary_narration("<p></p>", &assets)
+        .synthesize_diary_narration(&[], "zh", &assets)
         .await
         .is_err());
     assert_eq!(fixture.speech.commands.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn diary_narration_rewrites_chinese_spans_before_japanese_tts_dispatch() {
+    let fixture = Fixture::new();
+    let first = fixture.audio("first.wav", 1_000, &[11, 12]);
+    let second = fixture.audio("second.wav", 1_000, &[21, 22]);
+    fixture.replies([
+        Reply::Finished(json!({"wav_path": first})),
+        Reply::Finished(json!({"wav_path": second})),
+    ]);
+
+    let (mut segments, rewrite_indices) = collect_diary_narration_segments(CONTENT, "ja").unwrap();
+    assert_eq!(rewrite_indices, [0, 1]);
+    apply_diary_narration_rewrite(
+        &mut segments,
+        &rewrite_indices,
+        r#"["今日は最初の文です。","次は二番目の文です。"]"#,
+        "ja",
+    )
+    .unwrap();
+    let output = fixture
+        .runtime
+        .synthesize_diary_narration(&segments, "ja", &fixture.root.join("assets"))
+        .await
+        .unwrap();
+
+    assert!(output.exists());
+    assert!(CONTENT.contains("第一句。"));
+    let commands = fixture.speech.commands.lock().unwrap();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].payload["text"], "今日は最初の文です。");
+    assert_eq!(commands[0].payload["language"], "ja");
+    assert_eq!(commands[0].payload["mood"], "Normal");
+    assert_eq!(commands[0].payload["speed"], 0.85);
+    assert_eq!(commands[1].payload["text"], "次は二番目の文です。");
+    assert_eq!(commands[1].payload["language"], "ja");
+    assert_eq!(commands[1].payload["mood"], "Happy");
+    assert_eq!(commands[1].payload["speed"], 1.15);
+}
+
+#[test]
+fn diary_narration_rejects_invalid_rewrites_before_tts_dispatch() {
+    let (mut segments, rewrite_indices) = collect_diary_narration_segments(CONTENT, "ja").unwrap();
+    let original = segments
+        .iter()
+        .map(|segment| segment.text.clone())
+        .collect::<Vec<_>>();
+
+    let wrong_count = apply_diary_narration_rewrite(
+        &mut segments,
+        &rewrite_indices,
+        r#"["今日は最初の文です。"]"#,
+        "ja",
+    )
+    .unwrap_err();
+    assert!(wrong_count.to_string().contains("expected 2"));
+    let wrong_language = apply_diary_narration_rewrite(
+        &mut segments,
+        &rewrite_indices,
+        r#"["今日は最初の文です。","第二句。"]"#,
+        "ja",
+    )
+    .unwrap_err();
+    assert!(wrong_language.to_string().contains("segment 1"));
+    assert_eq!(
+        segments
+            .iter()
+            .map(|segment| segment.text.clone())
+            .collect::<Vec<_>>(),
+        original
+    );
+    assert!(
+        apply_diary_narration_rewrite(&mut segments, &rewrite_indices, "not JSON", "ja").is_err()
+    );
+    assert!(collect_diary_narration_segments("<p></p>", "ja").is_err());
 }

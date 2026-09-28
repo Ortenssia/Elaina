@@ -7,6 +7,9 @@ use crate::domain::life::narrative::LumosTaskKind;
 use crate::domain::life::time_awareness::{TimeContext, TimeContextOverrides};
 use crate::runtime::AppRuntime;
 use crate::service::agent::world_artifacts::write_world_html_artifact_record;
+use crate::service::speech::tts_preflight::{
+    validate_rewritten_voice_text, validate_voice_text, VoiceTextValidationResult,
+};
 use crate::Result;
 
 /// HTML diary template with Elaina's theme.
@@ -368,9 +371,15 @@ impl AppRuntime {
             task_id
         };
         if let Some(task_id) = narration_task_id {
-            let narration_result = self
-                .synthesize_diary_narration(&raw_content, &assets_dir)
-                .await;
+            let narration_result = async {
+                let language = config.companion.tts_speech_language.as_str();
+                let segments =
+                    prepare_diary_narration_segments(&raw_content, language, client, &route.model)
+                        .await?;
+                self.synthesize_diary_narration(&segments, language, &assets_dir)
+                    .await
+            }
+            .await;
             match &narration_result {
                 Ok(path) => tracing::info!("Diary narration saved to {:?}", path),
                 Err(e) => tracing::warn!("Failed to synthesize diary narration: {e}"),
@@ -456,28 +465,26 @@ impl AppRuntime {
         summary
     }
 
-    /// Synthesize TTS narration for the diary content.
-    /// Parses annotated spans, calls TTS per segment, and concatenates valid WAVs.
+    /// Synthesize prepared diary speech segments and concatenate valid WAVs.
     async fn synthesize_diary_narration(
         &self,
-        html_content: &str,
+        segments: &[NarratedSegment],
+        language: &str,
         assets_dir: &std::path::Path,
     ) -> Result<std::path::PathBuf> {
-        let segments = parse_annotated_spans(html_content);
         if segments.is_empty() {
             return Err(crate::AppError::Other(
-                "No annotated spans found in diary content".into(),
+                "No speakable annotated spans found in diary content".into(),
             ));
         }
 
         std::fs::create_dir_all(assets_dir)?;
-        let lang = self.current_runtime_config().companion.tts_speech_language;
 
         let mut wav_paths: Vec<std::path::PathBuf> = Vec::new();
         for (i, seg) in segments.iter().enumerate() {
             let params = serde_json::json!({
                 "speed": seg.speed,
-                "language": lang,
+                "language": language,
             });
 
             let result = self
@@ -562,6 +569,105 @@ impl AppRuntime {
         crate::infra::audio::wav::parse_wav_layout(&std::fs::read(wav)?)?;
         Ok(wav.to_string())
     }
+}
+
+/// Keep the visible diary intact while preparing its speech in the selected language.
+async fn prepare_diary_narration_segments(
+    html_content: &str,
+    language: &str,
+    client: &crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+    model: &str,
+) -> Result<Vec<NarratedSegment>> {
+    let (mut segments, rewrite_indices) = collect_diary_narration_segments(html_content, language)?;
+    if rewrite_indices.is_empty() {
+        return Ok(segments);
+    }
+
+    let source_texts: Vec<&str> = rewrite_indices
+        .iter()
+        .map(|&index| segments[index].text.as_str())
+        .collect();
+    let input = serde_json::to_string(&source_texts)?;
+    let system_prompt = format!(
+        "You prepare diary narration for speech synthesis. Rewrite each input sentence into natural {language} speech, preserving its meaning and first-person perspective. Return exactly one plain-text sentence for each input, in the same order, as a JSON array of strings. Do not include HTML, markdown, explanations, or extra entries. For Japanese, every sentence must contain Japanese kana."
+    );
+    let response = client
+        .chat(model, &system_prompt, &input)
+        .await
+        .map_err(|error| {
+            crate::AppError::Other(format!(
+                "Diary narration rewrite for language '{language}' failed: {error}"
+            ))
+        })?;
+    apply_diary_narration_rewrite(&mut segments, &rewrite_indices, &response, language)?;
+    Ok(segments)
+}
+
+fn collect_diary_narration_segments(
+    html_content: &str,
+    language: &str,
+) -> Result<(Vec<NarratedSegment>, Vec<usize>)> {
+    let mut segments = Vec::new();
+    let mut rewrite_indices = Vec::new();
+    for mut segment in parse_annotated_spans(html_content) {
+        match validate_voice_text(&segment.text, language) {
+            VoiceTextValidationResult::Ready(cleaned) => segment.text = cleaned,
+            VoiceTextValidationResult::RewriteRequired { .. } => {
+                rewrite_indices.push(segments.len());
+            }
+            VoiceTextValidationResult::SkipEmpty { .. } => continue,
+            VoiceTextValidationResult::SkipLanguageMismatch { reason }
+            | VoiceTextValidationResult::SkipMixedLanguage { reason } => {
+                return Err(crate::AppError::Other(format!(
+                    "Diary narration cannot use language '{language}': {reason}"
+                )));
+            }
+        }
+        segments.push(segment);
+    }
+    if segments.is_empty() {
+        return Err(crate::AppError::Other(
+            "No speakable annotated spans found in diary content".into(),
+        ));
+    }
+    Ok((segments, rewrite_indices))
+}
+
+fn apply_diary_narration_rewrite(
+    segments: &mut [NarratedSegment],
+    rewrite_indices: &[usize],
+    response: &str,
+    language: &str,
+) -> Result<()> {
+    let rewritten: Vec<String> =
+        serde_json::from_str(&sanitize_json_response(response)).map_err(|error| {
+            crate::AppError::Parse(format!(
+                "Diary narration rewrite must be a JSON string array: {error}"
+            ))
+        })?;
+    if rewritten.len() != rewrite_indices.len() {
+        return Err(crate::AppError::Parse(format!(
+            "Diary narration rewrite returned {} sentences; expected {}",
+            rewritten.len(),
+            rewrite_indices.len()
+        )));
+    }
+
+    let mut validated = Vec::with_capacity(rewritten.len());
+    for (source_index, text) in rewrite_indices.iter().zip(rewritten) {
+        match validate_rewritten_voice_text(&text, language) {
+            VoiceTextValidationResult::Ready(cleaned) => validated.push(cleaned),
+            other => {
+                return Err(crate::AppError::Other(format!(
+                    "Diary narration rewrite for segment {source_index} is invalid for language '{language}': {other:?}"
+                )));
+            }
+        }
+    }
+    for (&index, text) in rewrite_indices.iter().zip(validated) {
+        segments[index].text = text;
+    }
+    Ok(())
 }
 
 /// Parse `<span data-mood="..." data-speed="...">text</span>` from diary content.

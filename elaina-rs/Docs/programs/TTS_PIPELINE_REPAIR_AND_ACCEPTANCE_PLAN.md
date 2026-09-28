@@ -6692,3 +6692,115 @@ Verified (Linux, Node 22):
 Real-run result: pending; perceived pacing and phrasing need listening.
 
 Commit: `feat(speech): keep waiting cues until the first reply audio`.
+
+## Step 47 - Diary Narration Uses The Selected Voice Language (2026-09-29)
+
+Status: Completed.
+
+Scope:
+
+- Repair the daily diary narration failure reported on 2026-09-28: all 16
+  Chinese diary spans were sent to Japanese TTS and rejected with
+  `tts.voice_text.language_mismatch`. Keep the visible diary and reflection
+  content unchanged while producing speech text in the configured language.
+
+Affected surfaces:
+
+- `crates/core/src/runtime/diary.rs`
+- `crates/core/src/runtime/diary_narration_tests.rs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No path, persistence, protocol, or platform-specific behavior changes.
+- Use the existing narrative model route and TTS command; preserve configured
+  provider and language rather than switching engines.
+
+Implementation steps:
+
+1. Parse the annotated diary spans once and validate each proposed speech text
+   against the selected TTS language before any provider dispatch.
+2. Rewrite mismatched spans together through the narrative model as a JSON
+   array, preserving sentence order, mood, and speed. Validate the returned
+   count and every rewritten span; never send rejected source text to TTS.
+3. Preserve already valid spans and skip only empty, non-speakable spans.
+   Report an actionable narration failure when the rewrite fails or is invalid.
+4. Add focused executable coverage for Japanese narration from Chinese diary
+   spans, preserved annotation values, malformed rewrite output, and existing
+   partial-provider-failure behavior.
+
+Verification:
+
+- Build the affected Rust layer, run focused diary narration tests and the
+  relevant workspace check, and inspect the final diff for unrelated changes.
+- Run a background-silent executable fixture through the real diary dispatch
+  and WAV assembly path with scripted TTS results.
+
+Real-run plan:
+
+- Rebuild the Windows debug app and run the focused executable narration path
+  without foreground desktop interaction. Record any unavailable live model
+  or database dependency instead of treating source inspection as acceptance.
+
+Startup sync plan:
+
+- Use the repository debug deployment script after a successful Windows Tauri
+  build and record the resulting Startup artifact status.
+
+Rollback/follow-up risks:
+
+- A narrative model rewrite can fail or return malformed JSON. In that case
+  narration must fail clearly while the already saved diary and reflection
+  continue, without mislabeling Chinese text as Japanese speech.
+
+Commit planned: `fix(diary): prepare narration in selected voice language`.
+
+Changed:
+
+- Diary narration now validates every annotated span against the configured
+  speech language. Spans needing translation are sent as one ordered JSON array
+  to the existing narrative model; the returned count and every sentence are
+  validated before any TTS command is dispatched. The saved diary HTML and
+  reflection input retain their original text, mood, and speed annotations.
+- Empty speech spans are skipped. Invalid or failed rewrites produce a specific
+  narration task failure; successful spans still retain the existing per-segment
+  provider failure behavior and WAV assembly.
+- Added executable fixture coverage for Chinese source to Japanese TTS payload,
+  mood/speed preservation, malformed/wrong-language rewrites, partial provider
+  failure, and incompatible/empty audio handling.
+
+Verified (Windows, 2026-09-29):
+
+- Targeted `rustfmt --check` on the two edited Rust files and `git diff --check`
+  passed. The workspace-wide format check still reports pre-existing formatting
+  differences in unrelated files and was not applied to them.
+- `cargo test -p elaina-core diary_narration --lib -- --test-threads=1` passed:
+  4 tests. The fixture dispatched real `SpeechSynthesize` commands to its
+  scripted speech service and assembled a WAV without foreground interaction.
+  `PostgresDatabase::isolated_from_env` used an automatically removed test schema.
+- `cargo check --workspace` passed. `build_debug.bat` passed the Windows
+  `cargo build -p elaina-tauri` and embedded Web bundle verification.
+
+Real-run result:
+
+- Background-silent executable fixture verified the speech payload and final
+  audio artifact. No live narrative model or voice provider was invoked;
+  translation quality and audible output remain unverified.
+
+Startup sync:
+
+- `build_debug.bat` deployed the debug executable to repository-root
+  `Startup/elaina-tauri-debug.exe`. Built and deployed SHA-256 both equal
+  `F3DFB29F3FEC511A5C55C38551618156D9C25615B029DA769CC541695530C52F`.
+  No running copy was stopped.
+
+Problems and remaining risks:
+
+- The first focused test run lacked `ELAINA_DATABASE_URL`, so three fixture
+  tests stopped during setup. Loading only that setting from the local `.env`
+  into the test process resolved the issue; all four tests then passed.
+- A model can still return malformed or poor translated text. Malformed or
+  language-invalid output now fails narration before TTS; semantic quality
+  requires a later live diary run. The saved diary and reflection continue.
+
+Commit: `fix(diary): prepare narration in selected voice language`.
