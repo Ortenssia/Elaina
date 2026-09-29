@@ -57,8 +57,8 @@ impl RpStreamOutput {
 
 /// Incremental newline-delimited RP response decoder.
 ///
-/// A line is published only after the complete JSON object validates. No
-/// partially parsed language region can reach the UI, TTS, or memory.
+/// A line is published only after its schema and Chinese display text validate.
+/// The stream emitter repairs any speech-language mismatch before TTS.
 pub struct RpBeatStreamParser {
     pending: String,
     raw: String,
@@ -282,9 +282,9 @@ impl RpBeatStreamParser {
                 "RP beat narrationZh is forbidden on the active surface/narration policy".into(),
             ));
         }
-        if beat.speech_zh.trim().is_empty() != beat.speech.trim().is_empty() {
+        if beat.speech_zh.trim().is_empty() && !beat.speech.trim().is_empty() {
             return Err(AppError::Parse(
-                "RP beat speechZh and speech must either both be empty or both be non-empty".into(),
+                "RP beat speech requires a Chinese spoken source".into(),
             ));
         }
         for (label, text) in [
@@ -314,28 +314,18 @@ impl RpBeatStreamParser {
                 "RP beat speech exceeded {MAX_SPEECH_CHARS} characters"
             )));
         }
-        let Some(beat_voice_language) = normalize_voice_language(&beat.speech_language) else {
+        if normalize_voice_language(&beat.speech_language).is_none() {
             return Err(AppError::Parse(format!(
                 "RP beat speechLanguage '{}' is not supported",
                 beat.speech_language
             )));
-        };
-        if beat_voice_language != self.voice_language {
-            return Err(AppError::Parse(format!(
-                "RP beat speechLanguage '{}' does not match configured '{}'",
-                beat.speech_language, self.voice_language
-            )));
         }
-        if !beat.speech.trim().is_empty() {
-            beat.speech = match validate_voice_text(&beat.speech, &self.voice_language) {
-                VoiceTextValidationResult::Ready(cleaned) => cleaned,
-                _ => {
-                    return Err(AppError::Parse(format!(
-                        "RP beat speech is not valid clean {} TTS text",
-                        self.voice_language
-                    )))
-                }
-            };
+        if beat.speech_language == self.voice_language {
+            if let VoiceTextValidationResult::Ready(cleaned) =
+                validate_voice_text(&beat.speech, &self.voice_language)
+            {
+                beat.speech = cleaned;
+            }
         }
         if !matches!(
             beat.emotion.as_str(),

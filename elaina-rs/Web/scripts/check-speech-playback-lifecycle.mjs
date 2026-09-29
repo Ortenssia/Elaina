@@ -401,7 +401,6 @@ for (const malformedBeat of [
   { pauseAfterMs: Number.POSITIVE_INFINITY },
   { pauseAfterMs: 1501 },
   { finalBeat: 0 },
-  { speechZh: "你终于来了。", speech: "" },
   { speechZh: "", speech: "やっと来ましたね。" },
   { narrationZh: "", speechZh: "", speech: "" },
   { mode: "companion", narrationZh: "她抬起眼。" },

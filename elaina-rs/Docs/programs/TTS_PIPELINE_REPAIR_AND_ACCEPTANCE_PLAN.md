@@ -920,6 +920,8 @@ Protocol and event contracts:
 - `Web/src/Service/eventBus.ts`
 - `Web/src/Service/objectEvents.ts`
 - `Web/src/Service/objectRuntimeState.ts`
+- `Web/scripts/check-speech-playback-lifecycle.mjs` (align the existing RP
+  malformed-beat fixture with the new pending-speech state)
 
 Dialogue and voice-text production:
 
@@ -6804,3 +6806,124 @@ Problems and remaining risks:
   requires a later live diary run. The saved diary and reflection continue.
 
 Commit: `fix(diary): prepare narration in selected voice language`.
+
+## Step 48 - Enforce Voice Language Across Reply Paths (2026-09-29)
+
+Status: Completed (build verified; live speech behavior pending a functional run).
+
+Scope:
+
+- Keep the selected TTS language authoritative across streamed Companion/RP
+  replies and direct synthesis. Recover a streamed beat whose speech text is in
+  the wrong language from its Chinese spoken text without losing the visible
+  reply. Preserve the existing fast path for valid speech.
+
+Affected surfaces:
+
+- `crates/core/src/service/dialogue/companion_stream.rs`
+- `crates/core/src/service/dialogue/rp.rs`
+- `crates/core/src/service/dialogue/service.rs`
+- `crates/core/src/service/speech/tts.rs`
+- `Web/src/Service/companionBeatEvents.ts`
+- `Web/src/Service/rpBeatEvents.ts`
+- `Web/src/Service/objectRuntimeState.ts`
+- `Web/scripts/check-speech-playback-lifecycle.mjs`
+- this planning and result record
+
+Path/OS compatibility check:
+
+- No new paths, persistence fields, protocol fields, platform dependencies, or
+  provider selection changes. The existing speech language validator remains
+  the shared gate; every TTS request must use the selected language.
+
+Implementation steps:
+
+1. Keep wire format and semantic Chinese text checks strict, but allow a beat
+   with invalid/missing target-language speech to reach the display pipeline
+   as a repair candidate instead of aborting the whole reply.
+2. In the dialogue stream emitter, hold audio from the first invalid beat
+   onward. After the model stream completes, rewrite invalid beats from their
+   Chinese spoken text through the configured reasoning route with a bounded
+   timeout. Validate every rewrite before enqueueing TTS; preserve speech
+   order and already valid early audio. Report failures and leave text visible.
+3. Use the repaired speech in final reply state, and prevent a second fallback
+   rewrite after a streaming repair attempt.
+4. Remove TTS service's silent language auto-switch on preflight mismatch so
+   an explicit/configured language cannot become another language downstream.
+5. Keep the frontend's existing Chinese beat visible when its speech is empty
+   pending repair; do not surface rejected speech as a target-language caption.
+
+Verification:
+
+- Inspect the focused diff and Rust formatting; run workspace type checking,
+  build the affected Rust layer and frontend, and rebuild the Windows debug
+  application.
+- Record the executable verification limitation if no user-requested test run
+  is available for the modified speech path.
+
+Real-run plan:
+
+- Background-silent build and deployment evidence; live provider translation,
+  audible quality, and streamed repair behavior remain to be verified in a
+  user-requested functional run.
+
+Startup sync plan:
+
+- Use `build_debug.bat` to deploy the verified Windows debug executable into
+  the repository-root `Startup` directory and compare SHA-256.
+
+Rollback/follow-up risks:
+
+- A repaired beat can add one model-call delay after its text appears. Provider
+  failure, timeout, or invalid translation must not send source Chinese to
+  Japanese TTS. Script checks cannot prove semantic equivalence; quality
+  evaluation remains separate.
+
+Commit planned: `fix(speech): keep configured language across streamed replies`.
+
+Implementation result:
+
+- Companion and RP stream parsers retain schema, Chinese display, and length
+  checks while forwarding missing or wrong-language speech to the emitter as a
+  repair candidate. The emitter publishes the Chinese beat immediately,
+  buffers audio from the first invalid candidate, and rewrites those candidates
+  from their Chinese spoken lines in one bounded model call. Rewrites are
+  validated before TTS; failed rewrites leave the display text and produce a
+  voice failure event.
+- Final reply state and RP persistence use the repaired speech. The existing
+  non-stream fallback does not run again after a stream repair attempt.
+- Direct TTS synthesis now keeps the selected language and rejects mismatched
+  text instead of silently switching to the detected language. Frontend event
+  parsing accepts a Chinese beat with empty pending speech and does not label
+  that empty candidate as translated caption text. The existing malformed-beat
+  fixture was aligned with this wire contract; no new test was added.
+
+Verification result:
+
+- `cargo check --workspace` passed on Windows after the final Rust changes.
+- `tsc.cmd` and `vite.cmd build` passed for the frontend. Vite reported only
+  its usual dynamic-import and bundle-size advisories. `build_debug.bat`
+  rebuilt the Windows debug application after the frontend build.
+- Focused diff review and `git -c core.whitespace=cr-at-eol diff --check`
+  passed. Targeted `rustfmt --check` reported only formatting differences in
+  untouched source sections, so no whole-file reformat was applied.
+- No executable tests or live model/TTS run were requested or performed. The
+  translation quality, audio order during a real stream, and provider failure
+  behavior remain unverified at runtime.
+
+Startup sync result:
+
+- `build_debug.bat` synchronized the Windows debug executable to repository
+  `Startup/elaina-tauri-debug.exe`. Built and deployed SHA-256 both equal
+  `6CA97330D043D01C77D096815EAFECDCE466E5B6DD2145EA03B6EE67772D2E1E`.
+  No running copy was stopped.
+
+Problems and remaining risks:
+
+- Frontend beat validators initially rejected a Chinese beat while its speech
+  was pending repair; both validators and the caption mapping were updated.
+- A rejected voice candidate adds one model-call delay after its Chinese text
+  appears. A failed or poor rewrite can leave the turn silent or inaccurate;
+  script validation cannot prove semantic equivalence.
+
+Commit: `fix(speech): keep configured language across streamed replies`.

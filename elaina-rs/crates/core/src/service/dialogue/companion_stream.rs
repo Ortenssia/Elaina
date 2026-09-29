@@ -241,24 +241,25 @@ impl CompanionBeatStreamParser {
                 "Companion spokenZh must be non-empty natural Chinese dialogue".into(),
             ));
         }
-        if beat.speech.trim().is_empty() || beat.speech.chars().count() > MAX_TEXT_CHARS {
+        if beat.speech.chars().count() > MAX_TEXT_CHARS {
             return Err(AppError::Parse(
-                "Companion speech must be non-empty bounded TTS text".into(),
+                "Companion speech must be bounded TTS text".into(),
             ));
         }
-        if beat.speech_language != self.voice_language {
+        if normalize_voice_language(&beat.speech_language).is_none() {
             return Err(AppError::Parse(
-                "Companion speech does not match the configured voice language".into(),
+                "Companion speechLanguage is not supported".into(),
             ));
         }
-        beat.speech = match validate_voice_text(&beat.speech, &self.voice_language) {
-            VoiceTextValidationResult::Ready(cleaned) => cleaned,
-            _ => {
-                return Err(AppError::Parse(
-                    "Companion speech does not match the configured voice language".into(),
-                ))
+        // Keep the Chinese beat visible. The stream emitter repairs a missing or
+        // wrong-language speech candidate before it can reach TTS.
+        if beat.speech_language == self.voice_language {
+            if let VoiceTextValidationResult::Ready(cleaned) =
+                validate_voice_text(&beat.speech, &self.voice_language)
+            {
+                beat.speech = cleaned;
             }
-        };
+        }
         if !matches!(
             beat.emotion.as_str(),
             "Normal" | "Happy" | "Teasing" | "Sulking" | "Angry" | "Proud"

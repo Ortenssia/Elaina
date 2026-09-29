@@ -436,14 +436,10 @@ impl TtsService {
         }
         let provider = normalize_tts_provider(&config.tts_primary.provider)?;
 
-        // Preflight validation 1: Language support & text-language detection.
-        //
-        // When the configured language (e.g. "zh") doesn't match the actual
-        // text language (e.g. a Japanese startup greeting like おはよう…),
-        // the preflight rejects the text as a language mismatch.  We detect
-        // the real text language and retry so that mixed-language dialogue
-        // (Japanese openings, Chinese chat bubbles, etc.) still works.
-        let mut voice_lang = if config.companion.tts_speech_language.is_empty() {
+        // Keep the selected language authoritative. Translation belongs to the
+        // caller; silently switching languages here would make providers with
+        // different language support produce different spoken content.
+        let voice_lang = if config.companion.tts_speech_language.is_empty() {
             "ja".to_string()
         } else {
             config.companion.tts_speech_language.clone()
@@ -455,31 +451,8 @@ impl TtsService {
             _ => vec![],
         };
 
-        let clean = match preflight_voice_text_for_synthesis(text, &voice_lang) {
-            Ok(Some(cleaned)) => cleaned,
-            Ok(None) => return Ok(String::new()),
-            Err(preflight_err) => {
-                // If the configured language mismatches the text, try the
-                // detected language before giving up.
-                let detected = super::tts_preflight::detect_text_language(text);
-                if detected != voice_lang && supported_langs.contains(&detected) {
-                    tracing::info!(
-                        configured_lang = %voice_lang,
-                        detected_lang = detected,
-                        "TTS preflight rejected text; retrying with detected language"
-                    );
-                    match preflight_voice_text_for_synthesis(text, detected) {
-                        Ok(Some(cleaned)) => {
-                            voice_lang = detected.to_string();
-                            cleaned
-                        }
-                        Ok(None) => return Ok(String::new()),
-                        Err(_) => return Err(preflight_err),
-                    }
-                } else {
-                    return Err(preflight_err);
-                }
-            }
+        let Some(clean) = preflight_voice_text_for_synthesis(text, &voice_lang)? else {
+            return Ok(String::new());
         };
 
         if !supported_langs.contains(&voice_lang.as_str()) {

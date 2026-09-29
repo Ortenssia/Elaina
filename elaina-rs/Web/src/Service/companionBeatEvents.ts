@@ -91,7 +91,6 @@ export const parseCompanionBeatEvent = (
     || spokenZh.trim().length === 0
     || Array.from(spokenZh).length > 600
     || typeof speech !== "string"
-    || speech.trim().length === 0
     || Array.from(speech).length > 600
     || typeof speechLanguage !== "string"
     || !languages.has(speechLanguage)

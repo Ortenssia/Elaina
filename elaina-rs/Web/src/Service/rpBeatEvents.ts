@@ -150,7 +150,7 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
   const speechZhEmpty = speechZh.trim().length === 0;
   const speechEmpty = speech.trim().length === 0;
   if (
-    speechZhEmpty !== speechEmpty
+    (speechZhEmpty && !speechEmpty)
     || (narrationEmpty && speechZhEmpty)
   ) {
     return null;
