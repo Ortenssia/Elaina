@@ -19,17 +19,52 @@ pub struct CompanionStateSnapshot {
     pub max_motions_per_turn: u8,
 }
 
+/// A historical endpoint. Integer basis points preserve exact archive equality.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HistoricalLifeState {
+    pub snapshot_id: String,
+    pub as_of: DateTime<Utc>,
+    pub mood: String,
+    pub energy_basis_points: u16,
+    pub energy_label: String,
+    pub rest_basis_points: u16,
+    pub activity: super::activity::LifeActivity,
+    pub local_hour: u8,
+    pub utc_offset_minutes: i32,
+}
+
+impl HistoricalLifeState {
+    pub fn from_state(state: &LifeState) -> Self {
+        let view = CompanionStateSnapshot::from_state(state);
+        Self {
+            snapshot_id: view.snapshot_id,
+            as_of: view.as_of,
+            mood: view.mood,
+            energy_basis_points: (view.energy_level * 10000.0).round() as u16,
+            energy_label: view.energy_label,
+            rest_basis_points: (view.rest_need.clamp(0.0, 1.0) * 10000.0).round() as u16,
+            activity: view.activity,
+            local_hour: state.time_context.local_hour,
+            utc_offset_minutes: state.time_context.utc_offset_minutes,
+        }
+    }
+}
+
 impl CompanionStateSnapshot {
     pub fn from_state(state: &LifeState) -> Self {
         let as_of = state.last_interaction_at.unwrap_or(state.last_tick_at)
             .max(state.last_tick_at)
+            .max(state.resources_updated_at.unwrap_or(state.last_tick_at))
             .max(state.last_emotion_event.as_ref().map(|event| event.happened_at)
                 .unwrap_or(state.last_tick_at));
         let mood = state.emotion.mood_label().to_string();
         let energy_level = state.energy.level.clamp(0.0, 1.0);
-        let max_motions_per_turn = if energy_level <= 0.15 { 0 }
-            else if energy_level <= 0.4 { 1 } else { 6 };
-        let voice_tone = if energy_level <= 0.4 {
+        let max_motions_per_turn = if energy_level <= 0.15
+            || state.activity == super::activity::LifeActivity::Sleep { 0 }
+            else if energy_level <= 0.4 || state.activity == super::activity::LifeActivity::Rest { 1 }
+            else { 6 };
+        let voice_tone = if energy_level <= 0.4
+            || matches!(state.activity, super::activity::LifeActivity::Sleep | super::activity::LifeActivity::Rest) {
             "gentle, unhurried; preserve the current emotion".to_string()
         } else {
             super::rules::voice_tone_for_mood(&mood).to_string()
@@ -63,7 +98,8 @@ impl CompanionStateSnapshot {
     pub fn constrain_motion<'a>(&self, motion: &'a str, used: &mut u8) -> &'a str {
         if motion == "none" { return motion; }
         let quiet = matches!(motion, "nod" | "small_nod" | "head_tilt" | "look_away");
-        if *used >= self.max_motions_per_turn || (self.energy_level <= 0.4 && !quiet) {
+        if *used >= self.max_motions_per_turn
+            || ((self.energy_level <= 0.4 || self.activity == super::activity::LifeActivity::Rest) && !quiet) {
             return "none";
         }
         *used += 1;

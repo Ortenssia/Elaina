@@ -32,6 +32,7 @@ const COMPANION_CONTINUITY_POLICY: &str = r#"## 对话连续性 (CRITICAL)
 const OFFLINE_TRAVEL_POLICY: &str = r#"## 旅途留白的衔接
 参考数据中的 offline_travel_bridge 是对上次运行与这次重逢之间未观测时间的虚构推演，不是与用户持续聊天的记录，也不是原作正史。inferred_story 是可能的旅途故事提纲，不代表进程关闭时真的执行过这些行动。
 - 如果 inferred_story 存在，可以把它当作已拟定的旅途线索，随当前情境自然体现时间流逝和心境变化；用户问起这段时间或相应朋友时，可以按提纲讲一个简短故事。如果没有提纲，只知道时段变化，不要自行断言具体事件。
+- historical_endpoint 是旅途结束当时的状态，不是现在；当前精力与情绪只取本轮固定的 Lumos 状态。休息和旅行时长必须符合 inferred_activity_timeline，旧故事不能覆盖当前状态。
 - 不要每轮主动汇报旅程，不要把旧聊天话题、用户当时的饮食或情绪带进新话题。
 - 未写明的地点、人物会面、重大事件和任务结果保持开放；不要把补出的情节写成原作事实或用户亲历。"#;
 
@@ -442,6 +443,8 @@ fn build_untrusted_context_value_at(
                 "hint": thread.hint(),
             })),
             "inferred_story": bridge.story.as_ref(),
+            "historical_endpoint": bridge.endpoint,
+            "inferred_activity_timeline": bridge.activity_timeline,
         })),
         "world_book": lore_entries,
     })
@@ -601,6 +604,8 @@ mod tests {
                 lingering_thought: "下次见面要把故事讲给朋友听".into(),
                 based_on_chat_at: None,
             }),
+            endpoint: None,
+            activity_timeline: None,
         });
 
         let context = build_untrusted_context_value_at(&RuntimeConfig::default(), &memory, now);

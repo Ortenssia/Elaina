@@ -211,6 +211,10 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
     );
     runtime.set_active_character_id("elaina");
     let resumed_at = chrono::Utc::now();
+    let mut historical = elaina_core::domain::life::state::LifeState::default();
+    historical.last_tick_at = resumed_at; historical.energy.level = 0.2;
+    historical.emotion.valence = 0.8; historical.emotion.arousal = 0.8;
+    let endpoint = elaina_core::domain::life::presentation::HistoricalLifeState::from_state(&historical);
     runtime.lumos.write().unwrap().state.offline_travel_bridge = Some(OfflineTravelBridge {
         last_observed_at: resumed_at - chrono::Duration::hours(9),
         resumed_at,
@@ -222,6 +226,8 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
             lingering_thought: "明天想去看看钟楼".into(),
             based_on_chat_at: None,
         }),
+        endpoint: Some(endpoint.clone()),
+        activity_timeline: None,
     });
     let command = |kind: CommandKind, payload: Value| {
         AppCommand::new(
@@ -241,6 +247,8 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
 
     // The live bridge is replaced by the next resume; the page must survive.
     runtime.lumos.write().unwrap().state.offline_travel_bridge = None;
+    runtime.lumos.write().unwrap().state.energy.level = 0.95;
+    let energy_before_read = runtime.lumos.read().unwrap().state.energy.level;
     let inbox = runtime
         .dispatch(command(
             CommandKind::SettingsRead,
@@ -253,6 +261,9 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
     assert_eq!(unread.len(), 1);
     assert_eq!(unread[0]["scene_label"], "傍晚歇脚");
     assert_eq!(unread[0]["beats"].as_array().unwrap().len(), 2);
+    assert_eq!(unread[0]["endpoint"]["energy_basis_points"], 2000);
+    assert_eq!(unread[0]["endpoint"]["mood"], "Excited");
+    assert_eq!(runtime.lumos.read().unwrap().state.energy.level, energy_before_read);
     let journey_id = unread[0]["id"].as_str().unwrap().to_string();
 
     let snapshot = runtime
@@ -300,6 +311,7 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
         .unwrap();
     assert!(read.ok, "{:?}", read.error);
     assert!(read.payload["unread"].as_array().unwrap().is_empty());
+    assert_eq!(runtime.lumos.read().unwrap().state.energy.level, energy_before_read);
     assert_eq!(read.payload["total"], 1);
 
     drop(runtime);

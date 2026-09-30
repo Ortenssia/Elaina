@@ -4,7 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import InteractiveSurface from "../Renderer/InteractiveSurface";
 import { listenObjectEvents } from "../Service/eventBus";
 import { newClientProtocolId } from "../Service/commandBus";
-import { lifeMoodLabel, lifeEnergyLabel } from "../Service/lifeState";
+import { lifeActivityLabel, lifeMoodLabel, lifeEnergyLabel } from "../Service/lifeState";
 import { editHandbook, entryDraft, flagHandbook, illustrateHandbook, journeyScenes, markJourneyRead, readHandbook,
   type HandbookDraft, type HandbookEntry, type HandbookSnapshot, type EntryKind, type DrawingJob, type JourneyPage } from "../Service/lumosHandbook";
 import "./LumosHandbook.css";
@@ -20,7 +20,6 @@ const groups: Record<string, string> = { shared: "共同经历", user: "关于�
 const phases: Record<string, string> = { Morning: "清晨", Afternoon: "午后", Evening: "傍晚", Night: "夜晚" };
 const needs: Record<string, string> = { Curiosity: "想去看看没见过的风景。", Expression: "有些话，想说给你听。", Connection: "想和你多聊一会儿。", Rest: "想找个安静的地方歇一歇。" };
 const date = (value: string) => { const time = new Date(value); return Number.isNaN(time.valueOf()) ? value : time.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
-const clock = (value: string) => { const time = new Date(value); return Number.isNaN(time.valueOf()) ? "" : time.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }); };
 const away = (from: string, to: string) => {
   const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
   if (!Number.isFinite(hours) || hours <= 0) return "";
@@ -272,6 +271,7 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
                   <p>{(life?.needs.dominant && needs[life.needs.dominant]) ?? life?.needs.hint ?? "在行囊中收好物品，把值得留下的片段记在这里。"}</p>
                 </div>
                 <div className="lh-state">
+                  <div><small>活动</small><strong>{lifeActivityLabel(currentState?.activity)}</strong></div>
                   <div><small>心境</small><strong>{life ? lifeMoodLabel(currentState?.mood ?? life.emotion.mood) : "尚无记录"}</strong></div>
                   <div><small>精力</small><strong>{life ? lifeEnergyLabel(currentState?.energy_label ?? life.energy.label) : "尚无记录"}</strong>
                     {life && <span className="lh-meter" role="img" aria-label={`精力 ${Math.round(energyLevel * 100)}%`}><span style={{ width: `${energyLevel * 100}%` }}/></span>}</div>
@@ -297,7 +297,10 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
                 </ol>
                 <div className="lh-detail">{selectedJourney ? <article className="lh-journey">
                   <small className="lh-eyebrow">{selectedJourney.scene_label} · {away(selectedJourney.last_observed_at, selectedJourney.resumed_at)}</small>
-                  <h2>{date(selectedJourney.last_observed_at)} — {clock(selectedJourney.resumed_at)}</h2>
+                  <h2>{date(selectedJourney.last_observed_at)} — {date(selectedJourney.resumed_at)}</h2>
+                  <p className="lh-muted">{selectedJourney.endpoint
+                    ? `旅途结束时 · ${lifeMoodLabel(selectedJourney.endpoint.mood)} · ${lifeEnergyLabel(selectedJourney.endpoint.energy_label)}（${Math.round(selectedJourney.endpoint.energy_basis_points / 100)}%） · ${lifeActivityLabel(selectedJourney.endpoint.activity)}`
+                    : "这页未记录当时的状态。"}</p>
                   <p className="lh-body">{selectedJourney.premise}</p>
                   <ol className="lh-beats">{journeyScenes(selectedJourney).slice(1, -1).map(scene => <li key={scene.label}><span>{scene.label}</span><p>{scene.text}</p></li>)}</ol>
                   <blockquote className="lh-lingering">{selectedJourney.lingering_thought}</blockquote>

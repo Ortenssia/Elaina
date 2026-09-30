@@ -29,6 +29,10 @@ pub struct OfflineTravelBridge {
     pub friend_thread: Option<OfflineFriendThread>,
     #[serde(default)]
     pub story: Option<OfflineStory>,
+    #[serde(default)]
+    pub endpoint: Option<super::presentation::HistoricalLifeState>,
+    #[serde(default)]
+    pub activity_timeline: Option<super::activity::ActivityTimeline>,
 }
 
 /// A bounded, model-inferred outline of possible travel during an unobserved

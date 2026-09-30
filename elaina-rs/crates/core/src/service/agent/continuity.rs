@@ -3,7 +3,7 @@
 use std::sync::{Arc, RwLock};
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Duration, FixedOffset, Local, Timelike, Utc};
 use serde_json::{json, Value};
 
 use crate::domain::life::state::{LifeState, OfflineStory, OfflineTravelBridge};
@@ -212,21 +212,8 @@ impl ContinuityPlanner {
                 age >= Duration::zero() && age <= Duration::hours(12)
             })
             .collect();
-        let input = json!({
-            "last_observed_at_utc": bridge.last_observed_at,
-            "resumed_at_utc": bridge.resumed_at,
-            "last_observed_at_local": bridge.last_observed_at.with_timezone(&Local).format("%Y-%m-%d %H:%M %:z").to_string(),
-            "resumed_at_local": bridge.resumed_at.with_timezone(&Local).format("%Y-%m-%d %H:%M %:z").to_string(),
-            "elapsed_minutes": elapsed_minutes,
-            "max_story_beats": max_beats,
-            "friend_meeting_plausible": elapsed_minutes >= 360,
-            "scene": bridge.scene.hint(),
-            "mood": state.emotion.mood_label(),
-            "energy": state.energy.label(),
-            "relationship_phase": state.relationship.phase.as_str(),
-            "recent_dialogue_before_shutdown": bounded_turns(&relevant, 6),
-        });
-        let system = "你是《魔女之旅》中伊蕾娜的旅途连续性编剧。进程关闭时没有真实观测，以下只能写‘可能发生的’私人旅行片段，不可冒充软件实际执行的任务、浏览的网站、用户经历或原作正史。伊蕾娜是一名会魔法的旅行魔女：短时间内用魔法帮人解决一件小事完全可能，但不要每次都靠魔法，也不要凭空赋予她原作之外的重大能力。严格按输入的本地起止时间、时长和 max_story_beats 组织情节；凌晨不能写成傍晚，短时段只能有一个聚焦的小事件，不能写成跨日旅行。一次性聊天话题不要机械复现。仅当 friend_meeting_plausible 为 true 且情节确有需要时，才可自然涉及沙耶、芙兰等已知朋友；不能随机塞入或改写重大设定。不要编造具体真实地点、可核验新闻或对用户的承诺。只输出 JSON：{\"premise\":\"缘起\",\"beats\":[\"发展\"],\"lingering_thought\":\"余韵\"}。beats 不得超过 max_story_beats，每项不超过 100 个汉字。";
+        let input = offline_story_input(bridge, state, &relevant, max_beats);
+        let system = "你是《魔女之旅》中伊蕾娜的旅途连续性编剧。进程关闭时没有真实观测，以下只能写‘可能发生的’私人旅行片段，不可冒充软件实际执行的任务、浏览的网站、用户经历或原作正史。伊蕾娜是一名会魔法的旅行魔女：短时间内用魔法帮人解决一件小事完全可能，但不要每次都靠魔法，也不要凭空赋予她原作之外的重大能力。严格按输入的本地起止时间、时长和 max_story_beats 组织情节；凌晨不能写成傍晚，短时段只能有一个聚焦的小事件，不能写成跨日旅行。一次性聊天话题不要机械复现。仅当 friend_meeting_plausible 为 true 且情节确有需要时，才可自然涉及沙耶、芙兰等已知朋友；不能随机塞入或改写重大设定。不要编造具体真实地点、可核验新闻或对用户的承诺。活动时间线 activity_timeline 与已结算 endpoint 是固定事实约束：只能补写与这些活动相符的旅途细节，不能增加睡眠或赶路时长，不能凭故事改变精力。endpoint 是结束当时的状态，不是之后的当前状态。余韵必须符合结束时的精力；疲惫仍可开心，恢复后不要写成当前筋疲力尽。没有时间线时保持留白。只输出 JSON：{\"settled_state_id\":\"照抄 endpoint.snapshot_id；没有 endpoint 时写空字符串\",\"premise\":\"缘起\",\"beats\":[\"发展\"],\"lingering_thought\":\"余韵\"}。beats 不得超过 max_story_beats，每项不超过 100 个汉字。";
         let response = tokio::time::timeout(
             StdDuration::from_secs(20),
             client.chat(&model, system, &input.to_string()),
@@ -239,16 +226,93 @@ impl ContinuityPlanner {
         let last_chat_at = relevant
             .last()
             .map(|turn| DateTime::<Utc>::from_naive_utc_and_offset(turn.timestamp, Utc));
-        let Some(story) = parse_offline_story(&raw, last_chat_at, max_beats) else {
-            tracing::warn!("Offline story planner returned invalid outline");
+        let Some(story) = parse_settled_offline_story(&raw, bridge, last_chat_at, max_beats) else {
+            tracing::warn!("Offline story contradicted the settled state or returned an invalid outline; retaining time-only bridge");
             return None;
         };
-        if !story_fits_interval(&story, &bridge) {
-            tracing::warn!("Offline story planner contradicted the local time interval");
-            return None;
-        }
         Some(story)
     }
+}
+
+fn bridge_local_time(bridge: &OfflineTravelBridge, at: DateTime<Utc>) -> chrono::DateTime<FixedOffset> {
+    let offset_minutes = bridge.endpoint.as_ref().map(|end| end.utc_offset_minutes)
+        .unwrap_or_else(|| Local::now().offset().local_minus_utc() / 60);
+    let offset = FixedOffset::east_opt(offset_minutes.saturating_mul(60))
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC offset"));
+    at.with_timezone(&offset)
+}
+
+fn offline_story_input(bridge: &OfflineTravelBridge, state: &LifeState,
+    relevant: &[DialogueTurn], max_beats: usize) -> Value {
+    let minutes = (bridge.resumed_at - bridge.last_observed_at).num_minutes();
+    json!({
+        "last_observed_at_utc": bridge.last_observed_at,
+        "resumed_at_utc": bridge.resumed_at,
+        "last_observed_at_local": bridge_local_time(bridge, bridge.last_observed_at).format("%Y-%m-%d %H:%M %:z").to_string(),
+        "resumed_at_local": bridge_local_time(bridge, bridge.resumed_at).format("%Y-%m-%d %H:%M %:z").to_string(),
+        "elapsed_minutes": minutes,
+        "max_story_beats": max_beats,
+        "friend_meeting_plausible": minutes >= 360,
+        "scene": bridge.scene.hint(),
+        "mood": bridge.endpoint.as_ref().map(|end| end.mood.as_str()).unwrap_or_else(|| state.emotion.mood_label()),
+        "energy": bridge.endpoint.as_ref().map(|end| end.energy_label.as_str()).unwrap_or_else(|| state.energy.label()),
+        "endpoint": bridge.endpoint,
+        "activity_timeline": bridge.activity_timeline,
+        "relationship_phase": state.relationship.phase.as_str(),
+        "recent_dialogue_before_shutdown": bounded_turns(relevant, 6),
+    })
+}
+
+fn duration_hours(value: &str) -> Option<i64> {
+    if let Ok(hours) = value.parse::<i64>() { return Some(hours); }
+    let digit = |c| match c { '一' => Some(1), '二' | '两' => Some(2), '三' => Some(3),
+        '四' => Some(4), '五' => Some(5), '六' => Some(6), '七' => Some(7),
+        '八' => Some(8), '九' => Some(9), _ => None };
+    if let Some((tens, ones)) = value.split_once('十') {
+        Some(if tens.is_empty() { 10 } else { digit(tens.chars().next()?)? * 10 }
+            + if ones.is_empty() { 0 } else { digit(ones.chars().next()?)? })
+    } else if value.chars().count() == 1 { digit(value.chars().next()?) }
+    else { None }
+}
+
+fn parse_settled_offline_story(raw: &str, bridge: &OfflineTravelBridge,
+    last_chat_at: Option<DateTime<Utc>>, max_beats: usize) -> Option<OfflineStory> {
+    let story = parse_offline_story(raw, last_chat_at, max_beats)?;
+    if !story_fits_interval(&story, bridge) { return None; }
+    if let Some(endpoint) = bridge.endpoint.as_ref() {
+        let value = parse_json_object(raw)?;
+        if value["settled_state_id"].as_str() != Some(endpoint.snapshot_id.as_str()) {
+            return None;
+        }
+        let ending = &story.lingering_thought;
+        if endpoint.energy_basis_points <= 4000 &&
+            ["精神充沛", "精力充沛", "满血复活", "彻底恢复", "完全恢复", "精神好得很", "不知疲倦"]
+                .iter().any(|claim| ending.contains(claim)) { return None; }
+        if endpoint.energy_basis_points > 7000 &&
+            ["筋疲力尽", "毫无精力", "一点精神也没有"]
+                .iter().any(|claim| ending.contains(claim)) { return None; }
+        let text = format!("{} {} {}", story.premise, story.beats.join(" "), ending);
+        if let Some(timeline) = bridge.activity_timeline.as_ref() {
+            let sleep_claim = ["睡了一整天", "睡了整整一天", "睡了一天一夜", "一整天都在睡"];
+            let all_sleep = timeline.segments.iter().all(|segment|
+                segment.activity == crate::domain::life::activity::LifeActivity::Sleep);
+            if (!all_sleep || timeline.sleep_seconds < 86400)
+                && sleep_claim.iter().any(|claim| text.contains(claim)) {
+                return None;
+            }
+            let hours = regex::Regex::new(r"睡(?:了|足|上|满|了整整)?\s*(\d{1,3}|[一二两三四五六七八九十]+)(?:个)?小时").expect("sleep duration pattern");
+            for claim in hours.captures_iter(&text) {
+                if let Some(amount) = duration_hours(&claim[1]) {
+                    if amount * 3600 > timeline.sleep_seconds + 60 { return None; }
+                }
+            }
+            if timeline.sleep_seconds == 0 && ["睡着", "睡了一觉", "入睡", "熟睡"]
+                .iter().any(|claim| text.contains(claim)) { return None; }
+            if timeline.travel_seconds == 0 && ["赶路", "启程", "出发", "持续飞行"]
+                .iter().any(|claim| text.contains(claim)) { return None; }
+        }
+    }
+    Some(story)
 }
 
 fn bounded_turns(turns: &[DialogueTurn], limit: usize) -> Vec<Value> {
@@ -329,8 +393,8 @@ fn story_fits_interval(story: &OfflineStory, bridge: &OfflineTravelBridge) -> bo
     {
         return false;
     }
-    let start_hour = bridge.last_observed_at.with_timezone(&Local).hour();
-    let end_hour = bridge.resumed_at.with_timezone(&Local).hour();
+    let start_hour = bridge_local_time(bridge, bridge.last_observed_at).hour();
+    let end_hour = bridge_local_time(bridge, bridge.resumed_at).hour();
     let is_night = |hour: u32| hour >= 22 || hour < 6;
     if is_night(start_hour) && is_night(end_hour) && minutes < 360 {
         return !["傍晚", "黄昏", "正午", "下午", "白天"]
@@ -424,6 +488,8 @@ mod tests {
             scene: crate::domain::life::state::OfflineTravelScene::RoadsidePause,
             friend_thread: None,
             story: None,
+            endpoint: None,
+            activity_timeline: None,
         };
         let story = OfflineStory {
             premise: "傍晚启程".into(),
@@ -443,6 +509,61 @@ mod tests {
             ..bridge
         };
         assert!(!story_fits_interval(&story, &night_bridge));
+    }
+
+    fn settled_bridge() -> (OfflineTravelBridge, LifeState) {
+        let from = Utc.with_ymd_and_hms(2026, 9, 1, 1, 0, 0).unwrap();
+        let to = from + Duration::hours(1);
+        let mut state = LifeState::default(); state.energy.level = 0.0;
+        state.emotion.valence = 0.8; state.emotion.arousal = 0.8;
+        let mut config = crate::domain::life::state::LifeConfig::default();
+        config.clock.timezone_offset_minutes = Some(480);
+        let timeline = crate::domain::life::activity::advance_offline(&mut state, &config, from, to);
+        state.last_tick_at = to; state.time_context = config.clock.context(to, None);
+        let endpoint = crate::domain::life::presentation::HistoricalLifeState::from_state(&state);
+        (OfflineTravelBridge { last_observed_at: from, resumed_at: to,
+            scene: crate::domain::life::state::OfflineTravelScene::RoadsidePause,
+            friend_thread: None, story: None, endpoint: Some(endpoint), activity_timeline: Some(timeline) }, state)
+    }
+
+    #[test]
+    fn narrative_input_keeps_settled_endpoint_when_current_state_changes() {
+        let (bridge, mut state) = settled_bridge();
+        state.energy.level = 1.0; state.emotion.valence = -0.8;
+        let input = offline_story_input(&bridge, &state, &[], 1);
+        assert_eq!(input["energy"], "Exhausted");
+        assert_eq!(input["mood"], "Excited");
+        assert_eq!(input["endpoint"]["energy_basis_points"], 0);
+        assert!(input["resumed_at_local"].as_str().unwrap().contains("10:00 +08:00"));
+        assert_eq!(input["activity_timeline"]["travel_seconds"], 3600);
+    }
+
+    #[test]
+    fn invalid_or_contradictory_story_degrades_without_changing_settlement() {
+        let (bridge, _) = settled_bridge(); let original = bridge.clone();
+        let mut raw = json!({"settled_state_id": bridge.endpoint.as_ref().unwrap().snapshot_id,
+            "premise":"路上看见小小的风车", "beats":["她记下了街角的见闻"],
+            "lingering_thought":"虽然累了，还是觉得很开心"});
+        assert!(parse_settled_offline_story(&raw.to_string(), &bridge, None, 1).is_some());
+        raw["lingering_thought"] = json!("已经完全恢复，精神充沛");
+        assert!(parse_settled_offline_story(&raw.to_string(), &bridge, None, 1).is_none());
+        raw["lingering_thought"] = json!("开心但想休息");
+        raw["beats"] = json!(["她睡了十小时才起来"]);
+        assert!(parse_settled_offline_story(&raw.to_string(), &bridge, None, 1).is_none());
+        raw["beats"] = json!(["她睡了一整天"]);
+        assert!(parse_settled_offline_story(&raw.to_string(), &bridge, None, 1).is_none());
+        raw["beats"] = json!(["她记下了街角的见闻"]);
+        raw["settled_state_id"] = json!("different-endpoint");
+        assert!(parse_settled_offline_story(&raw.to_string(), &bridge, None, 1).is_none());
+        assert!(parse_settled_offline_story("invalid", &bridge, None, 1).is_none());
+        assert_eq!(bridge, original);
+    }
+
+    #[test]
+    fn legacy_bridge_without_endpoint_retains_bounded_time_only_contract() {
+        let (mut bridge, _) = settled_bridge(); bridge.endpoint = None; bridge.activity_timeline = None;
+        let raw = r#"{"premise":"沿途停步","beats":["记下了一个见闻"],"lingering_thought":"想着下一站"}"#;
+        assert!(parse_settled_offline_story(raw, &bridge, None, 1).is_some());
     }
 
 }

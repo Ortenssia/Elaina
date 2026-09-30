@@ -1,5 +1,5 @@
 import { dispatchProtocolPayload } from "./commandBus";
-import type { CompanionLifeState } from "./lifeState";
+import type { CompanionLifeState, HistoricalLifeState } from "./lifeState";
 
 export type EntryKind = "item" | "memory" | "setting" | "place";
 export interface HandbookDraft {
@@ -14,6 +14,7 @@ export interface HandbookSource { id: string; title: string; body: string; group
 export interface JourneyPage {
   id: string; scene: string; scene_label: string; last_observed_at: string; resumed_at: string;
   premise: string; beats: string[]; lingering_thought: string; archived_at: string; read_at: string | null;
+  endpoint?: HistoricalLifeState | null;
 }
 export interface JourneyInbox { character_id: string; unread: JourneyPage[]; total: number }
 export interface DrawingJob {

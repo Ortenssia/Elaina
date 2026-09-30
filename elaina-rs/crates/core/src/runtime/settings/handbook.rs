@@ -143,6 +143,7 @@ impl super::super::AppRuntime {
             lingering_thought: story.lingering_thought.clone(),
             archived_at: chrono::Utc::now().to_rfc3339(),
             read_at: None,
+            endpoint: bridge.endpoint.clone(),
         };
         let already = self
             .handbook

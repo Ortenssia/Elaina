@@ -87,6 +87,8 @@ pub struct JourneyPage {
     pub archived_at: String,
     #[serde(default)]
     pub read_at: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<crate::domain::life::presentation::HistoricalLifeState>,
 }
 
 /// Upper bound on archived journey pages per character.
@@ -389,6 +391,7 @@ mod tests {
             beats: vec!["买了一袋面包".into()],
             lingering_thought: "明天去看看钟楼".into(),
             archived_at: id.into(),
+            endpoint: None,
             read_at: read.then(|| "2026-09-27T00:00:00+00:00".into()),
         }
     }
@@ -445,4 +448,19 @@ mod tests {
         assert!(book.journeys.is_empty());
         assert_eq!(book.revision, 3);
     }
+    #[test]
+    fn legacy_journey_keeps_unknown_endpoint_and_reading_preserves_history() {
+        let mut raw = serde_json::to_value(page("2026-09-26T10:00:00+00:00", false)).unwrap();
+        raw.as_object_mut().unwrap().remove("endpoint");
+        let legacy: JourneyPage = serde_json::from_value(raw).unwrap();
+        assert!(legacy.endpoint.is_none());
+        let mut book = Handbook::new("elaina");
+        assert!(book.archive_journey(legacy.clone()));
+        book.mark_journey_read(&legacy.id, "later").unwrap();
+        assert!(book.journeys[0].endpoint.is_none());
+        assert_eq!(book.journeys[0].beats, legacy.beats);
+        let restored: Handbook = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        assert_eq!(restored.journeys, book.journeys);
+    }
+
 }

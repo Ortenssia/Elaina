@@ -54,6 +54,8 @@ impl LumosEngine {
         let loaded = life_persistence::load_life_state(&state_path);
         let had_saved_state = loaded.state.is_some();
         let mut state = loaded.state.unwrap_or_default();
+        let idle = state.last_interaction_at.map(|last| (now - last).num_minutes().max(0));
+        state.time_context = config.clock.context(now, idle);
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
         state.intents.enforce_capacity();
@@ -107,6 +109,7 @@ impl LumosEngine {
         self.state.time_context = self.config.clock.context(now, minutes_since_interaction);
         let to_phase = self.state.time_context.phase;
 
+        let mut activity_timeline = None;
         if self.config.enabled {
             let mut emotion_config = self.config.emotion.clone();
             emotion_config.baseline_valence = self
@@ -123,8 +126,8 @@ impl LumosEngine {
                 .emotion
                 .decay(&emotion_config, gap.num_seconds() as f64);
 
-            crate::domain::life::activity::advance_offline(
-                &mut self.state, &self.config, observed_at, now);
+            activity_timeline = Some(crate::domain::life::activity::advance_offline(
+                &mut self.state, &self.config, observed_at, now));
         }
 
         let scene = if gap.num_hours() >= 48 {
@@ -140,14 +143,18 @@ impl LumosEngine {
                 _ => OfflineTravelScene::RoadsidePause,
             }
         };
+        self.state.last_tick_at = now;
+        let endpoint = self.config.enabled.then(||
+            crate::domain::life::presentation::HistoricalLifeState::from_state(&self.state));
         self.state.offline_travel_bridge = Some(OfflineTravelBridge {
             last_observed_at: observed_at,
             resumed_at: now,
             scene,
             friend_thread: None,
             story: None,
+            endpoint,
+            activity_timeline,
         });
-        self.state.last_tick_at = now;
         tracing::info!(
             gap_minutes = gap.num_minutes(),
             scene = ?scene,
@@ -278,6 +285,7 @@ impl LumosEngine {
         if !self.config.enabled { return; }
         crate::domain::life::activity::advance_online(&mut self.state, &self.config, now);
         self.state.last_interaction_at = Some(now);
+        self.state.time_context = self.config.clock.context(now, Some(0));
         self.state.activity = crate::domain::life::activity::LifeActivity::Conversation;
         let relationship_milestones = self.state.relationship.record_interaction(now);
         self.push_relationship_milestones(relationship_milestones, now);
@@ -1041,6 +1049,12 @@ mod tests {
         let resumed = LumosEngine::new_at(&world, config.clone(), now);
         assert!(resumed.state.energy.level > 0.85);
         assert!(resumed.state.needs.rest < 0.1);
+        let bridge = resumed.state.offline_travel_bridge.as_ref().unwrap();
+        let endpoint = bridge.endpoint.as_ref().unwrap();
+        assert_eq!(endpoint.as_of, now);
+        assert_eq!(endpoint.energy_basis_points, (resumed.state.energy.level * 10000.0).round() as u16);
+        let timeline = bridge.activity_timeline.as_ref().unwrap();
+        assert_eq!(timeline.sleep_seconds + timeline.rest_seconds + timeline.travel_seconds, 2250 * 60);
         let repeated = LumosEngine::new_at(&world, config, now);
         assert_eq!(repeated.state.energy.level, resumed.state.energy.level);
         assert_eq!(repeated.state.offline_travel_bridge, resumed.state.offline_travel_bridge);
@@ -1074,6 +1088,22 @@ mod tests {
         let restored: LifeState = serde_json::from_value(legacy).unwrap();
         assert!(restored.accounted_dialogue_turns.is_empty());
         assert_eq!(restored.activity, crate::domain::life::activity::LifeActivity::QuietCompanionship);
+    }
+
+    #[test]
+    fn configured_clock_is_current_on_initial_load_and_direct_interaction() {
+        let world = test_world_dir("initial_clock");
+        let now = Utc.with_ymd_and_hms(2026, 9, 1, 12, 0, 0).unwrap();
+        let mut config = LifeConfig::default();
+        config.clock.timezone_offset_minutes = Some(345);
+        config.clock.custom_time_enabled = true; config.clock.custom_hour = Some(23);
+        let mut engine = LumosEngine::new_at(&world, config, now);
+        assert_eq!(engine.state.time_context.phase, TimePhase::Night);
+        assert_eq!(engine.state.time_context.utc_offset_minutes, 345);
+        engine.config.clock.custom_hour = Some(7);
+        assert!(engine.record_dialogue_turn("clock-turn", now));
+        assert_eq!(engine.state.time_context.phase, TimePhase::Morning);
+        assert_eq!(engine.state.time_context.local_hour, 7);
     }
 
 }

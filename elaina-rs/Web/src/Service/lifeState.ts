@@ -12,6 +12,18 @@ export interface CompanionLifeState {
   max_motions_per_turn: number;
 }
 
+export interface HistoricalLifeState {
+  snapshot_id: string; as_of: string; mood: string;
+  energy_basis_points: number; energy_label: string; rest_basis_points: number;
+  activity: NonNullable<CompanionLifeState["activity"]>;
+  local_hour: number; utc_offset_minutes: number;
+}
+const activities: Record<string, string> = {
+  sleep: "睡眠", rest: "休息", quiet_companionship: "安静陪伴",
+  conversation: "交谈", travel: "旅行",
+};
+export const lifeActivityLabel = (value?: string) => value ? activities[value] ?? "尚无记录" : "尚无记录";
+
 const moods: Record<string, string> = {
   Excited: "兴奋", Happy: "愉快", Content: "满足", Alert: "专注", Normal: "平静",
   Tired: "倦怠", Upset: "烦躁", Sad: "低落", Withdrawn: "沉静",

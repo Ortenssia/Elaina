@@ -208,6 +208,17 @@ Natural-language/provider reliability and perceived motion/audio remain
 unverified by background tests; voice tone currently guides wording.
 Commit: feat(lumos): share frozen state across dialogue and handbook.
 
+Checkpoint 3 implementation detail (recorded before edits):
+Persist the inferred activity template and a frozen endpoint on each new
+bridge; use integer basis points for durable history equality. Narrative input
+uses that endpoint and its configured offset rather than later live state.
+Require the provider to echo the endpoint identity; reject inconsistent energy
+and impossible rest-duration claims, retaining a time-only bridge on failure.
+Archive the same endpoint with each page and label it as historical in the UI.
+Legacy journeys keep unknown endpoints; do not fabricate or overwrite them.
+Verify provider-input drift, contradictory/invalid output, archive/read/restart
+idempotence and isolated handbook protocol tests, then rebuild and Startup-sync.
+
 Checkpoint 2 - activity and resources:
 
 Changed: sleep/rest/quiet companionship/conversation/travel share elapsed-time
@@ -237,6 +248,48 @@ Retry deduplication is bounded to the most recent 128 turns. Offline activities
 are inferred schedules, not observations. Perceived audio/animation remains
 unverified; calibrated rates may need later product tuning.
 Commit: fix(lumos): settle energy by activity and charge user turns once.
+
+Checkpoint 3 - historical settlement and narrative:
+
+Changed: new offline bridges persist a bounded inferred activity timeline and
+an immutable endpoint (energy/rest basis points, mood, activity and clock).
+Narrative input uses that endpoint even when current live state has advanced.
+The provider must echo its snapshot identity; known incompatible ending-energy,
+sleep-duration and travel claims degrade to a time-only bridge. Prose cannot
+change numeric state. Journey pages archive that same endpoint; the handbook
+labels it as the state at journey end and keeps legacy endpoints unknown.
+Current view includes activity, and multi-day journey headers include both dates.
+Sleep/rest also constrain presentation. Initial load and direct interaction now
+refresh configured clocks immediately, covered by a new regression.
+Verified (Windows, background): full frontend build/gates and workspace check;
+18 Life tests, final 8 engine tests (including immediate clock initialization),
+6 continuity tests, 6 handbook domain tests, 10 production prompt tests, the
+frozen-emitter test, and 2 isolated PostgreSQL handbook protocol tests passed.
+Executable evidence: the narrative factory keeps an excited/zero-energy
+historical endpoint after live energy becomes full; bad identity, contradictory
+recovery and impossible sleep claims are rejected without changing settlement.
+Persisted 37.5-hour restart carries exact timeline totals and endpoint, and
+reopening does not settle again. Protocol archive/read tests preserve a 20%
+historical endpoint after current energy becomes 95%, while current energy is
+unchanged by reading; legacy pages round-trip with unknown endpoints.
+Startup sync: final deploy-debug.ps1 rebuild passed and verified SHA-256
+E4AACCD2A86CEEB9061A10F8FEEEB581EBED84FFCE77AED8CD270551779C865E
+for the built binary and repository Startup copy; no running copy required
+restarting. The final deployment includes the immediate-clock correction.
+Problems: frontend compilation caught an unused time-only helper after journey
+headers began showing both dates; removed it and rebuilt successfully. The
+initial-clock review gap was corrected and the engine/prompt/emitter/workspace
+checks were rerun. No remaining failing checks.
+Remaining limitations: offline schedules remain inferred fiction. Natural
+language guards cover explicit known claims, not every possible paraphrase;
+live-provider wording and perceived animation/audio are unverified. Voice tone
+is prompt guidance, not a provider-independent speech-rate control. Persisted
+retry deduplication is bounded to 128 turns. No character data reset was used.
+Commit: fix(lumos): bind travel narratives to settled historical state.
+
+All three accepted implementation checkpoints are complete after final debug
+artifact synchronization and task commit/push; the snapshot, resources and
+historical settlement now share one authoritative Lumos state model.
 
 Saves are atomic through a sibling temporary file and retain one previous-good
 `life_state.json.bak`. Corrupt canonical state is preserved and recovered from
