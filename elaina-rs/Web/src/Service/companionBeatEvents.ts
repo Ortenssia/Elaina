@@ -1,4 +1,5 @@
 import type { ObjectEventEnvelope } from "./rpBeatEvents.ts";
+import { parseCompanionLifeState, type CompanionLifeState } from "./lifeState.ts";
 
 export interface CompanionBeat {
   schemaId: "elaina.companion-beat.v1";
@@ -10,6 +11,7 @@ export interface CompanionBeat {
   motion: string;
   pauseAfterMs: number;
   finalBeat: boolean;
+  lifeState?: CompanionLifeState;
 }
 
 export interface ParsedCompanionBeatEvent {
@@ -59,8 +61,8 @@ export const parseCompanionBeatEvent = (
     || payload.event !== "companion_beat"
     || payload.surface_mode !== "companion"
     || !raw
-    || Object.keys(raw).length !== wireFields.size
-    || Object.keys(raw).some((field) => !wireFields.has(field))
+    || Object.keys(raw).length !== wireFields.size + ("lifeState" in raw ? 1 : 0)
+    || Object.keys(raw).some((field) => !wireFields.has(field) && field !== "lifeState")
   ) {
     return null;
   }
@@ -77,6 +79,7 @@ export const parseCompanionBeatEvent = (
   const motion = raw.motion;
   const pauseAfterMs = raw.pauseAfterMs;
   const finalBeat = raw.finalBeat;
+  const lifeState = "lifeState" in raw ? parseCompanionLifeState(raw.lifeState) : undefined;
   if (
     raw.schemaId !== "elaina.companion-beat.v1"
     || !sessionId
@@ -103,6 +106,7 @@ export const parseCompanionBeatEvent = (
     || pauseAfterMs < 0
     || pauseAfterMs > 1500
     || typeof finalBeat !== "boolean"
+    || lifeState === null
   ) {
     return null;
   }
@@ -118,6 +122,7 @@ export const parseCompanionBeatEvent = (
       motion,
       pauseAfterMs,
       finalBeat,
+      ...(lifeState ? { lifeState } : {}),
     },
     route: { sessionId, turnId },
   };

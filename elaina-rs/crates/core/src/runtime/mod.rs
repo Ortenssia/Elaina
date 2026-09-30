@@ -924,6 +924,16 @@ impl AgentRuntimePort for AppRuntime {
             })
     }
 
+    fn companion_state(&self) -> Result<serde_json::Value> {
+        if !self.get_active_character_id().eq_ignore_ascii_case("elaina") {
+            return Ok(serde_json::Value::Null);
+        }
+        let engine = self.lumos.read()
+            .map_err(|_| crate::AppError::Other("Lumos state is unavailable".into()))?;
+        if !engine.config.enabled { return Ok(serde_json::Value::Null); }
+        Ok(serde_json::to_value(engine.companion_state())?)
+    }
+
     fn effective_skin(&self) -> String {
         self.wardrobe_state
             .read()

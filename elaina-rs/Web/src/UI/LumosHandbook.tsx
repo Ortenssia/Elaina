@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import InteractiveSurface from "../Renderer/InteractiveSurface";
 import { listenObjectEvents } from "../Service/eventBus";
 import { newClientProtocolId } from "../Service/commandBus";
+import { lifeMoodLabel, lifeEnergyLabel } from "../Service/lifeState";
 import { editHandbook, entryDraft, flagHandbook, illustrateHandbook, journeyScenes, markJourneyRead, readHandbook,
   type HandbookDraft, type HandbookEntry, type HandbookSnapshot, type EntryKind, type DrawingJob, type JourneyPage } from "../Service/lumosHandbook";
 import "./LumosHandbook.css";
@@ -16,8 +17,6 @@ const pages: { id: Page; label: string; subtitle: string }[] = [
 ];
 const kinds: Record<EntryKind, string> = { item: "物品", memory: "记忆", setting: "设定", place: "地点" };
 const groups: Record<string, string> = { shared: "共同经历", user: "关于你", promise: "约定" };
-const moods: Record<string, string> = { Happy: "愉快", Teasing: "调皮", Sulking: "闹别扭", Angry: "生气", Proud: "得意", Normal: "平静" };
-const energies: Record<string, string> = { Energetic: "精神充沛", Normal: "状态平稳", Tired: "有些疲惫", Exhausted: "筋疲力尽" };
 const phases: Record<string, string> = { Morning: "清晨", Afternoon: "午后", Evening: "傍晚", Night: "夜晚" };
 const needs: Record<string, string> = { Curiosity: "想去看看没见过的风景。", Expression: "有些话，想说给你听。", Connection: "想和你多聊一会儿。", Rest: "想找个安静的地方歇一歇。" };
 const date = (value: string) => { const time = new Date(value); return Number.isNaN(time.valueOf()) ? value : time.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
@@ -239,8 +238,9 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
   const sources = (snapshot?.sources ?? []).filter(source => showCurated || !source.curated);
   const curatedCount = (snapshot?.sources ?? []).filter(source => source.curated).length;
   const life = snapshot?.life;
+  const currentState = life?.companion_state;
   const phaseKey = life?.time.phase ?? (() => { const hour = life?.time.local_hour ?? new Date().getHours(); return hour >= 6 && hour < 10 ? "Morning" : hour >= 10 && hour < 16 ? "Afternoon" : hour >= 16 && hour < 21 ? "Evening" : "Night"; })();
-  const energyLevel = Math.max(0, Math.min(1, life?.energy.level ?? 0));
+  const energyLevel = Math.max(0, Math.min(1, currentState?.energy_level ?? life?.energy.level ?? 0));
   const selectedJourney = journeys.find(item => item.id === journeyId) ?? null;
   const latestJourney = journeys[0];
 
@@ -272,11 +272,11 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
                   <p>{(life?.needs.dominant && needs[life.needs.dominant]) ?? life?.needs.hint ?? "在行囊中收好物品，把值得留下的片段记在这里。"}</p>
                 </div>
                 <div className="lh-state">
-                  <div><small>心境</small><strong>{life ? moods[life.emotion.mood] ?? life.emotion.mood : "尚无记录"}</strong></div>
-                  <div><small>精力</small><strong>{life ? energies[life.energy.label] ?? life.energy.label : "尚无记录"}</strong>
+                  <div><small>心境</small><strong>{life ? lifeMoodLabel(currentState?.mood ?? life.emotion.mood) : "尚无记录"}</strong></div>
+                  <div><small>精力</small><strong>{life ? lifeEnergyLabel(currentState?.energy_label ?? life.energy.label) : "尚无记录"}</strong>
                     {life && <span className="lh-meter" role="img" aria-label={`精力 ${Math.round(energyLevel * 100)}%`}><span style={{ width: `${energyLevel * 100}%` }}/></span>}</div>
                 </div>
-                {life && <small className="lh-muted">状态更新于 {date(life.last_tick_at)}</small>}
+                {life && <small className="lh-muted">状态更新于 {date(currentState?.as_of ?? life.last_tick_at)}</small>}
                 {latestJourney && <button className="lh-journey-teaser" onClick={() => { navigate("journey"); openJourney(latestJourney); }}>
                   <span className="lh-teaser-label">{latestJourney.read_at ? "最近的旅途" : "新的旅途手记"} · {latestJourney.scene_label}</span>
                   <span className="lh-teaser-text">{latestJourney.premise}</span>

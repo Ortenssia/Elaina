@@ -1,4 +1,5 @@
 import { dispatchProtocolPayload } from "./commandBus";
+import type { CompanionLifeState } from "./lifeState";
 
 export type EntryKind = "item" | "memory" | "setting" | "place";
 export interface HandbookDraft {
@@ -28,7 +29,7 @@ export interface HandbookSnapshot {
     history: { at: string; actor: string; action: string; entry_id: string; before: HandbookEntry | null; after: HandbookEntry | null }[];
   };
   sources: HandbookSource[]; source_error: string | null; total_changes: number; image_model: string;
-  life: { energy: { level: number; label: string }; emotion: { mood: string }; needs: { hint: string; dominant?: string };
+  life: { companion_state?: CompanionLifeState; energy: { level: number; label: string }; emotion: { mood: string }; needs: { hint: string; dominant?: string };
     time: { phase_description: string; phase?: string; local_hour?: number }; last_tick_at: string } | null;
 }
 

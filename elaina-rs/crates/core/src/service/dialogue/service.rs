@@ -10,6 +10,7 @@ use super::intent_policy::{
     VolumeIntent, WardrobeCatalogEntry, WardrobeIntent,
 };
 use crate::domain::expression_resolver::ExpressionResolver;
+use crate::domain::life::presentation::CompanionStateSnapshot;
 use crate::infra::database::json_rp::JsonRpSessionStore;
 use crate::infra::database::models::LoreEntry;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
@@ -29,7 +30,7 @@ use crate::service::dialogue::companion_stream::{
     CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
 };
 use crate::service::dialogue::prompt_builder::{
-    build_dialogue_prompt, build_dialogue_prompt_with_rp, context_source_trace,
+    build_dialogue_prompt_with_life_state, build_dialogue_prompt_with_rp, context_source_trace,
 };
 use crate::service::dialogue::rp::{
     prepare_rp_context, RpBeatStreamParser, RpStreamItem, RpStreamOutput,
@@ -72,6 +73,18 @@ pub struct DialogueService {
 }
 
 impl DialogueService {
+    fn current_companion_state(&self) -> Option<CompanionStateSnapshot> {
+        let runtime = self.runtime.as_ref()?.upgrade()?;
+        match runtime.companion_state() {
+            Ok(value) if value.is_null() => None,
+            Ok(value) => match serde_json::from_value(value) {
+                Ok(state) => Some(state),
+                Err(error) => { tracing::warn!("Invalid Companion state projection: {error}"); None }
+            },
+            Err(error) => { tracing::warn!("Companion state unavailable: {error}"); None }
+        }
+    }
+
     pub fn new(
         config: RuntimeConfig,
         system_prompt: String,
@@ -256,13 +269,15 @@ impl DialogueService {
         let clients = build_clients(&config);
         let system_prompt = self.effective_system_prompt();
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
-        let prompt = build_dialogue_prompt(
+        let life_state = self.current_companion_state();
+        let prompt = build_dialogue_prompt_with_life_state(
             &config,
             &system_prompt,
             &mem_ctx,
             user_prompt,
             vision_context,
             audio_context,
+            life_state.as_ref(),
         );
         let prompt = match self.runtime.as_ref().and_then(|weak| weak.upgrade())
             .map(|runtime| runtime.handbook_context(user_prompt)).transpose() {
@@ -290,7 +305,7 @@ impl DialogueService {
         let mut parser = CompanionBeatStreamParser::new(
             reply_plan.max_beats(),
             &config.companion.tts_speech_language,
-        );
+        ).with_life_state(prompt.life_state.clone());
         parser.push(&raw)?;
         let output = parser.finish()?;
         let actual_zh_chars = output.spoken_zh().chars().count();
@@ -747,6 +762,7 @@ impl DialogueService {
                 rp_memory_isolated = is_roleplay_surface,
                 "Dialogue phase completed"
             );
+            let life_state = if is_roleplay_surface { None } else { self.current_companion_state() };
             let prompt = if let Some(context) = rp_context.as_ref() {
                 build_dialogue_prompt_with_rp(
                     &config,
@@ -758,13 +774,14 @@ impl DialogueService {
                     context,
                 )
             } else {
-                build_dialogue_prompt(
+                build_dialogue_prompt_with_life_state(
                     &config,
                     &system_prompt,
                     &mem_ctx,
                     user_prompt,
                     vision_context,
                     audio_context,
+                    life_state.as_ref(),
                 )
             };
             let prompt = if !is_roleplay_surface {
@@ -938,7 +955,7 @@ impl DialogueService {
                 DialogueBeatParser::Companion(CompanionBeatStreamParser::new(
                     companion_reply_plan.max_beats(),
                     &config.companion.tts_speech_language,
-                ))
+                ).with_life_state(prompt.life_state.clone()))
             };
             let mut stream_emitter = DialogueTurnStreamEmitter::new(
                 event_bus.clone(),
@@ -964,7 +981,7 @@ impl DialogueService {
                     config.companion.dialogue.speech_lookahead
                 },
                 turn_started,
-            );
+            ).with_life_state(prompt.life_state.clone());
             let use_streaming_tool_loop =
                 crate::service::dialogue::chat_runner::should_use_streaming_tool_loop(
                     &config,
@@ -1517,6 +1534,7 @@ struct DialogueTurnStreamEmitter {
     next_speech_sequence: u64,
     deferred_speech: Vec<DeferredSpeechBeat>,
     repair_attempted: bool,
+    life_state: Option<CompanionStateSnapshot>,
 }
 
 struct DeferredSpeechBeat {
@@ -1565,7 +1583,13 @@ impl DialogueTurnStreamEmitter {
             next_speech_sequence: 1,
             deferred_speech: Vec::new(),
             repair_attempted: false,
+            life_state: None,
         }
+    }
+
+    fn with_life_state(mut self, state: Option<CompanionStateSnapshot>) -> Self {
+        self.life_state = state;
+        self
     }
 
     fn publish(&mut self, batch: &DialogueBeatBatch) -> Result<()> {
@@ -1594,6 +1618,7 @@ impl DialogueTurnStreamEmitter {
                         motion: beat.motion.clone(),
                         pause_after_ms: beat.pause_after_ms,
                         final_beat: beat.final_beat,
+                        life_state: self.life_state.as_ref().map(|state| serde_json::json!(state)),
                     },
                 }));
             self.publish_performance(
@@ -2696,6 +2721,35 @@ mod tests {
         assert!(wire.get("spokenZh").is_some());
         assert!(wire.get("narrationZh").is_none());
         assert!(wire.get("mode").is_none());
+    }
+
+    #[test]
+    fn companion_stream_emits_the_same_frozen_state_that_limits_actions() {
+        let mut state = crate::domain::life::state::LifeState::default();
+        state.energy.level = 0.0;
+        state.emotion.valence = 0.8;
+        state.emotion.arousal = 0.8;
+        let view = CompanionStateSnapshot::from_state(&state);
+        let mut parser = CompanionBeatStreamParser::new(6, "zh")
+            .with_life_state(Some(view.clone()));
+        let beats = parser.push(&serde_json::json!({
+            "type":"companion_beat","schemaId":"elaina.companion-beat.v1",
+            "sequence":1,"spokenZh":"见到你很开心，让我歇一会儿。",
+            "speech":"见到你很开心，让我歇一会儿。","speechLanguage":"zh",
+            "emotion":"Happy","motion":"jump","pauseAfterMs":100,"finalBeat":true,
+        }).to_string()).unwrap();
+        state.energy.level = 1.0;
+        let (event_bus, mut rx) = EventBus::new(8);
+        let mut emitter = DialogueTurnStreamEmitter::new(event_bus, None,
+            "default".into(), "turn-tired".into(), crate::domain::rp::RpMode::Companion,
+            "zh".into(), 2, std::time::Instant::now()).with_life_state(Some(view.clone()));
+        emitter.publish(&DialogueBeatBatch::Companion(beats)).unwrap();
+        let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap()
+            else { panic!("expected Companion event"); };
+        assert_eq!(beat.emotion, "Happy");
+        assert_eq!(beat.motion, "none");
+        assert_eq!(beat.life_state.unwrap(), serde_json::json!(view));
+        assert_eq!(parser.finish().unwrap().beats[0].motion, "none");
     }
 
     #[tokio::test]

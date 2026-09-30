@@ -73,6 +73,128 @@ The current state owns:
 
 Memora remains the long-term memory system. Life OS state is character-local runtime state, not a replacement for memory.
 
+## State Consistency Implementation Record (2026-09-30)
+
+### Scope and accepted behavior
+
+Unify the handbook, Companion dialogue, expression/motion advice, proactive
+policy, and offline-travel narrative around the state owned by `LumosEngine`.
+Emotion and available energy remain independent: a happy, tired character may
+smile and respond warmly while using quieter movement and less initiative.
+Ordinary direct user conversation remains available at low energy.
+
+Confirmed baseline: the saved state contained zero energy while the archived
+offline story described a full day of sleep and the Companion reply claimed
+full vigor. Dialogue prompt construction receives legacy memory mood and the
+offline story but no current energy. Restart reconciliation retains only the
+last twelve hours of energy changes. Existing Life engine tests passed (4),
+but they do not cover this contradiction.
+
+### Affected surfaces
+
+- `crates/core/src/domain/life/`: state projections, activity/energy/rest rules,
+  presentation limits, and backwards-compatible state loading.
+- `crates/core/src/engine/life/mod.rs`: authoritative snapshots, runtime activity
+  progression, one-time interaction accounting, and offline reconciliation.
+- Runtime/agent ports and Companion prompt/output paths: freeze one Lumos
+  projection per turn and carry presentation advice with the resulting reply.
+- `crates/core/src/service/agent/continuity.rs`: narrate a settled, inferred
+  activity timeline and endpoint, with a time-only fallback on invalid output.
+- Handbook persistence/protocol and `Web/src/`: current versus historical
+  state, complete mood translations, and energy-aware presentation.
+
+### Path and OS compatibility check
+
+Use existing root discovery, character-local persistence, and deployment
+helpers. Do not embed machine paths in production code. State transitions use
+explicit timestamps and local-time adapters; tests cover configured offsets
+and day/night boundaries. New persisted fields and DTOs must tolerate older
+state/journey records. Disabled Lumos and unavailable runtime ports retain
+deliberate fallbacks. Offline records remain explicitly inferred fiction.
+
+### Implementation steps and commit cadence
+
+1. **Shared state and presentation**: expose a typed current-state projection;
+   freeze it once per Companion turn; derive dialogue and motion/voice advice
+   from emotion plus energy; complete handbook translations. Keep legacy mood
+   only as a compatibility fallback.
+2. **Activity and energy dynamics**: add a small activity vocabulary for sleep,
+   rest, quiet companionship, conversation, and travel; make rest restore
+   energy and reduce rest urgency; calibrate sustainable daily rates and
+   account for each user turn once. Use the same rules for online and offline
+   advancement, without replaying unseen tasks or observations.
+3. **Offline timeline and historical state**: settle an inferred activity
+   timeline before narration; include its endpoint as an explicit story
+   constraint; persist the endpoint with journey pages. Bound long-gap work
+   without dropping the recovery portion of normal daily cycles. Reopening or
+   rereading a journey must not repeat settlement.
+
+For each completed step: rebuild the affected layers, run scoped executable
+verification, update this record with evidence and limitations, then commit
+before starting the next step. Push completed task commits at closeout.
+
+### Verification and real-run plan
+
+- Core builds/checks and focused tests for snapshot consistency, happy/low
+  energy presentation, activity transitions, once-per-turn accounting, old
+  state loading, disabled-mode fallbacks, and sustained daily schedules.
+- Executable Companion tests must demonstrate that the production prompt
+  receives the frozen energy/mood/activity projection and that emitted reply
+  presentation follows that same projection.
+- Deterministic restart cases: 37.5-hour absence with afternoon return, short
+  gaps, day/night boundaries, long absences, repeated restart/read, and failed
+  or contradictory story output. Compare persisted state and journey endpoint.
+- Run `cargo check --workspace`, focused `cargo test -p elaina-core` selections,
+  the frontend build/gates, and the existing relevant handbook integration
+  tests. Add meaningful regressions for the accepted behavior.
+- Rebuild the Windows debug application and use background-silent executable
+  tests/protocol or persisted-state evidence for functional acceptance. Do not
+  infer perceived animation quality or live-model reliability from these tests.
+
+### Startup sync plan
+
+Use `scripts/deploy-debug.ps1` / `build_debug.bat` to deploy the verified debug
+executable to the repository-root `Startup` directory. Record artifact/hash
+evidence and any restart result; do not deploy a release artifact or an OS-login
+autostart entry.
+
+### Rollback and follow-up risks
+
+Preserve existing character data and legacy record readability. New activity
+and endpoint fields must have defaults or be optional. Do not let generated
+prose directly mutate numerical state. Avoid double charging dialogue events,
+unbounded long-gap loops, per-beat state rereads, or forcing fatigue into sadness.
+Natural-language consistency and perceived motion/voice quality have limits
+that must be stated separately from deterministic contract verification.
+
+### Results
+
+Checkpoint 1 - shared state and presentation:
+
+Changed: Companion prompt construction freezes one typed Lumos snapshot per
+turn, uses current mood ahead of legacy memory mood, and carries the snapshot
+in spoken-beat events. Both stored and emitted motions respect its energy
+budget; emotion is preserved. Handbook current-state labels cover all moods.
+Verified (Windows, background): core and Tauri debug builds; workspace check;
+12 Life tests, 3 Companion parser tests, frozen-prompt regression (1), and
+frozen-emitter regression all passed. The full frontend build and all gates
+passed using the Windows Node runtime already matching installed dependencies.
+Executable evidence: production prompt/parser/emitter tests prove an excited,
+exhausted character retains happy emotion, has vigorous motion removed, and
+keeps the original snapshot even if live state changes during the turn.
+Startup sync: deploy-debug.ps1 copied and hash-verified the debug executable;
+SHA-256 E18BEFD3DC56F3F00AED1610D8B0F9A4DE54A4CF153BBF4D79A34CDDF99936FE.
+No running Startup copy required restarting.
+Problems: a broad test filter selected one PostgreSQL-dependent runtime test
+without ELAINA_DATABASE_URL; it could not run. Scoped non-database tests passed.
+Linux Node could not load the Windows Rollup native module; Windows Node build
+passed. PowerShell native invocation needed a disposable Start-Process/wait
+cargo wrapper outside the repository for reliable deployment exit reporting.
+Remaining: activity dynamics and historical offline endpoints are next.
+Natural-language/provider reliability and perceived motion/audio remain
+unverified by background tests; voice tone currently guides wording.
+Commit: feat(lumos): share frozen state across dialogue and handbook.
+
 Saves are atomic through a sibling temporary file and retain one previous-good
 `life_state.json.bak`. Corrupt canonical state is preserved and recovered from
 that backup when possible. Unknown future schema versions lock writes instead

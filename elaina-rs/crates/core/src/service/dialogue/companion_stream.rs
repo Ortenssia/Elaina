@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use crate::domain::life::presentation::CompanionStateSnapshot;
 
 use crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID;
 use crate::service::dialogue::language_guard::looks_like_japanese;
@@ -70,6 +71,8 @@ pub struct CompanionBeatStreamParser {
     voice_language: String,
     terminal_seen: bool,
     needs_separator: bool,
+    life_state: Option<CompanionStateSnapshot>,
+    motions_used: u8,
 }
 
 impl CompanionBeatStreamParser {
@@ -85,7 +88,14 @@ impl CompanionBeatStreamParser {
                 .to_string(),
             terminal_seen: false,
             needs_separator: false,
+            life_state: None,
+            motions_used: 0,
         }
+    }
+
+    pub fn with_life_state(mut self, state: Option<CompanionStateSnapshot>) -> Self {
+        self.life_state = state;
+        self
     }
 
     pub fn push(&mut self, chunk: &str) -> Result<Vec<CompanionBeat>> {
@@ -219,7 +229,7 @@ impl CompanionBeatStreamParser {
         Ok(beat)
     }
 
-    fn validate(&self, beat: &mut CompanionBeat) -> Result<()> {
+    fn validate(&mut self, beat: &mut CompanionBeat) -> Result<()> {
         if beat.schema_id != COMPANION_BEAT_SCHEMA_ID {
             return Err(AppError::Parse(format!(
                 "Unsupported Companion beat schema '{}'",
@@ -270,6 +280,9 @@ impl CompanionBeatStreamParser {
                 "Companion beat contains an unsupported performance field".into(),
             ));
         }
+        if let Some(state) = &self.life_state {
+            beat.motion = state.constrain_motion(&beat.motion, &mut self.motions_used).to_string();
+        }
         Ok(())
     }
 }
@@ -277,6 +290,24 @@ impl CompanionBeatStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tired_stream_keeps_happy_emotion_and_limits_motion_across_beats() {
+        let mut state = crate::domain::life::state::LifeState::default();
+        state.energy.level = 0.2;
+        let view = CompanionStateSnapshot::from_state(&state);
+        let mut parser = CompanionBeatStreamParser::new(6, "ja").with_life_state(Some(view));
+        for sequence in 1..=3 {
+            let mut value: Value = serde_json::from_str(&line(sequence, sequence == 3)).unwrap();
+            value["emotion"] = serde_json::json!("Happy");
+            value["motion"] = serde_json::json!(if sequence == 1 { "jump" } else { "small_nod" });
+            parser.push(&(value.to_string() + "\n")).unwrap();
+        }
+        let output = parser.finish().unwrap();
+        assert_eq!(output.beats.iter().map(|beat| beat.motion.as_str()).collect::<Vec<_>>(),
+            vec!["none", "small_nod", "none"]);
+        assert!(output.beats.iter().all(|beat| beat.emotion == "Happy"));
+    }
 
     fn line(sequence: u64, final_beat: bool) -> String {
         serde_json::json!({

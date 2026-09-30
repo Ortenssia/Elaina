@@ -22,7 +22,7 @@ use crate::domain::life::needs::{
 use crate::domain::life::relationship::RelationshipMilestone;
 use crate::domain::life::rules::{
     dialogue_style_for_state, effect_label_for_emotion_event, expression_id_for_mood,
-    monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need, voice_tone_for_mood,
+    monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need,
 };
 use crate::domain::life::state::{
     InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineTravelBridge,
@@ -516,8 +516,13 @@ impl LumosEngine {
     }
 
     /// Get a snapshot of current life state as a JSON value.
+    pub fn companion_state(&self) -> crate::domain::life::presentation::CompanionStateSnapshot {
+        crate::domain::life::presentation::CompanionStateSnapshot::from_state(&self.state)
+    }
+
     pub fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
+            "companion_state": self.companion_state(),
             "version": self.state.version,
             "persistence": self.persistence_status,
             "tick_count": self.state.tick_count,
@@ -693,7 +698,8 @@ impl LumosEngine {
     fn expression_advice(&self) -> serde_json::Value {
         let mood = self.state.emotion.mood_label();
         let expression_id = expression_id_for_mood(mood);
-        let voice_tone = voice_tone_for_mood(mood);
+        let presentation = self.companion_state();
+        let voice_tone = presentation.voice_tone;
         let need = self.rhythm_weighted_dominant_need();
         let rhythm = self.state.time_context.rhythm_profile();
         serde_json::json!({
@@ -701,6 +707,7 @@ impl LumosEngine {
             "expression_id": expression_id,
             "motion_group": format!("mood_{}", mood.to_ascii_lowercase()),
             "voice_tone": voice_tone,
+            "max_motions_per_turn": presentation.max_motions_per_turn,
             "dialogue_style": dialogue_style_for_state(mood, need, self.state.energy.label(), rhythm, self.state.time_context.absence.guidance(), self.state.relationship.behavior_profile()),
             "need_hint": self.state.needs.behavioral_hint(),
             "trace": {

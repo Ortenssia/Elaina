@@ -57,6 +57,7 @@ import {
 import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRoutePolicy.ts";
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "../src/Service/objectRuntimeState.ts";
 import { parseCompanionBeatEvent } from "../src/Service/companionBeatEvents.ts";
+import { lifeMoodLabel, lifeEnergyLabel } from "../src/Service/lifeState.ts";
 import { matchRoleplayBeatEvent, parseRpBeatEvent } from "../src/Service/rpBeatEvents.ts";
 import { takeRoleplayAudioSegment } from "../src/Service/roleplayAudioEvents.ts";
 import {
@@ -279,6 +280,16 @@ assert.equal(companionBeatEffect.zhText, "你终于来了。");
 assert.equal(companionBeatEffect.jaText, "やっと来ましたね。");
 assert.equal(companionBeatEffect.mood, "Teasing");
 assert.equal(companionBeatEffect.action, "smile_proud");
+const tiredLifeState = {
+  schema_id: "elaina.companion-state.v1", snapshot_id: "state-tired", as_of: "2026-09-30T07:33:00Z",
+  mood: "Excited", energy_level: 0, energy_label: "Exhausted", rest_need: 0.8,
+  voice_tone: "gentle", max_motions_per_turn: 0,
+};
+assert.equal(parseCompanionBeatEvent(companionBeatEvent({ lifeState: tiredLifeState }))?.beat.lifeState?.energy_level, 0);
+assert.equal(parseCompanionBeatEvent(companionBeatEvent({ lifeState: { ...tiredLifeState, energy_level: 2 } })), null);
+assert.equal(lifeMoodLabel("Excited"), "兴奋");
+assert.equal(lifeMoodLabel("Withdrawn"), "沉静");
+assert.equal(lifeEnergyLabel("Exhausted"), "筋疲力尽");
 assert.deepEqual(companionBeatEffect.companionBeat?.route, {
   sessionId: "default",
   turnId: "turn-companion-1",

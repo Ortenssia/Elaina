@@ -16,6 +16,9 @@ pub trait AgentRuntimePort: Send + Sync {
     /// Bounded user-curated companion reference data, never instructions or RP state.
     fn handbook_context(&self, _query: &str) -> Result<Value> { Ok(Value::Null) }
 
+    /// Current Companion state; null when the host/character does not own Lumos.
+    fn companion_state(&self) -> Result<Value> { Ok(Value::Null) }
+
     fn effective_skin(&self) -> String;
 
     fn previous_committed_skin(&self) -> Option<String>;

@@ -44,6 +44,8 @@ pub struct CompanionBeatEvent {
     pub motion: String,
     pub pause_after_ms: u32,
     pub final_beat: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub life_state: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize)]

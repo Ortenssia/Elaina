@@ -15,6 +15,7 @@ pub mod internal_monologue;
 pub mod interruption;
 pub mod narrative;
 pub mod needs;
+pub mod presentation;
 pub mod relationship;
 pub mod rules;
 pub mod state;

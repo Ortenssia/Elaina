@@ -2,6 +2,7 @@ use chrono::{DateTime, FixedOffset, Timelike, Utc};
 use serde_json::Value;
 
 use crate::domain::life::time_awareness::{TimeContext, TimeContextOverrides};
+use crate::domain::life::presentation::CompanionStateSnapshot;
 use crate::domain::memory::models::MemoryContext;
 use crate::domain::prompt_security::escape_reserved_context_markers;
 use crate::infra::loader::config::RuntimeConfig;
@@ -41,6 +42,7 @@ pub struct DialoguePrompt {
     pub user_payload: String,
     pub mood: String,
     pub companion_reply_plan: Option<CompanionReplyPlan>,
+    pub life_state: Option<CompanionStateSnapshot>,
 }
 
 impl DialoguePrompt {
@@ -72,6 +74,19 @@ pub fn build_dialogue_prompt(
     vision_context: &str,
     audio_context: &str,
 ) -> DialoguePrompt {
+    build_dialogue_prompt_with_life_state(config, base_system_prompt, memory_context,
+        user_prompt, vision_context, audio_context, None)
+}
+
+pub fn build_dialogue_prompt_with_life_state(
+    config: &RuntimeConfig,
+    base_system_prompt: &str,
+    memory_context: &MemoryContext,
+    user_prompt: &str,
+    vision_context: &str,
+    audio_context: &str,
+    life_state: Option<&CompanionStateSnapshot>,
+) -> DialoguePrompt {
     let now = Utc::now();
     let time_context = TimeContext::from_overrides(
         now,
@@ -88,6 +103,7 @@ pub fn build_dialogue_prompt(
         &time_context,
         None,
         now,
+        life_state,
     )
 }
 
@@ -112,6 +128,7 @@ pub fn build_dialogue_prompt_with_time_context(
         time_context,
         None,
         now,
+        None,
     )
 }
 
@@ -143,6 +160,7 @@ pub fn build_dialogue_prompt_with_rp(
         &time_context,
         Some(rp_context),
         now,
+        None,
     )
 }
 
@@ -156,6 +174,7 @@ fn build_dialogue_prompt_with_time_context_and_rp(
     time_context: &TimeContext,
     rp_context: Option<&RpPreparedContext>,
     now: DateTime<Utc>,
+    life_state: Option<&CompanionStateSnapshot>,
 ) -> DialoguePrompt {
     let prompt_catalog = load_dialogue_prompt_catalog();
 
@@ -168,11 +187,11 @@ fn build_dialogue_prompt_with_time_context_and_rp(
         .get("intimacy")
         .map(|s| s.val_num)
         .unwrap_or(20.0);
-    let mood = memory_context
+    let mood = life_state.map(|state| state.companion_mood().to_string()).unwrap_or_else(|| memory_context
         .character_states
         .get("mood")
         .map(|s| crate::domain::memory::rules::normalize_mood(&s.val_text))
-        .unwrap_or_else(|| "Normal".to_string());
+        .unwrap_or_else(|| "Normal".to_string()));
 
     let relationship = prompt_catalog.relationship_for(intimacy, &config.traveler.name);
     let rhythm = time_context.rhythm_profile();
@@ -213,6 +232,9 @@ fn build_dialogue_prompt_with_time_context_and_rp(
     if !roleplay_mode {
         system_prompt.push_str(&dynamic_state);
         system_prompt.push_str("\n\n");
+        if let Some(state) = life_state {
+            system_prompt.push_str(&state.prompt_instruction());
+        }
     }
 
     // Interruption cue: if the user interrupted during playback/reveal,
@@ -274,6 +296,7 @@ fn build_dialogue_prompt_with_time_context_and_rp(
         user_payload,
         mood,
         companion_reply_plan,
+        life_state: life_state.cloned(),
     }
 }
 
@@ -506,6 +529,23 @@ mod tests {
             relevant_history: Vec::new(),
             lore_entries: Vec::new(),
         }
+    }
+
+    #[test]
+    fn current_lumos_state_overrides_legacy_mood_and_is_frozen_for_the_turn() {
+        let mut state = crate::domain::life::state::LifeState::default();
+        state.energy.level = 0.0;
+        state.emotion.valence = 0.8;
+        state.emotion.arousal = 0.8;
+        let view = CompanionStateSnapshot::from_state(&state);
+        let prompt = build_dialogue_prompt_with_life_state(&RuntimeConfig::default(),
+            "Base persona", &empty_memory_context(), "你休息好了吗？", "", "", Some(&view));
+        assert_eq!(prompt.mood, "Happy");
+        assert!(prompt.system_prompt.contains("\"energy_level\":0.0"));
+        assert!(prompt.system_prompt.contains("优先于历史台词"));
+        state.energy.level = 1.0;
+        assert_eq!(prompt.life_state.unwrap().energy_level, 0.0);
+        assert_eq!(prompt.user_payload, "你休息好了吗？");
     }
 
     #[test]
