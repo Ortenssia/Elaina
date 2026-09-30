@@ -66,7 +66,7 @@ impl LifeIntentState {
         state: &LifeState,
         now: DateTime<Utc>,
     ) {
-        if self
+        if state.energy.level <= 0.4 || self
             .active
             .iter()
             .any(|intent| intent.kind == LifeIntentKind::ShareThought)
@@ -339,12 +339,7 @@ pub fn evaluate_life_intents(state: &LifeState, now: DateTime<Utc>) -> Vec<LifeI
     let energy_label = state.energy.label().to_string();
     let relationship_phase = state.relationship.phase.as_str().to_string();
 
-    if state.energy.level < 0.28
-        && matches!(
-            state.time_context.phase,
-            TimePhase::Evening | TimePhase::Night
-        )
-    {
+    if state.energy.level < 0.28 {
         intents.push(build_intent(
             LifeIntentKind::Rest,
             96,
@@ -358,7 +353,7 @@ pub fn evaluate_life_intents(state: &LifeState, now: DateTime<Utc>) -> Vec<LifeI
                 time_phase: format!("{:?}", state.time_context.phase),
                 rhythm_id: rhythm.id.to_string(),
                 relationship_phase,
-                reason: "low energy during evening/night suppresses other intentions".into(),
+                reason: "low energy prioritizes quiet rest at any time of day".into(),
             },
         ));
         return intents;

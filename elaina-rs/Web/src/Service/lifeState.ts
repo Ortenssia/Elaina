@@ -7,6 +7,7 @@ export interface CompanionLifeState {
   energy_level: number;
   energy_label: string;
   rest_need: number;
+  activity?: "sleep" | "rest" | "quiet_companionship" | "conversation" | "travel";
   voice_tone: string;
   max_motions_per_turn: number;
 }
@@ -34,6 +35,7 @@ export const parseCompanionLifeState = (value: unknown): CompanionLifeState | nu
     || state.energy_level < 0 || state.energy_level > 1
     || typeof state.rest_need !== "number" || !Number.isFinite(state.rest_need)
     || state.rest_need < 0 || state.rest_need > 1
+    || (state.activity !== undefined && !["sleep", "rest", "quiet_companionship", "conversation", "travel"].includes(String(state.activity)))
     || typeof state.voice_tone !== "string" || state.voice_tone.length > 160
     || typeof state.max_motions_per_turn !== "number" || !Number.isInteger(state.max_motions_per_turn)
     || state.max_motions_per_turn < 0 || state.max_motions_per_turn > 6) return null;

@@ -13,6 +13,8 @@ pub struct CompanionStateSnapshot {
     pub energy_level: f64,
     pub energy_label: String,
     pub rest_need: f64,
+    #[serde(default)]
+    pub activity: super::activity::LifeActivity,
     pub voice_tone: String,
     pub max_motions_per_turn: u8,
 }
@@ -35,12 +37,13 @@ impl CompanionStateSnapshot {
         Self {
             schema_id: "elaina.companion-state.v1".into(),
             snapshot_id: format!("{}:{}:{}:{:.6}:{:.6}", as_of.to_rfc3339(),
-                state.tick_count, mood, energy_level, state.needs.rest),
+                state.tick_count, format!("{}:{:?}", mood, state.activity), energy_level, state.needs.rest),
             as_of,
             mood,
             energy_level,
             energy_label: state.energy.label().into(),
             rest_need: state.needs.rest,
+            activity: state.activity,
             voice_tone,
             max_motions_per_turn,
         }

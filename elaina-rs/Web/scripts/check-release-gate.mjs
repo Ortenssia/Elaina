@@ -40,6 +40,7 @@ const files = {
   supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
+  dialogueService: read("crates", "core", "src", "service", "dialogue", "service.rs"),
   lumosEngine: read("crates", "core", "src", "engine", "life", "mod.rs"),
   lifeIntent: read("crates", "core", "src", "domain", "life", "intent.rs"),
   relationship: read("crates", "core", "src", "domain", "life", "relationship.rs"),
@@ -282,8 +283,10 @@ if (!files.tauriLib.includes("tick_lumos")) {
   violations.push("v5.0 Tauri scheduler loop must tick Lumos");
 }
 
-if (!files.tauriProtocol.includes("record_life_dialogue_interaction")) {
-  violations.push("v5.0 dialogue protocol path must record Lumos interactions");
+if (!files.dialogueService.includes("self.record_companion_turn(&turn_id, user_prompt)")
+  || !files.lumosEngine.includes("record_dialogue_turn")
+  || files.tauriProtocol.includes("record_life_dialogue_interaction")) {
+  violations.push("Lumos dialogue accounting must precede the reply and avoid transport double charging");
 }
 
 if (!files.lumosEngine.includes('"expression"') || !files.lumosEngine.includes('"last_event"')) {

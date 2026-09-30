@@ -36,9 +36,9 @@ pub struct EnergyConfig {
 impl Default for EnergyConfig {
     fn default() -> Self {
         Self {
-            recharge_per_second: 0.000015, // ~5% per hour
-            drain_per_second: 0.000025,    // ~9% per hour
-            interaction_drain: 0.03,       // ~3% per interaction
+            recharge_per_second: 0.10 / 3600.0, // sleep restores 10% per hour
+            drain_per_second: 0.04 / 3600.0, // travel costs 4% per hour
+            interaction_drain: 0.0015, // 0.15% per user turn
             recharge_start_hour: 22,       // 10 PM
             drain_start_hour: 8,           // 8 AM
             proactive_threshold: 0.15,     // suppress proactiveness below 15%
@@ -90,7 +90,7 @@ impl EnergyLevel {
 /// Determine if the current hour is in the recharge window.
 /// The recharge window is from recharge_start_hour to drain_start_hour
 /// (overnight, e.g. 22:00 to 08:00).
-fn is_recharge_hour(current_hour: u8, recharge_start: u8, drain_start: u8) -> bool {
+pub(super) fn is_recharge_hour(current_hour: u8, recharge_start: u8, drain_start: u8) -> bool {
     if recharge_start > drain_start {
         // Recharge wraps around midnight, e.g. 22→8 (recharge 22:00 – 08:00)
         current_hour >= recharge_start || current_hour < drain_start

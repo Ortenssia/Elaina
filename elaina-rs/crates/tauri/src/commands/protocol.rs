@@ -93,12 +93,6 @@ pub async fn dispatch_app_command(
             &command.kind,
             CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
         ) {
-            let text = command
-                .payload
-                .get("text")
-                .and_then(serde_json::Value::as_str);
-            runtime.record_life_dialogue_interaction(text);
-
             // Reset idle timer on user dialogue — proactive greetings
             // should fire when the user hasn't spoken recently, not
             // when the mouse hasn't moved.
@@ -159,16 +153,6 @@ pub async fn dispatch_mobile_command(
         Ok(result) => Ok(result),
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
-
-    if matches!(&result, Ok(result) if result.ok)
-        && matches!(&command.kind, CommandKind::DialogueSendText)
-    {
-        let text = command
-            .payload
-            .get("text")
-            .and_then(serde_json::Value::as_str);
-        runtime.record_life_dialogue_interaction(text);
-    }
 
     result
 }

@@ -7,6 +7,7 @@
 //   - LumosEngine    = moved to engine::life (behavior loop orchestration)
 //   - persistence    = moved to infra::life_persistence (load/save JSON)
 
+pub mod activity;
 pub mod emotion;
 pub mod energy;
 pub mod environment;

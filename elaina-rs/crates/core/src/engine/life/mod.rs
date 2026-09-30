@@ -6,7 +6,7 @@
 //   External events (dialogue, tasks, observations) perturb the state.
 //   Persistence is delegated to infra::life_persistence.
 
-use chrono::{DateTime, Duration, Local, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
 use crate::domain::life::emotion::{standard_emotion_events, EmotionEvent, EmotionEventKind};
@@ -28,7 +28,7 @@ use crate::domain::life::state::{
     InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineTravelBridge,
     OfflineTravelScene, RecentInterruption,
 };
-use crate::domain::life::time_awareness::{TimeContext, TimePhase};
+use crate::domain::life::time_awareness::TimePhase;
 use crate::infra::life_persistence;
 
 /// The Lumos Engine: owns LifeState and processes ticks and events.
@@ -57,6 +57,10 @@ impl LumosEngine {
         state.internal_monologue.enforce_capacity();
         state.relationship.normalize_after_load();
         state.intents.enforce_capacity();
+        if state.accounted_dialogue_turns.len() > 128 {
+            let overflow = state.accounted_dialogue_turns.len() - 128;
+            state.accounted_dialogue_turns.drain(..overflow);
+        }
         state.narrative.enforce_capacity();
         let recovered_tasks = state.lumos_task_queue.recover_stale_running();
         let emotion_events = standard_emotion_events();
@@ -84,7 +88,6 @@ impl LumosEngine {
     /// diary entries, intents, or private thoughts are replayed as observations.
     fn reconcile_unobserved_time(&mut self, now: DateTime<Utc>) -> bool {
         const MIN_GAP_MINUTES: i64 = 5;
-        const MAX_ENERGY_RECONCILE_HOURS: i64 = 12;
 
         let observed_at = self
             .state
@@ -96,12 +99,12 @@ impl LumosEngine {
             return false;
         }
 
-        let from_phase = TimePhase::from_hour(observed_at.with_timezone(&Local).hour());
+        let from_phase = self.config.clock.context(observed_at, None).phase;
         let minutes_since_interaction = self
             .state
             .last_interaction_at
             .map(|last| now.signed_duration_since(last).num_minutes().max(0));
-        self.state.time_context = TimeContext::from_utc_local(now, minutes_since_interaction);
+        self.state.time_context = self.config.clock.context(now, minutes_since_interaction);
         let to_phase = self.state.time_context.phase;
 
         if self.config.enabled {
@@ -120,23 +123,8 @@ impl LumosEngine {
                 .emotion
                 .decay(&emotion_config, gap.num_seconds() as f64);
 
-            // Very long absences settle toward an ordinary travel-day energy
-            // level before a bounded day/night catch-up, rather than draining
-            // across days as if the app had been awake and active throughout.
-            if gap.num_hours() > MAX_ENERGY_RECONCILE_HOURS {
-                self.state.energy.level = (self.state.energy.level + 0.65) / 2.0;
-            }
-            let mut cursor = observed_at.max(now - Duration::hours(MAX_ENERGY_RECONCILE_HOURS));
-            while cursor < now {
-                let next = (cursor + Duration::minutes(30)).min(now);
-                let local_hour = cursor.with_timezone(&Local).hour() as u8;
-                self.state.energy.update(
-                    &self.config.energy,
-                    next.signed_duration_since(cursor).num_seconds() as f64,
-                    local_hour,
-                );
-                cursor = next;
-            }
+            crate::domain::life::activity::advance_offline(
+                &mut self.state, &self.config, observed_at, now);
         }
 
         let scene = if gap.num_hours() >= 48 {
@@ -223,7 +211,7 @@ impl LumosEngine {
         let previous_phase = self.state.time_context.phase;
 
         // 1. Update local time context and rhythm profile
-        self.state.time_context = TimeContext::from_utc_local(now, minutes_since_interaction);
+        self.state.time_context = self.config.clock.context(now, minutes_since_interaction);
         let rhythm = self.state.time_context.rhythm_profile();
 
         // 2. Decay emotion toward the current rhythm baseline
@@ -234,19 +222,8 @@ impl LumosEngine {
             .emotion
             .decay(&rhythm_emotion_config, elapsed_seconds);
 
-        // 3. Grow needs (deprivation over time)
-        self.state.needs.grow(&self.config.need, elapsed_seconds);
-
-        // 4. Idle rest satisfaction — if the character has been idle, rest need gets satisfied
-        if minutes_since_interaction.unwrap_or(0) > 30 {
-            if let Some(rest_event) = self
-                .need_satisfactions
-                .iter()
-                .find(|s| s.kind == NeedSatisfactionKind::IdleRest)
-            {
-                self.state.needs.satisfy(rest_event);
-            }
-        }
+        // Activity elapsed time owns both energy and rest urgency.
+        crate::domain::life::activity::advance_online(&mut self.state, &self.config, now);
 
         // 5. Long idle perturbs emotion
         if minutes_since_interaction.unwrap_or(0) > 120 {
@@ -265,16 +242,6 @@ impl LumosEngine {
                 }
             }
         }
-
-        // 6. Update energy based on local rhythm
-        let mut rhythm_energy_config = self.config.energy.clone();
-        rhythm_energy_config.recharge_per_second *= rhythm.energy_recharge_multiplier;
-        rhythm_energy_config.drain_per_second *= rhythm.energy_drain_multiplier;
-        self.state.energy.update(
-            &rhythm_energy_config,
-            elapsed_seconds,
-            self.state.time_context.local_hour,
-        );
 
         // 7. Apply time-of-day emotion modulation
         self.apply_time_phase_emotion();
@@ -308,7 +275,10 @@ impl LumosEngine {
 
     /// Record a user interaction event — resets interaction timer and satisfies needs.
     pub fn record_interaction(&mut self, now: DateTime<Utc>) {
+        if !self.config.enabled { return; }
+        crate::domain::life::activity::advance_online(&mut self.state, &self.config, now);
         self.state.last_interaction_at = Some(now);
+        self.state.activity = crate::domain::life::activity::LifeActivity::Conversation;
         let relationship_milestones = self.state.relationship.record_interaction(now);
         self.push_relationship_milestones(relationship_milestones, now);
 
@@ -341,6 +311,19 @@ impl LumosEngine {
         if let Err(error) = self.persist_state() {
             tracing::warn!("Failed to persist life state after interaction: {error}");
         }
+    }
+
+    /// Returns false for retry identities or disabled Lumos, before any state change.
+    pub fn record_dialogue_turn(&mut self, turn_id: &str, now: DateTime<Utc>) -> bool {
+        if !self.config.enabled || self.state.accounted_dialogue_turns.iter().any(|id| id == turn_id) {
+            return false;
+        }
+        self.state.accounted_dialogue_turns.push(turn_id.to_string());
+        if self.state.accounted_dialogue_turns.len() > 128 {
+            self.state.accounted_dialogue_turns.remove(0);
+        }
+        self.record_interaction(now);
+        true
     }
 
     /// Record a specific emotion event (compliment, criticism, task completion, etc.).
@@ -918,7 +901,7 @@ impl LumosEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
+    use chrono::{Duration, Local, TimeZone};
 
     fn test_world_dir(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
@@ -1023,6 +1006,74 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("more proactive"));
+    }
+
+    #[test]
+    fn dialogue_turn_is_charged_once_and_retry_identity_survives_restart() {
+        let world = test_world_dir("turn_retry");
+        let now = Utc.with_ymd_and_hms(2026, 9, 1, 12, 0, 0).unwrap();
+        let mut config = LifeConfig::default(); config.clock.timezone_offset_minutes = Some(0);
+        let mut engine = LumosEngine::new_at(&world, config.clone(), now);
+        engine.state.last_tick_at = now;
+        engine.state.energy.level = 0.8;
+        assert!(engine.record_dialogue_turn("turn-one", now));
+        let after = engine.state.energy.level;
+        assert!((after - 0.7985).abs() < 1e-9);
+        assert!(!engine.record_dialogue_turn("turn-one", now + Duration::seconds(1)));
+        assert_eq!(engine.state.energy.level, after);
+        let mut resumed = LumosEngine::new_at(&world, config, now + Duration::seconds(2));
+        assert!(!resumed.record_dialogue_turn("turn-one", now + Duration::seconds(2)));
+        assert_eq!(resumed.state.energy.level, after);
+        resumed.config.enabled = false;
+        assert!(!resumed.record_dialogue_turn("turn-two", now + Duration::hours(2)));
+        assert_eq!(resumed.state.energy.level, after);
+    }
+
+    #[test]
+    fn restart_settles_full_37_hour_gap_and_does_not_repeat_recovery() {
+        let world = test_world_dir("whole_gap");
+        let observed = Utc.with_ymd_and_hms(2026, 9, 1, 21, 45, 0).unwrap();
+        let now = observed + Duration::minutes(2250);
+        let mut config = LifeConfig::default(); config.clock.timezone_offset_minutes = Some(0);
+        let mut saved = LifeState::default(); saved.last_tick_at = observed;
+        saved.energy.level = 0.0; saved.needs.rest = 0.9;
+        life_persistence::save_life_state(&saved, &world.join("Life/life_state.json")).unwrap();
+        let resumed = LumosEngine::new_at(&world, config.clone(), now);
+        assert!(resumed.state.energy.level > 0.85);
+        assert!(resumed.state.needs.rest < 0.1);
+        let repeated = LumosEngine::new_at(&world, config, now);
+        assert_eq!(repeated.state.energy.level, resumed.state.energy.level);
+        assert_eq!(repeated.state.offline_travel_bridge, resumed.state.offline_travel_bridge);
+    }
+
+    #[test]
+    fn sustainable_online_month_with_frequent_conversation_and_legacy_defaults() {
+        let world = test_world_dir("online_month");
+        let start = Utc.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap();
+        let mut config = LifeConfig::default(); config.clock.timezone_offset_minutes = Some(0);
+        let mut engine = LumosEngine::new_at(&world, config, start);
+        engine.state.last_tick_at = start;
+        // Execute resources and user accounting in memory; persistence remains
+        // covered by the retry/restart test above.
+        for day in 0..30 {
+            for turn in 0..100 {
+                let now = start + Duration::days(day) + Duration::hours(8)
+                    + Duration::minutes(turn * 6);
+                crate::domain::life::activity::advance_online(&mut engine.state, &engine.config, now);
+                engine.state.last_interaction_at = Some(now);
+                engine.state.energy.drain_interaction(&engine.config.energy);
+            }
+            let end = start + Duration::days(day + 1);
+            crate::domain::life::activity::advance_online(&mut engine.state, &engine.config, end);
+            assert!(engine.state.energy.level > 0.5, "day {day}");
+        }
+        let mut legacy = serde_json::to_value(&engine.state).unwrap();
+        for key in ["activity", "resources_updated_at", "accounted_dialogue_turns"] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        let restored: LifeState = serde_json::from_value(legacy).unwrap();
+        assert!(restored.accounted_dialogue_turns.is_empty());
+        assert_eq!(restored.activity, crate::domain::life::activity::LifeActivity::QuietCompanionship);
     }
 
 }

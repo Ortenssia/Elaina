@@ -15,7 +15,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use elaina_core::interface::{CommandKind, MobileCommandEnvelope, ProtocolError};
+use elaina_core::interface::{MobileCommandEnvelope, ProtocolError};
 use elaina_core::runtime::AppRuntime;
 
 /// Shared state for the mobile HTTP handler.
@@ -136,14 +136,6 @@ async fn handle_mobile_command(
     // 4. Dispatch through the runtime (same path as Tauri IPC).
     match state.runtime.dispatch(command.clone()).await {
         Ok(result) => {
-            // Record dialogue interaction for Lumos engine.
-            if result.ok && matches!(&command.kind, CommandKind::DialogueSendText) {
-                let text = command
-                    .payload
-                    .get("text")
-                    .and_then(serde_json::Value::as_str);
-                state.runtime.record_life_dialogue_interaction(text);
-            }
             (
                 StatusCode::OK,
                 Json(serde_json::to_value(&result).unwrap_or_default()),

@@ -50,7 +50,7 @@ impl Default for NeedConfig {
             curiosity_growth_per_second: 0.00003,
             expression_growth_per_second: 0.000025,
             connection_growth_per_second: 0.00004, // connection builds faster
-            rest_growth_per_second: 0.00002,       // rest builds slowly
+            rest_growth_per_second: 0.015 / 3600.0, // active rest urgency grows 1.5% per hour
             max_need: 1.0,
         }
     }

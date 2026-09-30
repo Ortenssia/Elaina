@@ -17,6 +17,8 @@ pub trait AgentRuntimePort: Send + Sync {
     fn handbook_context(&self, _query: &str) -> Result<Value> { Ok(Value::Null) }
 
     /// Current Companion state; null when the host/character does not own Lumos.
+    fn record_companion_turn(&self, _turn_id: &str, _text: &str) -> Result<()> { Ok(()) }
+
     fn companion_state(&self) -> Result<Value> { Ok(Value::Null) }
 
     fn effective_skin(&self) -> String;

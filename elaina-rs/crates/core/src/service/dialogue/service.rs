@@ -73,6 +73,14 @@ pub struct DialogueService {
 }
 
 impl DialogueService {
+    fn record_companion_turn(&self, turn_id: &str, text: &str) {
+        if let Some(runtime) = self.runtime.as_ref().and_then(Weak::upgrade) {
+            if let Err(error) = runtime.record_companion_turn(turn_id, text) {
+                tracing::warn!("Failed to record Companion user turn: {error}");
+            }
+        }
+    }
+
     fn current_companion_state(&self) -> Option<CompanionStateSnapshot> {
         let runtime = self.runtime.as_ref()?.upgrade()?;
         match runtime.companion_state() {
@@ -268,6 +276,7 @@ impl DialogueService {
         let config = self.current_config();
         let clients = build_clients(&config);
         let system_prompt = self.effective_system_prompt();
+        self.record_companion_turn(&crate::interface::new_protocol_id("turn"), user_prompt);
         let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
         let life_state = self.current_companion_state();
         let prompt = build_dialogue_prompt_with_life_state(
@@ -362,6 +371,15 @@ impl DialogueService {
             turn_context.rp.as_ref().map(|rp| rp.mode),
             Some(crate::domain::rp::RpMode::Roleplay)
         );
+
+        let turn_id = event_bus.correlation_id()
+            .unwrap_or_else(|| crate::interface::new_protocol_id("turn"));
+        if !is_roleplay_surface
+            && matches!(origin, crate::interface::reply::TurnOrigin::Direct | crate::interface::reply::TurnOrigin::Vision)
+            && turn_context.origin == crate::service::dialogue::turn_policy::DialogueTurnOrigin::Direct
+        {
+            self.record_companion_turn(&turn_id, user_prompt);
+        }
 
         let allow_direct_routes = direct_routes_allowed(&turn_context);
         // ── Per-turn language override (D-2) ──
@@ -711,9 +729,6 @@ impl DialogueService {
         // beat stream when the selected route does not support streamed tools.
         {
             let system_prompt = self.effective_system_prompt();
-            let turn_id = event_bus
-                .correlation_id()
-                .unwrap_or_else(|| crate::interface::new_protocol_id("turn"));
             let mut rp_context = if is_roleplay_surface {
                 Some(prepare_rp_context(
                     &self.rp_store,

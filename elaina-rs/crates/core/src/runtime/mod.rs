@@ -155,7 +155,9 @@ impl AppRuntime {
         if let Err(error) = scheduler.persist_to_file(&scheduler_state_path) {
             tracing::warn!("Failed to initialize scheduler state file: {error}");
         }
-        let lumos = LumosEngine::new(&elaina_world_dir, LifeConfig::default());
+        let mut life_config = LifeConfig::default();
+        life_config.clock = life_clock(&config);
+        let lumos = LumosEngine::new(&elaina_world_dir, life_config);
         let agent_profile_store = Arc::new(JsonAgentProfileStore::new(&config_dir));
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
@@ -332,7 +334,9 @@ impl AppRuntime {
 
     /// Inner tick logic of the Lumos engine (can be called synchronously from &self).
     pub fn tick_lumos_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
+        let clock = life_clock(&self.current_runtime_config());
         let (pending, diary_due, today_str, expired) = if let Ok(mut engine) = self.lumos.write() {
+            engine.config.clock = clock;
             // Update environment state
             let idle_ms = win_sensing::get_system_idle_ms();
             let prev_presence = engine.state.environment.presence;
@@ -458,6 +462,19 @@ impl AppRuntime {
             engine.record_interaction(chrono::Utc::now());
             if let Some(kind) = text.and_then(classify_dialogue_emotion_event) {
                 engine.record_emotion_event(kind);
+            }
+        }
+    }
+
+    pub fn record_life_dialogue_turn(&self, turn_id: &str, text: &str) {
+        if !self.get_active_character_id().eq_ignore_ascii_case("elaina") { return; }
+        let clock = life_clock(&self.current_runtime_config());
+        if let Ok(mut engine) = self.lumos.write() {
+            engine.config.clock = clock;
+            if engine.record_dialogue_turn(turn_id, chrono::Utc::now()) {
+                if let Some(kind) = classify_dialogue_emotion_event(text) {
+                    engine.record_emotion_event(kind);
+                }
             }
         }
     }
@@ -924,6 +941,11 @@ impl AgentRuntimePort for AppRuntime {
             })
     }
 
+    fn record_companion_turn(&self, turn_id: &str, text: &str) -> Result<()> {
+        self.record_life_dialogue_turn(turn_id, text);
+        Ok(())
+    }
+
     fn companion_state(&self) -> Result<serde_json::Value> {
         if !self.get_active_character_id().eq_ignore_ascii_case("elaina") {
             return Ok(serde_json::Value::Null);
@@ -1068,5 +1090,16 @@ mod win_sensing {
             }
         }
         None
+    }
+}
+
+fn life_clock(config: &RuntimeConfig) -> crate::domain::life::activity::LifeClock {
+    let lumos = &config.lumos;
+    crate::domain::life::activity::LifeClock {
+        timezone_offset_minutes: lumos.timezone_offset_minutes,
+        custom_time_enabled: lumos.custom_time_enabled,
+        custom_hour: lumos.custom_hour,
+        custom_day_of_week: lumos.custom_day_of_week,
+        custom_season: lumos.custom_season.clone(),
     }
 }

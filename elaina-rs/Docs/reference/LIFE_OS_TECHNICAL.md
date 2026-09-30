@@ -169,6 +169,19 @@ that must be stated separately from deterministic contract verification.
 
 ### Results
 
+Checkpoint 2 implementation detail (recorded before edits):
+Use explicit clock overrides at engine startup and ticks. Calibrate baseline
+sleep recovery to 10%/hour, travel drain to 4%/hour, quiet recovery to 1%/hour,
+and reduce fixed dialogue drain to 0.15% per user turn. Rest urgency follows
+activity elapsed time rather than a fixed reduction every tick. User dialogue
+accounting moves to the admitted dialogue path and runtime port before prompt
+construction;
+bounded persisted turn IDs prevent transport retry/response double charges.
+Remove desktop/mobile post-response charging. A pure interval transition uses
+hour-boundary pieces and composable clamped daily-cycle transforms so complete
+long absences include every recovery cycle with bounded work. Verify old JSON,
+disabled state, hourly boundaries, offsets, 30-day schedules and restart retries.
+
 Checkpoint 1 - shared state and presentation:
 
 Changed: Companion prompt construction freezes one typed Lumos snapshot per
@@ -195,6 +208,36 @@ Natural-language/provider reliability and perceived motion/audio remain
 unverified by background tests; voice tone currently guides wording.
 Commit: feat(lumos): share frozen state across dialogue and handbook.
 
+Checkpoint 2 - activity and resources:
+
+Changed: sleep/rest/quiet companionship/conversation/travel share elapsed-time
+resource rules. Default sleep restores 10%/hour, quiet presence 1%/hour, travel
+costs 4%/hour, and a user turn costs 0.15%. Rest recovery also lowers rest need.
+Explicit configured clocks now reach Lumos initialization/ticks/interactions.
+Dialogue is accounted before replies, with 128 persisted retry IDs; desktop
+and mobile response handlers no longer charge again. Low energy prioritizes
+rest at every hour and defers relationship milestone initiative. Whole offline
+intervals use exact clamped daily-cycle composition with bounded work.
+Verified (Windows, background): core/Tauri debug builds, full frontend build
+and gates, workspace check, 18 Life tests, and the frozen-emitter test passed.
+Real-run evidence: persisted restart retry does not charge again; zero-energy
+37.5-hour restart recovers above 85% and repeated restart is unchanged. A
+30-day hourly replay matches compressed settlement within 1e-9, and 100 daily
+conversation turns over 30 days remain above 50% at day end. Legacy fields and
+disabled-state accounting are covered. The previously unavailable runtime
+intent test passed using the configured PostgreSQL connection in an isolated,
+automatically removed schema; no production rows are shared.
+Startup sync: deploy-debug.ps1 verified SHA-256
+EDDB3435B9F1B806B0F0E51567DBEFE87C7C98B7C25C69893A4AB71421F60B27;
+no running Startup copy required restarting.
+Problems: release gate still required transport-owned accounting; updated it
+to require the single dialogue-owned path and reject transport charging.
+Remaining: archive settled historical endpoints and constrain story generation.
+Retry deduplication is bounded to the most recent 128 turns. Offline activities
+are inferred schedules, not observations. Perceived audio/animation remains
+unverified; calibrated rates may need later product tuning.
+Commit: fix(lumos): settle energy by activity and charge user turns once.
+
 Saves are atomic through a sibling temporary file and retain one previous-good
 `life_state.json.bak`. Corrupt canonical state is preserved and recovered from
 that backup when possible. Unknown future schema versions lock writes instead
@@ -207,9 +250,9 @@ of being overwritten.
 1. `LumosEngine::tick(now)` checks the configured interval and returns early if the tick is too soon.
 2. Time context is rebuilt from the current time and last interaction.
 3. Emotion decays toward the current rhythm baseline.
-4. Needs grow with elapsed time; idle rest can satisfy the rest need.
+4. Activity transitions grow needs and recover energy/rest with elapsed time.
 5. Long idle and explicit runtime events can perturb emotion.
-6. Energy updates from time-of-day rhythm multipliers.
+6. Energy follows sleep/rest/quiet/conversation/travel under the configured clock.
 7. Expression advice and internal monologue are refreshed.
 8. `LifeIntentState::tick()` expires old intents and generates new candidates.
 9. Runtime collects pending intents and sends them through `enqueue_life_intents()`.

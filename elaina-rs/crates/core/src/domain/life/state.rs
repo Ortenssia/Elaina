@@ -106,6 +106,13 @@ pub struct LifeState {
     pub tick_count: u64,
     pub last_interaction_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    pub activity: super::activity::LifeActivity,
+    #[serde(default)]
+    pub resources_updated_at: Option<DateTime<Utc>>,
+    /// Bounded retry identities; assistant responses and beats never charge energy.
+    #[serde(default)]
+    pub accounted_dialogue_turns: Vec<String>,
+    #[serde(default)]
     pub offline_travel_bridge: Option<OfflineTravelBridge>,
     #[serde(default)]
     pub last_emotion_event: Option<LifeEventRecord>,
@@ -143,6 +150,9 @@ impl Default for LifeState {
             last_tick_at: Utc::now(),
             tick_count: 0,
             last_interaction_at: None,
+            activity: super::activity::LifeActivity::default(),
+            resources_updated_at: None,
+            accounted_dialogue_turns: Vec::new(),
             offline_travel_bridge: None,
             last_emotion_event: None,
             internal_monologue: InternalMonologue::default(),
@@ -196,6 +206,8 @@ pub struct LifeConfig {
     pub emotion: EmotionConfig,
     pub need: NeedConfig,
     pub energy: EnergyConfig,
+    #[serde(default)]
+    pub clock: super::activity::LifeClock,
     /// Whether the Lumos engine is active.
     pub enabled: bool,
     /// Minimum seconds between ticks.
@@ -221,6 +233,7 @@ impl Default for LifeConfig {
             emotion: EmotionConfig::default(),
             need: NeedConfig::default(),
             energy: EnergyConfig::default(),
+            clock: super::activity::LifeClock::default(),
             enabled: true,
             tick_interval_seconds: 60,
             diary_generation_hour: 21,
