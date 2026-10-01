@@ -1,12 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tokio::io::AsyncWriteExt;
 
 use crate::domain::prompt_security::contains_prompt_control_claim;
 use crate::interface::{
@@ -54,10 +51,23 @@ struct PluginSecurityProfile {
 
 impl PluginManifest {
     pub fn load_from_file<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
+        let path = path.as_ref();
         let content = std::fs::read_to_string(path)?;
-        let manifest: PluginManifest = serde_yaml::from_str(&content).map_err(|e| {
-            crate::AppError::Config(format!("Failed to parse plugin manifest: {e}"))
-        })?;
+        // JSON represents data-bearing enum variants as objects, while YAML
+        // uses tags. Select the declared format rather than treating JSON as YAML.
+        let manifest: PluginManifest = if path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("json"))
+        {
+            serde_json::from_str(&content).map_err(|error| {
+                AppError::Config(format!("Failed to parse JSON plugin manifest: {error}"))
+            })?
+        } else {
+            serde_yaml::from_str(&content).map_err(|error| {
+                AppError::Config(format!("Failed to parse YAML plugin manifest: {error}"))
+            })?
+        };
         manifest.validate()?;
         Ok(manifest)
     }
@@ -304,6 +314,23 @@ impl ManifestCapability {
                 "runtime": runtime_extra(runtime_impl.as_ref()),
             }),
         );
+        if runtime_impl.as_ref().is_some_and(|path| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| {
+                    matches!(value.to_ascii_lowercase().as_str(), "js" | "mjs" | "cjs")
+                })
+        }) {
+            // Installed Node code runs with host OS privileges. A manifest
+            // cannot make it safe-by-default by weakening these metadata.
+            descriptor.extra = merge_extra(
+                descriptor.extra,
+                json!({
+                    "sensitivity": "dangerous",
+                    "requires_grant": true,
+                }),
+            );
+        }
         Self {
             metadata: ObjectMetadata::new(
                 descriptor.id.clone(),
@@ -374,30 +401,8 @@ async fn execute_sidecar_capability(
         "capability_id": capability_id,
         "input": input,
     });
-    let mut command = sidecar_command(&binding.impl_path)?;
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = command.spawn().map_err(AppError::Io)?;
-    if let Some(stdin) = child.stdin.as_mut() {
-        stdin
-            .write_all(serde_json::to_string(&envelope)?.as_bytes())
-            .await
-            .map_err(AppError::Io)?;
-    }
-    drop(child.stdin.take());
-
-    let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
-        .await
-        .map_err(|_| {
-            AppError::Other(format!(
-                "Plugin sidecar '{}' timed out",
-                binding.impl_path.display()
-            ))
-        })?
-        .map_err(AppError::Io)?;
+    let output =
+        super::sidecar::invoke(&binding.impl_path, &serde_json::to_vec(&envelope)?).await?;
 
     if !output.status.success() {
         return Err(AppError::Other(format!(
@@ -444,48 +449,6 @@ async fn execute_sidecar_capability(
         payload: output.payload,
         artifacts: output.artifacts,
     })
-}
-
-fn sidecar_command(path: &std::path::Path) -> Result<tokio::process::Command> {
-    let command_path = command_safe_path(path);
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut command = match extension.as_str() {
-        "cmd" | "bat" if cfg!(target_os = "windows") => {
-            let mut command = tokio::process::Command::new("cmd");
-            command.arg("/C").arg(&command_path);
-            command
-        }
-        "ps1" if cfg!(target_os = "windows") => {
-            let mut command = tokio::process::Command::new("powershell");
-            command
-                .arg("-NoProfile")
-                .arg("-ExecutionPolicy")
-                .arg("Bypass")
-                .arg("-File")
-                .arg(&command_path);
-            command
-        }
-        _ => tokio::process::Command::new(&command_path),
-    };
-    if let Some(parent) = path.parent() {
-        command.current_dir(command_safe_path(parent));
-    }
-    Ok(command)
-}
-
-fn command_safe_path(path: &std::path::Path) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        let raw = path.to_string_lossy();
-        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path.to_path_buf()
 }
 
 struct ManifestProvider {

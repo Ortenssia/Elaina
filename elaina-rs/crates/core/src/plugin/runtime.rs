@@ -5,7 +5,7 @@ use super::manifest::PluginManifest;
 use crate::interface::ObjectRegistry;
 use crate::{AppError, Result};
 
-const IMPL_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "ps1", "sh"];
+const IMPL_EXTENSIONS: &[&str] = &["exe", "cmd", "bat", "ps1", "sh", "js", "mjs", "cjs"];
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPlugin {
@@ -24,25 +24,57 @@ pub fn discover_plugin_impls(
     plugin_dir: &Path,
     manifest: &PluginManifest,
 ) -> Option<std::path::PathBuf> {
+    resolve_plugin_impl(plugin_dir, manifest).ok().flatten()
+}
+
+fn resolve_plugin_impl(
+    plugin_dir: &Path,
+    manifest: &PluginManifest,
+) -> Result<Option<std::path::PathBuf>> {
     if let Some(runtime_impl) = &manifest.runtime_impl {
-        let path = plugin_dir.join(runtime_impl);
-        if path.exists() {
-            return Some(path);
-        }
+        return confined_entrypoint(plugin_dir, Path::new(runtime_impl)).map(Some);
     }
 
     for ext in IMPL_EXTENSIONS {
         let cand = plugin_dir.join(format!("plugin.{}", ext));
-        if cand.exists() {
-            return Some(cand);
+        if cand.is_file() {
+            return confined_entrypoint(plugin_dir, Path::new(&format!("plugin.{ext}"))).map(Some);
         }
         let cand = plugin_dir.join(format!("{}.{}", manifest.id, ext));
-        if cand.exists() {
-            return Some(cand);
+        if cand.is_file() {
+            return confined_entrypoint(plugin_dir, Path::new(&format!("{}.{ext}", manifest.id)))
+                .map(Some);
         }
     }
 
-    None
+    Ok(None)
+}
+
+fn confined_entrypoint(plugin_dir: &Path, relative: &Path) -> Result<std::path::PathBuf> {
+    use std::path::Component;
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(AppError::Config(
+            "Plugin runtime_impl must be a relative path inside its installation directory".into(),
+        ));
+    }
+    let root = plugin_dir.canonicalize()?;
+    let path = root.join(relative).canonicalize().map_err(|error| {
+        AppError::Config(format!(
+            "Plugin runtime_impl '{}' is unavailable: {error}",
+            relative.display()
+        ))
+    })?;
+    if !path.starts_with(&root) || !path.is_file() {
+        return Err(AppError::Config(
+            "Plugin runtime_impl escapes its installation directory or is not a file".into(),
+        ));
+    }
+    Ok(path)
 }
 
 pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlugin>> {
@@ -81,13 +113,16 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
             let manifest_path = path.join(candidate);
             if manifest_path.exists() {
                 match PluginManifest::load_from_file(&manifest_path) {
-                    Ok(manifest) => {
-                        let impl_path = discover_plugin_impls(&path, &manifest);
-                        discovered.push(DiscoveredPlugin {
+                    Ok(manifest) => match resolve_plugin_impl(&path, &manifest) {
+                        Ok(impl_path) => discovered.push(DiscoveredPlugin {
                             manifest,
                             impl_path,
-                        });
-                    }
+                        }),
+                        Err(error) => tracing::warn!(
+                            "Plugin '{}' runtime was not registered: {error}",
+                            manifest.id
+                        ),
+                    },
                     Err(e) => {
                         tracing::warn!(
                             "Failed to load plugin manifest {}: {}",

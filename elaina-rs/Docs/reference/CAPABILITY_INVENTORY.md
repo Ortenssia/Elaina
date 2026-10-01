@@ -318,3 +318,179 @@ JPEG or WebP via base64 or an unauthenticated URL download, saves the image and
 Markdown drawing record under World/Artifacts/drawing, then emits a standard
 ObjectEvent (`image_generated`) for the shared interactive drawing reminder.
 No automatic image retry is performed. Image downloads never carry API keys.
+
+## TypeScript Tool Extensions
+
+Installed plugin manifests can bind capabilities to compiled `.js`, `.mjs`, or
+`.cjs` entrypoints. The existing plugin scanner registers them after core
+objects. They enter the same profile-filtered Agent tool list and audited
+`AppRuntime` dispatch path as other capabilities; no separate Agent loop or
+companion-state authority is introduced.
+
+The host forces Node-backed descriptors to `sensitivity: dangerous` and
+`requires_grant: true`, regardless of manifest claims. Installation does not
+add a capability to any default profile or create a security grant. Tool IDs
+are installation-defined; the text-statistics example is not a built-in or
+automatically registered capability.
+
+Entrypoints must be files contained in the plugin installation directory.
+Node is resolved from PATH or `ELAINA_PLUGIN_NODE`. Each call uses the existing
+`elaina.plugin.sidecar.invoke` v0.1 envelope in a fresh process, with a
+five-second I/O/execution deadline, a 64 KiB request limit, and independent
+50 KiB stdout/stderr limits. Windows jobs and Unix process groups own normal
+descendant lifetime; this is not an OS permission sandbox. Installation and
+grants must therefore be limited to reviewed code.
+
+See the [TypeScript SDK and installation instructions](../../agent-tool-sdk/README.md).
+
+## Update Record: TypeScript Tool Extensions (2026-10-01)
+
+Status: implemented and verified on Windows.
+
+Scope:
+
+- Extend the existing plugin sidecar contract to execute compiled JavaScript
+  tools with Node.js; keep the Agent loop and authoritative companion state in Rust.
+- Reuse plugin scanning, registered capabilities, profile allow-lists, grants,
+  and audit instead of adding a second Agent backend or registration mechanism.
+- Provide a small TypeScript SDK and a portable, opt-in text-statistics example.
+
+Affected surfaces:
+
+- `crates/core/src/plugin/manifest.rs`, `plugin/runtime.rs`, and a plugin-local
+  sidecar transport/ownership module.
+- `elaina-rs/agent-tool-sdk/` and executable plugin integration evidence.
+- This capability reference and SDK usage documentation.
+
+Path/OS compatibility check:
+
+- Resolve plugin entrypoints relative to their installation directory and
+  reject escapes, including symlinks; a declared missing entrypoint cannot
+  silently fall back to another executable.
+- Use Node from PATH or the explicit `ELAINA_PLUGIN_NODE` executable override;
+  never introduce absolute host paths in production code or launch via a shell.
+- Support compiled `.js`, `.mjs`, and `.cjs` entrypoints on Windows and Unix.
+  Report missing Node and unsupported hosts explicitly. Compile `.ts` first.
+- Keep legacy native/script plugin launches compatible. Bound request/output
+  sizes and the entire I/O lifetime, including writes, and own process cleanup.
+
+Implementation steps:
+
+1. Add Node entrypoint discovery and plugin-directory containment to existing scanning.
+   Correct JSON manifest parsing if integration exposes a format mismatch;
+   preserve YAML manifests and the canonical capability descriptor shape.
+2. Add bounded sidecar I/O with timeout/cancellation cleanup, independently
+   drained stdout/stderr, Windows job ownership and Unix process-group ownership.
+3. Add a dependency-free runtime SDK, a compiled TypeScript example, and
+   installation instructions using the existing manifest format.
+4. Keep examples outside `Plugins/` and do not change default profiles or
+   security grants. Extension invocation must pass existing runtime admission.
+5. Verify the compiled example through registered Agent tools, denial before
+   grants, granted execution and audit, plus transport failure/lifecycle cases.
+
+Verification:
+
+- `npm --prefix elaina-rs/agent-tool-sdk ci`, SDK build and executable tests.
+- Windows `cargo build -p elaina-core`, `cargo check --workspace`, focused plugin
+  tests and a PostgreSQL-isolated Agent-to-TypeScript integration scenario.
+- Existing release and core-boundary gates; `git diff --check`.
+
+Real-run plan:
+
+- Execute the compiled TS example through `dispatch_capability` and the real
+  `AppRuntime` using an isolated database schema and temporary plugin root.
+- Exercise invalid/missing entrypoints, malformed or oversized output, timeout,
+  cancellation and subprocess cleanup without foreground desktop interaction.
+
+Startup sync plan:
+
+- Rebuild the debug Tauri application with `scripts/deploy-debug.ps1` and sync
+  the verified executable to the repository-root Startup directory.
+
+Rollback/follow-up risks:
+
+- Node is an optional runtime dependency, not automatically installed or bundled.
+- Process ownership is lifecycle management, not an OS permission sandbox;
+  installed plugin code must be reviewed and explicitly admitted.
+- Do not migrate existing tools or Agent orchestration in this update. Future
+  orchestration extraction needs a separate versioned bidirectional contract.
+
+Changed:
+
+- Extended the existing plugin scanner and transport to Node-backed `.js`,
+  `.mjs`, and `.cjs` tools without changing the Rust Agent loop or companion state.
+- Added the TypeScript SDK, text-statistics example, locked build dependencies,
+  opt-in installation instructions, and protocol/integration evidence.
+- Forced Node capability descriptors to dangerous, grant-required metadata;
+  manifests cannot downgrade this policy. Default profiles/grants are unchanged.
+- Confined discovered entrypoints to installation directories and removed
+  fallback execution when a declared entrypoint is missing.
+- Bounded stdin/request, stdout, stderr, execution time, and invocation-owned
+  subprocess lifetime. Preserved the existing v0.1 envelope and legacy responses.
+- Corrected JSON manifest parsing to preserve data-bearing capability enums;
+  YAML manifests retain their existing parser.
+
+Verified:
+
+- Windows Node.js 24.11.0: `npm --prefix elaina-rs/agent-tool-sdk ci` and
+  `npm --prefix elaina-rs/agent-tool-sdk test`: passed, three executable tests.
+- Windows `cargo test -p elaina-core --lib plugin:: -- --include-ignored`:
+  eight tests passed after the final parser change. This includes legacy script
+  invocation/audit and Node timeout, cancellation, output limits, and descendant
+  heartbeat termination. Compiler stderr is in `target/plugin-unit-build.log`.
+- Windows `cargo test -p elaina-core --test typescript_tools -- --include-ignored`:
+  two tests passed with an isolated PostgreSQL schema. The compiled SDK example
+  passed actual profile filtering, invalid-argument rejection, denial without
+  a grant, granted execution, and admission audit. Installation names contain
+  spaces and Chinese characters. Weaker manifest metadata did not bypass grants.
+- Windows `cargo build -p elaina-core`, final `cargo check --workspace`, and
+  final debug `cargo build -p elaina-tauri`: passed.
+- Release gate, core-boundary gate, and touched Markdown link checks: passed.
+- No new concrete-layer dependency violation was introduced.
+- Staged `git diff --cached --check`: passed.
+
+Real-run result:
+
+- Background executable evidence passed on Windows using real Node processes,
+  compiled TypeScript, `dispatch_capability`, the real `AppRuntime`, and an
+  automatically cleaned isolated PostgreSQL schema. No live model or foreground
+  desktop interaction was needed; the test validates the tool execution contract.
+- Unicode sample returned eight code points, five non-whitespace characters,
+  and two lines. Unauthorized calls were refused and both refusal and admitted
+  invocation were present in the audit ledger.
+- Timeout and cancellation stopped spawned descendant heartbeat activity;
+  separate stdout/stderr overflow and a non-reading worker returned bounded errors.
+
+Startup sync result:
+
+- `scripts/deploy-debug.ps1 -SkipWeb`: passed. The script verified the embedded
+  frontend was current and deployed the debug executable to repository-root
+  `Startup/elaina-tauri-debug.exe`; no running Startup copy needed stopping.
+- Built/deployed SHA-256:
+  `37FCEC58B84795D497B21FF07F65507B74AD82F703ED01BAACC21A4AD706603F`.
+
+Problems encountered:
+
+- WSL npm could not create dependency symlinks on the mounted Windows filesystem;
+  locked installation/build/testing succeeded using Windows npm instead.
+- The initial test build needed a Debug implementation for its transport result;
+  this was fixed before acceptance. A legacy test also needed the existing
+  database URL loaded into the test process; no credentials were printed or saved.
+- End-to-end discovery exposed JSON manifests being parsed as YAML, which could
+  not preserve the custom capability enum. Format-aware parsing fixed discovery.
+
+Remaining risks/follow-up:
+
+- Unix process-group code is present, but Linux/macOS executable acceptance and
+  symlink fixtures were not run on this Windows toolchain. No cross-platform
+  runtime verification is claimed.
+- Node remains an optional installed dependency; the SDK/example is provided
+  but not automatically installed in the user's Plugins directory or activated.
+- Process ownership is not a hostile-code sandbox. Review installed code and
+  retain explicit grants. Node workers have no SDK callback for authoritative state.
+- Full MCP, persistent Node services, TS orchestration, and longer-running tool
+  protocols remain separate follow-up work.
+
+Commit:
+
+- `feat(agent): support TypeScript tool plugins`

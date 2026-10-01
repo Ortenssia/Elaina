@@ -1,0 +1,27 @@
+{
+  "id": "text_stats",
+  "name": "TypeScript Text Statistics",
+  "version": "0.1.0",
+  "trusted": false,
+  "source_id": "plugin.text_stats",
+  "runtime_impl": "dist/examples/text-stats.js",
+  "permissions": [
+    { "capability": "capability.ts_text_stats", "reason": "Execute the installed Node.js text statistics tool." }
+  ],
+  "capabilities": [
+    {
+      "id": "capability.ts_text_stats",
+      "kind": { "custom": "text_stats" },
+      "name": "Text Statistics",
+      "description": "Count Unicode characters, non-whitespace characters, and lines in supplied text.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "maxLength": 10000 } },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "output_schema": { "type": "object" },
+      "extra": { "agent_usable": true, "sensitivity": "dangerous", "requires_grant": true }
+    }
+  ]
+}
