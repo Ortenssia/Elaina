@@ -4,6 +4,46 @@ use crate::infra::providers::openai_stream::ChatStreamEvent;
 use futures::StreamExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[test]
+fn post_history_user_instruction_stays_after_current_input_in_all_protocols() {
+    let body = json!({
+        "model":"fixture", "max_tokens":128, "stream":false,
+        "messages":[
+            {"role":"system","content":"fixed platform contract"},
+            {"role":"user","content":"CURRENT_INPUT"},
+            {"role":"user","content":"POST_INSTRUCTIONS\nFIXED_REMINDER"},
+        ],
+    });
+    for api in [
+        Api::OpenaiChat,
+        Api::AzureOpenai,
+        Api::OpenaiResponses,
+        Api::Anthropic,
+        Api::Gemini,
+        Api::Ollama,
+    ] {
+        let (_, adapted) = request(api, "http://example.invalid", &body).unwrap();
+        let material = match api {
+            Api::OpenaiChat | Api::AzureOpenai | Api::Ollama => adapted["messages"].to_string(),
+            Api::OpenaiResponses => adapted["input"].to_string(),
+            Api::Anthropic => adapted["messages"].to_string(),
+            Api::Gemini => adapted["contents"].to_string(),
+        };
+        let input = material.find("CURRENT_INPUT").unwrap();
+        let post = material.find("POST_INSTRUCTIONS").unwrap();
+        let reminder = material.find("FIXED_REMINDER").unwrap();
+        assert!(input < post && post < reminder, "{api:?}: {material}");
+        let instructions = match api {
+            Api::OpenaiResponses => adapted["instructions"].to_string(),
+            Api::Anthropic => adapted["system"].to_string(),
+            Api::Gemini => adapted["systemInstruction"].to_string(),
+            _ => adapted["messages"][0]["content"].to_string(),
+        };
+        assert!(instructions.contains("fixed platform contract"));
+        assert!(!instructions.contains("POST_INSTRUCTIONS"));
+    }
+}
+
 async fn server(replies: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<(String, Value)>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

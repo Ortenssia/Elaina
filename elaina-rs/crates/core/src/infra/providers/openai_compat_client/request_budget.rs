@@ -175,7 +175,19 @@ pub(super) fn enforce(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut input = fixed + costs.iter().sum::<usize>();
-    let last_user = messages.iter().rposition(|m| m["role"] == "user");
+    let last_user = messages
+        .iter()
+        .rposition(|m| m["role"] == "user")
+        .map(|last| {
+            // Consecutive final user messages can contain the current input and
+            // post-history instructions. Protect that whole input group, so a
+            // trailing instruction cannot make the actual current input removable.
+            let mut first = last;
+            while first > 0 && messages[first - 1]["role"] == "user" {
+                first -= 1;
+            }
+            first
+        });
     let mut keep = vec![true; messages.len()];
     let mut removed = 0;
     if let Some(last_user) = last_user {

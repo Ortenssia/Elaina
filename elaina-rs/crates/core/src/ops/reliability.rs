@@ -66,6 +66,14 @@ pub async fn run(quick: bool) -> Result<Value> {
     };
     #[cfg(not(debug_assertions))]
     let stardust_ownership: Option<Value> = None;
+    #[cfg(debug_assertions)]
+    let stardust_prompts = if quick {
+        Some(crate::ops::stardust_prompts::run(&_root.path).await?)
+    } else {
+        None
+    };
+    #[cfg(not(debug_assertions))]
+    let stardust_prompts: Option<Value> = None;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let requests = Arc::new(AtomicUsize::new(0));
@@ -219,7 +227,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
     )
 }
 

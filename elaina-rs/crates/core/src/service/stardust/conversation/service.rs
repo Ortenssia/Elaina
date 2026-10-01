@@ -118,7 +118,7 @@ impl ConversationService {
             settings.policy.persona.clone()
         };
         let prompt = build_conversation_prompt(&settings, &persona, user, vision, audio, &context);
-        context.finalize_trace(&prompt.system_prompt);
+        context.finalize_trace(&prompt.system_prompt, &prompt.messages)?;
         let clients = build_clients_for_providers(&settings.providers);
         let mut parser = ConversationBeatStreamParser::new(
             settings.policy.max_beats,

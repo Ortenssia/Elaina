@@ -285,6 +285,9 @@ pub struct ImportedCharacterCard {
     pub alternate_greetings: Vec<String>,
     pub style_examples: Vec<ConversationStyleExample>,
     pub world_book: Vec<ConversationWorldBookEntry>,
+    pub system_prompt: String,
+    pub post_history_instructions: String,
+    pub prompt_instructions_reviewed: bool,
     pub quarantined_fields: Vec<String>,
     pub reviewed: bool,
 }
@@ -438,6 +441,42 @@ pub trait ConversationStore: Send + Sync {
         card_id: &str,
         approved: bool,
     ) -> crate::Result<ConversationSession>;
+    fn review_character_card_prompts(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+    ) -> crate::Result<ConversationSession> {
+        if prompt_instructions_reviewed.is_some() {
+            return Err(crate::AppError::Unsupported(
+                "Character prompt instruction review is unavailable".into(),
+            ));
+        }
+        self.review_character_card(session_id, card_id, approved)
+    }
+    /// Approve exactly the previewed prompt text in the same transaction as
+    /// the review mutation. Stores without this guarantee must refuse it.
+    fn review_character_card_prompts_checked(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+        expected_prompts: Option<(&str, &str)>,
+    ) -> crate::Result<ConversationSession> {
+        if expected_prompts.is_some() && prompt_instructions_reviewed == Some(true) {
+            return Err(crate::AppError::Unsupported(
+                "Conditional character prompt instruction review is unavailable".into(),
+            ));
+        }
+        self.review_character_card_prompts(
+            session_id,
+            card_id,
+            approved,
+            prompt_instructions_reviewed,
+        )
+    }
 }
 
 #[cfg(test)]

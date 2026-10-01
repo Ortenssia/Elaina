@@ -14,6 +14,8 @@ pub use api_type::ProviderApiType;
 mod atomic;
 mod budgets;
 mod document;
+mod stardust_prompts;
+pub use stardust_prompts::{StardustPromptPreset, StardustPromptPresets};
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
 
@@ -209,6 +211,7 @@ pub struct StardustConfig {
     pub model_primary: ModelRoute,
     pub model_backup: Option<ModelRoute>,
     pub persona: String,
+    pub prompt_presets: StardustPromptPresets,
     pub director: crate::domain::stardust::conversation::ConversationDirectorSettings,
     pub voice_enabled: bool,
     pub max_beats: usize,
@@ -235,6 +238,7 @@ impl Default for StardustConfig {
                 streaming_tools: false,
             }),
             persona: String::new(),
+            prompt_presets: StardustPromptPresets::default(),
             director: crate::domain::stardust::conversation::ConversationDirectorSettings::default(
             ),
             voice_enabled: true,

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { commandBus, type ConversationSessionState } from "../Service/commandBus";
-import type { StardustConfig, RuntimeConfig } from "../Service/tts";
+import { useEffect, useRef, useState } from "react";
+import { commandBus, type ConversationImportedCharacterCardState, type ConversationSessionState } from "../Service/commandBus";
+import { normalizeStardustConfig, type StardustConfig, type RuntimeConfig } from "../Service/tts";
+import ConversationPromptSettings from "./ConversationPromptSettings";
 
 interface ConversationSettingsProps {
   sessionId: string;
@@ -24,6 +25,9 @@ export default function ConversationSettings({
   const [draft, setDraft] = useState<StardustConfig | null>(null);
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [reviewingCardId, setReviewingCardId] = useState<string | null>(null);
+  const [importingCard, setImportingCard] = useState(false);
+  const cardMutationLock = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -31,7 +35,7 @@ export default function ConversationSettings({
       .then((config) => {
         if (!active) return;
         setRuntimeConfig(config);
-        setDraft(config.stardust);
+        setDraft(normalizeStardustConfig(config.stardust));
       })
       .catch((error) => active && setMessage(`篇章设置读取失败：${String(error)}`));
     return () => { active = false; };
@@ -54,7 +58,7 @@ export default function ConversationSettings({
       await commandBus.saveStardustConfig(draft);
       const latest = await commandBus.getRuntimeConfig();
       setRuntimeConfig(latest);
-      setDraft(latest.stardust);
+      setDraft(normalizeStardustConfig(latest.stardust));
       onConfigChange(latest.stardust);
       setMessage("篇章设置已保存；下一轮演绎生效。");
     } catch (error) {
@@ -63,6 +67,81 @@ export default function ConversationSettings({
       setSaving(false);
     }
   };
+
+  const reviewCard = async (
+    card: ConversationImportedCharacterCardState,
+    approved: boolean,
+    promptInstructionsReviewed?: boolean,
+  ) => {
+    if (cardMutationLock.current) return;
+    cardMutationLock.current = true;
+    setReviewingCardId(card.id);
+    setMessage("");
+    try {
+      const updated = await commandBus.reviewConversationCharacterCard(
+        sessionId, card.id, approved, promptInstructionsReviewed,
+        promptInstructionsReviewed === true ? {
+          systemPrompt: card.systemPrompt ?? "",
+          postHistoryInstructions: card.postHistoryInstructions ?? "",
+        } : undefined,
+      );
+      onSessionChange(updated);
+      setMessage(promptInstructionsReviewed === undefined
+        ? (approved ? "角色已启用；卡内提示词按单独确认状态与篇章设置应用。" : "角色已停用。")
+        : (promptInstructionsReviewed
+          ? "已单独确认角色卡提示词；保存并启用高级提示词及角色卡选项后生效。"
+          : "已撤销角色卡提示词确认。"));
+    } catch (error) {
+      setMessage(`角色卡确认失败：${String(error)}`);
+    } finally {
+      cardMutationLock.current = false;
+      setReviewingCardId(null);
+    }
+  };
+
+  const importCard = async (file: File) => {
+    if (cardMutationLock.current) return;
+    if (file.size > 1024 * 1024) {
+      setMessage("角色卡超过 1 MiB，已拒绝读取。");
+      return;
+    }
+    cardMutationLock.current = true;
+    setImportingCard(true);
+    setMessage("");
+    try {
+      const raw = await file.text();
+      const updated = await commandBus.importConversationCharacterCard(sessionId, JSON.parse(raw));
+      onSessionChange(updated);
+      setMessage("角色卡已导入；请重新确认角色和卡内提示词。");
+    } catch (error) {
+      setMessage(`角色卡导入失败：${String(error)}`);
+    } finally {
+      cardMutationLock.current = false;
+      setImportingCard(false);
+    }
+  };
+
+  const copyCardPrompt = (card: ConversationImportedCharacterCardState) => {
+    if (!draft) return;
+    if (draft.promptPresets.presets.length >= 16) {
+      setMessage("最多保存 16 个提示词预设，请先删除一个。");
+      return;
+    }
+    const preset = {
+      id: `prompt-${globalThis.crypto.randomUUID()}`,
+      name: Array.from(`${card.name} · 角色卡提示词`).slice(0, 80).join(""),
+      mainPrompt: card.systemPrompt ?? "",
+      postHistoryInstructions: card.postHistoryInstructions ?? "",
+    };
+    update({ promptPresets: {
+      ...draft.promptPresets,
+      presets: [...draft.promptPresets.presets, preset],
+      selectedPresetId: preset.id,
+    } });
+    setMessage("已复制到预设草稿；请检查并保存，保存后按高级提示词开关生效。开关保持原状态。");
+  };
+  const isActiveCard = (card: ConversationImportedCharacterCardState) =>
+    card.reviewed && session?.activeCharacterId === card.id;
 
   if (!draft) {
     return (
@@ -106,6 +185,12 @@ export default function ConversationSettings({
           </div>
         </details>
 
+        <ConversationPromptSettings
+          settings={draft.promptPresets}
+          onChange={(promptPresets) => update({ promptPresets })}
+          onMessage={setMessage}
+        />
+
         <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3">
           <input type="checkbox" checked={draft.director.allowUserActions} onChange={(event) => updateDirector({ allowUserActions: event.target.checked })} />
           <span><span className="block text-zinc-200">允许补全低风险用户动作</span><span className="mt-1 block text-[10px] leading-relaxed text-zinc-500">仍不得替用户决定同意、情感、承诺、伤害或不可逆选择。</span></span>
@@ -122,26 +207,18 @@ export default function ConversationSettings({
 
         <div className="rounded-xl border border-white/8 bg-black/15 p-3">
           <div className="flex items-center justify-between gap-3">
-            <div><div className="font-semibold text-violet-200/75">角色卡与世界书</div><div className="mt-1 text-[10px] text-zinc-500">导入内容先隔离，确认启用后才进入 Stardust 提示词。</div></div>
+            <div><div className="font-semibold text-violet-200/75">角色卡与世界书</div><div className="mt-1 text-[10px] text-zinc-500">角色与参考资料确认后生效；卡内提示词需要预览并单独确认。</div></div>
             <label className="cursor-pointer rounded-lg border border-violet-300/20 px-3 py-2 text-violet-100">
               导入 JSON
               <input
                 className="hidden"
                 type="file"
-                disabled={!draft.cardImportEnabled}
+                disabled={!draft.cardImportEnabled || importingCard || reviewingCardId !== null}
                 accept="application/json,.json"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (!file) return;
-                  if (file.size > 1024 * 1024) {
-                    setMessage("角色卡超过 1 MiB，已拒绝读取。");
-                    event.target.value = "";
-                    return;
-                  }
-                  void file.text()
-                    .then((raw) => commandBus.importConversationCharacterCard(sessionId, JSON.parse(raw)))
-                    .then(onSessionChange)
-                    .catch((error) => setMessage(`角色卡导入失败：${String(error)}`));
+                  void importCard(file);
                   event.target.value = "";
                 }}
               />
@@ -149,9 +226,26 @@ export default function ConversationSettings({
           </div>
           <div className="mt-3 space-y-2">
             {session?.importedCards.map((card) => (
-              <div key={card.id} className="flex items-center justify-between gap-3 rounded-lg border border-white/6 bg-black/20 px-3 py-2">
-                <span className="min-w-0 truncate">{card.name}</span>
-                <button type="button" className="shrink-0 rounded border border-violet-300/20 px-2 py-1" onClick={() => void commandBus.reviewConversationCharacterCard(sessionId, card.id, !card.reviewed).then(onSessionChange)}>{card.reviewed ? "停用" : "确认启用"}</button>
+              <div key={card.id} className="space-y-2 rounded-lg border border-white/6 bg-black/20 px-3 py-2">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="min-w-0 truncate">{card.name}{isActiveCard(card) ? <span className="ml-2 text-[10px] text-violet-300">当前角色</span> : null}</span>
+                  <button type="button" disabled={importingCard || reviewingCardId !== null} className="shrink-0 rounded border border-violet-300/20 px-2 py-1 disabled:opacity-40" onClick={() => void reviewCard(card, !isActiveCard(card))}>{isActiveCard(card) ? "停用角色" : card.reviewed ? "使用此角色" : "确认角色"}</button>
+                </div>
+                {card.systemPrompt || card.postHistoryInstructions ? (
+                  <details className="rounded-lg border border-white/6 p-2">
+                    <summary className="cursor-pointer text-violet-200/75">预览角色卡提示词 · {card.promptInstructionsReviewed ? "已单独确认" : "未确认"}</summary>
+                    <div className="mt-3 space-y-3">
+                      <label className="block space-y-1"><span>卡内主提示词</span><textarea readOnly rows={4} value={card.systemPrompt ?? ""} className={inputClass} /></label>
+                      <label className="block space-y-1"><span>卡内历史后指令</span><textarea readOnly rows={4} value={card.postHistoryInstructions ?? ""} className={inputClass} /></label>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" disabled={importingCard || reviewingCardId !== null || !card.reviewed} className="rounded border border-violet-300/20 px-2 py-1 disabled:opacity-40" onClick={() => void reviewCard(card, card.reviewed, !card.promptInstructionsReviewed)}>{card.promptInstructionsReviewed ? "撤销提示词确认" : "单独确认卡内提示词"}</button>
+                        <button type="button" disabled={draft.promptPresets.presets.length >= 16} className="rounded border border-white/10 px-2 py-1 disabled:opacity-40" onClick={() => copyCardPrompt(card)}>复制到可编辑预设</button>
+                      </div>
+                      <p className="text-[10px] leading-relaxed text-zinc-500">先确认角色，再单独确认卡内提示词；高级提示词开关与角色卡优先选项保存后才会应用于当前角色。复制只创建预设草稿，保存后按高级提示词开关生效。</p>
+                    </div>
+                  </details>
+                ) : <p className="text-[10px] text-zinc-500">这张卡没有主提示词或历史后指令。</p>}
+                {card.quarantinedFields.length ? <p className="break-words text-[10px] text-zinc-500">未执行的扩展字段：{card.quarantinedFields.join("、")}</p> : null}
               </div>
             ))}
           </div>

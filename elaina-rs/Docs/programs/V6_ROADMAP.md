@@ -4000,3 +4000,179 @@ Remaining risks/follow-up:
 - No decoupling or RP-business-retirement implementation remains deferred.
 
 Commit: `refactor(stardust): decouple platform ownership and retire RP`.
+
+## Stardust Conversation Prompt Presets — 2026-10-01
+
+Status: implementation and background acceptance complete.
+
+Scope:
+
+- Add user-managed creative pre/main prompts and post-history instructions to
+  Stardust conversation, including named, editable presets and an enable switch.
+  This is the requested Tavern-style prompt customization entry point; no
+  provider-policy bypass outcome is promised.
+- Preserve imported V2 character main/post-history prompt text as inert content.
+  Only an explicit, separate user opt-in may activate those instructions for
+  the reviewed active character. Executable extensions remain quarantined.
+- Keep prompt settings, persistence, and execution entirely within Stardust;
+  Lumos prompts and Activity authority remain independently owned.
+
+Affected surfaces:
+
+- Stardust configuration schema/defaults/validation and Web DTO/settings UI.
+- Conversation card domain/store/import/review command contracts.
+- Conversation prompt assembly and actual provider message ordering.
+- Shared request-budget protection of the trailing current-input/instruction
+  user-message run, plus API protocol ordering regression coverage. Provider
+  adapters hoist system messages, so the post-history slot uses a final user
+  message rather than a system message that would lose its placement.
+- Deterministic conversation/config/import regression tests and the existing
+  background reliability harness when needed to prove exact-artifact behavior.
+
+Path/OS compatibility check:
+
+- Add portable serialized data and provider messages only; no new native OS
+  integration or absolute production paths. Old settings/cards deserialize
+  with disabled defaults, and original local saves are not rewritten by tests.
+
+Implementation steps:
+
+1. Confirm provider ordering and settings/card ownership from the current code.
+2. Add bounded named presets, separate card-prompt approval, and immutable
+   Stardust output/permission contracts after customizable instructions.
+3. Expose editing/selection/activation and inspectable card prompts in chapter
+   settings. Support only explicitly documented static macros, never scripts.
+4. Verify disabled, enabled, import/review/restart, macro/ordering, malformed
+   configuration, and cross-owner isolation through executable tests.
+   Bind prompt approval to the exact previewed main/post text atomically, and
+   serialize UI card imports/reviews so replacing a same-ID card cannot inherit
+   approval from an older preview.
+5. Build the full debug client, deploy through the supported script, and run
+   the exact Startup artifact silently before recording completion.
+
+Verification:
+
+- Native Windows cargo build/check and relevant elaina-core library tests.
+- Full Web build including protocol, Stardust, settings and boundary gates.
+- Background Startup reliability smoke with deterministic loopback providers
+  inspecting real request payloads and persisted/reopened prompt settings.
+- Git whitespace and staged planning-hook checks; commit and push task changes.
+
+Real-run plan:
+
+- Use isolated temporary configuration/conversation stores and deterministic
+  provider fixtures. Assert the actual request includes enabled custom main
+  text and a final post-history message, excludes unapproved/disabled card
+  prompts, and retains the platform output/authority contract.
+
+Startup sync plan:
+
+- Run scripts/deploy-debug.ps1 with the verified current Web bundle and record
+  built/deployed executable hashes and silent smoke exit/result.
+
+Rollback/follow-up risks:
+
+- Prompt ordering varies across model providers; accepted configuration cannot
+  guarantee model compliance. Keep output parsing and tools disabled regardless
+  of prompt text. Presets are additive data, disabled by default. Older builds
+  reject the new configuration field; rollback requires compatible settings and
+  conversation backups alongside the previous executable.
+- This slice covers conversation. Existing Activity PromptModule governance is
+  unchanged; PNG/V3 cards and executable Tavern extensions are outside scope.
+
+Commit planned: `feat(stardust): add conversation prompt presets`.
+
+### Implementation Result
+
+Changed:
+
+- Added Stardust-owned named prompt presets with main/pre instructions,
+  post-history instructions, selection, enable/disable and explicit character
+  preference. The validated contract supports 16 presets and 6000 Unicode
+  characters per instruction field; old configurations default to disabled.
+- V2 imports retain bounded main/post instruction text without executing it.
+  Card activation and prompt approval are independent. Runtime approval binds
+  to the exact previewed texts inside the store transaction; stale previews
+  reject without memory/disk mutations. Revocation and reimport clear approval.
+- Web settings provide editing, card previews, editable copies and explicit
+  current-character selection. A synchronous shared lock prevents overlapping
+  imports/reviews and stale handlers from approving replacement cards.
+- Custom main text precedes narrative reference. Post-history text follows
+  current input in a user message so provider adapters preserve its location.
+  Static char/user/original macros expand once within bounded text; no script
+  evaluator or extension executor is introduced. The fixed output/permission
+  contract remains active, and current input survives request-budget trimming.
+- Request traces now hash complete structured system/messages and include their
+  token estimate. The debug reliability harness captures real provider requests
+  and verifies settings/card save, reload, activation and revocation.
+
+Verified:
+
+- Native Windows core build and cargo check --workspace exited 0.
+- 63 distinct Rust tests passed with 0 failures: config 17, provider 12,
+  Stardust service 21, conversation store 11 and conversation settings 2.
+  Final affected tests ran after the final build; unchanged config/provider
+  results remain valid. Coverage includes all six protocol transformations,
+  an actual HTTP budget fixture, stale preview atomicity, disabled defaults,
+  imported-card opt-in, branch/scene authority and complete message traces.
+- Final Windows Web build exited 0: TypeScript, every existing gate, the new
+  production React/command harness and Vite passed. The harness exercises
+  editing/selection/deletion, Unicode limits, save/readback, owner isolation,
+  snapshot payloads, overlapping handlers and same-ID reimport/reconfirmation.
+  Current main bundle: assets/index-BQbARfZ3.js.
+- Local planning links, staged planning guard and Git whitespace checks passed.
+  Evidence is ignored under target/prompt-checks; no live settings, real cards,
+  credentials or fixture stores are staged.
+
+Real-run result:
+
+- Exact deployed Startup/elaina-tauri-debug.exe --reliability-smoke ran without
+  a foreground window and exited 0, with empty stderr and JSON ok=true. It
+  confirmed the current assets/index-BQbARfZ3.js bundle and 8 embedded assets.
+- Five captured real loopback provider requests verified main text before
+  reference, post-history text after current input, preset save/reload, separate
+  card opt-in, original macros, master disable and independent prompt revocation.
+  A stale preview rejected atomically before approval. Scripts remained inert,
+  output/no-tools contracts stayed present, Lumos settings stayed independent,
+  message traces changed with requests and conversation reload was equivalent.
+- The existing owner/actor, branch/persistence and daily-memory reliability
+  scenarios also passed. Fixtures use temporary stores, isolated PostgreSQL
+  and deterministic local providers; this proves transport and persistence,
+  not a particular live model's response quality or policy behavior.
+
+Startup sync result:
+
+- scripts/deploy-debug.ps1 -SkipWeb -NoRestart completed in 95 seconds. Native
+  Cargo exited 0 and the supported deploy verified the current embedded Web
+  bundle, kept the previous artifact, and synchronized the repository Startup
+  debug executable. No running user copy was stopped or restarted.
+- Built/deployed SHA-256:
+  6D1EC1CFD3568D574DE58D990545CA55BBF554C6563A657210C01A117BDECF63.
+  Exact-artifact evidence is target/prompt-checks/artifact-smoke.{stdout,stderr}.log.
+
+Problems encountered:
+
+- System-role messages are hoisted by several provider adapters; the creative
+  post-history slot uses a final user message and a fixed protocol reminder.
+  Budget trimming originally protected only that last message; it now protects
+  the complete trailing current-input/instruction group or rejects oversize.
+- Review exposed same-ID card replacement and pending-approval races. Exact
+  preview binding, mutation serialization and a reviewed-aware active badge
+  resolve them, with executable regression coverage.
+- Windows Start-Process -Wait occasionally waited for descendants after Cargo
+  finished. Ignored verification adapters retain the native process handle and
+  wait on that process, confirming real exit codes without changing deployment
+  policy. No production build-script workaround was added.
+
+Remaining risks/follow-up:
+
+- Creative prompt effects depend on the selected model; live model quality,
+  foreground visual interaction and audible output are unverified. Native
+  acceptance is Windows; Linux/macOS packaging is not claimed.
+- Previously imported cards discarded prompt text and require reimport from
+  the original V2 JSON. Defaults do not silently activate custom instructions.
+  Activity modules, PNG/V3 cards and executable Tavern extensions remain outside
+  this conversation slice. Existing 103 test-helper warnings and Vite chunk/
+  mixed-import warnings remain.
+
+Commit: `feat(stardust): add conversation prompt presets`.

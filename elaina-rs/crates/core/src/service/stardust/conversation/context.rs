@@ -503,9 +503,17 @@ pub struct ConversationPreparedContext {
 }
 
 impl ConversationPreparedContext {
-    pub fn finalize_trace(&mut self, system_prompt: &str) {
-        self.trace.total_token_estimate = estimate_tokens(system_prompt);
-        self.trace.assembly_hash = digest(system_prompt.as_bytes());
+    pub fn finalize_trace(&mut self, system_prompt: &str, messages: &[Value]) -> Result<()> {
+        // Include the final instruction slot and current input, not only the
+        // system reference. Structured encoding keeps message boundaries in
+        // the hash so a changed post-history module is visible after restart.
+        self.trace.total_token_estimate = estimate_tokens(system_prompt)
+            + messages
+                .iter()
+                .map(|message| estimate_tokens(&message.to_string()))
+                .sum::<usize>();
+        self.trace.assembly_hash = digest(&serde_json::to_vec(&(system_prompt, messages))?);
+        Ok(())
     }
 
     pub fn trusted_director_instruction(&self) -> String {
@@ -992,6 +1000,38 @@ mod tests {
         assert!(!after
             .rendered_reference
             .contains("override trusted contract"));
+    }
+
+    #[test]
+    fn conversation_trace_hash_and_budget_include_post_history_messages() {
+        let store = JsonConversationStore::in_memory();
+        let turn = ConversationTurnContext {
+            session_id: "trace.chapter".into(),
+            ..Default::default()
+        };
+        let mut prepared = prepare_conversation_context(
+            &store,
+            &StardustConfig::default(),
+            "trace.chapter",
+            "trace-turn",
+            "input",
+            Some(&turn),
+        )
+        .unwrap();
+        let mut messages = vec![
+            serde_json::json!({"role":"user","content":"input"}),
+            serde_json::json!({"role":"user","content":"first post-history instruction"}),
+        ];
+        prepared.finalize_trace("same system", &messages).unwrap();
+        let first = prepared.trace.clone();
+        messages[1]["content"] =
+            serde_json::json!("a different post-history instruction with additional content");
+        prepared.finalize_trace("same system", &messages).unwrap();
+        assert_ne!(prepared.trace.assembly_hash, first.assembly_hash);
+        assert!(prepared.trace.total_token_estimate > first.total_token_estimate);
+        let changed = prepared.trace.assembly_hash.clone();
+        prepared.finalize_trace("same system", &messages).unwrap();
+        assert_eq!(prepared.trace.assembly_hash, changed);
     }
 
     #[test]

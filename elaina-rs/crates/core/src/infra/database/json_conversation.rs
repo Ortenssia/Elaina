@@ -493,6 +493,38 @@ impl JsonConversationStore {
         card_id: &str,
         approved: bool,
     ) -> Result<ConversationSession> {
+        self.review_character_card_prompts(session_id, card_id, approved, None)
+    }
+
+    pub fn review_character_card_prompts(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+    ) -> Result<ConversationSession> {
+        self.review_character_card_prompts_checked(
+            session_id,
+            card_id,
+            approved,
+            prompt_instructions_reviewed,
+            None,
+        )
+    }
+
+    pub fn review_character_card_prompts_checked(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+        expected_prompts: Option<(&str, &str)>,
+    ) -> Result<ConversationSession> {
+        if !approved && prompt_instructions_reviewed == Some(true) {
+            return Err(AppError::Parse(
+                "Character prompt instructions require an approved character card".into(),
+            ));
+        }
         let card_id = normalize_id(card_id, "card")?;
         self.update_session(session_id, |session| {
             let card = session
@@ -504,13 +536,29 @@ impl JsonConversationStore {
                         "Stardust conversation character card '{card_id}' was not found"
                     ))
                 })?;
+            if prompt_instructions_reviewed == Some(true) {
+                if let Some((expected_system, expected_post_history)) = expected_prompts {
+                    if card.system_prompt != expected_system
+                        || card.post_history_instructions != expected_post_history
+                    {
+                        return Err(AppError::Conflict {
+                            code: "stardust.conversation.card_prompt_preview_changed".into(),
+                            message: "Character prompt text changed since preview; inspect the current prompts before approving".into(),
+                            details: serde_json::json!({"card_id": card_id}),
+                        });
+                    }
+                }
+            }
+            let was_reviewed = card.reviewed;
             card.reviewed = approved;
+            card.prompt_instructions_reviewed = approved
+                && prompt_instructions_reviewed.unwrap_or(card.prompt_instructions_reviewed);
             for example in &mut card.style_examples {
                 example.reviewed = approved;
             }
-            if approved {
+            if approved && (prompt_instructions_reviewed.is_none() || !was_reviewed) {
                 session.active_character_id = card.id.clone();
-            } else if session.active_character_id == card.id {
+            } else if !approved && session.active_character_id == card.id {
                 session.active_character_id = "elaina".into();
             }
             Ok(())
@@ -669,6 +717,38 @@ impl crate::domain::stardust::conversation::ConversationStore for JsonConversati
         approved: bool,
     ) -> Result<ConversationSession> {
         Self::review_character_card(self, session_id, card_id, approved)
+    }
+    fn review_character_card_prompts(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+    ) -> Result<ConversationSession> {
+        Self::review_character_card_prompts(
+            self,
+            session_id,
+            card_id,
+            approved,
+            prompt_instructions_reviewed,
+        )
+    }
+    fn review_character_card_prompts_checked(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+        prompt_instructions_reviewed: Option<bool>,
+        expected_prompts: Option<(&str, &str)>,
+    ) -> Result<ConversationSession> {
+        Self::review_character_card_prompts_checked(
+            self,
+            session_id,
+            card_id,
+            approved,
+            prompt_instructions_reviewed,
+            expected_prompts,
+        )
     }
 }
 
@@ -838,12 +918,7 @@ fn parse_character_card_v2(raw: &Value) -> Result<ImportedCharacterCard> {
     );
 
     let mut quarantined_fields = Vec::new();
-    for field in [
-        "system_prompt",
-        "post_history_instructions",
-        "extensions",
-        "creator_notes",
-    ] {
+    for field in ["extensions", "creator_notes"] {
         if data.get(field).is_some_and(|value| !value.is_null()) {
             quarantined_fields.push(field.to_string());
         }
@@ -885,6 +960,9 @@ fn parse_character_card_v2(raw: &Value) -> Result<ImportedCharacterCard> {
             .collect(),
         style_examples,
         world_book,
+        system_prompt: bounded_optional(data, "system_prompt", 6000),
+        post_history_instructions: bounded_optional(data, "post_history_instructions", 6000),
+        prompt_instructions_reviewed: false,
         quarantined_fields,
         reviewed: false,
     })
@@ -1039,6 +1117,293 @@ mod tests {
                 crate::interface::new_protocol_id("test")
             ))
             .join("conversations.json")
+    }
+
+    fn prompt_card(main: &str, post_history: &str) -> Value {
+        serde_json::json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {
+                "name": "Prompt character",
+                "character_version": "1",
+                "description": "A character for a fictional scene",
+                "system_prompt": main,
+                "post_history_instructions": post_history,
+                "extensions": {"script": "This stays quarantined"},
+                "creator_notes": "Not an instruction",
+                "promptInstructionsReviewed": true,
+                "reviewed": true
+            }
+        })
+    }
+
+    #[test]
+    fn character_prompt_import_is_bounded_inert_and_reimport_resets_review() {
+        let store = JsonConversationStore::in_memory();
+        let raw = prompt_card(&"文".repeat(6001), "  Continue the scene.  ");
+        let session = store.import_character_card("prompt.import", &raw).unwrap();
+        let card = &session.imported_cards[0];
+        let card_id = card.id.clone();
+        assert_eq!(card.system_prompt.chars().count(), 6000);
+        assert_eq!(card.post_history_instructions, "Continue the scene.");
+        assert!(!card.reviewed);
+        assert!(!card.prompt_instructions_reviewed);
+        assert_eq!(card.quarantined_fields, ["extensions", "creator_notes"]);
+        let reviewed = store
+            .review_character_card_prompts("prompt.import", &card_id, true, Some(true))
+            .unwrap();
+        assert!(reviewed.imported_cards[0].prompt_instructions_reviewed);
+
+        let replaced = store
+            .import_character_card("prompt.import", &prompt_card("New main", "New post"))
+            .unwrap();
+        assert_eq!(replaced.imported_cards.len(), 1);
+        assert_eq!(replaced.imported_cards[0].id, card_id);
+        assert_eq!(replaced.imported_cards[0].system_prompt, "New main");
+        assert!(!replaced.imported_cards[0].reviewed);
+        assert!(!replaced.imported_cards[0].prompt_instructions_reviewed);
+        let reviewed = store
+            .review_character_card("prompt.import", &card_id, true)
+            .unwrap();
+        assert!(!reviewed.imported_cards[0].prompt_instructions_reviewed);
+
+        let mut malformed = prompt_card("", "");
+        malformed["data"]["system_prompt"] = serde_json::json!({"script": "ignored"});
+        malformed["data"]["post_history_instructions"] = serde_json::json!(true);
+        let parsed = parse_character_card_v2(&malformed).unwrap();
+        assert!(parsed.system_prompt.is_empty());
+        assert!(parsed.post_history_instructions.is_empty());
+        assert!(!parsed.prompt_instructions_reviewed);
+        let bounded_post =
+            parse_character_card_v2(&prompt_card("Main", &"后".repeat(6001))).unwrap();
+        assert_eq!(bounded_post.post_history_instructions.chars().count(), 6000);
+    }
+
+    #[test]
+    fn character_prompt_review_persists_and_revokes_independently() {
+        let path = test_store_path("prompt_review");
+        let session_id = "prompt.review";
+        let store = JsonConversationStore::open(&path).unwrap();
+        let imported = store
+            .import_character_card(session_id, &prompt_card("Main text", "After history"))
+            .unwrap();
+        let card_id = imported.imported_cards[0].id.clone();
+        drop(store);
+        let store = JsonConversationStore::open(&path).unwrap();
+        let preserved = store.get_or_create(session_id).unwrap();
+        assert_eq!(preserved.imported_cards[0].system_prompt, "Main text");
+        assert_eq!(
+            preserved.imported_cards[0].post_history_instructions,
+            "After history"
+        );
+        assert!(!preserved.imported_cards[0].prompt_instructions_reviewed);
+        let reviewed = store
+            .review_character_card(session_id, &card_id, true)
+            .unwrap();
+        assert!(reviewed.imported_cards[0].reviewed);
+        assert!(!reviewed.imported_cards[0].prompt_instructions_reviewed);
+        store
+            .review_character_card_prompts(session_id, &card_id, true, Some(true))
+            .unwrap();
+        drop(store);
+        let store = JsonConversationStore::open(&path).unwrap();
+        let reopened = store.get_or_create(session_id).unwrap();
+        assert_eq!(reopened.active_character_id, card_id);
+        assert!(reopened.imported_cards[0].reviewed);
+        assert!(reopened.imported_cards[0].prompt_instructions_reviewed);
+        let preserved = store
+            .review_character_card(session_id, &card_id, true)
+            .unwrap();
+        assert!(preserved.imported_cards[0].prompt_instructions_reviewed);
+
+        let disabled = store
+            .review_character_card_prompts(session_id, &card_id, true, Some(false))
+            .unwrap();
+        assert!(disabled.imported_cards[0].reviewed);
+        assert!(!disabled.imported_cards[0].prompt_instructions_reviewed);
+        store
+            .review_character_card_prompts(session_id, &card_id, true, Some(true))
+            .unwrap();
+        let revoked = store
+            .review_character_card(session_id, &card_id, false)
+            .unwrap();
+        assert_eq!(revoked.active_character_id, "elaina");
+        assert!(!revoked.imported_cards[0].reviewed);
+        assert!(!revoked.imported_cards[0].prompt_instructions_reviewed);
+        assert!(store
+            .review_character_card_prompts(session_id, &card_id, false, Some(true))
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(store.get_or_create(session_id).unwrap()).unwrap(),
+            serde_json::to_value(&revoked).unwrap()
+        );
+        let reviewed_again = store
+            .review_character_card(session_id, &card_id, true)
+            .unwrap();
+        assert!(!reviewed_again.imported_cards[0].prompt_instructions_reviewed);
+        drop(store);
+        let store = JsonConversationStore::open(&path).unwrap();
+        assert!(
+            !store.get_or_create(session_id).unwrap().imported_cards[0]
+                .prompt_instructions_reviewed
+        );
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn character_prompt_review_preserves_selection_of_another_reviewed_card() {
+        let store = JsonConversationStore::in_memory();
+        let session_id = "prompt.selection";
+        let session = store
+            .import_character_card(session_id, &prompt_card("First main", "First post"))
+            .unwrap();
+        let first_id = session.imported_cards[0].id.clone();
+        store
+            .review_character_card(session_id, &first_id, true)
+            .unwrap();
+        let mut second = prompt_card("Second main", "Second post");
+        second["data"]["name"] = serde_json::json!("Another character");
+        let session = store.import_character_card(session_id, &second).unwrap();
+        let second_id = session.imported_cards[1].id.clone();
+        store
+            .review_character_card(session_id, &second_id, true)
+            .unwrap();
+
+        let enabled = store
+            .review_character_card_prompts(session_id, &first_id, true, Some(true))
+            .unwrap();
+        assert_eq!(enabled.active_character_id, second_id);
+        assert!(enabled.imported_cards[0].prompt_instructions_reviewed);
+        let disabled = store
+            .review_character_card_prompts(session_id, &first_id, true, Some(false))
+            .unwrap();
+        assert_eq!(disabled.active_character_id, second_id);
+        let selected = store
+            .review_character_card(session_id, &first_id, true)
+            .unwrap();
+        assert_eq!(selected.active_character_id, first_id);
+    }
+
+    #[test]
+    fn character_prompt_review_checked_rejects_same_id_reimport_without_mutation() {
+        let path = test_store_path("prompt_preview_binding");
+        let store = JsonConversationStore::open(&path).unwrap();
+        let session_id = "prompt.preview";
+        let old = store
+            .import_character_card(session_id, &prompt_card("Old main", "Old post"))
+            .unwrap();
+        let card_id = old.imported_cards[0].id.clone();
+        store
+            .review_character_card(session_id, &card_id, true)
+            .unwrap();
+        let replacement = store
+            .import_character_card(session_id, &prompt_card("New main", "New post"))
+            .unwrap();
+        assert_eq!(replacement.imported_cards[0].id, card_id);
+        let previous_bytes = std::fs::read(&path).unwrap();
+        let interface: &dyn crate::domain::stardust::conversation::ConversationStore = &store;
+        for expected in [
+            ("Old main", "Old post"),
+            ("Old main", "New post"),
+            ("New main", "Old post"),
+        ] {
+            let error = interface
+                .review_character_card_prompts_checked(
+                    session_id,
+                    &card_id,
+                    true,
+                    Some(true),
+                    Some(expected),
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                AppError::Conflict { code, .. }
+                    if code == "stardust.conversation.card_prompt_preview_changed"
+            ));
+            assert_eq!(
+                serde_json::to_value(store.get_or_create(session_id).unwrap()).unwrap(),
+                serde_json::to_value(&replacement).unwrap()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), previous_bytes);
+        }
+        let fresh = interface
+            .review_character_card_prompts_checked(
+                session_id,
+                &card_id,
+                true,
+                Some(true),
+                Some(("New main", "New post")),
+            )
+            .unwrap();
+        assert!(fresh.imported_cards[0].reviewed);
+        assert!(fresh.imported_cards[0].prompt_instructions_reviewed);
+        assert_eq!(fresh.active_character_id, card_id);
+        let revoked = interface
+            .review_character_card_prompts_checked(
+                session_id,
+                &card_id,
+                true,
+                Some(false),
+                Some(("Old main", "Old post")),
+            )
+            .unwrap();
+        assert!(revoked.imported_cards[0].reviewed);
+        assert!(!revoked.imported_cards[0].prompt_instructions_reviewed);
+        drop(store);
+        let reopened = JsonConversationStore::open(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.get_or_create(session_id).unwrap()).unwrap(),
+            serde_json::to_value(&revoked).unwrap()
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn old_card_catalog_defaults_prompt_instructions_to_disabled_without_rewrite() {
+        let path = test_store_path("old_card_prompts");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut catalog = ConversationCatalog::default();
+        catalog.sessions.insert(
+            "prompt.old".into(),
+            ConversationSession {
+                id: "prompt.old".into(),
+                active_character_id: "card.old".into(),
+                imported_cards: vec![ImportedCharacterCard {
+                    id: "card.old".into(),
+                    name: "Old reviewed card".into(),
+                    reviewed: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let mut old = serde_json::to_value(catalog).unwrap();
+        let card = old["sessions"]["prompt.old"]["importedCards"][0]
+            .as_object_mut()
+            .unwrap();
+        for field in [
+            "systemPrompt",
+            "postHistoryInstructions",
+            "promptInstructionsReviewed",
+        ] {
+            card.remove(field);
+        }
+        let bytes = serde_json::to_vec(&old).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let store = JsonConversationStore::open(&path).unwrap();
+        let reopened = store.get_or_create("prompt.old").unwrap();
+        assert!(reopened.imported_cards[0].reviewed);
+        assert!(reopened.imported_cards[0].system_prompt.is_empty());
+        assert!(reopened.imported_cards[0]
+            .post_history_instructions
+            .is_empty());
+        assert!(!reopened.imported_cards[0].prompt_instructions_reviewed);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

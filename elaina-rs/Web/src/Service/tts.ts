@@ -123,6 +123,20 @@ export interface ConversationDirectorSettings {
   allowUserActions: boolean;
 }
 
+export interface ConversationPromptPreset {
+  id: string;
+  name: string;
+  mainPrompt: string;
+  postHistoryInstructions: string;
+}
+
+export interface ConversationPromptPresetsSettings {
+  enabled: boolean;
+  selectedPresetId: string;
+  presets: ConversationPromptPreset[];
+  preferCharacterPrompts: boolean;
+}
+
 export interface StardustConfig {
   modelPrimary: ModelRoute;
   modelBackup: ModelRoute | null;
@@ -135,6 +149,7 @@ export interface StardustConfig {
   styleExampleMax: number;
   speechLookahead: number;
   cardImportEnabled: boolean;
+  promptPresets: ConversationPromptPresetsSettings;
 }
 
 export type CompanionExpansionBias = "concise" | "balanced" | "rich";
@@ -347,6 +362,16 @@ const boundedInteger = (
 export function normalizeStardustConfig(config: StardustConfig): StardustConfig {
   return {
     ...config,
+    promptPresets: {
+      enabled: config.promptPresets?.enabled ?? false,
+      selectedPresetId: config.promptPresets?.selectedPresetId ?? "",
+      presets: (config.promptPresets?.presets ?? []).map((preset) => ({
+        ...preset,
+        mainPrompt: preset.mainPrompt ?? "",
+        postHistoryInstructions: preset.postHistoryInstructions ?? "",
+      })),
+      preferCharacterPrompts: config.promptPresets?.preferCharacterPrompts ?? false,
+    },
     maxBeats: boundedInteger(config.maxBeats, 1, 8, 4),
     worldBookMaxEntries: boundedInteger(config.worldBookMaxEntries, 0, 16, 6),
     worldBookMaxChars: boundedInteger(config.worldBookMaxChars, 0, 6000, 1800),

@@ -15,5 +15,8 @@ mod multimodal_scheduling_tests;
 #[cfg(debug_assertions)]
 pub mod stardust_ownership;
 
+#[cfg(debug_assertions)]
+pub mod stardust_prompts;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

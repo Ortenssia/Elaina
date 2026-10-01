@@ -244,6 +244,9 @@ export interface ConversationImportedCharacterCardState {
     priority: number;
     enabled: boolean;
   }>;
+  systemPrompt: string;
+  postHistoryInstructions: string;
+  promptInstructionsReviewed: boolean;
   quarantinedFields: string[];
   reviewed: boolean;
 }
@@ -1882,13 +1885,33 @@ export const commandBus = {
       card,
     }),
 
-  reviewConversationCharacterCard: (sessionId: string, cardId: string, approved: boolean) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+  reviewConversationCharacterCard: (
+    sessionId: string,
+    cardId: string,
+    approved: boolean,
+    promptInstructionsReviewed?: boolean,
+    expectedPrompts?: { systemPrompt: string; postHistoryInstructions: string },
+  ) => {
+    if (promptInstructionsReviewed === true && (
+      typeof expectedPrompts?.systemPrompt !== "string"
+      || typeof expectedPrompts?.postHistoryInstructions !== "string"
+    )) {
+      throw new Error("Card prompt approval requires the previewed prompt snapshot");
+    }
+    return dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
       action: "conversation_review_character_card",
       session_id: sessionId,
       card_id: cardId,
       approved,
-    }),
+      ...(promptInstructionsReviewed === undefined ? {} : {
+        prompt_instructions_reviewed: promptInstructionsReviewed,
+      }),
+      ...(promptInstructionsReviewed === true ? {
+        expected_system_prompt: expectedPrompts!.systemPrompt,
+        expected_post_history_instructions: expectedPrompts!.postHistoryInstructions,
+      } : {}),
+    });
+  },
 
   selectConversationAlternative: (sessionId: string, alternativeId: string) =>
     dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {

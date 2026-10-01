@@ -54,6 +54,11 @@ stardust:
     thinking_mode: disabled
     streaming_tools: false
   persona: ""
+  promptPresets:
+    enabled: false
+    selectedPresetId: ""
+    presets: []
+    preferCharacterPrompts: false
   director:
     pace: natural
     initiative: natural

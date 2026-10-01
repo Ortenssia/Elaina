@@ -72,6 +72,7 @@ async fn captured_http_request_obeys_budget_after_history_trimming() {
         json!({"role":"user","content":"old ".repeat(1000)}),
         json!({"role":"assistant","content":"old response"}),
         json!({"role":"user","content":"current"}),
+        json!({"role":"user","content":"post-history instructions"}),
     ];
     let result = client
         .chat_agent("fixture", "mandatory", &messages, None, None)
@@ -79,8 +80,27 @@ async fn captured_http_request_obeys_budget_after_history_trimming() {
         .unwrap();
     assert_eq!(result["choices"][0]["message"]["content"], "ok");
     let mut captured = server.await.unwrap();
-    assert_eq!(captured["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(captured["messages"].as_array().unwrap().len(), 3);
     assert_eq!(captured["messages"][1]["content"], "current");
+    assert_eq!(
+        captured["messages"][2]["content"],
+        "post-history instructions"
+    );
     let report = enforce(&mut captured, Some(1200), 100).unwrap();
     assert_eq!(report.removed, 0);
+}
+
+#[test]
+fn final_consecutive_user_input_is_never_trimmed_to_fit_post_history_instructions() {
+    let mut request = body(
+        "local-fixture",
+        vec![
+            json!({"role":"system","content":"mandatory"}),
+            json!({"role":"user","content":"current input ".repeat(1000)}),
+            json!({"role":"user","content":"post-history instructions"}),
+        ],
+    );
+    let original = request.clone();
+    assert!(enforce(&mut request, Some(1200), 100).is_err());
+    assert_eq!(request, original);
 }
