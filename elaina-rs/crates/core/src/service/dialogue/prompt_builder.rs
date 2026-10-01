@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn lumos_prompt_is_invariant_under_rp_configuration_changes() {
+    fn lumos_prompt_is_invariant_under_stardust_configuration_changes() {
         let config = RuntimeConfig::default();
         let memory = empty_memory_context();
         let time = TimeContext::default();
@@ -453,16 +453,16 @@ mod tests {
         };
         let baseline = assemble(&config);
         let mut changed = config.clone();
-        changed.roleplay.max_beats = 8;
-        changed.roleplay.director.pace = "fast".into();
-        changed.roleplay.director.narration = "novel".into();
-        changed.roleplay.director.perspective = "third_person".into();
-        changed.roleplay.director.allow_user_actions = true;
-        changed.roleplay.card_import_enabled = false;
-        changed.roleplay.world_book_max_entries = 0;
-        changed.roleplay.world_book_max_chars = 0;
-        changed.roleplay.style_example_max = 0;
-        changed.roleplay.voice_enabled = false;
+        changed.stardust.max_beats = 8;
+        changed.stardust.director.pace = "fast".into();
+        changed.stardust.director.narration = "novel".into();
+        changed.stardust.director.perspective = "third_person".into();
+        changed.stardust.director.allow_user_actions = true;
+        changed.stardust.card_import_enabled = false;
+        changed.stardust.world_book_max_entries = 0;
+        changed.stardust.world_book_max_chars = 0;
+        changed.stardust.style_example_max = 0;
+        changed.stardust.voice_enabled = false;
         let after = assemble(&changed);
         assert_eq!(after.system_prompt, baseline.system_prompt);
         assert_eq!(after.messages, baseline.messages);
@@ -472,8 +472,8 @@ mod tests {
         assert!(after.system_prompt.contains("Lumos 日常交谈 Spoken Beat"));
         assert!(after.system_prompt.contains("energy_level"));
         for excluded in [
-            "elaina.rp-beat",
-            "ELAINA_RP_REFERENCE",
+            "elaina.stardust.conversation-beat",
+            "ELAINA_STARDUST_REFERENCE",
             "narrationZh",
             "scene_delta",
             "本轮叙事策略约束",

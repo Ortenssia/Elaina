@@ -1,32 +1,13 @@
-import type { RpBeat } from "./commandBus.ts";
-import type { RpMode } from "./tts.ts";
+import type { ConversationBeat } from "./commandBus.ts";
+import type { ObjectEventEnvelope } from "./objectEvents.ts";
 
-export interface ObjectEventEnvelope {
-  protocol_version: string;
-  id: string;
-  source: string;
-  target?: string | null;
-  kind: string | Record<string, unknown>;
-  correlation_id?: string | null;
-  causation_id?: string | null;
-  status?: string | null;
-  payload?: Record<string, unknown>;
-  error?: {
-    kind: string | Record<string, unknown>;
-    code: string;
-    message: string;
-    retryable?: boolean;
-    details?: unknown;
-  } | null;
-  timestamp: string;
-}
-
-export interface ParsedRpBeatEvent {
-  beat: RpBeat;
+export interface ParsedConversationBeatEvent {
+  beat: ConversationBeat;
   route: {
     sessionId: string;
     turnId: string;
-    mode: RpMode;
+    owner: "stardust";
+    subsystem: "conversation";
   };
 }
 
@@ -53,12 +34,11 @@ const supportedEmotions = new Set([
   "Proud",
 ]);
 const safeMotionId = /^[a-z0-9_]{1,64}$/;
-const rpBeatWireFields = new Set([
+const conversationBeatWireFields = new Set([
   "schemaId",
   "sequence",
   "sessionId",
   "turnId",
-  "mode",
   "narrationZh",
   "speechZh",
   "speech",
@@ -70,26 +50,26 @@ const rpBeatWireFields = new Set([
 ]);
 
 /**
- * Decode one validated RP beat without flattening narration into dialogue.
+ * Decode one validated Stardust beat without flattening narration into dialogue.
  * Routing identity is mandatory: unscoped beats cannot reach either the
- * companion bubble or a dedicated RP room.
+ * companion bubble or a dedicated Stardust room.
  */
-export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent | null => {
+export const parseConversationBeatEvent = (event: ObjectEventEnvelope): ParsedConversationBeatEvent | null => {
   if (
-    event.source !== "engine.dialogue"
+    event.source !== "engine.stardust.conversation"
     || event.kind !== "output_delta"
     || event.status !== "delta"
   ) {
     return null;
   }
   const payload = recordValue(event.payload);
-  if (!payload || payload.event !== "rp_beat" || payload.domain !== "dialogue") return null;
+  if (!payload || payload.event !== "conversation_beat" || payload.domain !== "dialogue") return null;
   const rawBeat = recordValue(payload.beat);
   if (!rawBeat) return null;
   const wireFields = Object.keys(rawBeat);
   if (
-    wireFields.length !== rpBeatWireFields.size
-    || wireFields.some((field) => !rpBeatWireFields.has(field))
+    wireFields.length !== conversationBeatWireFields.size
+    || wireFields.some((field) => !conversationBeatWireFields.has(field))
   ) {
     return null;
   }
@@ -101,7 +81,6 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
   const correlationId = nonEmptyString(event.correlation_id);
   const outerSessionId = nonEmptyString(payload.session_id);
   const outerSurfaceMode = payload.surface_mode;
-  const mode = rawBeat.mode;
   const narrationZh = rawBeat.narrationZh;
   const speechZh = rawBeat.speechZh;
   const speech = rawBeat.speech;
@@ -112,7 +91,7 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
   const finalBeat = rawBeat.finalBeat;
 
   if (
-    schemaId !== "elaina.rp-beat.v1"
+    schemaId !== "elaina.stardust.conversation-beat.v1"
     || typeof sequence !== "number"
     || !Number.isSafeInteger(sequence)
     || sequence < 1
@@ -123,8 +102,9 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
     || correlationId !== turnId
     || !outerSessionId
     || outerSessionId !== sessionId
-    || outerSurfaceMode !== mode
-    || mode !== "roleplay"
+    || outerSurfaceMode !== "stardust"
+    || payload.owner !== "stardust"
+    || payload.subsystem !== "conversation"
     || typeof narrationZh !== "string"
     || Array.from(narrationZh).length > 600
     || typeof speechZh !== "string"
@@ -156,7 +136,7 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
     return null;
   }
 
-  const beat: RpBeat = {
+  const beat: ConversationBeat = {
     schemaId,
     sequence,
     narrationZh,
@@ -169,15 +149,15 @@ export const parseRpBeatEvent = (event: ObjectEventEnvelope): ParsedRpBeatEvent 
     finalBeat,
   };
 
-  return { beat, route: { sessionId, turnId, mode } };
+  return { beat, route: { sessionId, turnId, owner: "stardust", subsystem: "conversation" } };
 };
 
-export const matchRoleplayBeatEvent = (
+export const matchStardustBeatEvent = (
   event: ObjectEventEnvelope,
   expected: { sessionId: string; turnId: string },
-): RpBeat | null => {
-  const parsed = parseRpBeatEvent(event);
-  if (!parsed || parsed.route.mode !== "roleplay") return null;
+): ConversationBeat | null => {
+  const parsed = parseConversationBeatEvent(event);
+  if (!parsed) return null;
   if (event.correlation_id !== expected.turnId) return null;
   if (parsed.route.sessionId !== expected.sessionId || parsed.route.turnId !== expected.turnId) {
     return null;

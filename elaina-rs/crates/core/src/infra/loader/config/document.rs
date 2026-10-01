@@ -3,13 +3,14 @@
 use super::*;
 
 #[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct ConfigFile {
     #[serde(default)]
     runtime: RuntimeSection,
     #[serde(default)]
     companion: CompanionConfig,
     #[serde(default)]
-    roleplay: RpConfig,
+    stardust: StardustConfig,
     #[serde(default)]
     reason_primary: Option<ModelRoute>,
     #[serde(default)]
@@ -103,18 +104,27 @@ impl ConfigFile {
             )?,
             asr_primary: route_or_err(models.asr_primary.or(self.asr_primary), "asr_primary")?,
             tts_primary: route_or_err(models.tts_primary.or(self.tts_primary), "tts_primary")?,
-            image_primary: models.image_primary.or(self.image_primary).unwrap_or_default(),
+            image_primary: models
+                .image_primary
+                .or(self.image_primary)
+                .unwrap_or_default(),
             tts_backup: models.tts_backup.or(self.tts_backup),
             // Optional Lumos roles: absent means "follow the chat model".
-            agent_primary: models.agent_primary.or(self.agent_primary).unwrap_or_default(),
-            memory_primary: models.memory_primary.or(self.memory_primary).unwrap_or_default(),
+            agent_primary: models
+                .agent_primary
+                .or(self.agent_primary)
+                .unwrap_or_default(),
+            memory_primary: models
+                .memory_primary
+                .or(self.memory_primary)
+                .unwrap_or_default(),
             narrative_primary: models
                 .narrative_primary
                 .or(self.narrative_primary)
                 .unwrap_or_default(),
             providers,
             companion: self.companion,
-            roleplay: self.roleplay,
+            stardust: self.stardust,
             traveler: self.traveler,
             memory,
             lumos: self.lumos,
@@ -129,23 +139,6 @@ impl ConfigFile {
 
 fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
     route.ok_or_else(|| crate::AppError::Config(format!("Missing model route: {name}")))
-}
-
-pub(super) fn reject_stale_companion_rp(document: &serde_yaml::Value) -> Result<()> {
-    let Some(companion) = document
-        .as_mapping()
-        .and_then(|root| root.get(serde_yaml::Value::String("companion".into())))
-        .and_then(serde_yaml::Value::as_mapping)
-    else {
-        return Ok(());
-    };
-    if companion.contains_key(serde_yaml::Value::String("rp".into())) {
-        return Err(crate::AppError::Config(
-            "setting.yaml no longer accepts companion.rp; move that section to top-level roleplay"
-                .into(),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
@@ -168,7 +161,7 @@ pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
             "agent_runtime": config.agent_runtime,
         },
         "companion": config.companion,
-        "roleplay": config.roleplay,
+        "stardust": config.stardust,
         "traveler": config.traveler,
         "lumos": config.lumos,
     });
@@ -176,9 +169,28 @@ pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
     Ok(yaml)
 }
 
+fn validate_companion_namespace(document: &serde_yaml::Value) -> Result<()> {
+    let Some(companion) = document
+        .as_mapping()
+        .and_then(|root| root.get(serde_yaml::Value::String("companion".into())))
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return Ok(());
+    };
+    // Companion's historical presentation fields may remain harmlessly ignored.
+    // Retired business namespaces require an explicit unsupported response.
+    if ["rp", "roleplay"]
+        .iter()
+        .any(|key| companion.contains_key(serde_yaml::Value::String((*key).into())))
+    {
+        return Err(crate::AppError::Config("Retired companion business configuration is unsupported; migrate into Stardust offline".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn decode(content: &str) -> Result<RuntimeConfig> {
     let document: serde_yaml::Value = serde_yaml::from_str(content)?;
-    reject_stale_companion_rp(&document)?;
+    validate_companion_namespace(&document)?;
     let mut config = serde_yaml::from_value::<ConfigFile>(document)?.into_runtime_config()?;
     config.resolve();
     Ok(config)
@@ -204,31 +216,88 @@ pub(super) fn with_skin(content: &str, skin: &str) -> Result<String> {
 mod image_route_tests {
     use super::*;
     #[test]
+    fn retired_settings_namespaces_are_rejected_instead_of_defaulting() {
+        let original = encode(&RuntimeConfig::default()).unwrap();
+        let mut document: serde_yaml::Value = serde_yaml::from_str(&original).unwrap();
+        document["roleplay"] = serde_yaml::Value::Mapping(Default::default());
+        assert!(decode(&serde_yaml::to_string(&document).unwrap()).is_err());
+        let mut document: serde_yaml::Value = serde_yaml::from_str(&original).unwrap();
+        document["companion"]["rp"] = serde_yaml::Value::Mapping(Default::default());
+        assert!(decode(&serde_yaml::to_string(&document).unwrap()).is_err());
+    }
+
+    #[test]
+    fn stardust_routes_and_persona_do_not_follow_lumos_changes() {
+        let mut config = RuntimeConfig::default();
+        config.stardust.model_primary = ModelRoute {
+            provider: "platform".into(),
+            model: "conversation".into(),
+            ..Default::default()
+        };
+        config.stardust.persona = "Owned Stardust persona".into();
+        config.reason_primary = ModelRoute {
+            provider: "daily".into(),
+            model: "companion".into(),
+            ..Default::default()
+        };
+        config.reason_backup = ModelRoute {
+            provider: "daily-backup".into(),
+            model: "companion-backup".into(),
+            ..Default::default()
+        };
+        config.resolve();
+        let loaded = decode(&encode(&config).unwrap()).unwrap();
+        assert_eq!(loaded.stardust.model_primary.provider, "platform");
+        assert_eq!(loaded.stardust.model_primary.model, "conversation");
+        assert_eq!(loaded.stardust.persona, "Owned Stardust persona");
+        assert_eq!(loaded.reason_primary.provider, "daily");
+    }
+
+    #[test]
     fn old_settings_disable_images_and_new_route_round_trips() {
         let old = encode(&RuntimeConfig::default()).unwrap();
         let mut value: serde_yaml::Value = serde_yaml::from_str(&old).unwrap();
-        value["runtime"]["models"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String("image_primary".into()));
+        value["runtime"]["models"]
+            .as_mapping_mut()
+            .unwrap()
+            .remove(serde_yaml::Value::String("image_primary".into()));
         let mut config = decode(&serde_yaml::to_string(&value).unwrap()).unwrap();
         assert!(!config.image_primary.is_enabled());
-        config.image_primary = ModelRoute { provider:"art".into(),model:"gpt-image-1".into(),..Default::default() };
+        config.image_primary = ModelRoute {
+            provider: "art".into(),
+            model: "gpt-image-1".into(),
+            ..Default::default()
+        };
         let loaded = decode(&encode(&config).unwrap()).unwrap();
-        assert_eq!(loaded.image_primary.provider,"art");
-        assert_eq!(loaded.image_primary.model,"gpt-image-1");
+        assert_eq!(loaded.image_primary.provider, "art");
+        assert_eq!(loaded.image_primary.model, "gpt-image-1");
     }
 
     #[test]
     fn lumos_role_routes_round_trip_and_default_to_unassigned() {
         // A settings file from before the roles existed has none of the keys.
-        let mut value: serde_yaml::Value = serde_yaml::from_str(&encode(&RuntimeConfig::default()).unwrap()).unwrap();
+        let mut value: serde_yaml::Value =
+            serde_yaml::from_str(&encode(&RuntimeConfig::default()).unwrap()).unwrap();
         for key in ["agent_primary", "memory_primary", "narrative_primary"] {
-            value["runtime"]["models"].as_mapping_mut().unwrap().remove(serde_yaml::Value::String(key.into()));
+            value["runtime"]["models"]
+                .as_mapping_mut()
+                .unwrap()
+                .remove(serde_yaml::Value::String(key.into()));
         }
         let mut config = decode(&serde_yaml::to_string(&value).unwrap()).unwrap();
         assert!(!config.agent_primary.is_enabled());
         assert!(!config.memory_primary.is_enabled());
         assert!(!config.narrative_primary.is_enabled());
-        config.memory_primary = ModelRoute { provider: "cheap".into(), model: "memory-model".into(), ..Default::default() };
-        config.agent_primary = ModelRoute { provider: "tools".into(), model: "planner".into(), ..Default::default() };
+        config.memory_primary = ModelRoute {
+            provider: "cheap".into(),
+            model: "memory-model".into(),
+            ..Default::default()
+        };
+        config.agent_primary = ModelRoute {
+            provider: "tools".into(),
+            model: "planner".into(),
+            ..Default::default()
+        };
         let yaml = encode(&config).unwrap();
         assert!(yaml.contains("memory_primary"));
         let loaded = decode(&yaml).unwrap();

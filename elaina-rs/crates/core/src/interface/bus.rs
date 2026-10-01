@@ -127,6 +127,8 @@ impl EventBus {
             }
             if let Some(surface_mode) = &context.surface_mode {
                 payload["surface_mode"] = serde_json::json!(surface_mode);
+                payload["owner"] = serde_json::json!(if surface_mode == "stardust" { "stardust" } else { "lumos" });
+                if surface_mode == "stardust" { payload["subsystem"] = serde_json::json!("conversation"); }
             }
         }
         let mut object_event = ObjectEvent::new(new_protocol_id("evt"), source, kind)
@@ -215,12 +217,12 @@ mod tests {
     async fn dialogue_context_routes_every_mirrored_turn_event() {
         let (bus, mut rx) = EventBus::new(8);
         let scoped = bus.with_dialogue_context(
-            "engine.dialogue",
+            "engine.stardust.conversation",
             Some("ui.frontend".into()),
-            Some("turn_roleplay".into()),
-            Some("cmd_roleplay".into()),
-            "roleplay.default",
-            "roleplay",
+            Some("turn_stardust".into()),
+            Some("cmd_stardust".into()),
+            "stardust.default",
+            "stardust",
         );
 
         scoped.emit(AppEvent::Dialogue(DialogueEvent::StreamFinished));
@@ -228,22 +230,22 @@ mod tests {
         let AppEvent::Object(event) = rx.recv().await.unwrap() else {
             panic!("expected mirrored object event");
         };
-        assert_eq!(event.correlation_id.as_deref(), Some("turn_roleplay"));
-        assert_eq!(event.payload["session_id"], "roleplay.default");
-        assert_eq!(event.payload["surface_mode"], "roleplay");
+        assert_eq!(event.correlation_id.as_deref(), Some("turn_stardust"));
+        assert_eq!(event.payload["session_id"], "stardust.default");
+        assert_eq!(event.payload["surface_mode"], "stardust");
         assert_eq!(event.payload["event"], "stream_finished");
 
-        scoped.emit(AppEvent::Dialogue(DialogueEvent::RpOutputFinalized {
+        scoped.emit(AppEvent::Dialogue(DialogueEvent::ConversationOutputFinalized {
             has_speech: true,
         }));
         let _legacy = rx.recv().await.unwrap();
         let AppEvent::Object(event) = rx.recv().await.unwrap() else {
-            panic!("expected routed RP finalization event");
+            panic!("expected routed Stardust finalization event");
         };
-        assert_eq!(event.correlation_id.as_deref(), Some("turn_roleplay"));
-        assert_eq!(event.payload["session_id"], "roleplay.default");
-        assert_eq!(event.payload["surface_mode"], "roleplay");
-        assert_eq!(event.payload["event"], "rp_output_finalized");
+        assert_eq!(event.correlation_id.as_deref(), Some("turn_stardust"));
+        assert_eq!(event.payload["session_id"], "stardust.default");
+        assert_eq!(event.payload["surface_mode"], "stardust");
+        assert_eq!(event.payload["event"], "conversation_output_finalized");
         assert_eq!(event.payload["has_speech"], true);
     }
 

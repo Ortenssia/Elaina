@@ -438,7 +438,7 @@ fn validate_mobile_device_id(device_id: &str) -> Result<()> {
 
 fn validate_mobile_target(target: &str, kind: &CommandKind) -> Result<()> {
     let allowed = match kind {
-        CommandKind::DialogueSendText => target == "engine.dialogue",
+        CommandKind::DialogueSendText => matches!(target, "engine.dialogue" | "engine.stardust.conversation"),
         CommandKind::SettingsRead => target == "runtime.elaina",
         // SettingsWrite is allowed for social-account audit/logging actions
         // dispatched from the connector sidecar.

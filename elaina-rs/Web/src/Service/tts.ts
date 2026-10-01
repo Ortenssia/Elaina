@@ -115,9 +115,7 @@ interface ProactiveTopicResearchConfig {
   max_tool_calls: number;
 }
 
-export type RpMode = "companion" | "roleplay";
-
-export interface RpDirectorSettings {
+export interface ConversationDirectorSettings {
   pace: "slow" | "natural" | "fast";
   initiative: "restrained" | "natural" | "active";
   narration: "dialogue_only" | "light" | "novel";
@@ -125,8 +123,11 @@ export interface RpDirectorSettings {
   allowUserActions: boolean;
 }
 
-export interface RpConfig {
-  director: RpDirectorSettings;
+export interface StardustConfig {
+  modelPrimary: ModelRoute;
+  modelBackup: ModelRoute | null;
+  persona: string;
+  director: ConversationDirectorSettings;
   voiceEnabled: boolean;
   maxBeats: number;
   worldBookMaxEntries: number;
@@ -219,7 +220,7 @@ export interface RuntimeConfig {
   narrative_primary: ModelRoute;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
-  roleplay: RpConfig;
+  stardust: StardustConfig;
   traveler: TravelerConfig;
   memory?: MemoryConfig;
   agent_runtime?: { max_iterations: number; [key: string]: unknown };
@@ -343,7 +344,7 @@ const boundedInteger = (
   return Math.min(maximum, Math.max(minimum, Math.trunc(value)));
 };
 
-export function normalizeRoleplayConfig(config: RpConfig): RpConfig {
+export function normalizeStardustConfig(config: StardustConfig): StardustConfig {
   return {
     ...config,
     maxBeats: boundedInteger(config.maxBeats, 1, 8, 4),
@@ -355,9 +356,9 @@ export function normalizeRoleplayConfig(config: RpConfig): RpConfig {
 }
 
 /**
- * The main Settings window does not own the Roleplay domain. Always merge its
- * draft with the latest backend Roleplay snapshot so an older main-Webview
- * draft cannot revert settings saved from the dedicated RP room.
+ * The main Settings window does not own the Stardust domain. Always merge its
+ * draft with the latest backend Stardust snapshot so an older main-Webview
+ * draft cannot revert settings saved from the dedicated Stardust room.
  */
 export function mergeMainSettingsDraft(
   draft: RuntimeConfig,
@@ -365,7 +366,7 @@ export function mergeMainSettingsDraft(
 ): RuntimeConfig {
   return {
     ...normalizeRuntimeConfig(draft),
-    roleplay: normalizeRoleplayConfig(latest.roleplay),
+    stardust: normalizeStardustConfig(latest.stardust),
   };
 }
 
@@ -424,7 +425,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
         model,
       },
       companion,
-      roleplay: normalizeRoleplayConfig(config.roleplay),
+      stardust: normalizeStardustConfig(config.stardust),
     };
   }
 
@@ -435,7 +436,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       model: config.tts_primary.model,
     },
     companion,
-    roleplay: normalizeRoleplayConfig(config.roleplay),
+    stardust: normalizeStardustConfig(config.stardust),
   };
 }
 

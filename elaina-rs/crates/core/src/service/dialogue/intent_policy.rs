@@ -6,10 +6,7 @@ use std::sync::OnceLock;
 pub(crate) fn direct_routes_allowed(context: &DialogueTurnContext) -> bool {
     context.origin == DialogueTurnOrigin::Direct
         && context.tool_policy.is_none()
-        && context
-            .rp
-            .as_ref()
-            .is_none_or(|rp| rp.mode == crate::domain::rp::RpMode::Companion)
+        && context.conversation.is_none()
 }
 
 pub(crate) fn normalized_command(input: &str) -> String {

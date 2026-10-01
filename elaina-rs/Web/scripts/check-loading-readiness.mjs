@@ -48,7 +48,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
     case'settings_read':
      if(p.scope==='status')payload={intimacy:10,mood:'Normal',level_description:'fixture'};
      else if(p.scope==='life_state')payload={offline_travel_bridge:null};
-     else if(p.scope==='runtime_config')payload={tts_primary:{provider:'Style-Bert-VITS2-JPEXTRA',model:'fixture'},companion:{tts_speech_language:'ja'},roleplay:{}};
+     else if(p.scope==='runtime_config')payload={tts_primary:{provider:'Style-Bert-VITS2-JPEXTRA',model:'fixture'},companion:{tts_speech_language:'ja'},stardust:{}};
      else throw Error('Unexpected settings scope '+p.scope);break;
     case'render_resource_read':payload='fixture-avatar';break;
     case'speech_service_status':statusPolls++;payload=[{service:'style-bert-vits2-jpextra',label:'Fixture TTS',online:true,model_status:'unknown'}];break;

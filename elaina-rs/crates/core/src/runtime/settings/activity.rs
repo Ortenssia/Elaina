@@ -63,7 +63,7 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match action {
             "activity_create" => Some(self.activity_create(command)),
-            "activity_transition" => Some(self.activity_transition(command)),
+            "activity_transition" => Some(self.activity_transition(command).await),
             "activity_submit_action" => Some(self.activity_submit_action(command)),
             "activity_create_checkpoint" => Some(self.activity_create_checkpoint(command)),
             "activity_retry_effect" => Some(self.activity_retry_effect(command)),
@@ -78,7 +78,13 @@ impl super::super::AppRuntime {
     fn activity_create(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let instance_id = payload_str(command, "instance_id")?;
         let cartridge_id = payload_str(command, "cartridge_id")?;
-        if self.activity_store.get_instance(instance_id)?.is_some() {
+        if self
+            .stardust
+            .activities
+            .store
+            .get_instance(instance_id)?
+            .is_some()
+        {
             return Err(AppError::Other(format!(
                 "Activity instance '{instance_id}' already exists"
             )));
@@ -91,7 +97,7 @@ impl super::super::AppRuntime {
                         "Activity cartridge '{cartridge_id}' is not installed"
                     ))
                 })?;
-        let service = ActivityService::new(self.activity_store.clone(), random_provider);
+        let service = ActivityService::new(self.stardust.activities.store.clone(), random_provider);
         let engine = service.create_activity(instance_id, cartridge)?;
         if engine
             .cartridge_id()
@@ -106,17 +112,69 @@ impl super::super::AppRuntime {
                 engine.change_controller(participant.as_str(), "llm", Some("reason_primary"))?;
             }
         }
-        self.activity_engines
+        self.stardust
+            .activities
+            .engines
             .lock()
             .map_err(|_| AppError::Other("Activity engine registry lock poisoned".into()))?
             .insert(instance_id.to_string(), engine);
         self.activity_view_for(instance_id, participant_id(command))
     }
 
-    fn activity_transition(&self, command: &AppCommand) -> Result<serde_json::Value> {
+    async fn activity_transition(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let instance_id = payload_str(command, "instance_id")?;
         let target = payload_str(command, "target")?;
-        self.with_activity_engine(instance_id, |engine| engine.transition_lifecycle(target))?;
+        let turns = self.with_activity_engine(instance_id, |engine| {
+            engine.transition_lifecycle(target)?;
+            if target != "running" {
+                self.stardust
+                    .activities
+                    .invalidate_controller_generation(instance_id)?;
+                return self.stardust.activities.controller_turn_ids(instance_id);
+            }
+            Ok(Vec::new())
+        })?;
+        if target != "running" {
+            if !turns.is_empty() {
+                let dialogue = self
+                    .registry
+                    .get_object("engine.stardust.conversation")?
+                    .ok_or_else(|| {
+                        AppError::NotFound("Stardust conversation engine is not registered".into())
+                    })?;
+                let handler = dialogue.as_command_handler().ok_or_else(|| {
+                    AppError::Unsupported(
+                        "Stardust conversation engine does not handle commands".into(),
+                    )
+                })?;
+                for turn_id in turns {
+                    let result = handler
+                        .handle_command(
+                            AppCommand::new(
+                                new_protocol_id("cmd_activity_interrupt"),
+                                "runtime.activity_controller",
+                                "engine.stardust.conversation",
+                                CommandKind::DialogueInterrupt,
+                            )
+                            .with_correlation(turn_id.clone())
+                            .with_payload(serde_json::json!({
+                                "owner": "stardust",
+                                "subsystem": "activity",
+                                "session_id": instance_id,
+                                "turn_id": turn_id,
+                                "kind": "turn_timeout",
+                            })),
+                        )
+                        .await?;
+                    if !result.ok {
+                        return Err(AppError::Other(format!(
+                            "Activity controller cancellation failed: {:?}",
+                            result.error
+                        )));
+                    }
+                }
+            }
+        }
         Ok(serde_json::Value::Null)
     }
 
@@ -165,7 +223,9 @@ impl super::super::AppRuntime {
         match result {
             ProcessActionResult::Accepted { event_id, .. } => {
                 let record = self
-                    .activity_store
+                    .stardust
+                    .activities
+                    .store
                     .get_event(&event_id)?
                     .ok_or_else(|| AppError::NotFound(format!("Event '{event_id}' not found")))?;
                 let event: ActivityEvent = serde_json::from_str(&record.event_json)?;
@@ -193,14 +253,47 @@ impl super::super::AppRuntime {
     async fn activity_run_controllers(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let instance_id = payload_str(command, "instance_id")?;
         let resume = command.payload["resume"].as_bool().unwrap_or(false);
-        let _operation = self.activity_controller_operation.lock().await;
+        // A request already queued before pause belongs to the old run, even
+        // if a new explicit request has resumed the instance by lock acquisition.
+        let run_generation = self.with_activity_engine(instance_id, |_| {
+            self.stardust.activities.controller_generation(instance_id)
+        })?;
+        let _operation = self.stardust.activities.controller_operation.lock().await;
 
-        let instance = self
-            .activity_store
+        let initial = self.with_activity_engine(instance_id, |engine| {
+        let mut instance = self
+            .stardust
+            .activities
+            .store
             .get_instance(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
             })?;
+        if self.stardust.activities.controller_generation(instance_id)? != run_generation {
+            return Ok(Err(serde_json::json!({
+                "status": if instance.lifecycle_state == "running" { "cancelled" } else { instance.lifecycle_state.as_str() },
+                "actions_submitted": 0,
+            })));
+        }
+        if instance.cartridge_id.starts_with("stardust.werewolf") && instance.lifecycle_state == "paused" && resume {
+            engine.transition_lifecycle("running")?;
+            self.append_activity_controller_audit(
+                instance_id,
+                "activity_controller_retry",
+                "Retrying paused LLM participant controller",
+                serde_json::json!({"resume": true}),
+            )?;
+            self.stardust.activities.controller_faults.lock().map_err(|_| {
+                AppError::Other("Activity controller fault registry lock poisoned".into())
+            })?.remove(instance_id);
+            instance.lifecycle_state = "running".into();
+        }
+        Ok(Ok(instance))
+        })?;
+        let instance = match initial {
+            Ok(instance) => instance,
+            Err(status) => return Ok(status),
+        };
         if !instance.cartridge_id.starts_with("stardust.werewolf") {
             return Ok(serde_json::json!({
                 "status": "not_applicable",
@@ -208,28 +301,11 @@ impl super::super::AppRuntime {
             }));
         }
         if instance.lifecycle_state == "paused" {
-            if !resume {
-                return Ok(serde_json::json!({
-                    "status": "paused",
-                    "actions_submitted": 0,
-                    "fault": self.activity_controller_fault(instance_id)?
-                }));
-            }
-            self.with_activity_engine(instance_id, |engine| {
-                engine.transition_lifecycle("running")
-            })?;
-            self.append_activity_controller_audit(
-                instance_id,
-                "activity_controller_retry",
-                "Retrying paused LLM participant controller",
-                serde_json::json!({"resume": true}),
-            )?;
-            self.activity_controller_faults
-                .lock()
-                .map_err(|_| {
-                    AppError::Other("Activity controller fault registry lock poisoned".into())
-                })?
-                .remove(instance_id);
+            return Ok(serde_json::json!({
+                "status": "paused",
+                "actions_submitted": 0,
+                "fault": self.activity_controller_fault(instance_id)?
+            }));
         } else if instance.lifecycle_state != "running" {
             return Ok(serde_json::json!({
                 "status": instance.lifecycle_state,
@@ -239,9 +315,18 @@ impl super::super::AppRuntime {
 
         let mut actions_submitted = 0usize;
         for _ in 0..ACTIVITY_CONTROLLER_MAX_ACTIONS {
+            if let Some(status) = self.inactive_activity_controller_status(
+                instance_id,
+                run_generation,
+                actions_submitted,
+            )? {
+                return Ok(status);
+            }
             let Some(request) = self.next_activity_controller_request(instance_id)? else {
                 let current = self
-                    .activity_store
+                    .stardust
+                    .activities
+                    .store
                     .get_instance(instance_id)?
                     .ok_or_else(|| {
                         AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
@@ -252,8 +337,8 @@ impl super::super::AppRuntime {
                         .is_some())
                 })?;
                 return Ok(serde_json::json!({
-                    "status": if current.lifecycle_state == "finished" {
-                        "finished"
+                    "status": if current.lifecycle_state != "running" {
+                        current.lifecycle_state.as_str()
                     } else if user_waiting {
                         "waiting_human"
                     } else {
@@ -266,15 +351,30 @@ impl super::super::AppRuntime {
             let mut last_error: Option<(&'static str, String)> = None;
             let mut accepted = false;
             for attempt in 0..ACTIVITY_CONTROLLER_ATTEMPTS {
-                let reply = match self
+                if let Some(status) = self.inactive_activity_controller_status(
+                    instance_id,
+                    run_generation,
+                    actions_submitted,
+                )? {
+                    return Ok(status);
+                }
+                let response = self
                     .request_activity_controller_decision(
                         instance_id,
+                        run_generation,
                         &request,
                         attempt,
                         last_error.as_ref().map(|(_, reason)| reason.as_str()),
                     )
-                    .await
-                {
+                    .await;
+                if let Some(status) = self.inactive_activity_controller_status(
+                    instance_id,
+                    run_generation,
+                    actions_submitted,
+                )? {
+                    return Ok(status);
+                }
+                let reply = match response {
                     Ok(reply) => reply,
                     Err(error) => {
                         last_error = Some(("provider", error.to_string()));
@@ -310,9 +410,21 @@ impl super::super::AppRuntime {
                 )
                 .with_action_id(new_protocol_id("act_llm"))
                 .with_expected_state_hash(request.expected_state_hash.clone());
-                match self
-                    .with_activity_engine(instance_id, |engine| engine.process_action(intent))?
-                {
+                let action = self.with_activity_engine(instance_id, |engine| {
+                    if let Some(status) = self.inactive_activity_controller_status(
+                        instance_id,
+                        run_generation,
+                        actions_submitted,
+                    )? {
+                        return Ok(Err(status));
+                    }
+                    engine.process_action(intent).map(Ok)
+                })?;
+                let action = match action {
+                    Ok(action) => action,
+                    Err(status) => return Ok(status),
+                };
+                match action {
                     ProcessActionResult::Accepted { .. }
                     | ProcessActionResult::Duplicate { .. } => {
                         accepted = true;
@@ -331,35 +443,71 @@ impl super::super::AppRuntime {
                     "unknown",
                     "LLM controller did not produce a usable decision".to_string(),
                 ));
-                let fault = self.pause_activity_controller(
+                let (status, fault) = self.pause_activity_controller(
                     instance_id,
+                    run_generation,
                     request.participant.as_str(),
                     stage,
                     reason,
                 )?;
                 return Ok(serde_json::json!({
-                    "status": "paused",
+                    "status": status,
                     "actions_submitted": actions_submitted,
                     "fault": fault
                 }));
             }
         }
 
+        if let Some(status) = self.inactive_activity_controller_status(
+            instance_id,
+            run_generation,
+            actions_submitted,
+        )? {
+            return Ok(status);
+        }
         let participant_id = self
             .next_activity_controller_request(instance_id)?
             .map(|request| request.participant.as_str().to_string())
             .unwrap_or_else(|| "unknown".into());
         let reason = "Controller action limit reached before a human or terminal state";
-        let fault = self.pause_activity_controller(
+        let (status, fault) = self.pause_activity_controller(
             instance_id,
+            run_generation,
             &participant_id,
             "limit",
             reason.to_string(),
         )?;
         Ok(serde_json::json!({
-            "status": "paused",
+            "status": status,
             "actions_submitted": actions_submitted,
             "fault": fault
+        }))
+    }
+
+    fn inactive_activity_controller_status(
+        &self,
+        instance_id: &str,
+        run_generation: u64,
+        actions_submitted: usize,
+    ) -> Result<Option<serde_json::Value>> {
+        let current = self
+            .stardust
+            .activities
+            .store
+            .get_instance(instance_id)?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+            })?;
+        let invalidated = self
+            .stardust
+            .activities
+            .controller_generation(instance_id)?
+            != run_generation;
+        Ok((current.lifecycle_state != "running" || invalidated).then(|| {
+            serde_json::json!({
+                "status": if current.lifecycle_state == "running" { "cancelled" } else { current.lifecycle_state.as_str() },
+                "actions_submitted": actions_submitted,
+            })
         }))
     }
 
@@ -382,17 +530,23 @@ impl super::super::AppRuntime {
                 .collect::<Vec<_>>();
             let projection = engine.participant_projection(&participant);
             let teams = engine.participant_teams(&participant);
-            Ok(Some((participant, projection, legal_schemas, teams)))
+            let expected_state_hash = engine
+                .current_state()
+                .ok_or_else(|| AppError::Other("Activity state is unavailable".into()))?
+                .content_hash
+                .clone();
+            Ok(Some((
+                participant,
+                projection,
+                legal_schemas,
+                teams,
+                expected_state_hash,
+            )))
         })?;
-        let Some((participant, projection, legal_schemas, teams)) = request else {
+        let Some((participant, projection, legal_schemas, teams, expected_state_hash)) = request
+        else {
             return Ok(None);
         };
-        let instance = self
-            .activity_store
-            .get_instance(instance_id)?
-            .ok_or_else(|| {
-                AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
-            })?;
         let recent_events =
             serde_json::to_value(self.projected_events(instance_id, &participant, &teams, 20)?)?;
         Ok(Some(ActivityControllerRequest {
@@ -400,23 +554,41 @@ impl super::super::AppRuntime {
             projection,
             recent_events,
             legal_schemas,
-            expected_state_hash: instance.state_content_hash,
+            expected_state_hash,
         }))
     }
 
     async fn request_activity_controller_decision(
         &self,
         instance_id: &str,
+        run_generation: u64,
         request: &ActivityControllerRequest,
         attempt: usize,
         previous_error: Option<&str>,
     ) -> Result<String> {
+        let turn_id = new_protocol_id("turn_activity_controller");
+        // Register before checking lifecycle: a pause either sees this address
+        // and cancels it, or this recheck prevents the request from starting.
+        let _turn = self
+            .stardust
+            .activities
+            .register_controller_turn(instance_id, turn_id.clone())?;
+        if self
+            .inactive_activity_controller_status(instance_id, run_generation, 0)?
+            .is_some()
+        {
+            return Err(AppError::Other(
+                "Activity controller instance is no longer running".into(),
+            ));
+        }
         let dialogue = self
             .registry
-            .get_object("engine.dialogue")?
-            .ok_or_else(|| AppError::NotFound("Dialogue engine is not registered".into()))?;
+            .get_object("engine.stardust.conversation")?
+            .ok_or_else(|| {
+                AppError::NotFound("Stardust conversation engine is not registered".into())
+            })?;
         let handler = dialogue.as_command_handler().ok_or_else(|| {
-            AppError::Unsupported("Dialogue engine does not handle commands".into())
+            AppError::Unsupported("Stardust conversation engine does not handle commands".into())
         })?;
         let schema_json = serde_json::to_value(&request.legal_schemas)?;
         let output_schema = activity_controller_output_schema(&request.legal_schemas);
@@ -453,10 +625,15 @@ impl super::super::AppRuntime {
                 AppCommand::new(
                     new_protocol_id("cmd_activity_controller"),
                     "runtime.activity_controller",
-                    "engine.dialogue",
+                    "engine.stardust.conversation",
                     CommandKind::DialogueCustomAgent,
                 )
+                .with_correlation(turn_id.clone())
                 .with_payload(serde_json::json!({
+                    "owner": "stardust",
+                    "subsystem": "activity",
+                    "session_id": instance_id,
+                    "turn_id": turn_id,
                     "provider": "",
                     "model": "",
                     "system_prompt": system_prompt,
@@ -480,7 +657,9 @@ impl super::super::AppRuntime {
 
     fn activity_controller_fault(&self, instance_id: &str) -> Result<serde_json::Value> {
         if let Some(fault) = self
-            .activity_controller_faults
+            .stardust
+            .activities
+            .controller_faults
             .lock()
             .map_err(|_| {
                 AppError::Other("Activity controller fault registry lock poisoned".into())
@@ -491,14 +670,16 @@ impl super::super::AppRuntime {
             return Ok(fault);
         }
 
-        let Some(instance) = self.activity_store.get_instance(instance_id)? else {
+        let Some(instance) = self.stardust.activities.store.get_instance(instance_id)? else {
             return Ok(serde_json::Value::Null);
         };
         if instance.lifecycle_state != "paused" {
             return Ok(serde_json::Value::Null);
         }
         for audit in self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_audit_entries(instance_id)?
             .into_iter()
             .rev()
@@ -517,30 +698,60 @@ impl super::super::AppRuntime {
     fn pause_activity_controller(
         &self,
         instance_id: &str,
+        run_generation: u64,
         participant_id: &str,
         stage: &str,
         reason: String,
-    ) -> Result<serde_json::Value> {
-        self.with_activity_engine(instance_id, |engine| engine.transition_lifecycle("paused"))?;
-        let fault = serde_json::json!({
-            "participant_id": participant_id,
-            "stage": stage,
-            "reason": reason,
-            "recoverable": true,
-        });
-        self.append_activity_controller_audit(
-            instance_id,
-            "activity_controller_fault",
-            "Paused Activity after an LLM participant controller failure",
-            fault.clone(),
-        )?;
-        self.activity_controller_faults
-            .lock()
-            .map_err(|_| {
-                AppError::Other("Activity controller fault registry lock poisoned".into())
-            })?
-            .insert(instance_id.to_string(), fault.clone());
-        Ok(fault)
+    ) -> Result<(String, serde_json::Value)> {
+        self.with_activity_engine(instance_id, |engine| {
+            let current = self
+                .stardust
+                .activities
+                .store
+                .get_instance(instance_id)?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
+                })?;
+            if current.lifecycle_state != "running"
+                || self
+                    .stardust
+                    .activities
+                    .controller_generation(instance_id)?
+                    != run_generation
+            {
+                let status = if current.lifecycle_state == "running" {
+                    "cancelled".into()
+                } else {
+                    current.lifecycle_state
+                };
+                return Ok((status, serde_json::Value::Null));
+            }
+            engine.transition_lifecycle("paused")?;
+            self.stardust
+                .activities
+                .invalidate_controller_generation(instance_id)?;
+            let fault = serde_json::json!({
+                "participant_id": participant_id,
+                "stage": stage,
+                "reason": reason,
+                "recoverable": true,
+            });
+            self.append_activity_controller_audit(
+                instance_id,
+                "activity_controller_fault",
+                "Paused Activity after an LLM participant controller failure",
+                fault.clone(),
+            )?;
+            self.stardust
+                .activities
+                .controller_faults
+                .lock()
+                .map_err(|_| {
+                    AppError::Other("Activity controller fault registry lock poisoned".into())
+                })?
+                .insert(instance_id.to_string(), fault.clone());
+            Ok(("paused".into(), fault))
+        })
     }
 
     fn append_activity_controller_audit(
@@ -551,21 +762,26 @@ impl super::super::AppRuntime {
         audit: serde_json::Value,
     ) -> Result<()> {
         let branch = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_main_branch(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity branch for '{instance_id}' not found"))
             })?;
-        self.activity_store.append_audit_entry(&AuditRecord {
-            id: new_protocol_id("audit_activity_controller"),
-            instance_id: instance_id.to_string(),
-            branch_id: branch.id,
-            event_id: None,
-            kind: kind.to_string(),
-            description: description.to_string(),
-            audit_json: audit.to_string(),
-            created_at: Utc::now().to_rfc3339(),
-        })?;
+        self.stardust
+            .activities
+            .store
+            .append_audit_entry(&AuditRecord {
+                id: new_protocol_id("audit_activity_controller"),
+                instance_id: instance_id.to_string(),
+                branch_id: branch.id,
+                event_id: None,
+                kind: kind.to_string(),
+                description: description.to_string(),
+                audit_json: audit.to_string(),
+                created_at: Utc::now().to_rfc3339(),
+            })?;
         Ok(())
     }
 
@@ -578,13 +794,14 @@ impl super::super::AppRuntime {
 
     fn activity_retry_effect(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let effect_id = payload_str(command, "effect_id")?;
-        EffectProcessor::new(self.activity_store.clone(), "").retry_effect(effect_id)?;
+        EffectProcessor::new(self.stardust.activities.store.clone(), "").retry_effect(effect_id)?;
         Ok(serde_json::Value::Null)
     }
 
     fn activity_cancel_effect(&self, command: &AppCommand) -> Result<serde_json::Value> {
         let effect_id = payload_str(command, "effect_id")?;
-        EffectProcessor::new(self.activity_store.clone(), "").cancel_effect(effect_id)?;
+        EffectProcessor::new(self.stardust.activities.store.clone(), "")
+            .cancel_effect(effect_id)?;
         Ok(serde_json::Value::Null)
     }
 
@@ -592,7 +809,7 @@ impl super::super::AppRuntime {
         ensure_god_authority(command)?;
         let instance_id = payload_str(command, "instance_id")?;
         let input = payload_str(command, "input")?;
-        let service = GodService::new(self.activity_store.clone());
+        let service = GodService::new(self.stardust.activities.store.clone());
         let parsed = service.parse(input);
         if !parsed.errors.is_empty() {
             return Err(AppError::Parse(parsed.errors.join("; ")));
@@ -607,7 +824,9 @@ impl super::super::AppRuntime {
                 )
                 .map_err(AppError::Other)
         })?;
-        self.pending_god_batches
+        self.stardust
+            .activities
+            .pending_god_batches
             .lock()
             .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
             .insert(instance_id.to_string(), preview.clone());
@@ -622,6 +841,8 @@ impl super::super::AppRuntime {
         ensure_god_authority(command)?;
         let instance_id = payload_str(command, "instance_id")?;
         let preview = self
+            .stardust
+            .activities
             .pending_god_batches
             .lock()
             .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
@@ -636,7 +857,9 @@ impl super::super::AppRuntime {
             ));
         }
         let current = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_instance(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
@@ -647,7 +870,7 @@ impl super::super::AppRuntime {
             ));
         }
 
-        let service = GodService::new(self.activity_store.clone());
+        let service = GodService::new(self.stardust.activities.store.clone());
         let result = self.with_activity_engine(instance_id, |engine| {
             let result = service
                 .execute_batch(
@@ -662,7 +885,9 @@ impl super::super::AppRuntime {
             }
             Ok(result)
         })?;
-        self.pending_god_batches
+        self.stardust
+            .activities
+            .pending_god_batches
             .lock()
             .map_err(|_| AppError::Other("Pending GOD batch registry lock poisoned".into()))?
             .remove(instance_id);
@@ -697,13 +922,17 @@ impl super::super::AppRuntime {
         participant: ParticipantId,
     ) -> Result<serde_json::Value> {
         let instance = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_instance(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
             })?;
         let branch = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_main_branch(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity branch for '{instance_id}' not found"))
@@ -815,7 +1044,7 @@ impl super::super::AppRuntime {
 
     fn activity_pending_effects(&self, command: &AppCommand) -> Result<serde_json::Value> {
         serde_json::to_value(
-            self.activity_store
+            self.stardust.activities.store
                 .get_pending_effects(payload_str(command, "instance_id")?)?
                 .into_iter()
                 .map(|effect| {
@@ -834,7 +1063,9 @@ impl super::super::AppRuntime {
 
     fn activity_branches(&self, command: &AppCommand) -> Result<serde_json::Value> {
         serde_json::to_value(
-            self.activity_store
+            self.stardust
+                .activities
+                .store
                 .get_instance_branches(payload_str(command, "instance_id")?)?
                 .into_iter()
                 .map(|branch| {
@@ -857,14 +1088,18 @@ impl super::super::AppRuntime {
         limit: i64,
     ) -> Result<Vec<crate::engine::activity::ParticipantEventProjection>> {
         let branch = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_main_branch(instance_id)?
             .ok_or_else(|| {
                 AppError::NotFound(format!("Activity branch for '{instance_id}' not found"))
             })?;
         let from = (branch.event_count - limit).max(0);
         let events = self
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_branch_events(&branch.id, from, limit)?
             .into_iter()
             .filter_map(|record| serde_json::from_str::<ActivityEvent>(&record.event_json).ok())
@@ -882,12 +1117,16 @@ impl super::super::AppRuntime {
         operation: impl FnOnce(&mut crate::engine::activity::ActivityEngine) -> Result<T>,
     ) -> Result<T> {
         let mut engines = self
-            .activity_engines
+            .stardust
+            .activities
+            .engines
             .lock()
             .map_err(|_| AppError::Other("Activity engine registry lock poisoned".into()))?;
         if !engines.contains_key(instance_id) {
             let instance = self
-                .activity_store
+                .stardust
+                .activities
+                .store
                 .get_instance(instance_id)?
                 .ok_or_else(|| {
                     AppError::NotFound(format!("Activity instance '{instance_id}' not found"))
@@ -899,7 +1138,7 @@ impl super::super::AppRuntime {
                 ))
             })?;
             let service = ActivityService::new(
-                self.activity_store.clone(),
+                self.stardust.activities.store.clone(),
                 Arc::new(CsprngRandomProvider::new()),
             );
             engines.insert(
@@ -1030,5 +1269,4 @@ mod controller_decision_tests {
             assert_eq!(decision.payload["target"], "saya");
         }
     }
-
 }

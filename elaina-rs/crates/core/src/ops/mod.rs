@@ -11,3 +11,9 @@ mod soak_tests;
 
 #[cfg(test)]
 mod multimodal_scheduling_tests;
+
+#[cfg(debug_assertions)]
+pub mod stardust_ownership;
+
+#[cfg(test)]
+mod dialogue_ownership_tests;

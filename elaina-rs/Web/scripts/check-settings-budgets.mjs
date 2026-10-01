@@ -29,7 +29,7 @@ let saved={
  providers:{MainmodelAPI:{base_url:'https://example.invalid/v1',api_key:'fixture',timeout_seconds:60,max_tokens:3000,temperature:0.5},
  Backup:{base_url:'https://example.invalid/v1',api_key:'fixture',timeout_seconds:45,max_tokens:2000,temperature:0.2}},
  companion:{skin:'',dialogue:{expansionBias:'balanced',speechLookahead:2},roast:{intervalMinutes:5},alarm_sound:'existing.wav',session_id:'default',mic_mode:'quick',interaction_language:'zh'},
- roleplay:{maxBeats:4,speechLookahead:2,worldBookMaxEntries:6,worldBookMaxChars:1800,styleExampleMax:2},traveler:{name:'fixture',persona:''},
+ stardust:{maxBeats:4,speechLookahead:2,worldBookMaxEntries:6,worldBookMaxChars:1800,styleExampleMax:2},traveler:{name:'fixture',persona:''},
  memory:{contextWindowTokens:8192,reservedOutputTokens:1200,systemPromptTokens:1200,minDialogueTokens:500,factsRatio:0.15,loreRatio:0.25,relevantHistoryRatio:0.3,maxLoreChars:3500,maxLoreEntries:16,embeddingProvider:'keep',embeddingModel:'keep-model'},
  agent_runtime:{max_iterations:10,sandbox_dirs:['keep'],execution:{timeout_seconds:123},memory:{max_entries:789}}
 };

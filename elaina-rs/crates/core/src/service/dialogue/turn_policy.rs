@@ -138,10 +138,10 @@ pub struct DialogueTurnContext {
     /// profile-driven tool behavior unchanged" (direct dialogue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_policy: Option<DialogueTurnToolPolicy>,
-    /// Optional role-play context. This is state/input metadata only; it never
+    /// Optional platform conversation context. This is state/input metadata only; it never
     /// widens the governed capability set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rp: Option<crate::domain::rp::RpTurnContext>,
+    pub conversation: Option<crate::domain::stardust::conversation::ConversationTurnContext>,
 }
 
 impl DialogueTurnContext {
@@ -151,7 +151,7 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::Direct,
             proactive_kind: None,
             tool_policy: None,
-            rp: None,
+            conversation: None,
         }
     }
 
@@ -161,7 +161,7 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::TimedRoast,
             proactive_kind: None,
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
-            rp: None,
+            conversation: None,
         }
     }
 
@@ -171,7 +171,7 @@ impl DialogueTurnContext {
     /// When the payload carries no `turn_context` (a direct user turn),
     /// this returns a `direct()` context so existing profile-driven tool
     /// behavior is unchanged. Once a caller supplies `turn_context`, typed
-    /// policy and RP fields fail closed instead of silently degrading to the
+    /// policy and conversation fields fail closed instead of silently degrading to the
     /// more privileged direct-companion surface.
     pub fn from_command_payload(payload: &serde_json::Value) -> crate::Result<Self> {
         let Some(ctx_value) = payload.get("turn_context") else {
@@ -201,43 +201,32 @@ impl DialogueTurnContext {
             ),
             None => None,
         };
-        let rp = match ctx_object.get("rp") {
+        if ctx_object.contains_key("rp") || ctx_object.contains_key("mode") {
+            return Err(crate::AppError::Unsupported(
+                "Retired dialogue context is unsupported".into(),
+            ));
+        }
+        let conversation = match ctx_object.get("conversation") {
             Some(value) => {
                 let object = value.as_object().ok_or_else(|| {
-                    crate::AppError::Parse("turn_context.rp must be an object".into())
+                    crate::AppError::Parse("turn_context.conversation must be an object".into())
                 })?;
-                let session_id = object
+                let session = object
                     .get("sessionId")
                     .and_then(serde_json::Value::as_str)
-                    .filter(|value| crate::interface::is_canonical_route_id(value))
+                    .filter(|v| crate::interface::is_canonical_route_id(v))
                     .ok_or_else(|| {
                         crate::AppError::Parse(
-                            "turn_context.rp.sessionId must be an explicit non-empty id".into(),
+                            "Conversation sessionId must be explicit and canonical".into(),
                         )
                     })?;
-                let mode = object
-                    .get("mode")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|mode| matches!(*mode, "companion" | "roleplay"))
-                    .ok_or_else(|| {
-                        crate::AppError::Parse(
-                            "turn_context.rp.mode must be explicitly companion or roleplay".into(),
-                        )
-                    })?;
-                let parsed =
-                    serde_json::from_value::<crate::domain::rp::RpTurnContext>(value.clone())
-                        .map_err(|error| {
-                            crate::AppError::Parse(format!("turn_context.rp is invalid: {error}"))
-                        })?;
-                debug_assert_eq!(parsed.session_id, session_id);
-                debug_assert_eq!(
-                    parsed.mode,
-                    if mode == "roleplay" {
-                        crate::domain::rp::RpMode::Roleplay
-                    } else {
-                        crate::domain::rp::RpMode::Companion
-                    }
-                );
+                let parsed = serde_json::from_value::<
+                    crate::domain::stardust::conversation::ConversationTurnContext,
+                >(value.clone())
+                .map_err(|error| {
+                    crate::AppError::Parse(format!("Conversation context is invalid: {error}"))
+                })?;
+                debug_assert_eq!(parsed.session_id, session);
                 Some(parsed)
             }
             None => None,
@@ -246,7 +235,7 @@ impl DialogueTurnContext {
             origin,
             proactive_kind,
             tool_policy,
-            rp,
+            conversation,
         })
     }
 }
@@ -438,46 +427,27 @@ mod tests {
     // ── Command-payload parsing (Step 5 dialogue wiring) ──────────────
 
     #[test]
-    fn from_command_payload_rejects_ambiguous_rp_authority() {
-        for rp in [
+    fn conversation_context_rejects_ambiguous_authority() {
+        for value in [
             serde_json::Value::Null,
-            serde_json::json!({ "sessionId": "roleplay.default" }),
-            serde_json::json!({ "sessionId": "roleplay.default", "mode": "rp" }),
-            serde_json::json!({ "sessionId": " roleplay.default ", "mode": "roleplay" }),
-            serde_json::json!({
-                "sessionId": "roleplay.default",
-                "mode": "roleplay",
-                "director": { "allowUserActions": true }
-            }),
+            serde_json::json!({}),
+            serde_json::json!({"sessionId":" x "}),
+            serde_json::json!({"sessionId":"x","mode":"roleplay"}),
+            serde_json::json!({"sessionId":"x","director":{"allowUserActions":true}}),
         ] {
-            let payload = serde_json::json!({
-                "turn_context": {
-                    "origin": "direct",
-                    "rp": rp,
-                }
-            });
-            assert!(
-                DialogueTurnContext::from_command_payload(&payload).is_err(),
-                "malformed RP authority must fail closed: {payload}"
-            );
+            assert!(DialogueTurnContext::from_command_payload(
+                &serde_json::json!({"turn_context":{"conversation":value}})
+            )
+            .is_err());
         }
+        assert!(DialogueTurnContext::from_command_payload(
+            &serde_json::json!({"turn_context":{"rp":{}}})
+        )
+        .is_err());
     }
-
     #[test]
-    fn from_command_payload_accepts_explicit_roleplay_surface() {
-        let payload = serde_json::json!({
-            "turn_context": {
-                "origin": "direct",
-                "rp": {
-                    "sessionId": "roleplay.default",
-                    "mode": "roleplay"
-                }
-            }
-        });
-        let context = DialogueTurnContext::from_command_payload(&payload).unwrap();
-        let rp = context.rp.expect("explicit RP context");
-        assert_eq!(rp.session_id, "roleplay.default");
-        assert_eq!(rp.mode, crate::domain::rp::RpMode::Roleplay);
+    fn conversation_context_has_one_platform_session() {
+        let context=DialogueTurnContext::from_command_payload(&serde_json::json!({"turn_context":{"owner":"stardust","subsystem":"conversation","conversation":{"sessionId":"stardust.default"}}})).unwrap();
+        assert_eq!(context.conversation.unwrap().session_id, "stardust.default");
     }
-
 }

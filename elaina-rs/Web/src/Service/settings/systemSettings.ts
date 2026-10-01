@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { createSettingsReadRegistry, requireSettingsSlices } from "./refreshSettingsSlices";
 import {
   commandBus,
   type ActionPlan,
@@ -20,6 +21,7 @@ interface UseSystemSettingsParams {
 export function useSystemSettings({
   showSystemNotice,
 }: UseSystemSettingsParams) {
+  const settingsReads = useRef(createSettingsReadRegistry()).current;
   const [readinessGate, setReadinessGate] = useState<ReadinessGate | null>(null);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [actionPlans, setActionPlans] = useState<ActionPlan[]>([]);
@@ -29,38 +31,23 @@ export function useSystemSettings({
   const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
   const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
 
-  const refreshSystem = async () => {
-    const [
-      readinessData,
-      taskData,
-      actionPlanData,
-      schedulerData,
-      proactiveData,
-      diagnosticsData,
-      v3ReleaseData,
-    ] = await Promise.all([
-      commandBus.getReadinessGate(),
-      commandBus.listTasks(),
-      commandBus.listActionPlans(),
-      commandBus.getSchedulerState(),
-      commandBus.getProactiveOs(),
-      commandBus.getDiagnosticsBundle(),
-      commandBus.getV3ReleaseGate(),
-    ]);
-    setReadinessGate(readinessData);
-    setTasks(taskData);
-    setActionPlans(actionPlanData);
-    setSchedulerState(schedulerData);
-    setSchedulerJobs(schedulerData.jobs);
-    setProactiveOs(proactiveData);
-    setDiagnosticsBundle(diagnosticsData);
-    setV3ReleaseGate(v3ReleaseData);
-  };
+  const refreshSystem = async () => requireSettingsSlices([
+    { name: "就绪状态", refresh: () => settingsReads.read("就绪状态", () => commandBus.getReadinessGate(), setReadinessGate) },
+    { name: "任务", refresh: () => settingsReads.read("任务", () => commandBus.listTasks(), setTasks) },
+    { name: "行动计划", refresh: () => settingsReads.read("行动计划", () => commandBus.listActionPlans(), setActionPlans) },
+    { name: "调度", refresh: () => settingsReads.read("调度", commandBus.getSchedulerState, (scheduler) => {
+      setSchedulerState(scheduler);
+      setSchedulerJobs(scheduler.jobs);
+    }) },
+    { name: "主动状态", refresh: () => settingsReads.read("主动状态", () => commandBus.getProactiveOs(), setProactiveOs) },
+    { name: "诊断", refresh: () => settingsReads.read("诊断", () => commandBus.getDiagnosticsBundle(), setDiagnosticsBundle) },
+    { name: "发布状态", refresh: () => settingsReads.read("发布状态", () => commandBus.getV3ReleaseGate(), setV3ReleaseGate) },
+  ]);
 
   const setProactiveMode = async (mode: ProactiveModeId) => {
     try {
       const snapshot = await commandBus.setProactiveMode(mode);
-      setProactiveOs(snapshot);
+      settingsReads.publish("主动状态", snapshot, setProactiveOs);
       showSystemNotice(`主动模式已切换为 ${mode}。`, 2500);
     } catch (err) {
       showSystemNotice(`主动模式切换失败: ${err}`, 5000);
@@ -70,7 +57,7 @@ export function useSystemSettings({
   const writeDiagnosticsBundle = async () => {
     try {
       const result = await commandBus.writeDiagnosticsBundle();
-      setDiagnosticsBundle(result.bundle);
+      settingsReads.publish("诊断", result.bundle, setDiagnosticsBundle);
       showSystemNotice(`诊断包已写入: ${result.path}`, 6000);
     } catch (err) {
       showSystemNotice(`诊断包导出失败: ${err}`, 6000);
@@ -80,7 +67,7 @@ export function useSystemSettings({
   const writeV3ReleaseEvidence = async () => {
     try {
       const result = await commandBus.writeV3ReleaseEvidence();
-      setV3ReleaseGate(result.snapshot);
+      settingsReads.publish("发布状态", result.snapshot, setV3ReleaseGate);
       showSystemNotice(`v3 release evidence 已写入: ${result.path}`, 7000);
     } catch (err) {
       showSystemNotice(`v3 release evidence 写入失败: ${err}`, 7000);

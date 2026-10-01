@@ -38,7 +38,6 @@ pub struct AppState {
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
     pub webview_css_pixel_ratio: Option<f64>,
-    pub last_user_activity_at: std::time::Instant,
     pub low_memory_sleeping: bool,
 }
 
@@ -296,12 +295,7 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 tracing::warn!("Interval scheduler tick failed: {error}");
             }
 
-            let idle_minutes = app_handle
-                .state::<ManagedAppState>()
-                .lock()
-                .ok()
-                .map(|state| state.last_user_activity_at.elapsed().as_secs() / 60)
-                .unwrap_or(0);
+            let idle_minutes = runtime.lumos_idle_minutes();
             let sleeping = app_handle
                 .state::<ManagedAppState>()
                 .lock()
@@ -343,12 +337,7 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
             } else {
                 elaina_core::service::agent::continuity::IdleDecision::silent()
             };
-            let current_idle_minutes = app_handle
-                .state::<ManagedAppState>()
-                .lock()
-                .ok()
-                .map(|state| state.last_user_activity_at.elapsed().as_secs() / 60)
-                .unwrap_or(0);
+            let current_idle_minutes = runtime.lumos_idle_minutes();
             let decision = if current_idle_minutes >= 30 {
                 decision
             } else {
@@ -783,7 +772,6 @@ pub fn run() {
             window_manager: None,
             last_pointer_position: None,
             webview_css_pixel_ratio: None,
-            last_user_activity_at: std::time::Instant::now(),
             low_memory_sleeping: false,
         }))
         .setup(move |app| {

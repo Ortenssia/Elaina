@@ -161,5 +161,4 @@ impl super::AppRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 }

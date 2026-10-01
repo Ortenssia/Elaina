@@ -167,6 +167,8 @@ function ApproveStepFormInner({
 interface SettingsTabCodingAgentProps {
   developerMode: boolean;
   codingAgentSessions: CodingAgentSessionList | null;
+  codingAgentSessionsStatus: "unavailable" | "loading" | "ready" | "error";
+  codingAgentSessionsError: string;
   codingAgentSessionDetail: CodingAgentSessionDetail | null;
   codingAgentDiff: CodingAgentDiffSummary | null;
   codingAgentArtifacts: CodingAgentArtifactsResult | null;
@@ -193,6 +195,8 @@ export const SettingsTabCodingAgent = ({
   codingAgentSessions,
   codingAgentSessionDetail,
   codingAgentDiff,
+  codingAgentSessionsStatus,
+  codingAgentSessionsError,
   codingAgentArtifacts,
   startSessionForm,
   sendMessageForm,
@@ -226,9 +230,9 @@ export const SettingsTabCodingAgent = ({
       <Panel title="Coding Agents">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="grid flex-1 grid-cols-2 gap-2 md:grid-cols-4">
-            <MiniStat label="Enabled" value={codingAgentSessions?.enabled ? "yes" : "no"} />
-            <MiniStat label="Sessions" value={`${codingAgentSessions?.total ?? codingSessions.length}`} />
-            <MiniStat label="Active" value={`${activeCodingSessions}`} />
+            <MiniStat label="Enabled" value={codingAgentSessions ? (codingAgentSessions.enabled ? "yes" : "no") : "unknown"} />
+            <MiniStat label="Sessions" value={codingAgentSessions ? `${codingAgentSessions.total ?? codingSessions.length}` : "unknown"} />
+            <MiniStat label="Active" value={codingAgentSessions ? `${activeCodingSessions}` : "unknown"} />
             <MiniStat label="Selected" value={selectedCodingSession?.adapter ?? "none"} />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -236,6 +240,8 @@ export const SettingsTabCodingAgent = ({
             <ServiceButton label="Start" onClick={onStartCodingAgentSession} />
           </div>
         </div>
+
+        {codingAgentSessionsStatus !== "ready" && <EmptyLine text={codingAgentSessionsStatus === "loading" ? "正在读取 Coding Agents 状态…" : codingAgentSessionsStatus === "error" ? `状态读取失败：${codingAgentSessionsError}` : "Coding Agents 状态尚未读取。"} />}
 
         <div className="grid gap-4 xl:grid-cols-[1.05fr_0.95fr]">
           <div className="grid gap-2">
@@ -283,7 +289,7 @@ export const SettingsTabCodingAgent = ({
                 </div>
               );
             })}
-            {codingSessions.length === 0 && <EmptyLine text="暂无 coding-agent sessions。" />}
+            {codingAgentSessions && codingSessions.length === 0 && <EmptyLine text="暂无 coding-agent sessions。" />}
             {codingDiagnostics.length > 0 && developerMode && (
               <CollapsibleLog 
                 title="Diagnostics (Developer)" 

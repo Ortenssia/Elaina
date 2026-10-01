@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createSettingsReadRegistry, requireSettingsSlices } from "./refreshSettingsSlices";
 import {
   commandBus,
   type EnvironmentStateSnapshot,
@@ -20,6 +21,7 @@ export function useLumosSettings({
   setRuntimeConfig,
   showSystemNotice,
 }: UseLumosSettingsParams) {
+  const settingsReads = useRef(createSettingsReadRegistry()).current;
   const [lifeState, setLifeState] = useState<LifeStateSnapshot | null>(null);
   const [lifeNarrative, setLifeNarrative] = useState<LifeNarrativeSnapshot | null>(null);
   const [environmentState, setEnvironmentState] = useState<EnvironmentStateSnapshot | null>(null);
@@ -40,25 +42,21 @@ export function useLumosSettings({
     void refreshVisualRoastGrant();
   }, [refreshVisualRoastGrant]);
 
-  const load = async () => {
-    const [lifeData, narrativeData, envData, intentData, monologueData] = await Promise.all([
-      commandBus.getLifeState(),
-      commandBus.getLifeNarrative(),
-      commandBus.getEnvironmentAwareness(),
-      commandBus.getLifeIntents(12),
-      commandBus.getInternalMonologue(12),
-    ]);
-    setLifeState(lifeData);
-    setLifeNarrative(narrativeData);
-    setEnvironmentState(envData);
-    setLifeIntents(intentData);
-    setInternalMonologue(monologueData);
-  };
+  const load = async () => requireSettingsSlices([
+    { name: "生命状态", refresh: () => settingsReads.read("生命状态", () => commandBus.getLifeState(), setLifeState) },
+    { name: "生活叙事", refresh: () => settingsReads.read("生活叙事", () => commandBus.getLifeNarrative(), setLifeNarrative) },
+    { name: "环境", refresh: () => settingsReads.read("环境", () => commandBus.getEnvironmentAwareness(), setEnvironmentState) },
+    { name: "生活意图", refresh: () => settingsReads.read("生活意图", () => commandBus.getLifeIntents(12), setLifeIntents) },
+    { name: "独白", refresh: () => settingsReads.read("独白", () => commandBus.getInternalMonologue(12), setInternalMonologue) },
+  ]);
+
+  const publishEnvironmentState: typeof setEnvironmentState = (value) =>
+    settingsReads.publish("环境", value, setEnvironmentState);
 
   const handleSetEnvironmentPermission = async (granted: boolean) => {
     try {
       const updated = await commandBus.setEnvironmentPermission(granted);
-      setEnvironmentState(updated);
+      publishEnvironmentState(updated);
       showSystemNotice(`已${granted ? "开启" : "关闭"}环境感知权限。`, 3000);
     } catch (err) {
       showSystemNotice(`更新环境感知权限失败: ${err}`, 5000);
@@ -120,7 +118,7 @@ export function useLumosSettings({
     environmentState,
     lifeIntents,
     internalMonologue,
-    setEnvironmentState,
+    setEnvironmentState: publishEnvironmentState,
     load,
     handleSetEnvironmentPermission,
     updateCompanion,

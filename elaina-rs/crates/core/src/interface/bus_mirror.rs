@@ -34,13 +34,13 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
-        DialogueEvent::RpBeat { beat } => (
-            "engine.dialogue",
+        DialogueEvent::ConversationBeat { beat } => (
+            "engine.stardust.conversation",
             EventKind::OutputDelta,
             OperationStatus::Delta,
             serde_json::json!({
                 "domain": "dialogue",
-                "event": "rp_beat",
+                "event": "conversation_beat",
                 "beat": beat,
             }),
             None,
@@ -56,13 +56,13 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
-        DialogueEvent::RpOutputFinalized { has_speech } => (
-            "engine.dialogue",
+        DialogueEvent::ConversationOutputFinalized { has_speech } => (
+            "engine.stardust.conversation",
             EventKind::OutputDelta,
             OperationStatus::Delta,
             serde_json::json!({
                 "domain": "dialogue",
-                "event": "rp_output_finalized",
+                "event": "conversation_output_finalized",
                 "has_speech": has_speech,
             }),
             None,

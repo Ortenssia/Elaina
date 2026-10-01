@@ -125,6 +125,6 @@ mod tests {
         assert_eq!(companion_selection_context(&neutral), Some(context));
         assert!(!neutral.contains("PERSONA_ONLY"));
         assert!(!neutral.contains("spokenZh"));
-        assert!(companion_selection_context("Independent RP contract").is_none());
+        assert!(companion_selection_context("Independent Stardust contract").is_none());
     }
 }

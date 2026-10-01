@@ -56,6 +56,8 @@ pub enum MultimodalCommand {
     CancelSpeech {
         speech_id: String,
         turn_id: Option<String>,
+        session_id: Option<String>,
+        surface_mode: Option<String>,
     },
     TranscribeAudio {
         causation_id: String,
@@ -895,7 +897,17 @@ impl MultimodalEngine {
                                     }
                                 }
                             }
-                            MultimodalCommand::CancelSpeech { speech_id, turn_id } => {
+                            MultimodalCommand::CancelSpeech { speech_id, turn_id, session_id, surface_mode } => {
+                                let matches = |active_turn: Option<&str>, active_session: &str, active_surface: &str| {
+                                    turn_id.as_deref().is_none_or(|turn| Some(turn) == active_turn)
+                                        && session_id.as_deref().is_none_or(|session| session == active_session)
+                                        && surface_mode.as_deref().is_none_or(|surface| surface == active_surface)
+                                };
+                                if active_speech.get(&speech_id).is_some_and(|active| !matches(active.turn_id.as_deref(), &active.session_id, &active.surface_mode))
+                                    || active_streams.get(&speech_id).is_some_and(|active| !matches(Some(&active.turn_id), &active.session_id, &active.surface_mode)) {
+                                    tracing::warn!(speech_id, "Ignored speech cancellation with mismatched operation ownership");
+                                    continue;
+                                }
                                 if let Some(active) = active_speech.remove(&speech_id) {
                                     let completion = active.cancel(speech_id.clone());
                                     emit_speech_completion(&event_bus, completion);
@@ -1050,6 +1062,8 @@ impl MultimodalEngine {
         let _ = self.enqueue(MultimodalCommand::CancelSpeech {
             speech_id: speech_id.to_string(),
             turn_id,
+            session_id: None,
+            surface_mode: None,
         });
     }
 
@@ -1213,7 +1227,22 @@ impl CommandHandler for MultimodalEngine {
                         .get("turn_id")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    self.cancel_speech(speech_id, turn_id);
+                    let session_id = command
+                        .payload
+                        .get("session_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    let surface_mode = command
+                        .payload
+                        .get("surface_mode")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    self.enqueue(MultimodalCommand::CancelSpeech {
+                        speech_id: speech_id.into(),
+                        turn_id,
+                        session_id,
+                        surface_mode,
+                    })?;
                 }
                 crate::interface::CommandKind::SpeechTranscribe => {
                     let audio_val = command.payload.get("audio").ok_or_else(|| {
@@ -1282,6 +1311,21 @@ fn emit_multimodal_lifecycle(
     payload: serde_json::Value,
     error: Option<ProtocolError>,
 ) {
+    let mut payload = payload;
+    if let Some(surface) = payload
+        .get("surface_mode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    {
+        payload["owner"] = serde_json::json!(if surface == "stardust" {
+            "stardust"
+        } else {
+            "lumos"
+        });
+        if surface == "stardust" {
+            payload["subsystem"] = serde_json::json!("conversation");
+        }
+    }
     let mut event = ObjectEvent::new(new_protocol_id("evt"), "engine.multimodal", kind)
         .with_target("ui.frontend")
         .with_correlation(correlation_id.to_string())
@@ -1316,7 +1360,7 @@ fn parse_speech_synthesis_route(
         })?;
     if surface_mode != "companion" {
         return Err(crate::AppError::Parse(
-            "speech_synthesize only accepts surface_mode='companion'; role-play speech must use the routed speech stream".into(),
+            "speech_synthesize only accepts surface_mode='companion'; Stardust speech must use the routed speech stream".into(),
         ));
     }
     let standalone = payload
@@ -1657,7 +1701,7 @@ mod tests {
             serde_json::json!({}),
             serde_json::json!({
                 "session_id": "default",
-                "surface_mode": "roleplay",
+                "surface_mode": "stardust",
                 "standalone": true,
             }),
             serde_json::json!({

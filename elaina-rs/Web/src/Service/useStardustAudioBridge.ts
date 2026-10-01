@@ -3,9 +3,9 @@ import { commandBus } from "./commandBus";
 import { listenObjectEvents, type ObjectEventEnvelope } from "./eventBus";
 import {
   readAudioSurfaceOwner,
-  readRoleplayAudioGrant,
+  readStardustAudioGrant,
   subscribeAudioSurfaceOwner,
-  subscribeRoleplayAudioGrant,
+  subscribeStardustAudioGrant,
 } from "./audioSurfaceLease";
 import {
   createOrderedSpeechSegmentState,
@@ -13,17 +13,17 @@ import {
   type OrderedSpeechSegmentState,
 } from "./speechPlaybackLifecycle";
 import {
-  takeRoleplayAudioSegment,
-  type RoleplayAudioSegment,
-} from "./roleplayAudioEvents";
+  takeStardustAudioSegment,
+  type StardustAudioSegment,
+} from "./stardustAudioEvents";
 import type { useCompanionAudio } from "./useCompanionAudio";
 
-interface RoleplayPlaybackTracker {
+interface StardustPlaybackTracker {
   grantToken: string;
   sessionId: string;
   turnId: string;
   speechId: string;
-  ordered: OrderedSpeechSegmentState<RoleplayAudioSegment>;
+  ordered: OrderedSpeechSegmentState<StardustAudioSegment>;
   playedEventIds: Set<string>;
 }
 
@@ -35,43 +35,43 @@ const isCanonicalRouteId = (value: unknown): value is string => (
 
 interface StardustAudioBridgeOptions {
   audio: Pick<ReturnType<typeof useCompanionAudio>, "playWav" | "stopAudio">;
-  roleplaySurfaceOpen: boolean;
-  roleplaySurfaceResolved: boolean;
+  stardustSurfaceOpen: boolean;
+  stardustSurfaceResolved: boolean;
   showSystemNotice: (text: string, durationMs?: number) => void;
 }
 
-/** Stardust owns RP audio routing; the shell supplies the single leased sink. */
+/** Stardust owns Stardust audio routing; the shell supplies the single leased sink. */
 export const useStardustAudioBridge = ({
   audio,
-  roleplaySurfaceOpen,
-  roleplaySurfaceResolved,
+  stardustSurfaceOpen,
+  stardustSurfaceResolved,
   showSystemNotice,
 }: StardustAudioBridgeOptions) => {
   const noticeRef = useRef(showSystemNotice);
   noticeRef.current = showSystemNotice;
-  const roleplayPlaybackRef = useRef<RoleplayPlaybackTracker | null>(null);
-  const roleplaySurfaceOpenRef = useRef(roleplaySurfaceOpen);
-  const roleplaySurfaceResolvedRef = useRef(roleplaySurfaceResolved);
-  const roleplaySurfaceOpenedAtRef = useRef(roleplaySurfaceOpen ? Date.now() : 0);
-  const previousRoleplaySurfaceResolved = roleplaySurfaceResolvedRef.current;
-  if (roleplaySurfaceOpenRef.current !== roleplaySurfaceOpen) {
-    roleplaySurfaceOpenRef.current = roleplaySurfaceOpen;
-    roleplaySurfaceOpenedAtRef.current = roleplaySurfaceOpen
-      ? (previousRoleplaySurfaceResolved ? Date.now() : 0)
+  const stardustPlaybackRef = useRef<StardustPlaybackTracker | null>(null);
+  const stardustSurfaceOpenRef = useRef(stardustSurfaceOpen);
+  const stardustSurfaceResolvedRef = useRef(stardustSurfaceResolved);
+  const stardustSurfaceOpenedAtRef = useRef(stardustSurfaceOpen ? Date.now() : 0);
+  const previousStardustSurfaceResolved = stardustSurfaceResolvedRef.current;
+  if (stardustSurfaceOpenRef.current !== stardustSurfaceOpen) {
+    stardustSurfaceOpenRef.current = stardustSurfaceOpen;
+    stardustSurfaceOpenedAtRef.current = stardustSurfaceOpen
+      ? (previousStardustSurfaceResolved ? Date.now() : 0)
       : 0;
   }
-  roleplaySurfaceResolvedRef.current = roleplaySurfaceResolved;
+  stardustSurfaceResolvedRef.current = stardustSurfaceResolved;
 
   useEffect(() => subscribeAudioSurfaceOwner((owner) => {
-    if (owner === "roleplay") return;
-    const active = roleplayPlaybackRef.current;
-    roleplayPlaybackRef.current = null;
+    if (owner === "stardust") return;
+    const active = stardustPlaybackRef.current;
+    stardustPlaybackRef.current = null;
     if (active) void commandBus.cancelSpeech(active.speechId, active.turnId);
-    audio.stopAudio("window_change", "roleplay");
+    audio.stopAudio("window_change", "stardust");
   }), [audio.stopAudio]);
 
-  useEffect(() => subscribeRoleplayAudioGrant((grant) => {
-    const active = roleplayPlaybackRef.current;
+  useEffect(() => subscribeStardustAudioGrant((grant) => {
+    const active = stardustPlaybackRef.current;
     if (!active) return;
     if (
       grant?.token === active.grantToken
@@ -80,22 +80,23 @@ export const useStardustAudioBridge = ({
     ) {
       return;
     }
-    roleplayPlaybackRef.current = null;
+    stardustPlaybackRef.current = null;
     void commandBus.cancelSpeech(active.speechId, active.turnId);
-    audio.stopAudio("window_change", "roleplay");
+    audio.stopAudio("window_change", "stardust");
   }), [audio.stopAudio]);
 
   useEffect(() => {
-    if (!roleplaySurfaceResolved || roleplaySurfaceOpen) return;
-    const active = roleplayPlaybackRef.current;
-    roleplayPlaybackRef.current = null;
+    if (!stardustSurfaceResolved || stardustSurfaceOpen) return;
+    const active = stardustPlaybackRef.current;
+    stardustPlaybackRef.current = null;
     if (active) void commandBus.cancelSpeech(active.speechId, active.turnId);
-    audio.stopAudio("window_change", "roleplay");
-  }, [audio.stopAudio, roleplaySurfaceOpen, roleplaySurfaceResolved]);
+    audio.stopAudio("window_change", "stardust");
+  }, [audio.stopAudio, stardustSurfaceOpen, stardustSurfaceResolved]);
 
-  const handleRoleplayAudioEvent = (event: ObjectEventEnvelope) => {
+  const handleStardustAudioEvent = (event: ObjectEventEnvelope) => {
     const payload = event.payload ?? {};
-    if (event.source !== "engine.multimodal" || payload.surface_mode !== "roleplay") {
+    if (event.source !== "engine.multimodal" || payload.surface_mode !== "stardust"
+      || payload.owner !== "stardust" || payload.subsystem !== "conversation") {
       return false;
     }
 
@@ -104,32 +105,32 @@ export const useStardustAudioBridge = ({
     const speechId = event.correlation_id;
     const isSpeechLifecycle = payload.capability_id === "capability.speech_synthesis";
     if (event.status === "started" && isSpeechLifecycle) {
-      const grant = readRoleplayAudioGrant();
+      const grant = readStardustAudioGrant();
       if (
         !isCanonicalRouteId(sessionId)
         || !isCanonicalRouteId(turnId)
         || !isCanonicalRouteId(speechId)
         || payload.standalone !== false
-        || (roleplaySurfaceResolvedRef.current && !roleplaySurfaceOpenRef.current)
+        || (stardustSurfaceResolvedRef.current && !stardustSurfaceOpenRef.current)
         || grant?.sessionId !== sessionId
         || grant.turnId !== turnId
-        || grant.issuedAt < roleplaySurfaceOpenedAtRef.current
+        || grant.issuedAt < stardustSurfaceOpenedAtRef.current
       ) {
         if (isCanonicalRouteId(speechId) && isCanonicalRouteId(turnId)) {
           void commandBus.cancelSpeech(speechId, turnId);
         }
         return true;
       }
-      if (readAudioSurfaceOwner() !== "roleplay") {
+      if (readAudioSurfaceOwner() !== "stardust") {
         void commandBus.cancelSpeech(speechId, turnId);
         return true;
       }
-      const previous = roleplayPlaybackRef.current;
+      const previous = stardustPlaybackRef.current;
       if (previous && previous.speechId !== speechId) {
         void commandBus.cancelSpeech(previous.speechId, previous.turnId);
       }
-      audio.stopAudio("replacement", "roleplay");
-      roleplayPlaybackRef.current = {
+      audio.stopAudio("replacement", "stardust");
+      stardustPlaybackRef.current = {
         grantToken: grant.token,
         sessionId,
         turnId,
@@ -140,22 +141,22 @@ export const useStardustAudioBridge = ({
       return true;
     }
 
-    const active = roleplayPlaybackRef.current;
+    const active = stardustPlaybackRef.current;
     if (!active) return true;
-    const grant = readRoleplayAudioGrant();
+    const grant = readStardustAudioGrant();
     if (
-      readAudioSurfaceOwner() !== "roleplay"
+      readAudioSurfaceOwner() !== "stardust"
       || grant?.token !== active.grantToken
       || grant.sessionId !== active.sessionId
       || grant.turnId !== active.turnId
     ) {
-      roleplayPlaybackRef.current = null;
+      stardustPlaybackRef.current = null;
       void commandBus.cancelSpeech(active.speechId, active.turnId);
-      audio.stopAudio("window_change", "roleplay");
+      audio.stopAudio("window_change", "stardust");
       return true;
     }
 
-    const segment = takeRoleplayAudioSegment(
+    const segment = takeStardustAudioSegment(
       event,
       active,
       active.playedEventIds,
@@ -164,9 +165,9 @@ export const useStardustAudioBridge = ({
       const ready = enqueueOrderedSpeechSegment(active.ordered, segment.sequence, segment);
       for (const queued of ready) {
         audio.playWav(queued.wavPath, {
-          surface: "roleplay",
+          surface: "stardust",
           sessionId: active.sessionId,
-          roleplayGrantToken: active.grantToken,
+          stardustGrantToken: active.grantToken,
           speechId: queued.speechId,
           turnId: active.turnId,
           pauseAfterMs: queued.pauseAfterMs,
@@ -182,9 +183,9 @@ export const useStardustAudioBridge = ({
       && payload.standalone === false
       && (event.status === "finished" || event.status === "failed" || event.status === "cancelled");
     if (exactTerminal) {
-      roleplayPlaybackRef.current = null;
+      stardustPlaybackRef.current = null;
       if (event.status === "failed" || event.status === "cancelled") {
-        audio.stopAudio("speech_cancelled", "roleplay");
+        audio.stopAudio("speech_cancelled", "stardust");
         if (event.status === "failed") {
           noticeRef.current("星屑之忆：篇章语音合成失败，文字内容已保留。", 6000);
         }
@@ -197,7 +198,7 @@ export const useStardustAudioBridge = ({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void listenObjectEvents((event) => {
-      if (!disposed) handleRoleplayAudioEvent(event);
+      if (!disposed) handleStardustAudioEvent(event);
     }).then((cleanup) => {
       if (disposed) cleanup();
       else unlisten = cleanup;
@@ -207,10 +208,10 @@ export const useStardustAudioBridge = ({
     return () => {
       disposed = true;
       unlisten?.();
-      const active = roleplayPlaybackRef.current;
-      roleplayPlaybackRef.current = null;
+      const active = stardustPlaybackRef.current;
+      stardustPlaybackRef.current = null;
       if (active) void commandBus.cancelSpeech(active.speechId, active.turnId);
-      audio.stopAudio("window_change", "roleplay");
+      audio.stopAudio("window_change", "stardust");
     };
   }, [audio.playWav, audio.stopAudio]);
 };

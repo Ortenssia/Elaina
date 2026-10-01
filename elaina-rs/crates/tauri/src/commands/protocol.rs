@@ -67,38 +67,6 @@ pub async fn dispatch_app_command(
     }
 
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
-    // Before dispatching a dialogue send, inject any pending interruption cue
-    // into the audio_context so the dialogue prompt can acknowledge it.
-    let command = if matches!(
-        &command.kind,
-        CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
-    ) {
-        if let Some(cue) = runtime.take_interruption_cue() {
-            let mut enriched = command.clone();
-            if let Some(payload) = enriched.payload.as_object_mut() {
-                let existing = payload
-                    .get("audio_context")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let tag = format!("[INTERRUPTION_CUE: {}]", cue);
-                let augmented = if existing.is_empty() {
-                    tag
-                } else {
-                    format!("{}\n{}", existing, tag)
-                };
-                payload.insert(
-                    "audio_context".to_string(),
-                    serde_json::Value::String(augmented),
-                );
-            }
-            enriched
-        } else {
-            command
-        }
-    } else {
-        command
-    };
-
     let result = match runtime
         .dispatch_authorized(command.clone(), security_decision)
         .await
@@ -106,20 +74,6 @@ pub async fn dispatch_app_command(
         Ok(result) => Ok(result),
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
-
-    if matches!(&result, Ok(result) if result.ok) {
-        if matches!(
-            &command.kind,
-            CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
-        ) {
-            // Reset idle timer on user dialogue — proactive greetings
-            // should fire when the user hasn't spoken recently, not
-            // when the mouse hasn't moved.
-            if let Ok(mut state) = app.state::<ManagedAppState>().lock() {
-                state.last_user_activity_at = std::time::Instant::now();
-            }
-        }
-    }
 
     if restore_main_window {
         if let Some(window) = app.get_webview_window("main") {
@@ -191,7 +145,8 @@ fn enrich_transport_command(mut command: AppCommand, session_id: &str) -> AppCom
         }
     }
 
-    if matches!(&command.kind, CommandKind::DialogueSendText)
+    if command.target == "engine.dialogue"
+        && matches!(&command.kind, CommandKind::DialogueSendText)
         && command.payload.get("session_id").is_none()
     {
         if let Some(payload) = command.payload.as_object_mut() {

@@ -204,9 +204,12 @@ impl ProactiveTopicResearchConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RpConfig {
-    pub director: crate::domain::rp::RpDirectorSettings,
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustConfig {
+    pub model_primary: ModelRoute,
+    pub model_backup: Option<ModelRoute>,
+    pub persona: String,
+    pub director: crate::domain::stardust::conversation::ConversationDirectorSettings,
     pub voice_enabled: bool,
     pub max_beats: usize,
     pub world_book_max_entries: usize,
@@ -216,10 +219,24 @@ pub struct RpConfig {
     pub card_import_enabled: bool,
 }
 
-impl Default for RpConfig {
+impl Default for StardustConfig {
     fn default() -> Self {
         Self {
-            director: crate::domain::rp::RpDirectorSettings::default(),
+            model_primary: ModelRoute {
+                provider: "MainmodelAPI".into(),
+                model: "deepseek-v4-flash".into(),
+                thinking_mode: Some("disabled".into()),
+                streaming_tools: false,
+            },
+            model_backup: Some(ModelRoute {
+                provider: "MainmodelAPI".into(),
+                model: "deepseek-v4-pro".into(),
+                thinking_mode: Some("disabled".into()),
+                streaming_tools: false,
+            }),
+            persona: String::new(),
+            director: crate::domain::stardust::conversation::ConversationDirectorSettings::default(
+            ),
             voice_enabled: true,
             max_beats: 4,
             world_book_max_entries: 6,
@@ -231,7 +248,7 @@ impl Default for RpConfig {
     }
 }
 
-impl RpConfig {
+impl StardustConfig {
     pub fn normalize(&mut self) {
         self.director.normalize();
         self.max_beats = self.max_beats.clamp(1, 8);
@@ -496,7 +513,7 @@ impl Default for TravelerConfig {
 /// follows the chat model until a route is assigned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelRole {
-    /// Speak as Elaina (live replies, RP, greetings, fused tool stream).
+    /// Speak as Elaina (daily replies, greetings, fused tool stream).
     Chat,
     /// Plan and run tools with the neutral planner prompt.
     Agent,
@@ -544,10 +561,9 @@ pub struct RuntimeConfig {
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub companion: CompanionConfig,
-    /// Dedicated role-play policy. It is intentionally not nested beneath
-    /// Companion because the two surfaces have independent state and prompts.
+    /// Stardust platform conversation policy and its independently assigned model.
     #[serde(default)]
-    pub roleplay: RpConfig,
+    pub stardust: StardustConfig,
     #[serde(default)]
     pub traveler: TravelerConfig,
     #[serde(default)]
@@ -749,7 +765,7 @@ impl RuntimeConfig {
             provider.api_key = env_expand(&provider.api_key);
         }
         self.companion.dialogue.normalize();
-        self.roleplay.normalize();
+        self.stardust.normalize();
     }
 
     /// The route that serves a Lumos role. Unassigned roles follow the chat
@@ -906,7 +922,6 @@ async fn write_settings_vfs(
 
 #[cfg(test)]
 mod tests {
-    use super::document::reject_stale_companion_rp;
     use super::*;
 
     #[test]
@@ -916,7 +931,12 @@ mod tests {
         let hidden: CompanionConfig = serde_yaml::from_str("escape_action: hide").unwrap();
         assert_eq!(hidden.escape_action, EscapeAction::Hide);
         let saved = serde_yaml::to_string(&hidden).unwrap();
-        assert_eq!(serde_yaml::from_str::<CompanionConfig>(&saved).unwrap().escape_action, EscapeAction::Hide);
+        assert_eq!(
+            serde_yaml::from_str::<CompanionConfig>(&saved)
+                .unwrap()
+                .escape_action,
+            EscapeAction::Hide
+        );
         assert!(serde_yaml::from_str::<CompanionConfig>("escape_action: invalid").is_err());
     }
 
@@ -1040,7 +1060,6 @@ mod tests {
 
         assert_eq!(config.effective_emotion_decoration_style(), "lively");
     }
-
 }
 
 #[cfg(test)]
@@ -1048,14 +1067,23 @@ mod model_role_tests {
     use super::{ModelRole, ModelRoute, RuntimeConfig};
 
     fn route(provider: &str, model: &str) -> ModelRoute {
-        ModelRoute { provider: provider.into(), model: model.into(), ..Default::default() }
+        ModelRoute {
+            provider: provider.into(),
+            model: model.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn unassigned_roles_follow_the_chat_model() {
         let mut config = RuntimeConfig::default();
         config.reason_primary = route("main", "chat");
-        for role in [ModelRole::Chat, ModelRole::Agent, ModelRole::Memory, ModelRole::Narrative] {
+        for role in [
+            ModelRole::Chat,
+            ModelRole::Agent,
+            ModelRole::Memory,
+            ModelRole::Narrative,
+        ] {
             assert_eq!(config.route_for(role).model, "chat", "{role:?}");
             assert!(!config.role_is_assigned(role));
         }

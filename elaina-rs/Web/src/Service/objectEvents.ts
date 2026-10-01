@@ -1,4 +1,22 @@
-import type { ObjectEventEnvelope } from "./eventBus";
+export interface ObjectEventEnvelope {
+  protocol_version: string;
+  id: string;
+  source: string;
+  target?: string | null;
+  kind: string | Record<string, unknown>;
+  correlation_id?: string | null;
+  causation_id?: string | null;
+  status?: string | null;
+  payload?: Record<string, unknown>;
+  error?: {
+    kind: string | Record<string, unknown>;
+    code: string;
+    message: string;
+    retryable?: boolean;
+    details?: unknown;
+  } | null;
+  timestamp: string;
+}
 
 export type ObjectOperationRole = "dialogue" | "media" | "speech" | "memory" | "renderer" | "agent" | "other";
 

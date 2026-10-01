@@ -14,10 +14,9 @@ pub enum AppEvent {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RpBeatEvent {
+pub struct ConversationBeatEvent {
     pub session_id: String,
     pub turn_id: String,
-    pub mode: String,
     pub schema_id: String,
     pub sequence: u64,
     pub narration_zh: String,
@@ -52,9 +51,9 @@ pub struct CompanionBeatEvent {
 pub enum DialogueEvent {
     MoodChanged { mood: String, intimacy: f64 },
     ActionChanged { action: String },
-    RpBeat { beat: RpBeatEvent },
+    ConversationBeat { beat: ConversationBeatEvent },
     CompanionBeat { beat: CompanionBeatEvent },
-    RpOutputFinalized { has_speech: bool },
+    ConversationOutputFinalized { has_speech: bool },
     ZhToken { text: String },
     JaSentence { text: String },
     StreamFinished,

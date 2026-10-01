@@ -149,6 +149,113 @@ impl PostgresMemoryRepository {
             .collect())
     }
 
+    /// The row owner is explicit even when textual session IDs are reused.
+    fn recent_owned_turns(
+        &self,
+        limit: usize,
+        session_id: &str,
+        room: bool,
+    ) -> Result<Vec<DialogueTurn>> {
+        let mut conn = self.database.connection()?;
+        let mut turns: Vec<_> = conn
+            .query(
+                "SELECT sender,zh_text,ja_text,timestamp,mood_state FROM dialogue_history
+             WHERE session_id=$1 AND (mood_state='stardust_room')=$3 ORDER BY id DESC LIMIT $2",
+                &[&session_id, &(limit as i64), &room],
+            )?
+            .into_iter()
+            .map(dialogue_from_row_without_id)
+            .collect();
+        turns.reverse();
+        Ok(turns)
+    }
+    fn search_owned_history(
+        &self,
+        query: &str,
+        limit: usize,
+        session_id: &str,
+        room: bool,
+    ) -> Result<Vec<DialogueTurn>> {
+        let clean = clean_dialogue_query(query);
+        if clean.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let candidate_limit = limit.saturating_mul(64).clamp(128, 512) as i64;
+        let patterns = query_terms::patterns(&clean);
+        let mut conn = self.database.connection()?;
+        let mut turns: Vec<(i64, DialogueTurn)> = conn
+            .query(
+                "SELECT id,sender,zh_text,ja_text,timestamp,mood_state
+                 FROM dialogue_history WHERE session_id=$1 AND (mood_state='stardust_room')=$3 ORDER BY id DESC LIMIT $2",
+                &[&session_id, &candidate_limit, &room],
+            )?
+            .into_iter()
+            .map(dialogue_from_row_with_id)
+            .collect();
+        let keyword = conn.query(
+            "SELECT id,sender,zh_text,ja_text,timestamp,mood_state
+             FROM dialogue_history WHERE session_id=$1 AND (mood_state='stardust_room')=$5
+             AND (zh_text ILIKE ANY($2::text[]) OR ja_text ILIKE ANY($2::text[]))
+             ORDER BY greatest(similarity(zh_text,$3),similarity(ja_text,$3)) DESC,id DESC
+             LIMIT $4",
+            &[
+                &session_id,
+                &patterns,
+                &clean,
+                &(limit.saturating_mul(4).clamp(4, 64) as i64),
+                &room,
+            ],
+        )?;
+        let keyword_turns: Vec<(i64, DialogueTurn)> =
+            keyword.into_iter().map(dialogue_from_row_with_id).collect();
+        let keyword_ids = keyword_turns.iter().map(|item| item.0).collect::<Vec<_>>();
+        let mut ids = turns.iter().map(|item| item.0).collect::<HashSet<_>>();
+        for turn in keyword_turns {
+            if ids.insert(turn.0) {
+                turns.push(turn);
+            }
+        }
+        let hit_ids = rank_dialogue_turn_ids(&clean, limit, &turns, keyword_ids);
+        if hit_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Recall coherent exchanges rather than detached utterances. For a
+        // user/room hit include the following reply; for an assistant hit
+        // include the preceding prompt. Probe only the ranked hits through
+        // the (session_id, id) index instead of computing a window over the
+        // entire session. The predicates preserve adjacency even when IDs
+        // have gaps or other sessions are interleaved.
+        let rows = conn.query(
+            "WITH hits AS (
+                 SELECT id,sender FROM dialogue_history
+                 WHERE session_id=$1 AND id=ANY($2) AND (mood_state='stardust_room')=$3
+             ), selected_ids AS (
+                 SELECT id FROM hits
+                 UNION
+                 SELECT CASE WHEN hit.sender IN ('user','room') THEN
+                     (SELECT next_turn.id FROM dialogue_history next_turn
+                      WHERE next_turn.session_id=$1 AND next_turn.id>hit.id
+                        AND (next_turn.mood_state='stardust_room')=$3
+                      ORDER BY next_turn.id ASC LIMIT 1)
+                     ELSE
+                     (SELECT previous_turn.id FROM dialogue_history previous_turn
+                      WHERE previous_turn.session_id=$1 AND previous_turn.id<hit.id
+                        AND (previous_turn.mood_state='stardust_room')=$3
+                      ORDER BY previous_turn.id DESC LIMIT 1)
+                 END
+                 FROM hits hit
+             )
+             SELECT d.sender,d.zh_text,d.ja_text,d.timestamp,d.mood_state
+             FROM dialogue_history d
+             JOIN selected_ids selected ON selected.id=d.id
+             WHERE d.session_id=$1 AND (d.mood_state='stardust_room')=$3
+             ORDER BY d.id ASC",
+            &[&session_id, &hit_ids, &room],
+        )?;
+        Ok(rows.into_iter().map(dialogue_from_row_without_id).collect())
+    }
+
     fn count(&self, table: &'static str) -> Result<i64> {
         let allowed = [
             "dialogue_history",
@@ -163,7 +270,17 @@ impl PostgresMemoryRepository {
         }
         let mut conn = self.database.connection()?;
         Ok(conn
-            .query_one(&format!("SELECT count(*)::bigint FROM {table}"), &[])?
+            .query_one(
+                &format!(
+                    "SELECT count(*)::bigint FROM {table}{}",
+                    if table == "dialogue_history" {
+                        " WHERE mood_state <> 'stardust_room'"
+                    } else {
+                        ""
+                    }
+                ),
+                &[],
+            )?
             .get(0))
     }
 
@@ -261,101 +378,41 @@ impl MemoryRepo for PostgresMemoryRepository {
         limit: usize,
         session_id: &str,
     ) -> Result<Vec<DialogueTurn>> {
-        let mut conn = self.database.connection()?;
-        let mut turns: Vec<_> = conn
-            .query(
-                "SELECT sender,zh_text,ja_text,timestamp,mood_state
-                 FROM dialogue_history WHERE session_id=$1 ORDER BY id DESC LIMIT $2",
-                &[&session_id, &(limit as i64)],
-            )?
-            .into_iter()
-            .map(dialogue_from_row_without_id)
-            .collect();
-        turns.reverse();
-        Ok(turns)
+        self.recent_owned_turns(limit, session_id, false)
     }
-
     fn search_dialogue_history(
         &self,
         query: &str,
         limit: usize,
         session_id: &str,
     ) -> Result<Vec<DialogueTurn>> {
-        let clean = clean_dialogue_query(query);
-        if clean.is_empty() || limit == 0 {
-            return Ok(Vec::new());
-        }
-        let candidate_limit = limit.saturating_mul(64).clamp(128, 512) as i64;
-        let patterns = query_terms::patterns(&clean);
-        let mut conn = self.database.connection()?;
-        let mut turns: Vec<(i64, DialogueTurn)> = conn
-            .query(
-                "SELECT id,sender,zh_text,ja_text,timestamp,mood_state
-                 FROM dialogue_history WHERE session_id=$1 ORDER BY id DESC LIMIT $2",
-                &[&session_id, &candidate_limit],
-            )?
-            .into_iter()
-            .map(dialogue_from_row_with_id)
-            .collect();
-        let keyword = conn.query(
-            "SELECT id,sender,zh_text,ja_text,timestamp,mood_state
-             FROM dialogue_history WHERE session_id=$1
-             AND (zh_text ILIKE ANY($2::text[]) OR ja_text ILIKE ANY($2::text[]))
-             ORDER BY greatest(similarity(zh_text,$3),similarity(ja_text,$3)) DESC,id DESC
-             LIMIT $4",
-            &[
-                &session_id,
-                &patterns,
-                &clean,
-                &(limit.saturating_mul(4).clamp(4, 64) as i64),
-            ],
-        )?;
-        let keyword_turns: Vec<(i64, DialogueTurn)> =
-            keyword.into_iter().map(dialogue_from_row_with_id).collect();
-        let keyword_ids = keyword_turns.iter().map(|item| item.0).collect::<Vec<_>>();
-        let mut ids = turns.iter().map(|item| item.0).collect::<HashSet<_>>();
-        for turn in keyword_turns {
-            if ids.insert(turn.0) {
-                turns.push(turn);
-            }
-        }
-        let hit_ids = rank_dialogue_turn_ids(&clean, limit, &turns, keyword_ids);
-        if hit_ids.is_empty() {
-            return Ok(Vec::new());
-        }
+        self.search_owned_history(query, limit, session_id, false)
+    }
+    fn record_room_exchange(
+        &self,
+        session_id: &str,
+        participant: &str,
+        context: &str,
+        reply: &str,
+    ) -> Result<()> {
+        let mut connection = self.database.connection()?;
+        let mut transaction = connection.transaction()?;
+        let insert = "INSERT INTO dialogue_history(sender,zh_text,ja_text,mood_state,session_id) VALUES($1,$2,'','stardust_room',$3)";
+        transaction.execute(insert, &[&"room", &context, &session_id])?;
+        transaction.execute(insert, &[&participant, &reply, &session_id])?;
+        transaction.commit()
+    }
 
-        // Recall coherent exchanges rather than detached utterances. For a
-        // user/room hit include the following reply; for an assistant hit
-        // include the preceding prompt. Probe only the ranked hits through
-        // the (session_id, id) index instead of computing a window over the
-        // entire session. The predicates preserve adjacency even when IDs
-        // have gaps or other sessions are interleaved.
-        let rows = conn.query(
-            "WITH hits AS (
-                 SELECT id,sender FROM dialogue_history
-                 WHERE session_id=$1 AND id=ANY($2)
-             ), selected_ids AS (
-                 SELECT id FROM hits
-                 UNION
-                 SELECT CASE WHEN hit.sender IN ('user','room') THEN
-                     (SELECT next_turn.id FROM dialogue_history next_turn
-                      WHERE next_turn.session_id=$1 AND next_turn.id>hit.id
-                      ORDER BY next_turn.id ASC LIMIT 1)
-                     ELSE
-                     (SELECT previous_turn.id FROM dialogue_history previous_turn
-                      WHERE previous_turn.session_id=$1 AND previous_turn.id<hit.id
-                      ORDER BY previous_turn.id DESC LIMIT 1)
-                 END
-                 FROM hits hit
-             )
-             SELECT d.sender,d.zh_text,d.ja_text,d.timestamp,d.mood_state
-             FROM dialogue_history d
-             JOIN selected_ids selected ON selected.id=d.id
-             WHERE d.session_id=$1
-             ORDER BY d.id ASC",
-            &[&session_id, &hit_ids],
-        )?;
-        Ok(rows.into_iter().map(dialogue_from_row_without_id).collect())
+    fn get_recent_room_turns(&self, limit: usize, session_id: &str) -> Result<Vec<DialogueTurn>> {
+        self.recent_owned_turns(limit, session_id, true)
+    }
+    fn search_room_history(
+        &self,
+        query: &str,
+        limit: usize,
+        session_id: &str,
+    ) -> Result<Vec<DialogueTurn>> {
+        self.search_owned_history(query, limit, session_id, true)
     }
 
     fn upsert_user_fact(&self, key: &str, value: &str, confidence: f64) -> Result<()> {
@@ -554,7 +611,7 @@ impl MemoryRepo for PostgresMemoryRepository {
         let dialogue = conn
             .query(
                 "SELECT id,timestamp,sender,zh_text,ja_text,mood_state FROM dialogue_history
-                 ORDER BY id DESC LIMIT $1",
+                 WHERE mood_state <> 'stardust_room' ORDER BY id DESC LIMIT $1",
                 &[&(limit as i64)],
             )?
             .into_iter()
@@ -586,13 +643,19 @@ impl MemoryRepo for PostgresMemoryRepository {
         let mut tx = conn.transaction()?;
         if dialogue_history || user_facts || milestones || reset_character {
             consolidation::lock(&mut tx)?;
-            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+            // Preserve any foreign-owner linked jobs while clearing Lumos derivation.
+            tx.execute("DELETE FROM memory_consolidation_jobs j USING dialogue_history u, dialogue_history a
+                        WHERE j.user_turn_id=u.id AND j.assistant_turn_id=a.id
+                          AND u.mood_state <> 'stardust_room' AND a.mood_state <> 'stardust_room'", &[])?;
         }
         let mut affected = HashMap::new();
         if dialogue_history {
             affected.insert(
                 "dialogue_history".into(),
-                tx.execute("DELETE FROM dialogue_history", &[])? as i64,
+                tx.execute(
+                    "DELETE FROM dialogue_history WHERE mood_state <> 'stardust_room'",
+                    &[],
+                )? as i64,
             );
         }
         if user_facts {
@@ -640,14 +703,17 @@ impl MemoryRepo for PostgresMemoryRepository {
         let mut tx = conn.transaction()?;
         if dialogue_history || user_facts || milestones {
             consolidation::lock(&mut tx)?;
-            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+            // Preserve any foreign-owner linked jobs while clearing Lumos derivation.
+            tx.execute("DELETE FROM memory_consolidation_jobs j USING dialogue_history u, dialogue_history a
+                        WHERE j.user_turn_id=u.id AND j.assistant_turn_id=a.id
+                          AND u.mood_state <> 'stardust_room' AND a.mood_state <> 'stardust_room'", &[])?;
         }
         let mut affected = HashMap::new();
         if dialogue_history {
             affected.insert(
                 "dialogue_history".into(),
                 tx.execute(
-                    "DELETE FROM dialogue_history WHERE timestamp BETWEEN $1 AND $2",
+                    "DELETE FROM dialogue_history WHERE mood_state <> 'stardust_room' AND timestamp BETWEEN $1 AND $2",
                     &[&start, &end],
                 )? as i64,
             );
@@ -702,11 +768,14 @@ impl MemoryRepo for PostgresMemoryRepository {
         let mut tx = conn.transaction()?;
         if dialogue_history || user_facts || milestones {
             consolidation::lock(&mut tx)?;
-            tx.execute("DELETE FROM memory_consolidation_jobs", &[])?;
+            // Preserve any foreign-owner linked jobs while clearing Lumos derivation.
+            tx.execute("DELETE FROM memory_consolidation_jobs j USING dialogue_history u, dialogue_history a
+                        WHERE j.user_turn_id=u.id AND j.assistant_turn_id=a.id
+                          AND u.mood_state <> 'stardust_room' AND a.mood_state <> 'stardust_room'", &[])?;
         }
         let mut affected = HashMap::new();
         if dialogue_history {
-            affected.insert("dialogue_history".into(), tx.execute("DELETE FROM dialogue_history WHERE zh_text ILIKE $1 ESCAPE '\\' OR ja_text ILIKE $1 ESCAPE '\\' OR sender ILIKE $1 ESCAPE '\\'", &[&like])? as i64);
+            affected.insert("dialogue_history".into(), tx.execute("DELETE FROM dialogue_history WHERE mood_state <> 'stardust_room' AND (zh_text ILIKE $1 ESCAPE '\\' OR ja_text ILIKE $1 ESCAPE '\\' OR sender ILIKE $1 ESCAPE '\\')", &[&like])? as i64);
         }
         if user_facts {
             affected.insert("user_facts".into(), tx.execute("DELETE FROM user_facts WHERE fact_key ILIKE $1 ESCAPE '\\' OR fact_value ILIKE $1 ESCAPE '\\'", &[&like])? as i64);
@@ -1343,6 +1412,144 @@ mod tests {
     }
 
     #[test]
+    fn room_exchange_is_atomic_and_never_enqueues_daily_derivation() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let session = "stardust.room.atomic";
+        repo.record_room_exchange(session, "alice", "Room context", "Private reply")
+            .unwrap();
+        assert_eq!(repo.get_recent_room_turns(8, session).unwrap().len(), 2);
+        assert!(repo
+            .get_recent_dialogue_turns(8, session)
+            .unwrap()
+            .is_empty());
+        assert!(repo.claim_memory_consolidation().unwrap().is_none());
+        let mut connection = repo.database.connection().unwrap();
+        connection.execute("ALTER TABLE dialogue_history ADD CONSTRAINT reject_fixture_participant CHECK (sender <> 'blocked')", &[]).unwrap();
+        drop(connection);
+        assert!(repo
+            .record_room_exchange(session, "blocked", "Must roll back", "Rejected reply")
+            .is_err());
+        let turns = repo.get_recent_room_turns(8, session).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns.iter().all(|turn| turn.zh_text != "Must roll back"));
+    }
+
+    #[test]
+    fn daily_and_room_recall_isolate_reused_session_ids_and_adjacent_exchanges() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let session = "shared-session";
+        repo.add_dialogue_turn("user", "Recall daily tea", "", "Normal", session)
+            .unwrap();
+        repo.add_dialogue_turn("room", "Recall room coffee", "", "stardust_room", session)
+            .unwrap();
+        repo.add_dialogue_turn("elaina", "Daily tea reply", "", "Normal", session)
+            .unwrap();
+        repo.add_dialogue_turn("alice", "Room coffee reply", "", "stardust_room", session)
+            .unwrap();
+        let daily = repo.get_recent_dialogue_turns(8, session).unwrap();
+        let room = repo.get_recent_room_turns(8, session).unwrap();
+        assert_eq!(daily.len(), 2);
+        assert_eq!(room.len(), 2);
+        assert!(daily.iter().all(|turn| turn.mood_state != "stardust_room"));
+        assert!(room.iter().all(|turn| turn.mood_state == "stardust_room"));
+        let daily_recall = repo
+            .search_dialogue_history("daily tea", 8, session)
+            .unwrap();
+        let room_recall = repo.search_room_history("room coffee", 8, session).unwrap();
+        assert_eq!(daily_recall.len(), 2);
+        assert_eq!(room_recall.len(), 2);
+        assert!(daily_recall
+            .iter()
+            .all(|turn| turn.mood_state != "stardust_room"));
+        assert!(room_recall
+            .iter()
+            .all(|turn| turn.mood_state == "stardust_room"));
+    }
+
+    #[test]
+    fn daily_snapshots_and_cleanup_preserve_all_stardust_room_participants() {
+        let repo = PostgresMemoryRepository::new_for_tests().unwrap();
+        let room_a = "stardust.room.participant_a";
+        let room_b = "stardust.room.participant_b";
+        repo.add_dialogue_turn(
+            "room",
+            "shared-match room context",
+            "",
+            "stardust_room",
+            room_a,
+        )
+        .unwrap();
+        repo.add_dialogue_turn(
+            "alice",
+            "shared-match private reply",
+            "",
+            "stardust_room",
+            room_a,
+        )
+        .unwrap();
+        repo.add_dialogue_turn(
+            "room",
+            "shared-match different context",
+            "",
+            "stardust_room",
+            room_b,
+        )
+        .unwrap();
+        repo.add_dialogue_turn(
+            "bob",
+            "shared-match different reply",
+            "",
+            "stardust_room",
+            room_b,
+        )
+        .unwrap();
+        let expected_a = repo.get_recent_room_turns(8, room_a).unwrap();
+        let expected_b = repo.get_recent_room_turns(8, room_b).unwrap();
+        let assert_rooms = || {
+            assert_eq!(
+                serde_json::to_value(repo.get_recent_room_turns(8, room_a).unwrap()).unwrap(),
+                serde_json::to_value(&expected_a).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(repo.get_recent_room_turns(8, room_b).unwrap()).unwrap(),
+                serde_json::to_value(&expected_b).unwrap()
+            );
+        };
+        repo.add_dialogue_turn("user", "shared-match daily", "", "Normal", "default")
+            .unwrap();
+        let snapshot = repo.get_memory_snapshot(100).unwrap();
+        assert_eq!(snapshot["counts"]["dialogue_history"], 1);
+        assert_eq!(snapshot["dialogue_history"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["dialogue_history"][0]["mood_state"], "Normal");
+        let deleted = repo
+            .clear_memory_by_keyword("shared-match", true, false, false, false)
+            .unwrap();
+        assert_eq!(deleted["dialogue_history"], 1);
+        assert_rooms();
+        repo.add_dialogue_turn("user", "daily by time", "", "Normal", "default")
+            .unwrap();
+        let deleted = repo
+            .clear_memory_by_time_range("0000", "9999", true, false, false, false)
+            .unwrap();
+        assert_eq!(deleted["dialogue_history"], 1);
+        assert_rooms();
+        repo.record_memory_exchange("daily job", "", "daily reply", "default", true)
+            .unwrap();
+        let deleted = repo.clear_memory(true, false, false, false, false).unwrap();
+        assert_eq!(deleted["dialogue_history"], 2);
+        assert_rooms();
+        assert_eq!(
+            repo.get_memory_snapshot(100).unwrap()["dialogue_history"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_eq!(repo.get_memory_counts().unwrap()["dialogue_history"], 0);
+        assert!(repo.claim_memory_consolidation().unwrap().is_none());
+    }
+
+    #[test]
     fn memory_milestones_exclude_the_audit_trail() {
         let repo = PostgresMemoryRepository::new_for_tests().unwrap();
         repo.add_episodic_milestone("memory_maintenance", "一起在雨里等过车")
@@ -1357,6 +1564,4 @@ mod tests {
         // The audit trail itself is preserved.
         assert_eq!(repo.get_recent_milestones(10).unwrap().len(), 5);
     }
-
-
 }

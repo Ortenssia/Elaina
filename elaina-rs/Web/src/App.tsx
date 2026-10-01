@@ -385,8 +385,8 @@ function MainWindow() {
   });
   useStardustAudioBridge({
     audio: companionAudio,
-    roleplaySurfaceOpen: showPlatform,
-    roleplaySurfaceResolved: platformWindowResolved,
+    stardustSurfaceOpen: showPlatform,
+    stardustSurfaceResolved: platformWindowResolved,
     showSystemNotice,
   });
   const companionEventBridge = useCompanionEventBridge({

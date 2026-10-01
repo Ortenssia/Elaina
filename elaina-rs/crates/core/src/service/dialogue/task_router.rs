@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::service::dialogue::service::DialogueService;
+use crate::service::dialogue::service::LumosDialogueService;
 use crate::service::speech::asr::AsrService;
 use crate::service::speech::tts::TtsService;
 use crate::service::vision::service::VisionService;
@@ -14,7 +14,7 @@ pub struct RouterResult {
 }
 
 pub struct TaskRouter {
-    pub reasoner: Arc<DialogueService>,
+    pub reasoner: Arc<LumosDialogueService>,
     pub vision: Arc<VisionService>,
     pub asr: Arc<AsrService>,
     pub tts: Arc<TtsService>,

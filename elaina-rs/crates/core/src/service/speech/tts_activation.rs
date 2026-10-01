@@ -613,8 +613,8 @@ mod tests {
     fn tts_activation_changes_only_latest_voice_fields() {
         let mut latest = RuntimeConfig::default();
         latest.companion.proactive_companion = false;
-        latest.roleplay.max_beats = 7;
-        latest.roleplay.voice_enabled = false;
+        latest.stardust.max_beats = 7;
+        latest.stardust.voice_enabled = false;
 
         let updated = apply_tts_activation_to_latest_config(
             latest,
@@ -624,8 +624,8 @@ mod tests {
         );
 
         assert!(!updated.companion.proactive_companion);
-        assert_eq!(updated.roleplay.max_beats, 7);
-        assert!(!updated.roleplay.voice_enabled);
+        assert_eq!(updated.stardust.max_beats, 7);
+        assert!(!updated.stardust.voice_enabled);
         assert_eq!(updated.tts_primary.provider, "style-bert-vits2-jpextra");
         assert_eq!(updated.tts_primary.model, "Elaina");
         assert_eq!(updated.companion.tts_speech_language, "ja");

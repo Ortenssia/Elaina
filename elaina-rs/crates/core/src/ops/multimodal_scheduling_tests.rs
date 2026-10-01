@@ -1,7 +1,10 @@
 //! Production-actor regression using delayed loopback ASR and vision providers.
 use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
-use crate::interface::{bus::EventBus, event_types::AppEvent, ObjectEvent, OperationStatus};
+use crate::interface::{
+    bus::EventBus, event_types::AppEvent, AppCommand, CommandHandler, CommandKind, ObjectEvent,
+    OperationStatus,
+};
 use crate::service::{
     speech::{asr::AsrService, tts::TtsService},
     vision::service::VisionService,
@@ -33,6 +36,119 @@ async fn terminal(
     })
     .await
     .expect("terminal event must arrive while providers remain delayed")
+}
+
+async fn start_empty_stream(
+    engine: &MultimodalEngine,
+    events: &mut tokio::sync::broadcast::Receiver<AppEvent>,
+    speech_id: &str,
+    session: &str,
+    surface: &str,
+) {
+    engine
+        .begin_speech_stream(
+            format!("cmd_{speech_id}"),
+            speech_id.into(),
+            "reused_turn".into(),
+            session.into(),
+            surface.into(),
+            String::new(),
+            "zh".into(),
+            1,
+        )
+        .unwrap();
+    // Cancellation uses the control lane, so observe admission before sending it.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let AppEvent::Object(event) = events.recv().await.unwrap() {
+                if event.correlation_id.as_deref() == Some(speech_id)
+                    && event.status == Some(OperationStatus::Started)
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+async fn scoped_cancel(
+    engine: &MultimodalEngine,
+    speech_id: &str,
+    session: &str,
+    surface: &str,
+    turn: &str,
+) {
+    let result = engine.handle_command(
+        AppCommand::new(format!("cancel_{speech_id}"), "ui.frontend", "engine.multimodal", CommandKind::SpeechCancel)
+            .with_payload(serde_json::json!({"speech_id":speech_id,"session_id":session,"surface_mode":surface,"turn_id":turn})),
+    ).await.unwrap();
+    assert!(result.ok);
+}
+async fn assert_scoped_speech_cancellation(
+    engine: &MultimodalEngine,
+    events: &mut tokio::sync::broadcast::Receiver<AppEvent>,
+) {
+    for (speech_id, session, surface, turn) in [
+        (
+            "wrong_session",
+            "another_session",
+            "stardust",
+            "reused_turn",
+        ),
+        (
+            "wrong_surface",
+            "shared_session",
+            "companion",
+            "reused_turn",
+        ),
+        ("wrong_turn", "shared_session", "stardust", "another_turn"),
+    ] {
+        start_empty_stream(engine, events, speech_id, "shared_session", "stardust").await;
+        scoped_cancel(engine, speech_id, session, surface, turn).await;
+        engine.commit_speech_stream(speech_id).unwrap();
+        let finished = terminal(events, speech_id).await;
+        assert_eq!(
+            finished.status,
+            Some(OperationStatus::Finished),
+            "mismatched ownership must keep {speech_id} alive"
+        );
+        assert_eq!(finished.payload["session_id"], "shared_session");
+        assert_eq!(finished.payload["surface_mode"], "stardust");
+        assert_eq!(finished.payload["turn_id"], "reused_turn");
+    }
+    // Surfaces may reuse textual session+turn ids; speech ids address individual streams.
+    for (speech_id, session, surface) in [
+        ("matched_platform", "shared_session", "stardust"),
+        ("other_owner", "shared_session", "companion"),
+        ("other_session", "another_session", "stardust"),
+    ] {
+        start_empty_stream(engine, events, speech_id, session, surface).await;
+    }
+    scoped_cancel(
+        engine,
+        "matched_platform",
+        "shared_session",
+        "stardust",
+        "reused_turn",
+    )
+    .await;
+    let cancelled = terminal(events, "matched_platform").await;
+    assert_eq!(cancelled.status, Some(OperationStatus::Cancelled));
+    assert_eq!(cancelled.payload["session_id"], "shared_session");
+    assert_eq!(cancelled.payload["surface_mode"], "stardust");
+    assert_eq!(cancelled.payload["turn_id"], "reused_turn");
+    for (speech_id, session, surface) in [
+        ("other_owner", "shared_session", "companion"),
+        ("other_session", "another_session", "stardust"),
+    ] {
+        engine.commit_speech_stream(speech_id).unwrap();
+        let finished = terminal(events, speech_id).await;
+        assert_eq!(finished.status, Some(OperationStatus::Finished));
+        assert_eq!(finished.payload["session_id"], session);
+        assert_eq!(finished.payload["surface_mode"], surface);
+        assert_eq!(finished.payload["turn_id"], "reused_turn");
+    }
 }
 
 #[tokio::test]
@@ -135,8 +251,8 @@ async fn delayed_asr_and_vision_do_not_block_speech_cancel_and_overload_recovers
             "speech_cmd".into(),
             "speech".into(),
             "turn".into(),
-            "roleplay.default".into(),
-            "roleplay".into(),
+            "stardust.default".into(),
+            "stardust".into(),
             "display".into(),
             "ja".into(),
             1,
@@ -145,7 +261,9 @@ async fn delayed_asr_and_vision_do_not_block_speech_cancel_and_overload_recovers
     engine.cancel_speech("speech", Some("turn".into()));
     let cancelled = terminal(&mut events, "speech").await;
     assert_eq!(cancelled.status, Some(OperationStatus::Cancelled));
-    assert_eq!(cancelled.payload["session_id"], "roleplay.default");
+    assert_eq!(cancelled.payload["session_id"], "stardust.default");
+    // Empty streams exercise the real actor and command handler without synthesizing audio.
+    assert_scoped_speech_cancellation(&engine, &mut events).await;
     assert_eq!(release.available_permits(), 0);
     release.add_permits(2);
     let mut finished = std::collections::HashSet::new();

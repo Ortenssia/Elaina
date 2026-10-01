@@ -46,44 +46,5 @@ pub async fn stream_agent_chat_with_route(
         }
     };
 
-    let client = clients.get(&primary.provider).ok_or_else(|| {
-        crate::AppError::NotFound(format!(
-            "Primary streaming provider '{}' not found",
-            primary.provider
-        ))
-    })?;
-
-    match client
-        .chat_agent_stream_with_thinking(
-            &primary.model,
-            system_prompt,
-            messages,
-            primary.effective_thinking_mode(),
-        )
-        .await
-    {
-        Ok(stream) => return Ok(stream),
-        Err(e) => {
-            tracing::warn!(
-                "Primary provider {} failed: {}. Trying fallback...",
-                primary.provider,
-                e
-            );
-        }
-    }
-
-    if let Some(client) = clients.get(&fallback.provider) {
-        return client
-            .chat_agent_stream_with_thinking(
-                &fallback.model,
-                system_prompt,
-                messages,
-                fallback.effective_thinking_mode(),
-            )
-            .await;
-    }
-
-    Err(crate::AppError::Api(
-        "All providers failed for streaming".into(),
-    ))
+    crate::service::model_execution::stream_chat(clients,primary,Some(fallback),system_prompt,messages).await
 }

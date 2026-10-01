@@ -3,8 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { commandBus } from "../Service/commandBus";
 import activityProtocol from "../Service/activityProtocol";
-import { DEFAULT_ROLEPLAY_SESSION_ID } from "../Service/roleplaySession";
-import RoleplayConversation from "./RoleplayConversation";
+import { DEFAULT_STARDUST_SESSION_ID } from "../Service/conversationSession";
+import StardustConversation from "./StardustConversation";
 import StardustActivityPanel from "./StardustActivityPanel";
 import ThornRuinsActivityRenderer from "./ThornRuinsActivityRenderer";
 import WerewolfActivityRenderer from "./WerewolfActivityRenderer";
@@ -30,7 +30,7 @@ interface DialogueHistoryMessage {
   timestamp: string;
 }
 
-type PlatformView = "memories" | "history" | "roleplay" | "activities" | "stardust";
+type PlatformView = "memories" | "history" | "conversation" | "activities" | "stardust";
 
 const WEREWOLF_ROLES = [
   ["random", "随机分配 🎲"],
@@ -61,7 +61,7 @@ const normalizeHistory = (rows: unknown[]): DialogueHistoryMessage[] => rows.fla
 const viewHeading = (view: PlatformView) => {
   switch (view) {
     case "history": return ["星屑之忆 · 日常回忆", "翻阅与旅伴相处时留下的日常记录"];
-    case "roleplay": return ["星屑之忆 · 演绎篇章", "在专用时间线中继续角色扮演旅程"];
+    case "conversation": return ["星屑之忆 · 演绎篇章", "在专用时间线中继续角色扮演旅程"];
     case "activities": return ["星辰之屑 · 权威活动", "规则、身份与随机由 Rust 运行时裁决"];
     case "stardust": return ["星辰之屑 · 进行中的活动", "查看投影并提交合法行动"];
     default: return ["星屑之忆", "日常回忆、演绎篇章与权威活动各自保持清晰边界"];
@@ -76,19 +76,19 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const [stardustInstanceId, setStardustInstanceId] = useState<string | null>(null);
   const [stardustCartridgeId, setStardustCartridgeId] = useState<string | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
-  const [roleplayBusy, setRoleplayBusy] = useState(false);
-  const roleplayBusyRef = useRef(false);
-  const roleplayNavigationLocked = view === "roleplay" && roleplayBusy;
-  const handleRoleplayBusyChange = useCallback((busy: boolean) => {
-    roleplayBusyRef.current = busy;
-    setRoleplayBusy(busy);
+  const [stardustBusy, setStardustBusy] = useState(false);
+  const stardustBusyRef = useRef(false);
+  const stardustNavigationLocked = view === "conversation" && stardustBusy;
+  const handleStardustBusyChange = useCallback((busy: boolean) => {
+    stardustBusyRef.current = busy;
+    setStardustBusy(busy);
   }, []);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebviewWindow().onCloseRequested((event) => {
-      if (!roleplayBusyRef.current) return;
+      if (!stardustBusyRef.current) return;
       event.preventDefault();
     }).then((cleanup) => {
       if (disposed) cleanup();
@@ -107,7 +107,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!isDismissKey(event)) return;
       event.preventDefault();
-      if (roleplayNavigationLocked) {
+      if (stardustNavigationLocked) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
@@ -118,7 +118,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [actions.onClose, model.show, roleplayNavigationLocked, view]);
+  }, [actions.onClose, model.show, stardustNavigationLocked, view]);
 
   useEffect(() => {
     if (!model.show || view !== "history") return;
@@ -163,17 +163,17 @@ export default function DialoguePlatform({ actions, model }: Props) {
       ? ThornRuinsActivityRenderer
       : undefined;
   const returnFromCurrentView = () => {
-    if (roleplayNavigationLocked) return;
+    if (stardustNavigationLocked) return;
     setView(view === "stardust" ? "activities" : "memories");
   };
   const closePlatform = () => {
-    if (roleplayNavigationLocked) return;
+    if (stardustNavigationLocked) return;
     actions.onClose();
   };
 
   return (
     <div
-      data-rp-navigation-locked={roleplayNavigationLocked ? "true" : undefined}
+      data-conversation-navigation-locked={stardustNavigationLocked ? "true" : undefined}
       className="flex h-full w-full flex-col overflow-hidden rounded-[32px] border border-[var(--elaina-border-glass)] bg-[#08050f] font-sans text-[var(--elaina-text-main)] shadow-[0_16px_64px_rgba(0,0,0,0.7),inset_0_0_20px_rgba(196,168,245,0.05)] pointer-events-auto"
     >
       <header className="flex items-center justify-between gap-5 border-b border-white/10 bg-[#120a20] px-6 py-4 select-none" data-tauri-drag-region>
@@ -185,10 +185,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
           {view !== "memories" && (
             <button
               type="button"
-              data-rp-navigation="back"
-              disabled={roleplayNavigationLocked}
+              data-conversation-navigation="back"
+              disabled={stardustNavigationLocked}
               onClick={returnFromCurrentView}
-              title={roleplayNavigationLocked ? "请等待当前演绎回合结束" : undefined}
+              title={stardustNavigationLocked ? "请等待当前演绎回合结束" : undefined}
               className="rounded-xl border border-white/10 px-3 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-35"
             >
               ↩ {view === "stardust" ? "返回活动" : "返回星屑之忆"}
@@ -196,11 +196,11 @@ export default function DialoguePlatform({ actions, model }: Props) {
           )}
           <button
             type="button"
-            data-rp-navigation="close"
-            disabled={roleplayNavigationLocked}
+            data-conversation-navigation="close"
+            disabled={stardustNavigationLocked}
             onClick={closePlatform}
-            aria-label={roleplayNavigationLocked ? "当前演绎回合结束后可关闭星屑之忆" : "关闭星屑之忆"}
-            title={roleplayNavigationLocked ? "请等待当前演绎回合结束" : undefined}
+            aria-label={stardustNavigationLocked ? "当前演绎回合结束后可关闭星屑之忆" : "关闭星屑之忆"}
+            title={stardustNavigationLocked ? "请等待当前演绎回合结束" : undefined}
             className="px-2 text-2xl leading-none text-zinc-500 transition-colors hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-35"
           >
             ×
@@ -213,7 +213,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <div className="mx-auto grid max-w-5xl gap-5 lg:grid-cols-2">
             <button
               type="button"
-              onClick={() => setView("roleplay")}
+              onClick={() => setView("conversation")}
               className="group min-h-56 rounded-3xl border border-violet-300/20 bg-gradient-to-br from-violet-950/55 to-black/30 p-7 text-left transition hover:-translate-y-0.5 hover:border-violet-300/35 hover:shadow-[0_18px_50px_rgba(91,33,182,0.18)]"
             >
               <div className="text-3xl">✦</div>
@@ -221,7 +221,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
               <p className="mt-3 max-w-xl text-sm leading-7 text-zinc-400">
                 在完整的角色扮演时间线中继续旅程。场景旁白、角色台词、动作和分支各自呈现，不再挤进桌面输入气泡。
               </p>
-              <div className="mt-5 text-xs font-semibold text-violet-300/70 group-hover:text-violet-200">进入专用 RP 对话 →</div>
+              <div className="mt-5 text-xs font-semibold text-violet-300/70 group-hover:text-violet-200">进入专用 Stardust 对话 →</div>
             </button>
 
             <button
@@ -246,7 +246,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
                 <div className="text-3xl">✧</div>
                 <div>
                   <h4 className="font-serif text-lg font-bold text-amber-100">星辰之屑 · 权威活动</h4>
-                  <p className="mt-2 text-sm leading-6 text-zinc-500">进入荆棘遗迹或狼人杀。活动规则状态与连续 RP 篇章彼此独立。</p>
+                  <p className="mt-2 text-sm leading-6 text-zinc-500">进入荆棘遗迹或狼人杀。活动规则状态与连续 Stardust 篇章彼此独立。</p>
                 </div>
               </div>
             </button>
@@ -283,11 +283,11 @@ export default function DialoguePlatform({ actions, model }: Props) {
         </main>
       )}
 
-      {view === "roleplay" && (
+      {view === "conversation" && (
         <main className="min-h-0 flex-1 overflow-hidden">
-          <RoleplayConversation
-            sessionId={DEFAULT_ROLEPLAY_SESSION_ID}
-            onBusyChange={handleRoleplayBusyChange}
+          <StardustConversation
+            sessionId={DEFAULT_STARDUST_SESSION_ID}
+            onBusyChange={handleStardustBusyChange}
           />
         </main>
       )}

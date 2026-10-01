@@ -99,7 +99,7 @@ impl WerewolfControllerHandler {
     fn new(invalid: bool) -> Self {
         Self {
             metadata: ObjectMetadata::new(
-                "engine.dialogue",
+                "engine.stardust.conversation",
                 ObjectType::Engine,
                 "Werewolf Controller Test Engine",
             ),
@@ -335,7 +335,7 @@ fn restart_runtime_at(
     previous: Arc<AppRuntime>,
 ) -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
     let repo = previous.repo.clone();
-    let activity_store = previous.activity_store.clone();
+    let activity_store = previous.stardust.activities.store.clone();
     drop(previous);
 
     let (event_bus, rx) = EventBus::new(16);
@@ -354,27 +354,35 @@ fn restart_runtime_at(
 }
 
 #[test]
-fn corrupt_rp_catalog_disables_rp_without_replacing_persisted_bytes() {
+fn corrupt_conversation_catalog_disables_conversation_without_replacing_persisted_bytes() {
     let root = std::env::temp_dir().join(format!(
-        "elaina_runtime_corrupt_rp_{}",
+        "elaina_runtime_corrupt_conversation_{}",
         crate::interface::new_protocol_id("root")
     ));
-    let rp_path = root.join("Data").join("Runtime").join("rp_sessions.json");
-    std::fs::create_dir_all(rp_path.parent().unwrap()).unwrap();
+    let conversation_path = root
+        .join("Data")
+        .join("Runtime")
+        .join("Stardust")
+        .join("conversations.json");
+    std::fs::create_dir_all(conversation_path.parent().unwrap()).unwrap();
     let corrupt = br#"{"version":1,"sessions":{"broken":"#;
-    std::fs::write(&rp_path, corrupt).unwrap();
+    std::fs::write(&conversation_path, corrupt).unwrap();
 
     let (runtime, _rx) = test_runtime_at(&root);
     let error = runtime
-        .rp_session_store
-        .get_or_create("roleplay.default")
+        .stardust
+        .conversations
+        .get_or_create("stardust.default")
         .unwrap_err();
 
     assert!(error.to_string().contains("unavailable"));
     assert!(error
         .to_string()
-        .contains("Failed to parse RP session catalog"));
-    assert_eq!(std::fs::read(&rp_path).unwrap().as_slice(), corrupt);
+        .contains("Failed to parse Stardust conversation session catalog"));
+    assert_eq!(
+        std::fs::read(&conversation_path).unwrap().as_slice(),
+        corrupt
+    );
 }
 
 #[test]
@@ -810,6 +818,8 @@ fn restart_reconciliation_fails_queued_intent_with_missing_work() {
 
 #[tokio::test]
 async fn idle_greeting_adapts_to_rhythm_and_absence() {
+    use crate::domain::life::time_awareness::{AbsenceLevel, TimePhase};
+
     let (runtime, _rx) = test_runtime();
 
     let result = runtime
@@ -836,18 +846,21 @@ async fn idle_greeting_adapts_to_rhythm_and_absence() {
         .iter()
         .find(|step| step["id"] == "proactive_greeting")
         .expect("missing proactive greeting step");
-    assert_eq!(
-        greeting["payload"]["time_context"]["absence"],
-        "MultiDayAbsence"
-    );
-    assert!(greeting["payload"]["text"]
-        .as_str()
-        .unwrap()
-        .contains("时间节律"));
-    assert!(greeting["payload"]["text"]
-        .as_str()
-        .unwrap()
-        .contains("更温暖"));
+    let context = &greeting["payload"]["time_context"];
+    assert_eq!(context["absence"], "MultiDayAbsence");
+    assert_eq!(context["minutes_since_last_interaction"], 3 * 1440);
+    assert_eq!(context["days_since_last_interaction"], 3);
+    let absence_guidance = AbsenceLevel::MultiDayAbsence.guidance();
+    assert_eq!(context["absence_guidance"], absence_guidance);
+    let hour = context["local_hour"].as_u64().unwrap();
+    assert!(hour < 24);
+    let rhythm = TimePhase::from_hour(hour as u32).rhythm_profile();
+    assert_eq!(context["rhythm_id"], rhythm.id);
+    assert_eq!(context["rhythm_label"], rhythm.label);
+    assert_eq!(context["dialogue_tone"], rhythm.dialogue_tone);
+    let prompt = greeting["payload"]["text"].as_str().unwrap();
+    assert!(prompt.contains(absence_guidance));
+    assert!(prompt.contains(rhythm.label));
 }
 
 #[tokio::test]
@@ -1500,7 +1513,9 @@ async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart(
     assert!(matches!(denied, Err(crate::AppError::PermissionDenied(_))));
     assert_eq!(
         runtime
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_branch_event_count(&format!("{instance_id}.main"))
             .unwrap(),
         0
@@ -1526,7 +1541,9 @@ async fn runtime_god_batch_requires_user_confirmation_and_replays_after_restart(
     assert_eq!(executed.payload["event_ids"].as_array().unwrap().len(), 1);
 
     let stored = runtime
-        .activity_store
+        .stardust
+        .activities
+        .store
         .get_instance(instance_id)
         .unwrap()
         .unwrap();
@@ -1849,7 +1866,9 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
     assert_eq!(failed.payload["fault"]["stage"], "parse");
     assert_eq!(
         runtime
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_instance(instance_id)
             .unwrap()
             .unwrap()
@@ -1858,7 +1877,9 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
     );
     assert_eq!(
         runtime
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_main_branch(instance_id)
             .unwrap()
             .unwrap()
@@ -1867,7 +1888,9 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
     );
     assert_eq!(
         runtime
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_audit_entries(instance_id)
             .unwrap()
             .iter()
@@ -1876,7 +1899,9 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
         6
     );
     assert!(runtime
-        .activity_store
+        .stardust
+        .activities
+        .store
         .get_audit_entries(instance_id)
         .unwrap()
         .iter()
@@ -1931,7 +1956,9 @@ async fn runtime_stardust_werewolf_pauses_and_retries_controller_failure() {
     assert_eq!(retried.payload["actions_submitted"], 5);
     assert_eq!(valid.participant_calls().len(), 5);
     assert!(restored
-        .activity_store
+        .stardust
+        .activities
+        .store
         .get_audit_entries(instance_id)
         .unwrap()
         .iter()
@@ -1983,7 +2010,9 @@ async fn runtime_stardust_werewolf_random_role_persists_after_restart() {
     ));
     assert_eq!(
         runtime
-            .activity_store
+            .stardust
+            .activities
+            .store
             .get_instance(instance_id)
             .unwrap()
             .unwrap()
@@ -2161,4 +2190,673 @@ async fn proactive_visual_roast_grant_revoked_immediately() {
         .unwrap();
     assert!(!result.ok, "capture must be denied after revoke");
     assert!(probe.seen_payload().is_none());
+}
+
+struct OwnedDialogueProbe {
+    metadata: ObjectMetadata,
+    seen: Mutex<Vec<Value>>,
+    reject: bool,
+}
+impl OwnedDialogueProbe {
+    fn new(target: &str, reject: bool) -> Self {
+        Self {
+            metadata: ObjectMetadata::new(target, ObjectType::Engine, "Owned dialogue probe"),
+            seen: Mutex::new(Vec::new()),
+            reject,
+        }
+    }
+}
+impl AppObject for OwnedDialogueProbe {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+impl CommandHandler for OwnedDialogueProbe {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(command.payload.clone());
+            if self.reject {
+                return Err(AppError::Other("Queue rejected request".into()));
+            }
+            Ok(CommandResult::accepted(&command))
+        })
+    }
+}
+
+#[tokio::test]
+async fn stardust_turn_and_interrupt_preserve_lumos_cue_relationship_and_idle() {
+    let root = std::env::temp_dir().join(new_protocol_id("owner_isolation"));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let platform = Arc::new(OwnedDialogueProbe::new(
+        "engine.stardust.conversation",
+        false,
+    ));
+    let companion = Arc::new(OwnedDialogueProbe::new("engine.dialogue", false));
+    runtime.registry.register_object(platform.clone()).unwrap();
+    runtime.registry.register_object(companion.clone()).unwrap();
+    runtime.record_life_interruption(InterruptionRequest::default());
+    *runtime.lumos_last_user_activity.lock().unwrap() =
+        std::time::Instant::now() - std::time::Duration::from_secs(300);
+    let before = runtime.life_state_snapshot().unwrap();
+    let pending = runtime
+        .lumos
+        .read()
+        .unwrap()
+        .state
+        .interruption_cue
+        .clone()
+        .unwrap();
+    let platform_turn = AppCommand::new("cmd_platform", "ui.frontend", "engine.stardust.conversation", CommandKind::DialogueSendText)
+        .with_payload(serde_json::json!({"text":"continue","session_id":"same","owner":"stardust","subsystem":"conversation","turn_context":{"origin":"direct","conversation":{"sessionId":"same"}}}));
+    assert!(runtime.dispatch(platform_turn).await.unwrap().ok);
+    let interruption = AppCommand::new(
+        "cmd_platform_cancel",
+        "ui.frontend",
+        "engine.stardust.conversation",
+        CommandKind::DialogueInterrupt,
+    )
+    .with_payload(
+        serde_json::json!({"kind":"direct_send","session_id":"same","turn_id":"turn_platform"}),
+    );
+    assert!(runtime.dispatch(interruption).await.unwrap().ok);
+    let after = runtime.life_state_snapshot().unwrap();
+    assert_eq!(before["relationship"], after["relationship"]);
+    assert_eq!(
+        pending.timestamp,
+        runtime
+            .lumos
+            .read()
+            .unwrap()
+            .state
+            .interruption_cue
+            .as_ref()
+            .unwrap()
+            .timestamp
+    );
+    assert!(runtime.lumos_idle_minutes() >= 5);
+    assert!(platform.seen.lock().unwrap()[0]
+        .get("audio_context")
+        .is_none());
+    let daily = AppCommand::new(
+        "cmd_daily",
+        "ui.frontend",
+        "engine.dialogue",
+        CommandKind::DialogueSendText,
+    )
+    .with_payload(serde_json::json!({"text":"hello","session_id":"same"}));
+    assert!(runtime.dispatch(daily).await.unwrap().ok);
+    assert!(companion.seen.lock().unwrap()[0]["audio_context"]
+        .as_str()
+        .unwrap()
+        .contains("INTERRUPTION_CUE"));
+    assert!(runtime.take_interruption_cue().is_none());
+    assert_eq!(runtime.lumos_idle_minutes(), 0);
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn rejected_lumos_turn_restores_pending_cue_and_retired_payload_never_dispatches() {
+    let root = std::env::temp_dir().join(new_protocol_id("cue_recovery"));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let probe = Arc::new(OwnedDialogueProbe::new("engine.dialogue", true));
+    runtime.registry.register_object(probe.clone()).unwrap();
+    runtime.record_life_interruption(InterruptionRequest::default());
+    let rejected = AppCommand::new(
+        "cmd_reject",
+        "ui.frontend",
+        "engine.dialogue",
+        CommandKind::DialogueSendText,
+    )
+    .with_payload(serde_json::json!({"text":"hello"}));
+    assert!(runtime.dispatch(rejected).await.is_err());
+    assert!(runtime
+        .lumos
+        .read()
+        .unwrap()
+        .state
+        .interruption_cue
+        .is_some());
+    let legacy = AppCommand::new("cmd_retired", "ui.frontend", "engine.dialogue", CommandKind::DialogueSendText)
+        .with_payload(serde_json::json!({"text":"legacy","turn_context":{"rp":{"sessionId":"same","mode":"roleplay"}}}));
+    assert!(runtime.dispatch(legacy).await.is_err());
+    assert_eq!(probe.seen.lock().unwrap().len(), 1);
+    assert!(runtime.take_interruption_cue().is_some());
+    let before = runtime.life_state_snapshot().unwrap();
+    let invalid_interrupt = AppCommand::new(
+        "cmd_invalid_interrupt",
+        "ui.frontend",
+        "engine.dialogue",
+        CommandKind::DialogueInterrupt,
+    )
+    .with_payload(serde_json::json!({"kind":"direct_send","speech_id":"invalid id"}));
+    assert!(runtime.dispatch(invalid_interrupt).await.is_err());
+    assert_eq!(
+        runtime.life_state_snapshot().unwrap()["relationship"],
+        before["relationship"]
+    );
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+struct PendingActivityControllerHandler {
+    metadata: ObjectMetadata,
+    commands: Mutex<Vec<AppCommand>>,
+    started: tokio::sync::Notify,
+    cancelled: tokio::sync::Notify,
+    return_decision_on_release: bool,
+}
+
+impl PendingActivityControllerHandler {
+    fn new() -> Self {
+        Self {
+            metadata: ObjectMetadata::new(
+                "engine.stardust.conversation",
+                ObjectType::Engine,
+                "Pending Activity Controller",
+            ),
+            commands: Mutex::new(Vec::new()),
+            started: tokio::sync::Notify::new(),
+            cancelled: tokio::sync::Notify::new(),
+            return_decision_on_release: false,
+        }
+    }
+
+    fn late_reply() -> Self {
+        let mut handler = Self::new();
+        handler.return_decision_on_release = true;
+        handler
+    }
+}
+
+impl AppObject for PendingActivityControllerHandler {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+
+    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
+        Some(self)
+    }
+}
+
+impl CommandHandler for PendingActivityControllerHandler {
+    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
+        Box::pin(async move {
+            let delayed = {
+                let mut commands = self.commands.lock().unwrap();
+                commands.push(command.clone());
+                !self.return_decision_on_release
+                    || commands
+                        .iter()
+                        .filter(|seen| seen.kind == CommandKind::DialogueCustomAgent)
+                        .count()
+                        == 1
+            };
+            match command.kind {
+                CommandKind::DialogueCustomAgent => {
+                    if delayed {
+                        self.started.notify_one();
+                        self.cancelled.notified().await;
+                    }
+                    if self.return_decision_on_release {
+                        return WerewolfControllerHandler::valid()
+                            .handle_command(command)
+                            .await;
+                    }
+                    Err(AppError::Other("Activity decision was cancelled".into()))
+                }
+                CommandKind::DialogueInterrupt => {
+                    if !self.return_decision_on_release {
+                        self.cancelled.notify_one();
+                    }
+                    Ok(CommandResult::finished(&command, Value::Null))
+                }
+                _ => Err(AppError::Unsupported(
+                    "Unexpected controller command".into(),
+                )),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn runtime_stardust_activity_pause_cancels_pending_controller_without_retry_or_lumos_effects()
+{
+    let root = std::env::temp_dir().join(new_protocol_id("activity_pause"));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let controller = Arc::new(PendingActivityControllerHandler::new());
+    runtime
+        .registry
+        .register_object(controller.clone())
+        .unwrap();
+    let instance_id = "runtime_werewolf_pause";
+    for (action, target) in [("activity_create", ""), ("activity_transition", "running")] {
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    new_protocol_id("cmd_activity_setup"),
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": action,
+                    "instance_id": instance_id,
+                    "cartridge_id": "stardust.werewolf.standard7.villager",
+                    "participant_id": "user",
+                    "target": target,
+                })),
+            )
+            .await
+            .unwrap();
+    }
+    runtime.record_life_interruption(InterruptionRequest::default());
+    *runtime.lumos_last_user_activity.lock().unwrap() =
+        std::time::Instant::now() - std::time::Duration::from_secs(300);
+    let before = runtime.life_state_snapshot().unwrap();
+    let cue = runtime
+        .lumos
+        .read()
+        .unwrap()
+        .state
+        .interruption_cue
+        .clone()
+        .unwrap();
+    let branch_before = runtime
+        .stardust
+        .activities
+        .store
+        .get_main_branch(instance_id)
+        .unwrap()
+        .unwrap();
+    let audits_before = runtime
+        .stardust
+        .activities
+        .store
+        .get_audit_entries(instance_id)
+        .unwrap()
+        .len();
+
+    let pending_runtime = runtime.clone();
+    let pending = tokio::spawn(async move {
+        pending_runtime.handle_command(
+            AppCommand::new(new_protocol_id("cmd_activity_pending"), "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite)
+                .with_payload(serde_json::json!({"action":"activity_run_controllers", "instance_id":instance_id})),
+        ).await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        controller.started.notified(),
+    )
+    .await
+    .unwrap();
+    let turn_ids = runtime
+        .stardust
+        .activities
+        .controller_turn_ids(instance_id)
+        .unwrap();
+    assert_eq!(turn_ids.len(), 1);
+    assert!(runtime
+        .stardust
+        .activities
+        .controller_turn_ids("different_instance")
+        .unwrap()
+        .is_empty());
+    assert_eq!(controller.commands.lock().unwrap().len(), 1);
+
+    runtime.handle_command(
+        AppCommand::new(new_protocol_id("cmd_activity_pause"), "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite)
+            .with_payload(serde_json::json!({"action":"activity_transition", "instance_id":instance_id, "target":"paused"})),
+    ).await.unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.payload["status"], "paused");
+    assert_eq!(result.payload["actions_submitted"], 0);
+    assert!(result.payload["fault"].is_null());
+    assert!(runtime
+        .stardust
+        .activities
+        .controller_turn_ids(instance_id)
+        .unwrap()
+        .is_empty());
+
+    let commands = controller.commands.lock().unwrap().clone();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].kind, CommandKind::DialogueCustomAgent);
+    assert_eq!(commands[1].kind, CommandKind::DialogueInterrupt);
+    for command in &commands {
+        assert_eq!(command.target, "engine.stardust.conversation");
+        assert_eq!(command.payload["owner"], "stardust");
+        assert_eq!(command.payload["subsystem"], "activity");
+        assert_eq!(command.payload["session_id"], instance_id);
+        assert_eq!(command.payload["turn_id"], turn_ids[0]);
+        assert_eq!(
+            command.correlation_id.as_deref(),
+            Some(turn_ids[0].as_str())
+        );
+    }
+    assert_eq!(commands[1].payload["kind"], "turn_timeout");
+    let branch_after = runtime
+        .stardust
+        .activities
+        .store
+        .get_main_branch(instance_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(branch_before.event_count, branch_after.event_count);
+    let audits = runtime
+        .stardust
+        .activities
+        .store
+        .get_audit_entries(instance_id)
+        .unwrap();
+    assert_eq!(audits.len(), audits_before);
+    assert!(!audits
+        .iter()
+        .any(|entry| entry.kind == "activity_controller_fault"
+            || entry.kind == "activity_controller_retry"));
+    let after = runtime.life_state_snapshot().unwrap();
+    assert_eq!(before["relationship"], after["relationship"]);
+    assert_eq!(
+        cue.timestamp,
+        runtime
+            .lumos
+            .read()
+            .unwrap()
+            .state
+            .interruption_cue
+            .as_ref()
+            .unwrap()
+            .timestamp
+    );
+    assert!(runtime.lumos_idle_minutes() >= 5);
+
+    let paused = runtime
+        .handle_command(
+            AppCommand::new(
+                new_protocol_id("cmd_activity_still_paused"),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(
+                serde_json::json!({"action":"activity_run_controllers", "instance_id":instance_id}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(paused.payload["status"], "paused");
+    assert_eq!(controller.commands.lock().unwrap().len(), 2);
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn runtime_stardust_activity_dropped_controller_request_removes_registered_turn() {
+    let root = std::env::temp_dir().join(new_protocol_id("activity_drop"));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let controller = Arc::new(PendingActivityControllerHandler::new());
+    runtime
+        .registry
+        .register_object(controller.clone())
+        .unwrap();
+    let instance_id = "runtime_werewolf_drop";
+    for (action, target) in [("activity_create", ""), ("activity_transition", "running")] {
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    new_protocol_id("cmd_activity_setup"),
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": action,
+                    "instance_id": instance_id,
+                    "cartridge_id": "stardust.werewolf.standard7.villager",
+                    "participant_id": "user",
+                    "target": target,
+                })),
+            )
+            .await
+            .unwrap();
+    }
+    let pending_runtime = runtime.clone();
+    let pending = tokio::spawn(async move {
+        pending_runtime
+            .handle_command(
+                AppCommand::new(
+                    new_protocol_id("cmd_activity_dropped"),
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": "activity_run_controllers",
+                    "instance_id": instance_id,
+                })),
+            )
+            .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        controller.started.notified(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .controller_turn_ids(instance_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert!(runtime
+        .stardust
+        .activities
+        .controller_turn_ids(instance_id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(controller.commands.lock().unwrap().len(), 1);
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .store
+            .get_instance(instance_id)
+            .unwrap()
+            .unwrap()
+            .lifecycle_state,
+        "running"
+    );
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .store
+            .get_main_branch(instance_id)
+            .unwrap()
+            .unwrap()
+            .event_count,
+        0
+    );
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn runtime_stardust_activity_pause_resume_discards_old_reply_and_queued_run() {
+    let root = std::env::temp_dir().join(new_protocol_id("activity_pause_resume"));
+    let (runtime, _rx) = test_runtime_at(&root);
+    let controller = Arc::new(PendingActivityControllerHandler::late_reply());
+    runtime
+        .registry
+        .register_object(controller.clone())
+        .unwrap();
+    let instance_id = "runtime_werewolf_pause_resume";
+    for (action, target) in [("activity_create", ""), ("activity_transition", "running")] {
+        runtime
+            .handle_command(
+                AppCommand::new(
+                    new_protocol_id("cmd_activity_setup"),
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(serde_json::json!({
+                    "action": action,
+                    "instance_id": instance_id,
+                    "cartridge_id": "stardust.werewolf.standard7.seer",
+                    "participant_id": "user",
+                    "target": target,
+                })),
+            )
+            .await
+            .unwrap();
+    }
+    let pending_runtime = runtime.clone();
+    let pending = tokio::spawn(async move {
+        pending_runtime.handle_command(
+            AppCommand::new(new_protocol_id("cmd_activity_old_run"), "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite)
+                .with_payload(serde_json::json!({"action":"activity_run_controllers", "instance_id":instance_id})),
+        ).await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        controller.started.notified(),
+    )
+    .await
+    .unwrap();
+    let queued_runtime = runtime.clone();
+    let queued = async move {
+        queued_runtime.handle_command(
+            AppCommand::new(new_protocol_id("cmd_activity_queued_run"), "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite)
+                .with_payload(serde_json::json!({"action":"activity_run_controllers", "instance_id":instance_id, "resume":true})),
+        ).await
+    };
+    tokio::pin!(queued);
+    assert!(futures::poll!(&mut queued).is_pending());
+    let initial_generation = runtime
+        .stardust
+        .activities
+        .controller_generation(instance_id)
+        .unwrap();
+    let initial_hash = runtime
+        .stardust
+        .activities
+        .store
+        .get_instance(instance_id)
+        .unwrap()
+        .unwrap()
+        .state_content_hash;
+    for target in ["paused", "running"] {
+        runtime.handle_command(
+            AppCommand::new(new_protocol_id("cmd_activity_transition"), "ui.frontend", "runtime.elaina", CommandKind::SettingsWrite)
+                .with_payload(serde_json::json!({"action":"activity_transition", "instance_id":instance_id, "target":target})),
+        ).await.unwrap();
+    }
+    assert!(
+        runtime
+            .stardust
+            .activities
+            .controller_generation(instance_id)
+            .unwrap()
+            > initial_generation
+    );
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .store
+            .get_instance(instance_id)
+            .unwrap()
+            .unwrap()
+            .state_content_hash,
+        initial_hash
+    );
+    controller.cancelled.notify_one();
+    let old = tokio::time::timeout(std::time::Duration::from_secs(5), pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.payload["status"], "cancelled");
+    assert_eq!(old.payload["actions_submitted"], 0);
+    assert!(old.payload["fault"].is_null());
+    let queued = tokio::time::timeout(std::time::Duration::from_secs(5), queued)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.payload["status"], "cancelled");
+    assert_eq!(queued.payload["actions_submitted"], 0);
+    assert_eq!(controller.commands.lock().unwrap().len(), 2);
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .store
+            .get_main_branch(instance_id)
+            .unwrap()
+            .unwrap()
+            .event_count,
+        0
+    );
+    assert_eq!(
+        runtime
+            .stardust
+            .activities
+            .store
+            .get_instance(instance_id)
+            .unwrap()
+            .unwrap()
+            .lifecycle_state,
+        "running"
+    );
+    assert!(!runtime
+        .stardust
+        .activities
+        .store
+        .get_audit_entries(instance_id)
+        .unwrap()
+        .iter()
+        .any(|entry| entry.kind == "activity_controller_fault"
+            || entry.kind == "activity_controller_retry"));
+    let fresh = runtime
+        .handle_command(
+            AppCommand::new(
+                new_protocol_id("cmd_activity_new_run"),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(
+                serde_json::json!({"action":"activity_run_controllers", "instance_id":instance_id}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh.payload["status"], "waiting_human");
+    assert_eq!(fresh.payload["actions_submitted"], 2);
+    assert_eq!(
+        controller
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| seen.kind == CommandKind::DialogueCustomAgent)
+            .count(),
+        3
+    );
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(root);
 }

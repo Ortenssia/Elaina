@@ -14,6 +14,30 @@ pub fn build_clients(config: &RuntimeConfig) -> HashMap<String, OpenAiCompatClie
         .collect()
 }
 
+/// Build clients from a neutral provider snapshot without an owner's business configuration.
+pub fn build_clients_for_providers(
+    providers: &HashMap<String, crate::infra::loader::config::ProviderConfig>,
+) -> HashMap<String, OpenAiCompatClient> {
+    providers
+        .iter()
+        .map(|(name, provider)| {
+            (
+                name.clone(),
+                OpenAiCompatClient::new(
+                    provider.base_url.clone(),
+                    provider.api_key.clone(),
+                    provider.timeout_seconds,
+                    provider.max_tokens,
+                    provider.temperature,
+                )
+                .with_api_type(provider.api_type)
+                .with_model_parameters(provider.model_parameters.clone())
+                .with_request_context_budget(None, 4096),
+            )
+        })
+        .collect()
+}
+
 /// Resolve a provider from the same config snapshot as the selected model.
 /// Call at a request boundary so saved connection changes take effect without
 /// replacing a client while an earlier request is in flight.

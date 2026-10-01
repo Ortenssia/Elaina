@@ -2,20 +2,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub const RP_BEAT_SCHEMA_ID: &str = "elaina.rp-beat.v1";
-pub const RP_CONTEXT_SCHEMA_ID: &str = "elaina.rp-context.v1";
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RpMode {
-    #[default]
-    Companion,
-    Roleplay,
-}
+pub const CONVERSATION_BEAT_SCHEMA_ID: &str = "elaina.stardust.conversation-beat.v1";
+pub const CONVERSATION_CONTEXT_SCHEMA_ID: &str = "elaina.stardust.conversation-context.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpDirectorSettings {
+pub struct ConversationDirectorSettings {
     pub pace: String,
     pub initiative: String,
     pub narration: String,
@@ -23,7 +15,7 @@ pub struct RpDirectorSettings {
     pub allow_user_actions: bool,
 }
 
-impl Default for RpDirectorSettings {
+impl Default for ConversationDirectorSettings {
     fn default() -> Self {
         Self {
             pace: "natural".into(),
@@ -35,7 +27,7 @@ impl Default for RpDirectorSettings {
     }
 }
 
-impl RpDirectorSettings {
+impl ConversationDirectorSettings {
     pub fn normalize(&mut self) {
         self.pace = one_of(&self.pace, &["slow", "natural", "fast"], "natural");
         self.initiative = one_of(
@@ -68,15 +60,14 @@ fn one_of(value: &str, allowed: &[&str], fallback: &str) -> String {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct RpTurnContext {
+pub struct ConversationTurnContext {
     pub session_id: String,
-    pub mode: RpMode,
     pub alternative_of_turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpBeat {
+pub struct ConversationBeat {
     pub schema_id: String,
     pub sequence: u64,
     pub narration_zh: String,
@@ -89,10 +80,10 @@ pub struct RpBeat {
     pub final_beat: bool,
 }
 
-impl Default for RpBeat {
+impl Default for ConversationBeat {
     fn default() -> Self {
         Self {
-            schema_id: RP_BEAT_SCHEMA_ID.into(),
+            schema_id: CONVERSATION_BEAT_SCHEMA_ID.into(),
             sequence: 0,
             narration_zh: String::new(),
             speech_zh: String::new(),
@@ -106,17 +97,17 @@ impl Default for RpBeat {
     }
 }
 
-impl RpBeat {
+impl ConversationBeat {
     /// Chinese text that the character actually says.
     ///
-    /// This is the only RP field allowed to become the companion bubble's
+    /// This is the only Stardust conversation field allowed to become the companion bubble's
     /// final display authority. Narration remains structured transcript data.
     pub fn spoken_zh(&self) -> String {
         self.speech_zh.trim().to_string()
     }
 
-    /// Chinese transcript context for the dedicated RP surface and the next
-    /// RP turn. This must never be reused as companion-bubble text.
+    /// Chinese transcript context for the dedicated Stardust conversation surface and the next
+    /// Stardust conversation turn. This must never be reused as companion-bubble text.
     pub fn transcript_zh(&self) -> String {
         match (
             self.narration_zh.trim().is_empty(),
@@ -132,7 +123,7 @@ impl RpBeat {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpSceneDelta {
+pub struct ConversationSceneDelta {
     pub location: Option<String>,
     pub time_label: Option<String>,
     pub relationship_beat: Option<String>,
@@ -145,7 +136,7 @@ pub struct RpSceneDelta {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpSceneState {
+pub struct ConversationSceneState {
     pub revision: u64,
     pub location: String,
     pub time_label: String,
@@ -159,17 +150,17 @@ pub struct RpSceneState {
     pub recent_motions: Vec<String>,
 }
 
-impl Default for RpSceneState {
+impl Default for ConversationSceneState {
     fn default() -> Self {
         Self {
             revision: 0,
-            location: "日常陪伴空间".into(),
+            location: "星尘会话空间".into(),
             time_label: "现在".into(),
             participants: vec!["user".into(), "elaina".into()],
             character_positions: BTreeMap::new(),
             held_objects: BTreeMap::new(),
             open_threads: Vec::new(),
-            relationship_beat: "everyday_companionship".into(),
+            relationship_beat: "conversation_opening".into(),
             tension: 20,
             recent_openings: Vec::new(),
             recent_motions: Vec::new(),
@@ -177,8 +168,8 @@ impl Default for RpSceneState {
     }
 }
 
-impl RpSceneState {
-    pub fn apply_delta(&mut self, delta: RpSceneDelta) {
+impl ConversationSceneState {
+    pub fn apply_delta(&mut self, delta: ConversationSceneDelta) {
         if let Some(location) = bounded_text(delta.location, 120) {
             self.location = location;
         }
@@ -231,7 +222,7 @@ impl RpSceneState {
         self.revision = self.revision.saturating_add(1);
     }
 
-    pub fn record_beat(&mut self, beat: &RpBeat) {
+    pub fn record_beat(&mut self, beat: &ConversationBeat) {
         if let Some(opening) = beat
             .speech_zh
             .split(['。', '！', '？', '!', '?'])
@@ -264,7 +255,7 @@ fn push_bounded_unique(values: &mut Vec<String>, value: String, max: usize) {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpStyleExample {
+pub struct ConversationStyleExample {
     pub id: String,
     pub tags: Vec<String>,
     pub user: String,
@@ -274,7 +265,7 @@ pub struct RpStyleExample {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpWorldBookEntry {
+pub struct ConversationWorldBookEntry {
     pub key: String,
     pub secondary_keys: Vec<String>,
     pub content: String,
@@ -292,28 +283,28 @@ pub struct ImportedCharacterCard {
     pub scenario: String,
     pub first_message: String,
     pub alternate_greetings: Vec<String>,
-    pub style_examples: Vec<RpStyleExample>,
-    pub world_book: Vec<RpWorldBookEntry>,
+    pub style_examples: Vec<ConversationStyleExample>,
+    pub world_book: Vec<ConversationWorldBookEntry>,
     pub quarantined_fields: Vec<String>,
     pub reviewed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpAlternative {
+pub struct ConversationAlternative {
     pub id: String,
     pub turn_id: String,
     pub user_input: String,
-    pub beats: Vec<RpBeat>,
-    pub scene_before: RpSceneState,
-    pub scene_deltas: Vec<RpSceneDelta>,
+    pub beats: Vec<ConversationBeat>,
+    pub scene_before: ConversationSceneState,
+    pub scene_deltas: Vec<ConversationSceneDelta>,
     pub selected: bool,
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpBranch {
+pub struct ConversationBranch {
     pub id: String,
     pub parent_branch_id: Option<String>,
     pub fork_turn_id: Option<String>,
@@ -322,32 +313,30 @@ pub struct RpBranch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RpSession {
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct ConversationSession {
     pub id: String,
-    pub mode: RpMode,
-    pub director: RpDirectorSettings,
-    pub scene: RpSceneState,
+    pub director: ConversationDirectorSettings,
+    pub scene: ConversationSceneState,
     pub active_character_id: String,
     pub active_branch_id: String,
-    pub branches: Vec<RpBranch>,
-    pub alternatives: Vec<RpAlternative>,
+    pub branches: Vec<ConversationBranch>,
+    pub alternatives: Vec<ConversationAlternative>,
     pub imported_cards: Vec<ImportedCharacterCard>,
-    pub last_prompt_trace: Option<RpPromptTrace>,
+    pub last_prompt_trace: Option<ConversationPromptTrace>,
     pub updated_at: String,
 }
 
-impl Default for RpSession {
+impl Default for ConversationSession {
     fn default() -> Self {
         let now = chrono::Utc::now().to_rfc3339();
         Self {
-            id: "roleplay.default".into(),
-            mode: RpMode::Roleplay,
-            director: RpDirectorSettings::default(),
-            scene: RpSceneState::default(),
+            id: "stardust.default".into(),
+            director: ConversationDirectorSettings::default(),
+            scene: ConversationSceneState::default(),
             active_character_id: "elaina".into(),
             active_branch_id: "main".into(),
-            branches: vec![RpBranch {
+            branches: vec![ConversationBranch {
                 id: "main".into(),
                 parent_branch_id: None,
                 fork_turn_id: None,
@@ -362,9 +351,18 @@ impl Default for RpSession {
     }
 }
 
+impl ConversationSession {
+    /// Bind finalization to the complete authoritative preparation snapshot.
+    /// Struct field order and BTreeMap content produce stable serialized bytes.
+    pub fn snapshot_hash(&self) -> crate::Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpPromptTraceEntry {
+pub struct ConversationPromptTraceEntry {
     pub source: String,
     pub trust: String,
     pub token_estimate: usize,
@@ -374,12 +372,72 @@ pub struct RpPromptTraceEntry {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct RpPromptTrace {
+pub struct ConversationPromptTrace {
     pub session_id: String,
     pub turn_id: String,
-    pub entries: Vec<RpPromptTraceEntry>,
+    pub entries: Vec<ConversationPromptTraceEntry>,
     pub total_token_estimate: usize,
     pub assembly_hash: String,
+}
+
+/// Platform-owned conversation persistence. Daily memory and LifeState are not
+/// part of this port; callers receive only conversation content and branches.
+pub trait ConversationStore: Send + Sync {
+    fn get_or_create(&self, session_id: &str) -> crate::Result<ConversationSession>;
+    fn prepare_turn(
+        &self,
+        session_id: &str,
+        director: ConversationDirectorSettings,
+    ) -> crate::Result<ConversationSession>;
+    fn record_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        user_input: &str,
+        beats: Vec<ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
+        alternative_of_turn_id: Option<&str>,
+        prompt_trace: Option<ConversationPromptTrace>,
+    ) -> crate::Result<ConversationSession>;
+    /// The guard is checked in the same transaction as the turn write. Stores
+    /// without conditional publication must refuse instead of weakening it.
+    fn record_turn_checked(
+        &self,
+        _session_id: &str,
+        _prepared_branch_id: &str,
+        _prepared_snapshot_hash: &str,
+        _turn_id: &str,
+        _user_input: &str,
+        _beats: Vec<ConversationBeat>,
+        _scene_deltas: Vec<ConversationSceneDelta>,
+        _alternative_of_turn_id: Option<&str>,
+        _prompt_trace: Option<ConversationPromptTrace>,
+    ) -> crate::Result<ConversationSession> {
+        Err(crate::AppError::Unsupported(
+            "Conditional conversation publication is unavailable".into(),
+        ))
+    }
+    fn select_alternative(
+        &self,
+        session_id: &str,
+        alternative_id: &str,
+    ) -> crate::Result<ConversationSession>;
+    fn create_branch(
+        &self,
+        session_id: &str,
+        fork_turn_id: Option<&str>,
+    ) -> crate::Result<ConversationSession>;
+    fn import_character_card(
+        &self,
+        session_id: &str,
+        raw: &serde_json::Value,
+    ) -> crate::Result<ConversationSession>;
+    fn review_character_card(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+    ) -> crate::Result<ConversationSession>;
 }
 
 #[cfg(test)]
@@ -387,18 +445,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn realtime_rp_scene_delta_is_bounded_and_monotonic() {
-        let mut scene = RpSceneState::default();
-        scene.apply_delta(RpSceneDelta {
+    fn conversation_scene_delta_is_bounded_and_monotonic() {
+        let mut scene = ConversationSceneState::default();
+        scene.apply_delta(ConversationSceneDelta {
             location: Some("魔法学院图书馆".into()),
             tension: Some(240),
             add_open_threads: vec!["寻找失踪的魔导书".into()],
-            ..RpSceneDelta::default()
+            ..ConversationSceneDelta::default()
         });
         assert_eq!(scene.revision, 1);
         assert_eq!(scene.location, "魔法学院图书馆");
         assert_eq!(scene.tension, 100);
         assert_eq!(scene.open_threads, vec!["寻找失踪的魔导书"]);
     }
-
 }

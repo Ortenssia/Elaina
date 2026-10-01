@@ -1,0 +1,139 @@
+//! Stardust's composition boundary. Conversation and Activity share platform
+//! ownership while keeping separate stores, execution, and recovery state.
+use crate::infra::database::json_conversation::JsonConversationStore;
+use crate::interface::ActivityStore;
+use crate::service::stardust::conversation::ConversationService;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub struct StardustPlatform {
+    pub conversations: Arc<JsonConversationStore>,
+    pub(crate) activities: ActivitySubsystem,
+    conversation_service: OnceLock<Arc<ConversationService>>,
+}
+
+impl StardustPlatform {
+    pub fn new(
+        conversations: Arc<JsonConversationStore>,
+        activity_store: Arc<dyn ActivityStore>,
+    ) -> Self {
+        Self {
+            conversations,
+            activities: ActivitySubsystem::new(activity_store),
+            conversation_service: OnceLock::new(),
+        }
+    }
+    pub fn attach_conversation_service(
+        &self,
+        service: Arc<ConversationService>,
+    ) -> crate::Result<()> {
+        self.conversation_service.set(service).map_err(|_| {
+            crate::AppError::Other("Stardust conversation execution is already composed".into())
+        })
+    }
+    pub fn conversation_service(&self) -> Option<Arc<ConversationService>> {
+        self.conversation_service.get().cloned()
+    }
+}
+
+pub(crate) struct ActivitySubsystem {
+    pub store: Arc<dyn ActivityStore>,
+    pub engines: Mutex<HashMap<String, crate::engine::activity::ActivityEngine>>,
+    pub controller_operation: tokio::sync::Mutex<()>,
+    controller_turns: Mutex<HashMap<String, HashSet<String>>>,
+    controller_generations: Mutex<HashMap<String, u64>>,
+    pub controller_faults: Mutex<HashMap<String, serde_json::Value>>,
+    pub pending_god_batches: Mutex<HashMap<String, crate::service::god::GodPreview>>,
+}
+impl ActivitySubsystem {
+    pub fn new(store: Arc<dyn ActivityStore>) -> Self {
+        Self {
+            store,
+            engines: Mutex::new(HashMap::new()),
+            controller_operation: tokio::sync::Mutex::new(()),
+            controller_turns: Mutex::new(HashMap::new()),
+            controller_generations: Mutex::new(HashMap::new()),
+            controller_faults: Mutex::new(HashMap::new()),
+            pending_god_batches: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn controller_generation(&self, instance_id: &str) -> crate::Result<u64> {
+        Ok(*self
+            .controller_generations
+            .lock()
+            .map_err(|_| {
+                crate::AppError::Other(
+                    "Activity controller generation registry lock poisoned".into(),
+                )
+            })?
+            .get(instance_id)
+            .unwrap_or(&0))
+    }
+
+    /// Call while holding the Activity engine lock so transitions and action
+    /// commits observe one generation boundary.
+    pub fn invalidate_controller_generation(&self, instance_id: &str) -> crate::Result<()> {
+        let mut generations = self.controller_generations.lock().map_err(|_| {
+            crate::AppError::Other("Activity controller generation registry lock poisoned".into())
+        })?;
+        let generation = generations.entry(instance_id.to_string()).or_default();
+        *generation = generation.checked_add(1).ok_or_else(|| {
+            crate::AppError::Other("Activity controller generation exhausted".into())
+        })?;
+        Ok(())
+    }
+
+    pub fn register_controller_turn(
+        &self,
+        instance_id: &str,
+        turn_id: String,
+    ) -> crate::Result<ActivityControllerTurn<'_>> {
+        self.controller_turns
+            .lock()
+            .map_err(|_| {
+                crate::AppError::Other("Activity controller turn registry lock poisoned".into())
+            })?
+            .entry(instance_id.to_string())
+            .or_default()
+            .insert(turn_id.clone());
+        Ok(ActivityControllerTurn {
+            subsystem: self,
+            instance_id: instance_id.to_string(),
+            turn_id,
+        })
+    }
+
+    pub fn controller_turn_ids(&self, instance_id: &str) -> crate::Result<Vec<String>> {
+        Ok(self
+            .controller_turns
+            .lock()
+            .map_err(|_| {
+                crate::AppError::Other("Activity controller turn registry lock poisoned".into())
+            })?
+            .get(instance_id)
+            .map(|turns| turns.iter().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
+/// Keeps an in-flight controller address visible until its request completes
+/// or the caller drops the request future.
+pub(crate) struct ActivityControllerTurn<'a> {
+    subsystem: &'a ActivitySubsystem,
+    instance_id: String,
+    turn_id: String,
+}
+
+impl Drop for ActivityControllerTurn<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut instances) = self.subsystem.controller_turns.lock() {
+            if let Some(turns) = instances.get_mut(&self.instance_id) {
+                turns.remove(&self.turn_id);
+                if turns.is_empty() {
+                    instances.remove(&self.instance_id);
+                }
+            }
+        }
+    }
+}

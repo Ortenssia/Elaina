@@ -1,6 +1,6 @@
 //! Strict streamed wire decoder for the desktop Companion surface.
 //!
-//! RP has a different schema and parser. Sharing is limited to small JSON and
+//! Stardust has a different schema and parser. Sharing is limited to small JSON and
 //! language-validation helpers; a field from one surface cannot be accepted by
 //! the other surface and then discarded later.
 
@@ -10,7 +10,7 @@ use crate::domain::life::presentation::CompanionStateSnapshot;
 
 use crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID;
 use crate::service::dialogue::language_guard::looks_like_japanese;
-use crate::service::dialogue::rp::{
+use crate::service::ndjson::{
     complete_json_object_len, contains_han, normalize_voice_language, reject_unknown_fields,
     require_fields, valid_motion,
 };
@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn companion_parser_accepts_its_schema_and_rejects_rp_fields() {
+    fn companion_parser_accepts_its_schema_and_rejects_platform_fields() {
         let mut parser = CompanionBeatStreamParser::new(2, "ja");
         assert_eq!(parser.push(&line(1, true)).unwrap().len(), 1);
         assert_eq!(parser.finish().unwrap().spoken_zh(), "我当然记得你。");
@@ -354,7 +354,7 @@ mod tests {
         let mut rejects_rp = CompanionBeatStreamParser::new(2, "ja");
         let rp = serde_json::json!({
             "type": "beat",
-            "schemaId": "elaina.rp-beat.v1",
+            "schemaId": "elaina.stardust.conversation-beat.v1",
             "sequence": 1,
             "narrationZh": "她抬起眼。",
             "speechZh": "我记得。",

@@ -14,18 +14,18 @@ mod agent_profiles;
 mod character;
 mod coding_agent;
 pub(crate) mod config;
+mod conversation;
 mod diagnostics;
-mod life;
 mod handbook;
+mod life;
 mod memory;
 mod model_catalog;
-mod tts_export;
 mod platform_compatibility;
 pub(crate) mod proactive;
 mod read;
 mod release;
-mod rp;
 mod scheduler;
+mod tts_export;
 
 mod social_account_read;
 mod social_account_write;
@@ -326,5 +326,4 @@ fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKi
 #[cfg(test)]
 mod tests {
     use super::governed_companion_interaction_delta;
-
 }

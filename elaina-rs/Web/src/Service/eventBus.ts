@@ -1,10 +1,11 @@
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
-import type { ObjectEventEnvelope } from "./rpBeatEvents";
+import type { ObjectEventEnvelope } from "./objectEvents";
 import type { TtsActivationState } from "./tts";
 
-export { matchRoleplayBeatEvent, parseRpBeatEvent } from "./rpBeatEvents";
-export type { ObjectEventEnvelope, ParsedRpBeatEvent } from "./rpBeatEvents";
+export { matchStardustBeatEvent, parseConversationBeatEvent } from "./conversationBeatEvents";
+export type { ParsedConversationBeatEvent } from "./conversationBeatEvents";
+export type { ObjectEventEnvelope } from "./objectEvents";
 
 const waitForEventRegistrationTurn = () =>
   new Promise<void>((resolve) => window.setTimeout(resolve, 0));

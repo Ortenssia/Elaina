@@ -3473,7 +3473,7 @@ Commit: `refactor(dialogue): isolate Lumos and Stardust prompts`.
 
 ## Lumos / Stardust Backend Ownership Decoupling — 2026-10-01
 
-Status: proposed; planning only. Implementation has not started.
+Status: implementation and background acceptance complete on 2026-10-01.
 
 ### Purpose And Architecture Context
 
@@ -3837,3 +3837,166 @@ part of completion, not a deferred follow-up.
 Initial planning commit: `b6dc504` (`docs: plan Lumos and Stardust backend decoupling`).
 Platform clarification commit: `5a60129` (`docs: clarify Stardust platform ownership in decoupling plan`).
 Commit: `docs: require full RP retirement after Stardust migration`.
+
+### Implementation Start Record — 2026-10-01
+
+Authorized scope: Implement both frontend and backend ownership separation,
+migrate saved chapter content/configuration into Stardust, and retire active RP
+contracts completely before acceptance. Existing Startup-presentation work in
+the worktree is unrelated and must be preserved and excluded from this task's
+commits.
+
+Execution partition: Root owns runtime composition, transport routing, operation
+identity, cross-layer integration and verification. Parallel audits establish
+conversation execution extraction, domain/store/config migration, and Web
+contract/gate changes before implementation ownership is assigned. Contract
+changes are coordinated at the platform boundary; Stardust has conversation
+and Activity subsystems without an RP mode selector.
+
+Environment: The default sandbox currently fails before creating shell
+processes. Read-only host execution succeeds through the configured automatic
+approval reviewer. No source changes have been made at this checkpoint.
+Verification and Startup synchronization remain pending.
+
+
+### Cutover Progress Record — 2026-10-01
+
+The implementation is staged as one coordinated contract cutover: owner routing,
+DTOs/config/store schemas, maintained callers and retirement gates must agree.
+The independent Startup repair commit `265f1dd` is preserved. Completion will
+also synchronize the current architecture status in
+`Docs/OBJECT_ARCHITECTURE_STATUS.md` with the accepted platform boundary.
+
+Local data cutover has completed: two sessions and two branches migrated to
+`Data/Runtime/Stardust/conversations.json`, with exact semantic equivalence to
+the converted original catalog and settings. This local catalog had no cards
+or alternatives; representative content/metadata coverage is provided by the
+migration and production-store fixtures. Original inputs and a checksum
+manifest are retained under ignored `Backups/stardust-migration/`. A second
+`--apply` returned `already_migrated`. A background native checker using the
+production `load_runtime_config` and `JsonConversationStore` accepted the real
+migrated files, reopened both sessions, and verified both files remained byte
+identical. Local settings, user data, credentials and backups are excluded from
+Git. Functional regressions and exact Startup artifact acceptance are the
+remaining completion checks.
+
+
+### Implementation Result Record — 2026-10-01
+
+Changed:
+
+- Lumos owns daily conversation, Life/relationship effects, daily memory,
+  interruption cues and idle/proactive timing through `LumosDialogueService`.
+  Core runtime validates owner/target/session before companion effects; every
+  transport uses the same cue and idle rules. Rejected sends restore claimed
+  cues, and Stardust sends/cancellations do not change Lumos state.
+- `StardustPlatform` composes Conversation and Activity. Conversation execution
+  owns projected settings, independent model/persona routes, its typed content
+  store and a narrow participant-scoped room-history port. It has no Lumos
+  memory/profile/Life service dependency. Activity retains authoritative state,
+  projections, action validation, replay and governed effect controls.
+- Separate owner actors and per-operation cancellation tokens isolate identical
+  textual IDs across owners/subsystems/sessions. Conversation sessions retain
+  accepted enqueue order; cancelled queued/request futures cannot execute later
+  or cancel active peers. Activity requests carry instance/turn identity;
+  lifecycle generations reject pre-pause responses, retries and queued runs,
+  including quick resume. Projection, legal schemas and state hash are captured
+  together, and cancellation snapshots exclude newly resumed requests.
+- Active RP modules, mode selectors, DTOs, schemas, settings namespaces,
+  event/UI routes, loaders, error contracts and gate names are retired. The
+  application accepts only Stardust content schemas and routes. Maintained Web
+  room callers route to Stardust; legacy requests fail closed. Earlier RP-named
+  planning records are historical. Bounded offline migration/negative fixtures
+  identify old input; ignored rollback copies and unrelated installed phonetic
+  TTS checkpoint names are outside the active business namespace.
+- Room history is excluded from daily retrieval, adjacent-turn expansion,
+  snapshots/counts, consolidation and all daily-history cleanup paths. Room
+  exchanges persist atomically without daily derivation jobs. In-flight
+  conversation finalization verifies the prepared branch and content snapshot
+  before writing, preserving newer authoritative session changes.
+- Web settings refresh slices report independent loading/error/unavailable
+  states and reject stale reads after newer reads or local mutations. Shared
+  provider/speech presentation infrastructure remains accessible through
+  explicit ownership and operation identities. Configuration ownership and
+  current architecture documentation now describe this platform boundary.
+
+Verified:
+
+- Native Windows `cargo build -p elaina-core` and `cargo check --workspace`
+  passed. Functional tests ran after the affected build, with PostgreSQL tests
+  using isolated schemas and deterministic providers on loopback addresses.
+- Final passing scoped Rust runs cover **194 distinct tests** (overlapping
+  filters counted once): conversation store 6, PostgreSQL memory 7, config 14,
+  Lumos service 43, Stardust service 16, actual dialogue actors 6, multimodal
+  actor 1, dialogue actor primitives 4, multimodal 6, Stardust domain 1,
+  Runtime 36, interface 22 and Activity filter 36. Commands use
+  `cargo test -p elaina-core --lib <filter> -- --test-threads=1`;
+  config was also confirmed against the newly compiled native test executable.
+- Actual actor fixtures verify independent owners/platform sessions, reused IDs,
+  wrong-session interruption, queued/drop cancellation, fresh tokens, accepted
+  order and real loopback ASR retaining the configured session and pending cue.
+  Actual speech actor fixtures reject foreign session/surface/turn cancellation
+  while other streams finish, with no synthesis or paid calls.
+- `npm run build` passed TypeScript, all Web gates and Vite. The updated
+  retirement inventory scans core, Tauri and Web symbols/error contracts plus
+  default configuration. Core boundaries passed with zero known debt and no
+  new exceptions. Migration Python tests passed **8/8**. Markdown local links,
+  staged planning guard and CRLF-aware Git whitespace checks passed.
+
+Real-run result:
+
+- The real local catalog/config migration passed check, apply, exact converted
+  content/config equivalence, backup checksum verification and idempotent
+  re-apply. Two sessions/two branches were preserved; the retired live save was
+  removed only after verified publication. Production Rust loaders accepted and
+  reopened the real migrated files without changing their bytes.
+- Background `Startup/elaina-tauri-debug.exe --reliability-smoke` passed with
+  verified native exit **0**, empty stderr and JSON `ok: true`. It confirmed 8
+  embedded assets and `assets/index-BLEP14oO.js`, independent Stardust model and
+  persona, no chapter tools, a generated conversation turn, two branches,
+  scene authority and exact restart equivalence. Its actual actor report passed
+  concurrent owners/platform sessions, reused IDs, scoped cancellation,
+  cancelled-future queue release, terminal identity and fresh-token checks.
+  The harness used temporary stores, isolated PostgreSQL and deterministic
+  local HTTP providers; normal GUI startup was bypassed.
+
+Startup sync result:
+
+- Supported Windows `scripts/deploy-debug.ps1 -SkipWeb -NoRestart` rebuilt the
+  debug client, verified current embedded Web inputs and synchronized the
+  repository-root Startup executable. SHA-256 for built and deployed files:
+  `E8649F4DD6358FCCF00423E0887AA0D51F51CC09251C03601F21DDDAC295CE57`.
+  The previous build is retained as `elaina-tauri-debug.previous.exe`. No
+  running user application needed stopping or restarting.
+
+Problems encountered:
+
+- Default sandbox process creation failed; authorized host execution through
+  the automatic reviewer provided native tool access. An initial extraction
+  crossed the core service/engine boundary; composition moved to Runtime rather
+  than adding gate debt. Intermediate compile/signature mismatches were fixed.
+- Strict companion decoding initially rejected a historically ignored TTS key;
+  targeted retired-namespace rejection preserves the existing non-RP behavior.
+  Three migrated/older fixture assertions had obsolete scene/error/greeting
+  wording; they now verify complete scene or typed policy semantics.
+- Workspace compilation found two remaining shell idle-field references;
+  both now read the Runtime-owned Lumos clock. PowerShell native return-code
+  handling was unreliable in the host, so ignored adapters wait on actual Cargo
+  processes and explicit .NET process handles; no application deployment script
+  weakening or approval bypass was introduced.
+
+Remaining risks/follow-up:
+
+- Live model wording, audible voice, foreground appearance and sustained
+  24-hour behavior are unverified. Native acceptance is currently Windows;
+  this task does not claim Linux/macOS packaging acceptance.
+- Cancellation observed before a room-history write begins prevents it. A
+  transaction already started may commit; paired records remain atomic.
+  Activity pause rejects old decisions rather than rolling back prior facts.
+- Existing test-helper unused/dead-code warnings and the Vite main-chunk size
+  warning remain. Local migration backups may contain credentials and remain
+  ignored. Rollback requires restoring the matching artifact, settings and
+  catalog together; backups are not a final-runtime compatibility loader.
+- No decoupling or RP-business-retirement implementation remains deferred.
+
+Commit: `refactor(stardust): decouple platform ownership and retire RP`.

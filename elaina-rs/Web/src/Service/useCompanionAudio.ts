@@ -15,9 +15,9 @@ import type {
 } from "./commandBus";
 import {
   readAudioSurfaceOwner,
-  readRoleplayAudioGrant,
+  readStardustAudioGrant,
   subscribeAudioSurfaceOwner,
-  subscribeRoleplayAudioGrant,
+  subscribeStardustAudioGrant,
   type AudioSurfaceOwner,
 } from "./audioSurfaceLease";
 
@@ -26,7 +26,7 @@ export type AudioPlaybackSurfaceScope = AudioSurfaceOwner | "all";
 export interface CompanionAudioPlaybackCallbacks {
   surface?: AudioSurfaceOwner;
   sessionId?: string;
-  roleplayGrantToken?: string;
+  stardustGrantToken?: string;
   intentEpoch?: number;
   turnId?: string;
   speechId?: string;
@@ -52,7 +52,7 @@ export const useCompanionAudio = () => {
   type PlaybackOwner = {
     surface: AudioSurfaceOwner;
     sessionId?: string;
-    roleplayGrantToken?: string;
+    stardustGrantToken?: string;
     intentEpoch: number;
     turnId?: string;
     speechId?: string;
@@ -78,7 +78,7 @@ export const useCompanionAudio = () => {
   const surfaceOwnerRef = useRef(readAudioSurfaceOwner());
   const intentEpochRef = useRef<Record<AudioSurfaceOwner, number>>({
     companion: 0,
-    roleplay: 0,
+    stardust: 0,
   });
   const expectedSpeechRef = useRef<{ speechId: string; intentEpoch: number } | null>(null);
 
@@ -92,10 +92,10 @@ export const useCompanionAudio = () => {
       ) {
         return false;
       }
-      if (surface !== "roleplay") return true;
-      const grant = readRoleplayAudioGrant();
+      if (surface !== "stardust") return true;
+      const grant = readStardustAudioGrant();
       return grant !== null
-        && grant.token === callbacks.roleplayGrantToken
+        && grant.token === callbacks.stardustGrantToken
         && grant.sessionId === callbacks.sessionId
         && grant.turnId === callbacks.turnId;
     },
@@ -127,7 +127,7 @@ export const useCompanionAudio = () => {
     const playbackOwner = {
       surface: playbackSurface,
       sessionId: next.callbacks.sessionId,
-      roleplayGrantToken: next.callbacks.roleplayGrantToken,
+      stardustGrantToken: next.callbacks.stardustGrantToken,
       intentEpoch: next.callbacks.intentEpoch!,
       turnId: next.callbacks.turnId,
       speechId: next.callbacks.speechId,
@@ -209,7 +209,7 @@ export const useCompanionAudio = () => {
   ) => {
     if (scope === "all") {
       intentEpochRef.current.companion += 1;
-      intentEpochRef.current.roleplay += 1;
+      intentEpochRef.current.stardust += 1;
     } else {
       intentEpochRef.current[scope] += 1;
     }
@@ -258,7 +258,7 @@ export const useCompanionAudio = () => {
     }
     if (activeAudioRef.current === null) processQueue();
     return scope === "all"
-      ? Math.max(intentEpochRef.current.companion, intentEpochRef.current.roleplay)
+      ? Math.max(intentEpochRef.current.companion, intentEpochRef.current.stardust)
       : intentEpochRef.current[scope];
   }, [mouthSignal, processQueue, transitionSpeechPlayback]);
 
@@ -377,26 +377,26 @@ export const useCompanionAudio = () => {
     if (previousOwner !== owner) stopAudio("window_change", previousOwner);
   }), [processQueue, stopAudio]);
 
-  useEffect(() => subscribeRoleplayAudioGrant(() => {
+  useEffect(() => subscribeStardustAudioGrant(() => {
     const active = activePlaybackRef.current ?? speechOwnerRef.current;
-    if (active?.surface === "roleplay") {
+    if (active?.surface === "stardust") {
       const callbacks: CompanionAudioPlaybackCallbacks = {
         surface: active.surface,
         sessionId: active.sessionId,
-        roleplayGrantToken: active.roleplayGrantToken,
+        stardustGrantToken: active.stardustGrantToken,
         turnId: active.turnId,
         intentEpoch: active.intentEpoch,
       };
       if (!ownsPlaybackEntry(callbacks)) {
-        stopAudio("window_change", "roleplay");
+        stopAudio("window_change", "stardust");
         return;
       }
     }
     if (queueRef.current.some((entry) => (
-      (entry.callbacks.surface ?? "companion") === "roleplay"
+      (entry.callbacks.surface ?? "companion") === "stardust"
       && !ownsPlaybackEntry(entry.callbacks)
     ))) {
-      stopAudio("window_change", "roleplay");
+      stopAudio("window_change", "stardust");
     }
   }), [ownsPlaybackEntry, stopAudio]);
 

@@ -1,6 +1,6 @@
 pub mod agent_memory;
 pub mod handbook;
-pub mod json_rp;
+pub mod json_conversation;
 pub mod models;
 pub mod postgres;
 pub mod postgres_activity;
@@ -138,6 +138,36 @@ pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
         limit: usize,
         session_id: &str,
     ) -> Result<Vec<DialogueTurn>>;
+
+    /// Publish an isolated room exchange atomically without daily derivation.
+    fn record_room_exchange(
+        &self,
+        _session_id: &str,
+        _participant: &str,
+        _context: &str,
+        _reply: &str,
+    ) -> Result<()> {
+        Err(crate::AppError::Unsupported(
+            "Room exchange persistence is unavailable".into(),
+        ))
+    }
+
+    /// Explicit Stardust room projection. It never falls back to daily recall.
+    fn get_recent_room_turns(&self, _limit: usize, _session_id: &str) -> Result<Vec<DialogueTurn>> {
+        Err(crate::AppError::Unsupported(
+            "Room history projection is unavailable".into(),
+        ))
+    }
+    fn search_room_history(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _session_id: &str,
+    ) -> Result<Vec<DialogueTurn>> {
+        Err(crate::AppError::Unsupported(
+            "Room history search is unavailable".into(),
+        ))
+    }
 
     // ── User facts (EAV) ────────────────────────────────────────
     fn upsert_user_fact(&self, key: &str, value: &str, confidence: f64) -> Result<()>;

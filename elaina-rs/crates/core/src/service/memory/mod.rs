@@ -15,13 +15,12 @@ pub mod maintenance;
 pub mod profile_builder;
 pub mod semantic_retriever;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Once, RwLock};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
 use crate::infra::database::MemoryRepo;
@@ -32,7 +31,7 @@ use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    DialogueTurn, ObjectMetadata, ObjectType,
+    ObjectMetadata, ObjectType,
 };
 use crate::Result;
 
@@ -128,8 +127,13 @@ impl MemoryService {
         let model = std::env::var("ELAINA_EMBEDDING_MODEL")
             .unwrap_or_else(|_| config.memory.embedding_model.clone());
         if config.memory.effective_embedding_provider() != Some(LOCAL_E5_PROVIDER)
-            || model != LOCAL_E5_MODEL { return; }
-        let Some(epoch) = self.local_e5.begin_indexing() else { return; };
+            || model != LOCAL_E5_MODEL
+        {
+            return;
+        }
+        let Some(epoch) = self.local_e5.begin_indexing() else {
+            return;
+        };
         let local = self.local_e5.for_generation(epoch);
         let repo = self.repo.clone();
         let retriever = self.retriever.clone();
@@ -137,23 +141,38 @@ impl MemoryService {
             while local.is_current(epoch) && !local.is_ready() {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            if !local.is_current(epoch) { return; }
+            if !local.is_current(epoch) {
+                return;
+            }
             let completion = local.clone();
             let result = blocking::run_async(move || async move {
-                let entries = repo.get_all_lore_entries()?.into_iter()
-                    .filter(|entry| entry.is_active).collect::<Vec<_>>();
+                let entries = repo
+                    .get_all_lore_entries()?
+                    .into_iter()
+                    .filter(|entry| entry.is_active)
+                    .collect::<Vec<_>>();
                 if !local.is_current(epoch) {
                     return Err(crate::AppError::Other("E5 indexing released".into()));
                 }
-                retriever.rank_lore_entries_local(
-                    repo.as_ref(), &local, &model, "旅途与魔法", &entries, 0,
-                ).await?;
+                retriever
+                    .rank_lore_entries_local(
+                        repo.as_ref(),
+                        &local,
+                        &model,
+                        "旅途与魔法",
+                        &entries,
+                        0,
+                    )
+                    .await?;
                 Ok(entries.len())
-            }).await;
+            })
+            .await;
             completion.finish_indexing(epoch, result.is_ok());
             match result {
                 Ok(entries) => tracing::info!(entries, "Local E5 lore index is ready"),
-                Err(error) => tracing::warn!(%error, "Local E5 indexing deferred; keyword retrieval remains active"),
+                Err(error) => {
+                    tracing::warn!(%error, "Local E5 indexing deferred; keyword retrieval remains active")
+                }
             }
         });
     }
@@ -272,57 +291,6 @@ impl MemoryService {
         .await
     }
 
-    pub fn get_scoped_room_memory(
-        &self,
-        conversation_id: &str,
-        participant_id: &str,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<DialogueTurn>> {
-        let session_id = scoped_room_session_id(conversation_id, participant_id);
-        let mut turns = self
-            .repo
-            .get_recent_dialogue_turns(limit.max(1), &session_id)?;
-        if !query.trim().is_empty() {
-            turns.extend(
-                self.repo
-                    .search_dialogue_history(query, limit.max(1), &session_id)?,
-            );
-        }
-
-        let mut seen = HashSet::new();
-        turns.retain(|turn| {
-            seen.insert(format!(
-                "{}\0{}\0{}\0{}",
-                turn.timestamp, turn.sender, turn.zh_text, turn.ja_text
-            ))
-        });
-        turns.sort_by_key(|turn| turn.timestamp);
-        if turns.len() > limit {
-            turns.drain(0..turns.len() - limit);
-        }
-        Ok(turns)
-    }
-
-    pub fn record_scoped_room_exchange(
-        &self,
-        conversation_id: &str,
-        participant_id: &str,
-        room_context: &str,
-        participant_reply: &str,
-    ) -> Result<()> {
-        let session_id = scoped_room_session_id(conversation_id, participant_id);
-        self.repo
-            .add_dialogue_turn("room", room_context, "", "stardust_room", &session_id)?;
-        self.repo.add_dialogue_turn(
-            participant_id,
-            participant_reply,
-            "",
-            "stardust_room",
-            &session_id,
-        )
-    }
-
     /// Persist both raw turns and their durable derivation job atomically.
     /// A single leased worker resumes queued work after provider/process failure.
     pub async fn consolidate_async(
@@ -410,45 +378,6 @@ impl MemoryService {
         }
     }
 
-    pub async fn scoped_room_memory_async(
-        &self,
-        conversation: &str,
-        participant: &str,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<DialogueTurn>> {
-        let (conversation, participant, query) = (
-            conversation.to_owned(),
-            participant.to_owned(),
-            query.to_owned(),
-        );
-        let service = self.clone();
-        blocking::run(move || {
-            service.get_scoped_room_memory(&conversation, &participant, &query, limit)
-        })
-        .await
-    }
-
-    pub async fn record_room_exchange_async(
-        &self,
-        conversation: &str,
-        participant: &str,
-        context: &str,
-        reply: &str,
-    ) -> Result<()> {
-        let (conversation, participant, context, reply) = (
-            conversation.to_owned(),
-            participant.to_owned(),
-            context.to_owned(),
-            reply.to_owned(),
-        );
-        let service = self.clone();
-        blocking::run(move || {
-            service.record_scoped_room_exchange(&conversation, &participant, &context, &reply)
-        })
-        .await
-    }
-
     pub async fn record_proactive_reply_async(&self, ja_text: &str, zh_text: &str) -> Result<()> {
         let (ja_text, zh_text) = (ja_text.to_owned(), zh_text.to_owned());
         let service = self.clone();
@@ -470,15 +399,6 @@ fn resolve_embedding_client<'a>(
     }
     let provider = memory.effective_embedding_provider()?;
     clients.get(provider)
-}
-
-fn scoped_room_session_id(conversation_id: &str, participant_id: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(conversation_id.trim().as_bytes());
-    digest.update([0]);
-    digest.update(participant_id.trim().as_bytes());
-    let hash = format!("{:x}", digest.finalize());
-    format!("stardust.room.{}", &hash[..24])
 }
 
 impl AppObject for MemoryService {
@@ -515,36 +435,6 @@ impl Capability for MemoryService {
 mod tests {
     use super::*;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
-
-    #[test]
-    fn scoped_room_memory_isolated_by_participant() {
-        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let service = MemoryService::new(repo, RuntimeConfig::default());
-
-        service
-            .record_scoped_room_exchange(
-                "room-main",
-                "elaina",
-                "我喜欢红茶",
-                "我会记住你喜欢红茶。",
-            )
-            .unwrap();
-        service
-            .record_scoped_room_exchange("room-main", "saya", "我喜欢咖啡", "沙耶记住啦。")
-            .unwrap();
-
-        let elaina = service
-            .get_scoped_room_memory("room-main", "elaina", "红茶", 10)
-            .unwrap();
-        let saya = service
-            .get_scoped_room_memory("room-main", "saya", "咖啡", 10)
-            .unwrap();
-
-        assert!(elaina.iter().any(|turn| turn.zh_text.contains("红茶")));
-        assert!(!elaina.iter().any(|turn| turn.zh_text.contains("咖啡")));
-        assert!(saya.iter().any(|turn| turn.zh_text.contains("咖啡")));
-        assert!(!saya.iter().any(|turn| turn.zh_text.contains("红茶")));
-    }
 
     #[test]
     fn semantic_retrieval_requires_an_explicit_registered_embedding_provider() {

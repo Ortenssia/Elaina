@@ -5,7 +5,7 @@ use crate::infra::database::{
     MemoryRepo,
 };
 use crate::infra::loader::config::{save_runtime_config, ProviderConfig, RuntimeConfig};
-use crate::service::{dialogue::service::DialogueService, memory::MemoryService};
+use crate::service::{dialogue::service::LumosDialogueService, memory::MemoryService};
 use crate::{AppError, Result};
 use serde_json::{json, Value};
 use std::{
@@ -58,6 +58,14 @@ impl Drop for FixtureServer {
 /// `quick` keeps the same behavior checks for an exact desktop artifact smoke.
 pub async fn run(quick: bool) -> Result<Value> {
     let _root = FixtureRoot::new()?;
+    #[cfg(debug_assertions)]
+    let stardust_ownership = if quick {
+        Some(crate::ops::stardust_ownership::run().await?)
+    } else {
+        None
+    };
+    #[cfg(not(debug_assertions))]
+    let stardust_ownership: Option<Value> = None;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let requests = Arc::new(AtomicUsize::new(0));
@@ -141,7 +149,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         }
 
         let memory = Arc::new(MemoryService::new(repo.clone(), config.clone()));
-        let dialogue = DialogueService::new(
+        let dialogue = LumosDialogueService::new(
             config.clone(),
             "You are Elaina. Follow the companion beat protocol.".into(),
             memory.clone(),
@@ -211,7 +219,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
     )
 }
 

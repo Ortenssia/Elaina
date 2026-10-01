@@ -8,11 +8,11 @@ pub mod helpers;
 mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
+pub mod stardust;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -27,7 +27,7 @@ use crate::domain::life::{
 use crate::domain::memory::rules::classify_intimacy_level;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
-use crate::infra::database::json_rp::JsonRpSessionStore;
+use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
@@ -43,6 +43,7 @@ use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
 use crate::interface::ActivityStore;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
+use crate::runtime::stardust::StardustPlatform;
 use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
@@ -62,7 +63,7 @@ pub struct AppRuntime {
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     pub security_guard: SecurityGuard,
     pub agent_profile_store: Arc<JsonAgentProfileStore>,
-    pub rp_session_store: Arc<JsonRpSessionStore>,
+    pub stardust: StardustPlatform,
     pub model_catalog: Arc<ModelCatalogStore>,
     pub handbook: Arc<crate::infra::database::handbook::HandbookStore>,
     pub(crate) tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs,
@@ -72,14 +73,33 @@ pub struct AppRuntime {
     pub scheduler_state_path: PathBuf,
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub lumos: RwLock<LumosEngine>,
+    lumos_last_user_activity: Mutex<std::time::Instant>,
     pub adapter_registry: Arc<AdapterRegistry>,
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) activity_store: Arc<dyn ActivityStore>,
-    pub(crate) activity_engines: Mutex<HashMap<String, crate::engine::activity::ActivityEngine>>,
-    pub(crate) activity_controller_operation: tokio::sync::Mutex<()>,
-    pub(crate) activity_controller_faults: Mutex<HashMap<String, serde_json::Value>>,
-    pub(crate) pending_god_batches: Mutex<HashMap<String, crate::service::god::GodPreview>>,
+}
+
+struct LumosCueClaim<'a> {
+    runtime: &'a AppRuntime,
+    saved: Option<crate::domain::life::state::InterruptionCue>,
+    accepted: bool,
+}
+impl Drop for LumosCueClaim<'_> {
+    fn drop(&mut self) {
+        if self.accepted {
+            return;
+        }
+        if let Some(cue) = self.saved.take() {
+            if let Ok(mut engine) = self.runtime.lumos.write() {
+                if engine.state.interruption_cue.is_none() {
+                    engine.state.interruption_cue = Some(cue);
+                    if let Err(error) = engine.persist_state() {
+                        tracing::warn!("Failed to restore unaccepted Lumos cue: {error}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,17 +182,18 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
-        let rp_store_path = project_root
+        let conversation_store_path = project_root
             .join("Data")
             .join("Runtime")
-            .join("rp_sessions.json");
-        let rp_session_store = Arc::new(JsonRpSessionStore::open(&rp_store_path).unwrap_or_else(
+            .join("Stardust")
+            .join("conversations.json");
+        let conversation_store = Arc::new(JsonConversationStore::open(&conversation_store_path).unwrap_or_else(
             |error| {
                 tracing::error!(
-                    path = %rp_store_path.display(),
-                    "Failed to open RP session store; RP surface is unavailable: {error}"
+                    path = %conversation_store_path.display(),
+                    "Failed to open Stardust conversation session store; Stardust conversation is unavailable: {error}"
                 );
-                JsonRpSessionStore::unavailable(&rp_store_path, error.to_string())
+                JsonConversationStore::unavailable(&conversation_store_path, error.to_string())
             },
         ));
         let model_catalog_path = project_root
@@ -198,26 +219,26 @@ impl AppRuntime {
             vfs_mount,
             security_guard: SecurityGuard::new(),
             agent_profile_store,
-            rp_session_store,
+            stardust: StardustPlatform::new(conversation_store, activity_store),
             model_catalog,
-            handbook: Arc::new(crate::infra::database::handbook::HandbookStore::new(project_root)),
-            tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs::new(project_root),
+            handbook: Arc::new(crate::infra::database::handbook::HandbookStore::new(
+                project_root,
+            )),
+            tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs::new(
+                project_root,
+            ),
             tasks: TaskStore::from_records(task_records),
             action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,
             scheduler_state_path,
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             lumos: RwLock::new(lumos),
+            lumos_last_user_activity: Mutex::new(std::time::Instant::now()),
             adapter_registry: Arc::new(AdapterRegistry::new()),
             wardrobe_state: Arc::new(RwLock::new(WardrobeState::new(
                 config.companion.skin.clone(),
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
-            activity_store,
-            activity_engines: Mutex::new(HashMap::new()),
-            activity_controller_operation: tokio::sync::Mutex::new(()),
-            activity_controller_faults: Mutex::new(HashMap::new()),
-            pending_god_batches: Mutex::new(HashMap::new()),
         };
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
@@ -467,7 +488,12 @@ impl AppRuntime {
     }
 
     pub fn record_life_dialogue_turn(&self, turn_id: &str, text: &str) {
-        if !self.get_active_character_id().eq_ignore_ascii_case("elaina") { return; }
+        if !self
+            .get_active_character_id()
+            .eq_ignore_ascii_case("elaina")
+        {
+            return;
+        }
         let clock = life_clock(&self.current_runtime_config());
         if let Ok(mut engine) = self.lumos.write() {
             engine.config.clock = clock;
@@ -693,6 +719,77 @@ impl AppRuntime {
         command: AppCommand,
         decision: SecurityDecision,
     ) -> Result<CommandResult> {
+        let mut command = command;
+        if command.target == "engine.dialogue"
+            && matches!(
+                command.kind,
+                CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
+            )
+            && command.payload.get("session_id").is_none()
+        {
+            if let Some(payload) = command.payload.as_object_mut() {
+                payload.insert(
+                    "session_id".into(),
+                    serde_json::json!(self.current_runtime_config().companion.session_id),
+                );
+            }
+        }
+        let route = crate::interface::resolve_dialogue_owner(&command)?;
+        let is_lumos = route
+            .as_ref()
+            .is_some_and(|route| route.owner == crate::interface::BusinessOwner::Lumos);
+        if route.is_some() {
+            let target = self.registry.get_object(&command.target)?.ok_or_else(|| {
+                AppError::NotFound(format!("Target object {} not found", command.target))
+            })?;
+            if target.as_command_handler().is_none() {
+                return Err(AppError::Unsupported(format!(
+                    "Target {} does not handle dialogue",
+                    command.target
+                )));
+            }
+        }
+        let mut cue_claim = LumosCueClaim {
+            runtime: self,
+            saved: None,
+            accepted: false,
+        };
+        if is_lumos
+            && matches!(
+                command.kind,
+                CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
+            )
+        {
+            // Parse policy before consuming a one-shot cue. Every transport enters here.
+            if command.kind == CommandKind::DialogueSendText {
+                crate::service::dialogue::turn_policy::DialogueTurnContext::from_command_payload(
+                    &command.payload,
+                )?;
+                if command
+                    .payload
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none()
+                {
+                    return Err(AppError::Parse("Missing text in dialogue payload".into()));
+                }
+            }
+            let cue = if let Ok(mut engine) = self.lumos.write() {
+                cue_claim.saved = engine.state.interruption_cue.clone();
+                engine.take_interruption_cue()
+            } else {
+                None
+            };
+            if let Some(cue) = cue {
+                let existing = command
+                    .payload
+                    .get("audio_context")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let augmented = format!("{existing}\n[INTERRUPTION_CUE: {cue}]");
+                command.payload["audio_context"] = serde_json::json!(augmented);
+            }
+        }
         let mut direct_interruption = None;
         if command.kind == CommandKind::DialogueInterrupt {
             let request = if command.payload.is_null() {
@@ -712,7 +809,22 @@ impl AppRuntime {
                     ));
                 }
             }
-            let recorded = self.record_life_interruption(request.clone());
+            for (field, value) in [
+                ("interruption turn_id", request.turn_id.as_deref()),
+                ("interruption speech_id", request.speech_id.as_deref()),
+            ] {
+                if let Some(value) = value {
+                    crate::interface::validate_route_id(field, value)?;
+                }
+            }
+            let recorded = if is_lumos {
+                self.record_life_interruption(request.clone())
+            } else {
+                RecordedInterruption {
+                    impact: InterruptionImpact::default(),
+                    visible_intimacy: None,
+                }
+            };
 
             // A timeout is scoped to one dialogue turn. Dropping that turn's
             // reply future cancels its own DialogueTurnStreamEmitter (and therefore
@@ -742,6 +854,8 @@ impl AppRuntime {
                             "speech_id": speech_id,
                             "turn_id": request.turn_id,
                             "reason": request.kind,
+                            "session_id": route.as_ref().and_then(|route| route.session_id.clone()),
+                            "surface_mode": if is_lumos { "companion" } else { "stardust" },
                         }));
 
                         let _ = handler.handle_command(cancel_cmd).await;
@@ -866,7 +980,26 @@ impl AppRuntime {
                 });
             }
         }
+        cue_claim.accepted = result.ok;
+        if result.ok
+            && is_lumos
+            && matches!(
+                command.kind,
+                CommandKind::DialogueSendText | CommandKind::DialogueSendAudio
+            )
+        {
+            if let Ok(mut clock) = self.lumos_last_user_activity.lock() {
+                *clock = std::time::Instant::now();
+            }
+        }
         Ok(result)
+    }
+
+    pub fn lumos_idle_minutes(&self) -> u64 {
+        self.lumos_last_user_activity
+            .lock()
+            .map(|clock| clock.elapsed().as_secs() / 60)
+            .unwrap_or(0)
     }
 
     fn audit_security_decision(&self, command: &AppCommand, decision: &SecurityDecision) {
@@ -935,10 +1068,9 @@ impl AgentRuntimePort for AppRuntime {
 
     fn handbook_context(&self, query: &str) -> Result<serde_json::Value> {
         // Borrow: a full read clones the ever-growing edit history every turn.
-        self.handbook
-            .with(&self.get_active_character_id(), |doc| {
-                Ok(doc.dialogue_context(query))
-            })
+        self.handbook.with(&self.get_active_character_id(), |doc| {
+            Ok(doc.dialogue_context(query))
+        })
     }
 
     fn record_companion_turn(&self, turn_id: &str, text: &str) -> Result<()> {
@@ -947,12 +1079,19 @@ impl AgentRuntimePort for AppRuntime {
     }
 
     fn companion_state(&self) -> Result<serde_json::Value> {
-        if !self.get_active_character_id().eq_ignore_ascii_case("elaina") {
+        if !self
+            .get_active_character_id()
+            .eq_ignore_ascii_case("elaina")
+        {
             return Ok(serde_json::Value::Null);
         }
-        let engine = self.lumos.read()
+        let engine = self
+            .lumos
+            .read()
             .map_err(|_| crate::AppError::Other("Lumos state is unavailable".into()))?;
-        if !engine.config.enabled { return Ok(serde_json::Value::Null); }
+        if !engine.config.enabled {
+            return Ok(serde_json::Value::Null);
+        }
         Ok(serde_json::to_value(engine.companion_state())?)
     }
 

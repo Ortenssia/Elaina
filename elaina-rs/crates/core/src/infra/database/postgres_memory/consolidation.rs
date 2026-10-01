@@ -56,7 +56,7 @@ impl PostgresMemoryRepository {
             "SELECT j.id,j.attempts,j.available_at<=clock_timestamp(),u.zh_text,a.ja_text,a.zh_text,j.failed
              FROM memory_consolidation_jobs j JOIN dialogue_history u ON u.id=j.user_turn_id
              JOIN dialogue_history a ON a.id=j.assistant_turn_id
-             WHERE j.disposition=''
+             WHERE j.disposition='' AND u.mood_state <> 'stardust_room' AND a.mood_state <> 'stardust_room'
              ORDER BY j.id LIMIT 1 FOR UPDATE OF j",
             &[],
         )?
@@ -325,5 +325,4 @@ mod tests {
             .is_none());
         assert!(repo.get_all_user_facts().unwrap().is_empty());
     }
-
 }

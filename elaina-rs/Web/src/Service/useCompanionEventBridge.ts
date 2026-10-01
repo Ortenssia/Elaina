@@ -381,7 +381,7 @@ export const useCompanionEventBridge = ({
   const trackObjectEvent = (event: ObjectEventEnvelope) => {
     if (sessionTransitioningRef.current) return;
     const payload = event.payload ?? {};
-    if (payload.surface_mode === "roleplay" || payload.event === "rp_beat") return;
+    if (payload.surface_mode === "stardust" || payload.event === "conversation_beat") return;
 
     // Handle TTS cross-engine fallback notifications (StatusChanged with
     // "tts_fallback:<from>-><to>:<lang>" payload).  The Rust backend emits

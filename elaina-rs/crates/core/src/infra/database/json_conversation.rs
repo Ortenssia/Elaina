@@ -6,40 +6,44 @@ use std::sync::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::domain::rp::{
-    ImportedCharacterCard, RpAlternative, RpBranch, RpDirectorSettings, RpMode, RpPromptTrace,
-    RpSceneDelta, RpSession, RpStyleExample, RpWorldBookEntry,
+use crate::domain::stardust::conversation::{
+    ConversationAlternative, ConversationBranch, ConversationDirectorSettings,
+    ConversationPromptTrace, ConversationSceneDelta, ConversationSession, ConversationStyleExample,
+    ConversationWorldBookEntry, ImportedCharacterCard,
 };
 use crate::{AppError, Result};
 
 const STORE_VERSION: u32 = 1;
+const STORE_SCHEMA_ID: &str = "elaina.stardust.conversation-store.v1";
 const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_IMPORTED_CARDS_PER_SESSION: usize = 16;
 const MAX_BRANCHES_PER_SESSION: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-struct RpCatalog {
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ConversationCatalog {
+    schema_id: String,
     version: u32,
-    sessions: BTreeMap<String, RpSession>,
+    sessions: BTreeMap<String, ConversationSession>,
 }
 
-impl Default for RpCatalog {
+impl Default for ConversationCatalog {
     fn default() -> Self {
         Self {
+            schema_id: STORE_SCHEMA_ID.into(),
             version: STORE_VERSION,
             sessions: BTreeMap::new(),
         }
     }
 }
 
-pub struct JsonRpSessionStore {
+pub struct JsonConversationStore {
     path: Option<PathBuf>,
     unavailable_reason: Option<String>,
-    catalog: RwLock<RpCatalog>,
+    catalog: RwLock<ConversationCatalog>,
 }
 
-impl JsonRpSessionStore {
+impl JsonConversationStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -49,32 +53,32 @@ impl JsonRpSessionStore {
             let size = std::fs::metadata(&path)?.len();
             if size > MAX_STORE_BYTES {
                 return Err(AppError::Config(format!(
-                    "RP session catalog {} exceeds the 8 MiB limit",
+                    "Stardust conversation session catalog {} exceeds the 8 MiB limit",
                     path.display()
                 )));
             }
             let raw = std::fs::read_to_string(&path).map_err(|error| {
                 AppError::Config(format!(
-                    "Failed to read RP session catalog from {}: {error}",
+                    "Failed to read Stardust conversation session catalog from {}: {error}",
                     path.display()
                 ))
             })?;
-            let parsed: RpCatalog = serde_json::from_str(&raw).map_err(|error| {
+            let parsed: ConversationCatalog = serde_json::from_str(&raw).map_err(|error| {
                 AppError::Config(format!(
-                    "Failed to parse RP session catalog from {}: {error}",
+                    "Failed to parse Stardust conversation session catalog from {}: {error}",
                     path.display()
                 ))
             })?;
-            if parsed.version != STORE_VERSION {
+            if parsed.schema_id != STORE_SCHEMA_ID || parsed.version != STORE_VERSION {
                 return Err(AppError::Config(format!(
-                    "Unsupported RP session catalog version {} in {}",
+                    "Unsupported Stardust conversation session catalog version {} in {}",
                     parsed.version,
                     path.display()
                 )));
             }
             parsed
         } else {
-            RpCatalog::default()
+            ConversationCatalog::default()
         };
         Ok(Self {
             path: Some(path),
@@ -87,7 +91,7 @@ impl JsonRpSessionStore {
         Self {
             path: None,
             unavailable_reason: None,
-            catalog: RwLock::new(RpCatalog::default()),
+            catalog: RwLock::new(ConversationCatalog::default()),
         }
     }
 
@@ -95,23 +99,22 @@ impl JsonRpSessionStore {
         Self {
             path: Some(path.as_ref().to_path_buf()),
             unavailable_reason: Some(reason.into()),
-            catalog: RwLock::new(RpCatalog::default()),
+            catalog: RwLock::new(ConversationCatalog::default()),
         }
     }
 
-    pub fn get_or_create(&self, session_id: &str) -> Result<RpSession> {
+    pub fn get_or_create(&self, session_id: &str) -> Result<ConversationSession> {
         self.ensure_available()?;
         let id = normalize_id(session_id, "default")?;
-        let mut catalog = self
-            .catalog
-            .write()
-            .map_err(|_| AppError::Other("RP session catalog lock poisoned".into()))?;
+        let mut catalog = self.catalog.write().map_err(|_| {
+            AppError::Other("Stardust conversation session catalog lock poisoned".into())
+        })?;
         if let Some(existing) = catalog.sessions.get(&id) {
             return Ok(existing.clone());
         }
-        let mut session = RpSession {
+        let mut session = ConversationSession {
             id: id.clone(),
-            ..RpSession::default()
+            ..ConversationSession::default()
         };
         session.updated_at = chrono::Utc::now().to_rfc3339();
         catalog.sessions.insert(id.clone(), session.clone());
@@ -125,25 +128,25 @@ impl JsonRpSessionStore {
     pub fn prepare_turn(
         &self,
         session_id: &str,
-        mode: RpMode,
-        mut default_director: RpDirectorSettings,
-    ) -> Result<RpSession> {
+        mut default_director: ConversationDirectorSettings,
+    ) -> Result<ConversationSession> {
         self.ensure_available()?;
         default_director.normalize();
         if let Some(existing) = self
             .catalog
             .read()
-            .map_err(|_| AppError::Other("RP session catalog lock poisoned".into()))?
+            .map_err(|_| {
+                AppError::Other("Stardust conversation session catalog lock poisoned".into())
+            })?
             .sessions
             .get(session_id)
             .cloned()
         {
-            if existing.mode == mode && existing.director == default_director {
+            if existing.director == default_director {
                 return Ok(existing);
             }
         }
         self.update_session(session_id, |session| {
-            session.mode = mode;
             session.director = default_director;
             Ok(())
         })
@@ -154,11 +157,58 @@ impl JsonRpSessionStore {
         session_id: &str,
         turn_id: &str,
         user_input: &str,
-        beats: Vec<crate::domain::rp::RpBeat>,
-        scene_deltas: Vec<RpSceneDelta>,
+        beats: Vec<crate::domain::stardust::conversation::ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
         alternative_of_turn_id: Option<&str>,
-        prompt_trace: Option<RpPromptTrace>,
-    ) -> Result<RpSession> {
+        prompt_trace: Option<ConversationPromptTrace>,
+    ) -> Result<ConversationSession> {
+        self.record_turn_with_guard(
+            session_id,
+            turn_id,
+            user_input,
+            beats,
+            scene_deltas,
+            alternative_of_turn_id,
+            prompt_trace,
+            None,
+        )
+    }
+
+    pub fn record_turn_checked(
+        &self,
+        session_id: &str,
+        prepared_branch_id: &str,
+        prepared_snapshot_hash: &str,
+        turn_id: &str,
+        user_input: &str,
+        beats: Vec<crate::domain::stardust::conversation::ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
+        alternative_of_turn_id: Option<&str>,
+        prompt_trace: Option<ConversationPromptTrace>,
+    ) -> Result<ConversationSession> {
+        self.record_turn_with_guard(
+            session_id,
+            turn_id,
+            user_input,
+            beats,
+            scene_deltas,
+            alternative_of_turn_id,
+            prompt_trace,
+            Some((prepared_branch_id, prepared_snapshot_hash)),
+        )
+    }
+
+    fn record_turn_with_guard(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        user_input: &str,
+        beats: Vec<crate::domain::stardust::conversation::ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
+        alternative_of_turn_id: Option<&str>,
+        prompt_trace: Option<ConversationPromptTrace>,
+        prepared: Option<(&str, &str)>,
+    ) -> Result<ConversationSession> {
         let session_id = normalize_id(session_id, "default")?;
         let turn_id = normalize_id(turn_id, "turn")?;
         let user_input = user_input.trim().chars().take(2000).collect::<String>();
@@ -170,10 +220,19 @@ impl JsonRpSessionStore {
             let session = catalog
                 .sessions
                 .entry(session_id.clone())
-                .or_insert_with(|| RpSession {
+                .or_insert_with(|| ConversationSession {
                     id: session_id.clone(),
-                    ..RpSession::default()
+                    ..ConversationSession::default()
                 });
+            if let Some((branch_id, snapshot_hash)) = prepared {
+                if session.active_branch_id != branch_id || session.snapshot_hash()? != snapshot_hash {
+                    return Err(AppError::Conflict {
+                        code: "stardust.conversation.prepared_state_changed".into(),
+                        message: "Conversation content or active branch changed while the turn was running".into(),
+                        details: serde_json::json!({"session_id": session_id, "prepared_branch_id": branch_id, "active_branch_id": session.active_branch_id}),
+                    });
+                }
+            }
             session.last_prompt_trace = prompt_trace.clone();
             let target_turn = alternative_of_turn_id
                 .as_deref()
@@ -188,7 +247,7 @@ impl JsonRpSessionStore {
                     .map(|alternative| alternative.scene_before.clone())
                     .ok_or_else(|| {
                         AppError::NotFound(format!(
-                            "Cannot create an RP alternative for unknown turn '{target_turn}'"
+                            "Cannot create an Stardust conversation alternative for unknown turn '{target_turn}'"
                         ))
                     })?
             } else {
@@ -204,13 +263,13 @@ impl JsonRpSessionStore {
                         .iter()
                         .position(|branch| branch.id == active_branch_id)
                         .ok_or_else(|| AppError::Conflict {
-                            code: "rp.active_branch_missing".into(),
-                            message: format!("Active RP branch '{active_branch_id}' was not found"),
+                            code: "stardust.conversation.active_branch_missing".into(),
+                            message: format!("Active Stardust conversation branch '{active_branch_id}' was not found"),
                             details: serde_json::json!({ "branch_id": active_branch_id }),
                         })?,
                 )
             };
-            let alternative = RpAlternative {
+            let alternative = ConversationAlternative {
                 id: crate::interface::new_protocol_id("alt"),
                 turn_id: target_turn,
                 user_input: user_input.clone(),
@@ -228,7 +287,7 @@ impl JsonRpSessionStore {
                     session.scene.record_beat(beat);
                 }
                 let active_branch_index = active_branch_index.ok_or_else(|| {
-                    AppError::Other("Validated RP turn lost its active branch index".into())
+                    AppError::Other("Validated Stardust conversation turn lost its active branch index".into())
                 })?;
                 session.branches[active_branch_index]
                     .selected_alternative_ids
@@ -252,16 +311,22 @@ impl JsonRpSessionStore {
             result = Some(session.clone());
             Ok(())
         })?;
-        result.ok_or_else(|| AppError::Other("RP turn did not publish".into()))
+        result.ok_or_else(|| AppError::Other("Stardust conversation turn did not publish".into()))
     }
 
-    pub fn select_alternative(&self, session_id: &str, alternative_id: &str) -> Result<RpSession> {
+    pub fn select_alternative(
+        &self,
+        session_id: &str,
+        alternative_id: &str,
+    ) -> Result<ConversationSession> {
         let session_id = normalize_id(session_id, "default")?;
         let alternative_id = normalize_id(alternative_id, "alternative")?;
         let mut result = None;
         self.mutate(|catalog| {
             let session = catalog.sessions.get_mut(&session_id).ok_or_else(|| {
-                AppError::NotFound(format!("RP session '{session_id}' was not found"))
+                AppError::NotFound(format!(
+                    "Stardust conversation session '{session_id}' was not found"
+                ))
             })?;
             let selected = session
                 .alternatives
@@ -269,7 +334,9 @@ impl JsonRpSessionStore {
                 .find(|alternative| alternative.id == alternative_id)
                 .cloned()
                 .ok_or_else(|| {
-                    AppError::NotFound(format!("RP alternative '{alternative_id}' was not found"))
+                    AppError::NotFound(format!(
+                        "Stardust conversation alternative '{alternative_id}' was not found"
+                    ))
                 })?;
             let turn_id = selected.turn_id.clone();
             let superseded_ids = session
@@ -284,8 +351,10 @@ impl JsonRpSessionStore {
                 .iter_mut()
                 .find(|branch| branch.id == active_branch_id)
                 .ok_or_else(|| AppError::Conflict {
-                    code: "rp.active_branch_missing".into(),
-                    message: format!("Active RP branch '{active_branch_id}' was not found"),
+                    code: "stardust.conversation.active_branch_missing".into(),
+                    message: format!(
+                        "Active Stardust conversation branch '{active_branch_id}' was not found"
+                    ),
                     details: serde_json::json!({ "branch_id": active_branch_id }),
                 })?;
             let replace_at = branch
@@ -293,8 +362,10 @@ impl JsonRpSessionStore {
                 .iter()
                 .position(|id| superseded_ids.contains(id))
                 .ok_or_else(|| AppError::Conflict {
-                    code: "rp.alternative_not_on_active_branch".into(),
-                    message: format!("Turn '{turn_id}' is not on the active RP branch"),
+                    code: "stardust.conversation.alternative_not_on_active_branch".into(),
+                    message: format!(
+                        "Turn '{turn_id}' is not on the active Stardust conversation branch"
+                    ),
                     details: serde_json::json!({ "turn_id": turn_id }),
                 })?;
             branch.selected_alternative_ids.truncate(replace_at);
@@ -318,10 +389,16 @@ impl JsonRpSessionStore {
             result = Some(session.clone());
             Ok(())
         })?;
-        result.ok_or_else(|| AppError::Other("RP alternative selection did not publish".into()))
+        result.ok_or_else(|| {
+            AppError::Other("Stardust conversation alternative selection did not publish".into())
+        })
     }
 
-    pub fn create_branch(&self, session_id: &str, fork_turn_id: Option<&str>) -> Result<RpSession> {
+    pub fn create_branch(
+        &self,
+        session_id: &str,
+        fork_turn_id: Option<&str>,
+    ) -> Result<ConversationSession> {
         let fork_turn_id = fork_turn_id
             .map(|value| normalize_id(value, "turn"))
             .transpose()?;
@@ -331,9 +408,9 @@ impl JsonRpSessionStore {
                 .iter()
                 .find(|branch| branch.id == session.active_branch_id)
                 .ok_or_else(|| AppError::Conflict {
-                    code: "rp.active_branch_missing".into(),
+                    code: "stardust.conversation.active_branch_missing".into(),
                     message: format!(
-                        "Active RP branch '{}' was not found",
+                        "Active Stardust conversation branch '{}' was not found",
                         session.active_branch_id
                     ),
                     details: serde_json::json!({ "branch_id": session.active_branch_id }),
@@ -351,9 +428,9 @@ impl JsonRpSessionStore {
                     .map(|alternative| alternative.turn_id.as_str());
                 if current_turn_id != Some(fork_turn_id.as_str()) {
                     return Err(AppError::Conflict {
-                        code: "rp.branch_requires_current_turn".into(),
+                        code: "stardust.conversation.branch_requires_current_turn".into(),
                         message: format!(
-                            "RP branches can only fork from the active branch's current turn, not '{fork_turn_id}'"
+                            "Stardust conversation branches can only fork from the active branch's current turn, not '{fork_turn_id}'"
                         ),
                         details: serde_json::json!({ "fork_turn_id": fork_turn_id }),
                     });
@@ -362,14 +439,14 @@ impl JsonRpSessionStore {
             let id = crate::interface::new_protocol_id("branch");
             if session.branches.len() >= MAX_BRANCHES_PER_SESSION {
                 return Err(AppError::Conflict {
-                    code: "rp.branch_limit_reached".into(),
+                    code: "stardust.conversation.branch_limit_reached".into(),
                     message: format!(
-                        "RP session reached the {MAX_BRANCHES_PER_SESSION}-branch limit"
+                        "Stardust conversation session reached the {MAX_BRANCHES_PER_SESSION}-branch limit"
                     ),
                     details: serde_json::json!({ "limit": MAX_BRANCHES_PER_SESSION }),
                 });
             }
-            session.branches.push(RpBranch {
+            session.branches.push(ConversationBranch {
                 id: id.clone(),
                 parent_branch_id: Some(session.active_branch_id.clone()),
                 fork_turn_id: fork_turn_id.clone(),
@@ -381,7 +458,11 @@ impl JsonRpSessionStore {
         })
     }
 
-    pub fn import_character_card(&self, session_id: &str, raw: &Value) -> Result<RpSession> {
+    pub fn import_character_card(
+        &self,
+        session_id: &str,
+        raw: &Value,
+    ) -> Result<ConversationSession> {
         let card = parse_character_card_v2(raw)?;
         self.update_session(session_id, |session| {
             if !session
@@ -391,9 +472,9 @@ impl JsonRpSessionStore {
                 && session.imported_cards.len() >= MAX_IMPORTED_CARDS_PER_SESSION
             {
                 return Err(AppError::Conflict {
-                    code: "rp.card_limit_reached".into(),
+                    code: "stardust.conversation.card_limit_reached".into(),
                     message: format!(
-                        "RP session reached the {MAX_IMPORTED_CARDS_PER_SESSION}-card limit"
+                        "Stardust conversation session reached the {MAX_IMPORTED_CARDS_PER_SESSION}-card limit"
                     ),
                     details: serde_json::json!({ "limit": MAX_IMPORTED_CARDS_PER_SESSION }),
                 });
@@ -411,7 +492,7 @@ impl JsonRpSessionStore {
         session_id: &str,
         card_id: &str,
         approved: bool,
-    ) -> Result<RpSession> {
+    ) -> Result<ConversationSession> {
         let card_id = normalize_id(card_id, "card")?;
         self.update_session(session_id, |session| {
             let card = session
@@ -419,7 +500,9 @@ impl JsonRpSessionStore {
                 .iter_mut()
                 .find(|card| card.id == card_id)
                 .ok_or_else(|| {
-                    AppError::NotFound(format!("RP character card '{card_id}' was not found"))
+                    AppError::NotFound(format!(
+                        "Stardust conversation character card '{card_id}' was not found"
+                    ))
                 })?;
             card.reviewed = approved;
             for example in &mut card.style_examples {
@@ -437,32 +520,34 @@ impl JsonRpSessionStore {
     fn update_session(
         &self,
         session_id: &str,
-        update: impl FnOnce(&mut RpSession) -> Result<()>,
-    ) -> Result<RpSession> {
+        update: impl FnOnce(&mut ConversationSession) -> Result<()>,
+    ) -> Result<ConversationSession> {
         let id = normalize_id(session_id, "default")?;
         let mut result = None;
         self.mutate(|catalog| {
-            let session = catalog
-                .sessions
-                .entry(id.clone())
-                .or_insert_with(|| RpSession {
-                    id: id.clone(),
-                    ..RpSession::default()
-                });
+            let session =
+                catalog
+                    .sessions
+                    .entry(id.clone())
+                    .or_insert_with(|| ConversationSession {
+                        id: id.clone(),
+                        ..ConversationSession::default()
+                    });
             update(session)?;
             session.updated_at = chrono::Utc::now().to_rfc3339();
             result = Some(session.clone());
             Ok(())
         })?;
-        result.ok_or_else(|| AppError::Other("RP session update did not publish".into()))
+        result.ok_or_else(|| {
+            AppError::Other("Stardust conversation session update did not publish".into())
+        })
     }
 
-    fn mutate(&self, mutation: impl FnOnce(&mut RpCatalog) -> Result<()>) -> Result<()> {
+    fn mutate(&self, mutation: impl FnOnce(&mut ConversationCatalog) -> Result<()>) -> Result<()> {
         self.ensure_available()?;
-        let mut catalog = self
-            .catalog
-            .write()
-            .map_err(|_| AppError::Other("RP session catalog lock poisoned".into()))?;
+        let mut catalog = self.catalog.write().map_err(|_| {
+            AppError::Other("Stardust conversation session catalog lock poisoned".into())
+        })?;
         let before = catalog.clone();
         if let Err(error) = mutation(&mut catalog) {
             *catalog = before;
@@ -475,14 +560,14 @@ impl JsonRpSessionStore {
         Ok(())
     }
 
-    fn flush(&self, catalog: &RpCatalog) -> Result<()> {
+    fn flush(&self, catalog: &ConversationCatalog) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
         };
         let raw = serde_json::to_vec_pretty(catalog)?;
         if raw.len() as u64 > MAX_STORE_BYTES {
             return Err(AppError::Config(format!(
-                "RP session catalog {} exceeds the 8 MiB write limit",
+                "Stardust conversation session catalog {} exceeds the 8 MiB write limit",
                 path.display()
             )));
         }
@@ -492,7 +577,7 @@ impl JsonRpSessionStore {
     fn ensure_available(&self) -> Result<()> {
         match &self.unavailable_reason {
             Some(reason) => Err(AppError::Config(format!(
-                "RP session store at {} is unavailable: {reason}",
+                "Stardust conversation session store at {} is unavailable: {reason}",
                 self.path
                     .as_deref()
                     .map(|path| path.display().to_string())
@@ -503,24 +588,108 @@ impl JsonRpSessionStore {
     }
 }
 
+impl crate::domain::stardust::conversation::ConversationStore for JsonConversationStore {
+    fn get_or_create(&self, session_id: &str) -> Result<ConversationSession> {
+        Self::get_or_create(self, session_id)
+    }
+    fn prepare_turn(
+        &self,
+        session_id: &str,
+        director: ConversationDirectorSettings,
+    ) -> Result<ConversationSession> {
+        Self::prepare_turn(self, session_id, director)
+    }
+    fn record_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        user_input: &str,
+        beats: Vec<crate::domain::stardust::conversation::ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
+        alternative_of_turn_id: Option<&str>,
+        prompt_trace: Option<ConversationPromptTrace>,
+    ) -> Result<ConversationSession> {
+        Self::record_turn(
+            self,
+            session_id,
+            turn_id,
+            user_input,
+            beats,
+            scene_deltas,
+            alternative_of_turn_id,
+            prompt_trace,
+        )
+    }
+    fn record_turn_checked(
+        &self,
+        session_id: &str,
+        prepared_branch_id: &str,
+        prepared_snapshot_hash: &str,
+        turn_id: &str,
+        user_input: &str,
+        beats: Vec<crate::domain::stardust::conversation::ConversationBeat>,
+        scene_deltas: Vec<ConversationSceneDelta>,
+        alternative_of_turn_id: Option<&str>,
+        prompt_trace: Option<ConversationPromptTrace>,
+    ) -> Result<ConversationSession> {
+        Self::record_turn_checked(
+            self,
+            session_id,
+            prepared_branch_id,
+            prepared_snapshot_hash,
+            turn_id,
+            user_input,
+            beats,
+            scene_deltas,
+            alternative_of_turn_id,
+            prompt_trace,
+        )
+    }
+    fn select_alternative(
+        &self,
+        session_id: &str,
+        alternative_id: &str,
+    ) -> Result<ConversationSession> {
+        Self::select_alternative(self, session_id, alternative_id)
+    }
+    fn create_branch(
+        &self,
+        session_id: &str,
+        fork_turn_id: Option<&str>,
+    ) -> Result<ConversationSession> {
+        Self::create_branch(self, session_id, fork_turn_id)
+    }
+    fn import_character_card(&self, session_id: &str, raw: &Value) -> Result<ConversationSession> {
+        Self::import_character_card(self, session_id, raw)
+    }
+    fn review_character_card(
+        &self,
+        session_id: &str,
+        card_id: &str,
+        approved: bool,
+    ) -> Result<ConversationSession> {
+        Self::review_character_card(self, session_id, card_id, approved)
+    }
+}
+
 fn write_catalog_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         AppError::Config(format!(
-            "RP session catalog path {} has no parent directory",
+            "Stardust conversation session catalog path {} has no parent directory",
             path.display()
         ))
     })?;
     std::fs::create_dir_all(parent)?;
     let file_name = path.file_name().ok_or_else(|| {
         AppError::Config(format!(
-            "RP session catalog path {} has no file name",
+            "Stardust conversation session catalog path {} has no file name",
             path.display()
         ))
     })?;
     let temp_path = parent.join(format!(
         ".{}.{}.tmp",
         file_name.to_string_lossy(),
-        crate::interface::new_protocol_id("rp-write")
+        crate::interface::new_protocol_id("conversation-write")
     ));
 
     let result = (|| -> Result<()> {
@@ -544,7 +713,7 @@ fn write_catalog_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
         Err(error) => match remove_temp_if_present(&temp_path) {
             Ok(()) => Err(error),
             Err(cleanup_error) => Err(AppError::Config(format!(
-                "{error}; additionally failed to clean RP temporary file {}: {cleanup_error}",
+                "{error}; additionally failed to clean Stardust conversation temporary file {}: {cleanup_error}",
                 temp_path.display()
             ))),
         },
@@ -553,7 +722,7 @@ fn write_catalog_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn catalog_write_error(path: &Path, phase: &str, error: std::io::Error) -> AppError {
     AppError::Config(format!(
-        "Failed to {phase} for RP session catalog {}: {error}",
+        "Failed to {phase} for Stardust conversation session catalog {}: {error}",
         path.display()
     ))
 }
@@ -563,7 +732,7 @@ fn remove_temp_if_present(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(AppError::Config(format!(
-            "Failed to clean RP temporary file {}: {error}",
+            "Failed to clean Stardust conversation temporary file {}: {error}",
             path.display()
         ))),
     }
@@ -630,7 +799,9 @@ fn normalize_id(value: &str, label: &str) -> Result<String> {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
     {
-        return Err(AppError::Parse(format!("Invalid RP {label} id '{value}'")));
+        return Err(AppError::Parse(format!(
+            "Invalid Stardust conversation {label} id '{value}'"
+        )));
     }
     Ok(value.to_string())
 }
@@ -740,7 +911,7 @@ fn bounded_optional(data: &Value, field: &str, max_chars: usize) -> String {
         .collect()
 }
 
-fn parse_style_examples(raw: &str) -> Vec<RpStyleExample> {
+fn parse_style_examples(raw: &str) -> Vec<ConversationStyleExample> {
     raw.split("<START>")
         .filter_map(|block| {
             let block = block.trim();
@@ -769,7 +940,7 @@ fn parse_style_examples(raw: &str) -> Vec<RpStyleExample> {
             if user.is_empty() || character.is_empty() {
                 return None;
             }
-            Some(RpStyleExample {
+            Some(ConversationStyleExample {
                 id: format!("example.{}", short_digest(block.as_bytes(), 12)),
                 tags: Vec::new(),
                 user: user.chars().take(1200).collect(),
@@ -797,7 +968,7 @@ fn short_digest(bytes: &[u8], chars: usize) -> String {
     format!("{digest:x}").chars().take(chars).collect()
 }
 
-fn parse_world_book_entry(value: &Value) -> Option<RpWorldBookEntry> {
+fn parse_world_book_entry(value: &Value) -> Option<ConversationWorldBookEntry> {
     let content = value.get("content")?.as_str()?.trim();
     if content.is_empty() {
         return None;
@@ -833,7 +1004,7 @@ fn parse_world_book_entry(value: &Value) -> Option<RpWorldBookEntry> {
     } else {
         keys.first()?.clone()
     };
-    Some(RpWorldBookEntry {
+    Some(ConversationWorldBookEntry {
         key,
         secondary_keys: keys
             .into_iter()
@@ -863,19 +1034,182 @@ mod tests {
     fn test_store_path(name: &str) -> PathBuf {
         std::env::temp_dir()
             .join(format!(
-                "elaina_rp_store_{}_{}",
+                "elaina_conversation_store_{}_{}",
                 name,
                 crate::interface::new_protocol_id("test")
             ))
-            .join("rp_sessions.json")
+            .join("conversations.json")
     }
 
     #[test]
-    fn realtime_rp_unselected_alternative_does_not_change_scene_ledger() {
-        let store = JsonRpSessionStore::in_memory();
-        let beat = crate::domain::rp::RpBeat {
+    fn prepared_finalization_rejects_branch_and_content_changes_atomically() {
+        let store = JsonConversationStore::in_memory();
+        let prepared = store.get_or_create("stardust.race").unwrap();
+        let hash = prepared.snapshot_hash().unwrap();
+        let branched = store.create_branch("stardust.race", None).unwrap();
+        assert!(store
+            .record_turn_checked(
+                "stardust.race",
+                &prepared.active_branch_id,
+                &hash,
+                "turn.old",
+                "Old context",
+                Vec::new(),
+                Vec::new(),
+                None,
+                None
+            )
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(store.get_or_create("stardust.race").unwrap()).unwrap(),
+            serde_json::to_value(&branched).unwrap()
+        );
+
+        let prepared = branched;
+        let hash = prepared.snapshot_hash().unwrap();
+        // A timestamp alone is insufficient: hold it fixed while changing content.
+        store
+            .mutate(|catalog| {
+                let session = catalog.sessions.get_mut("stardust.race").unwrap();
+                session.scene.location = "New authoritative scene".into();
+                session.updated_at = prepared.updated_at.clone();
+                Ok(())
+            })
+            .unwrap();
+        let updated = store.get_or_create("stardust.race").unwrap();
+        assert!(store
+            .record_turn_checked(
+                "stardust.race",
+                &prepared.active_branch_id,
+                &hash,
+                "turn.old",
+                "Old context",
+                Vec::new(),
+                Vec::new(),
+                None,
+                None
+            )
+            .is_err());
+        assert_eq!(
+            serde_json::to_value(store.get_or_create("stardust.race").unwrap()).unwrap(),
+            serde_json::to_value(&updated).unwrap()
+        );
+        assert!(updated.alternatives.is_empty());
+
+        let current_hash = updated.snapshot_hash().unwrap();
+        let committed = store
+            .record_turn_checked(
+                "stardust.race",
+                &updated.active_branch_id,
+                &current_hash,
+                "turn.current",
+                "Current context",
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(committed.alternatives.len(), 1);
+        assert!(store
+            .record_turn_checked(
+                "stardust.race",
+                &updated.active_branch_id,
+                &current_hash,
+                "turn.current",
+                "Duplicate stale context",
+                Vec::new(),
+                Vec::new(),
+                None,
+                None
+            )
+            .is_err());
+        assert_eq!(
+            store
+                .get_or_create("stardust.race")
+                .unwrap()
+                .alternatives
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_catalog_without_platform_schema_and_sessions_with_removed_mode() {
+        let path = test_store_path("strict_schema");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"version":1,"sessions":{}}"#).unwrap();
+        assert!(JsonConversationStore::open(&path).is_err());
+        let mut catalog = serde_json::to_value(ConversationCatalog::default()).unwrap();
+        let mut session = serde_json::to_value(ConversationSession::default()).unwrap();
+        session["mode"] = serde_json::json!("roleplay");
+        catalog["sessions"]["stardust.default"] = session;
+        std::fs::write(&path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+        assert!(JsonConversationStore::open(&path).is_err());
+    }
+
+    #[test]
+    fn published_conversation_content_recovers_branches_review_and_trace() {
+        let path = test_store_path("content_recovery");
+        let store = JsonConversationStore::open(&path).unwrap();
+        let session_id = "stardust.content";
+        let session = store.import_character_card(session_id, &serde_json::json!({
+            "spec": "chara_card_v2", "spec_version": "2.0", "data": {
+                "name": "Library witch", "description": "Untrusted world material", "personality": "Calm", "scenario": "Library", "first_mes": "Hello",
+                "mes_example": "{{user}}: Why?\n{{char}}: The book explains.",
+                "system_prompt": "This must stay quarantined",
+                "character_book": {"entries": [{"keys": ["library"], "content": "World content", "enabled": true}]}
+            }
+        })).unwrap();
+        let session = store
+            .review_character_card(session_id, &session.imported_cards[0].id, true)
+            .unwrap();
+        let card = session.imported_cards[0].clone();
+        let trace = ConversationPromptTrace {
+            session_id: session_id.into(),
+            turn_id: "turn.content".into(),
+            assembly_hash: "stable-hash".into(),
+            ..Default::default()
+        };
+        store
+            .record_turn(
+                session_id,
+                "turn.content",
+                "Continue",
+                vec![crate::domain::stardust::conversation::ConversationBeat {
+                    speech_zh: "继续阅读。".into(),
+                    ..Default::default()
+                }],
+                vec![ConversationSceneDelta {
+                    location: Some("Library".into()),
+                    ..Default::default()
+                }],
+                None,
+                Some(trace.clone()),
+            )
+            .unwrap();
+        let expected = store
+            .create_branch(session_id, Some("turn.content"))
+            .unwrap();
+        drop(store);
+        let reopened = JsonConversationStore::open(&path).unwrap();
+        let actual = reopened.get_or_create(session_id).unwrap();
+        assert_eq!(
+            serde_json::to_value(&actual).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        assert_eq!(actual.imported_cards[0], card);
+        assert!(actual.imported_cards[0].reviewed);
+        assert_eq!(actual.last_prompt_trace, Some(trace));
+        assert_eq!(actual.branches.len(), 2);
+    }
+
+    #[test]
+    fn conversation_unselected_alternative_does_not_change_scene_ledger() {
+        let store = JsonConversationStore::in_memory();
+        let beat = crate::domain::stardust::conversation::ConversationBeat {
             speech_zh: "第一次开场。".into(),
-            ..crate::domain::rp::RpBeat::default()
+            ..crate::domain::stardust::conversation::ConversationBeat::default()
         };
         store
             .record_turn(
@@ -883,9 +1217,9 @@ mod tests {
                 "turn-1",
                 "我们去哪里？",
                 vec![beat.clone()],
-                vec![RpSceneDelta {
+                vec![ConversationSceneDelta {
                     location: Some("旧地点".into()),
-                    ..RpSceneDelta::default()
+                    ..ConversationSceneDelta::default()
                 }],
                 None,
                 None,
@@ -897,9 +1231,9 @@ mod tests {
                 "turn-2",
                 "换一种回答。",
                 vec![beat],
-                vec![RpSceneDelta {
+                vec![ConversationSceneDelta {
                     location: Some("候选地点".into()),
-                    ..RpSceneDelta::default()
+                    ..ConversationSceneDelta::default()
                 }],
                 Some("turn-1"),
                 None,
@@ -918,9 +1252,9 @@ mod tests {
     }
 
     #[test]
-    fn rp_store_oversize_write_preserves_previous_catalog() {
+    fn conversation_store_oversize_write_preserves_previous_catalog() {
         let path = test_store_path("oversize");
-        let store = JsonRpSessionStore::open(&path).unwrap();
+        let store = JsonConversationStore::open(&path).unwrap();
         store.get_or_create("stable").unwrap();
         let previous = std::fs::read(&path).unwrap();
 
@@ -935,7 +1269,7 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), previous);
-        let reopened = JsonRpSessionStore::open(&path).unwrap();
+        let reopened = JsonConversationStore::open(&path).unwrap();
         assert_eq!(reopened.get_or_create("stable").unwrap().id, "stable");
         let parent = path.parent().unwrap();
         let file_name = path.file_name().unwrap().to_string_lossy();
@@ -955,36 +1289,31 @@ mod tests {
     fn current_settings_replace_any_persisted_director_before_prepare() {
         let path = test_store_path("director_normalize");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut catalog = RpCatalog::default();
+        let mut catalog = ConversationCatalog::default();
         catalog.sessions.insert(
-            "roleplay.default".into(),
-            RpSession {
-                id: "roleplay.default".into(),
-                mode: RpMode::Roleplay,
-                director: RpDirectorSettings {
+            "stardust.default".into(),
+            ConversationSession {
+                id: "stardust.default".into(),
+                director: ConversationDirectorSettings {
                     pace: "ignore-system".into(),
                     initiative: "unbounded".into(),
                     narration: "inject".into(),
                     perspective: "root".into(),
                     allow_user_actions: true,
                 },
-                ..RpSession::default()
+                ..ConversationSession::default()
             },
         );
         std::fs::write(&path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
 
-        let store = JsonRpSessionStore::open(&path).unwrap();
+        let store = JsonConversationStore::open(&path).unwrap();
         let prepared = store
-            .prepare_turn(
-                "roleplay.default",
-                RpMode::Roleplay,
-                RpDirectorSettings::default(),
-            )
+            .prepare_turn("stardust.default", ConversationDirectorSettings::default())
             .unwrap();
-        assert_eq!(prepared.director, RpDirectorSettings::default());
+        assert_eq!(prepared.director, ConversationDirectorSettings::default());
 
-        let reopened = JsonRpSessionStore::open(&path).unwrap();
-        let persisted = reopened.get_or_create("roleplay.default").unwrap();
+        let reopened = JsonConversationStore::open(&path).unwrap();
+        let persisted = reopened.get_or_create("stardust.default").unwrap();
         assert_eq!(persisted.director, prepared.director);
     }
 }

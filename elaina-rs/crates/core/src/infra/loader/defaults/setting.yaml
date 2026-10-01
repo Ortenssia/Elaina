@@ -42,7 +42,18 @@ companion:
   prewarm_tts: false
   tts_idle_unload_minutes: 10  # Stop an idle voice engine after N minutes; 0 keeps it resident
 
-roleplay:
+stardust:
+  modelPrimary:
+    provider: MainmodelAPI
+    model: deepseek-v4-flash
+    thinking_mode: disabled
+    streaming_tools: false
+  modelBackup:
+    provider: MainmodelAPI
+    model: deepseek-v4-pro
+    thinking_mode: disabled
+    streaming_tools: false
+  persona: ""
   director:
     pace: natural
     initiative: natural

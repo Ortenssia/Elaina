@@ -1,7 +1,7 @@
 pub(crate) use crate::infra::loader::character::normalize_skin_path;
 use crate::infra::loader::config::{
     load_runtime_config, runtime_config_write_lock, save_runtime_config_vfs,
-    update_skin_in_settings_vfs, RpConfig, RuntimeConfig,
+    update_skin_in_settings_vfs, RuntimeConfig, StardustConfig,
 };
 use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
@@ -373,20 +373,20 @@ impl super::super::AppRuntime {
                     "idle_greeting_enabled": config.companion.proactive_companion,
                 })))
             }
-            "save_roleplay_config" => {
-                let roleplay_value = match command.payload.get("roleplay").cloned() {
+            "save_stardust_config" => {
+                let stardust_value = match command.payload.get("stardust").cloned() {
                     Some(value) => value,
                     None => {
                         return Some(Err(AppError::Parse(
-                            "missing roleplay in save_roleplay_config".into(),
+                            "missing stardust in save_stardust_config".into(),
                         )))
                     }
                 };
-                let roleplay: RpConfig = match serde_json::from_value(roleplay_value) {
+                let stardust: StardustConfig = match serde_json::from_value(stardust_value) {
                     Ok(config) => config,
                     Err(error) => {
                         return Some(Err(AppError::Parse(format!(
-                            "invalid roleplay config: {error}"
+                            "invalid stardust config: {error}"
                         ))))
                     }
                 };
@@ -396,7 +396,7 @@ impl super::super::AppRuntime {
                         Ok(config) => config,
                         Err(error) => return Some(Err(error)),
                     };
-                    let config = merge_roleplay_settings_for_write(current, roleplay);
+                    let config = merge_stardust_settings_for_write(current, stardust);
                     if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                         return Some(Err(error));
                     }
@@ -405,7 +405,7 @@ impl super::super::AppRuntime {
                 };
                 Some(Ok(serde_json::json!({
                     "success": true,
-                    "roleplay": config.roleplay,
+                    "stardust": config.stardust,
                 })))
             }
             "set_skin" => {
@@ -778,43 +778,43 @@ fn merge_main_settings_for_write(
     mut requested: RuntimeConfig,
     current: &RuntimeConfig,
 ) -> RuntimeConfig {
-    requested.roleplay = current.roleplay.clone();
+    requested.stardust = current.stardust.clone();
     normalize_runtime_config_for_write(requested)
 }
 
-fn merge_roleplay_settings_for_write(
+fn merge_stardust_settings_for_write(
     mut current: RuntimeConfig,
-    roleplay: RpConfig,
+    stardust: StardustConfig,
 ) -> RuntimeConfig {
-    current.roleplay = roleplay;
+    current.stardust = stardust;
     normalize_runtime_config_for_write(current)
 }
 
 #[cfg(test)]
 mod config_write_tests {
     use super::{
-        merge_main_settings_for_write, merge_roleplay_settings_for_write,
+        merge_main_settings_for_write, merge_stardust_settings_for_write,
         normalize_runtime_config_for_write,
     };
-    use crate::infra::loader::config::{RpConfig, RuntimeConfig};
+    use crate::infra::loader::config::{RuntimeConfig, StardustConfig};
 
     #[test]
-    fn roleplay_settings_preserve_every_other_runtime_domain() {
+    fn stardust_settings_preserve_every_other_runtime_domain() {
         let mut current = RuntimeConfig::default();
         current.companion.proactive_companion = false;
         current.traveler.name = "Traveler-owned".into();
 
-        let roleplay = RpConfig {
+        let stardust = StardustConfig {
             max_beats: 99,
             voice_enabled: false,
-            ..RpConfig::default()
+            ..StardustConfig::default()
         };
-        let merged = merge_roleplay_settings_for_write(current, roleplay);
+        let merged = merge_stardust_settings_for_write(current, stardust);
 
         assert!(!merged.companion.proactive_companion);
         assert_eq!(merged.traveler.name, "Traveler-owned");
-        assert_eq!(merged.roleplay.max_beats, 8);
-        assert!(!merged.roleplay.voice_enabled);
+        assert_eq!(merged.stardust.max_beats, 8);
+        assert!(!merged.stardust.voice_enabled);
     }
 }
 

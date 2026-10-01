@@ -73,6 +73,14 @@ Documentation/configuration retirement is recorded in
   TRPG And Content Runtime is the next milestone. Stardust Activity adds a
   discrete-event LLM game framework, governed Activity runtime, native
   prompt/packaging, and game cartridge system without replacing Lumos.
+- Lumos and Stardust now have separate backend ownership, execution, model/persona
+  settings and cancellation lifecycles. Lumos owns daily Life/relationship/memory
+  effects; the single Stardust platform owns Conversation and Activity.
+- Active RP business modules, modes, contracts and loaders are retired. Saved
+  conversation content/settings migrate offline into Stardust with verified
+  backups; the runtime reads only the Stardust format. Windows debug Startup
+  synchronization and exact-artifact background acceptance passed; see the
+  [V6 ownership result](./programs/V6_ROADMAP.md#implementation-result-record--2026-10-01).
 
 ### Coding Agents And Control Surfaces
 

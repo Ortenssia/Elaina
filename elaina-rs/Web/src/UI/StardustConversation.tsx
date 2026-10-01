@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   commandBus,
-  type RpBeat,
-  type RpSessionState,
+  type ConversationBeat,
+  type ConversationSessionState,
 } from "../Service/commandBus";
 import {
   listenObjectEvents,
-  matchRoleplayBeatEvent,
+  matchStardustBeatEvent,
 } from "../Service/eventBus";
 import {
   isObjectOperationTerminal,
@@ -16,11 +16,11 @@ import {
 } from "../Service/objectEvents";
 import { localizedMotionLabel } from "../Service/motionLabels";
 import {
-  canonicalRoleplayAlternatives,
-  DEFAULT_ROLEPLAY_SESSION_ID,
-} from "../Service/roleplaySession";
-import { claimRoleplayAudioSurface } from "../Service/audioSurfaceLease";
-import RoleplayChapterSettings from "./RoleplayChapterSettings";
+  canonicalStardustAlternatives,
+  DEFAULT_STARDUST_SESSION_ID,
+} from "../Service/conversationSession";
+import { claimStardustAudioSurface } from "../Service/audioSurfaceLease";
+import ConversationSettings from "./ConversationSettings";
 
 const TURN_TERMINAL_TIMEOUT_MS = 90_000;
 
@@ -47,13 +47,13 @@ const sceneStrings = (scene: Record<string, unknown>, key: string) =>
     ? (scene[key] as unknown[]).filter((value): value is string => typeof value === "string")
     : [];
 
-interface RoleplayBeatGroupProps {
-  beats: RpBeat[];
+interface StardustBeatGroupProps {
+  beats: ConversationBeat[];
   characterName: string;
   live?: boolean;
 }
 
-const RoleplayBeatGroup = ({ beats, characterName, live = false }: RoleplayBeatGroupProps) => (
+const StardustBeatGroup = ({ beats, characterName, live = false }: StardustBeatGroupProps) => (
   <div className="space-y-3" aria-live={live ? "polite" : undefined}>
     {beats.map((beat) => {
       const narration = beat.narrationZh.trim();
@@ -61,17 +61,17 @@ const RoleplayBeatGroup = ({ beats, characterName, live = false }: RoleplayBeatG
       const motion = localizedMotionLabel(beat.motion);
       const emotion = localizedEmotion(beat.emotion);
       return (
-        <section key={beat.sequence} className="space-y-2" data-rp-beat-sequence={beat.sequence}>
+        <section key={beat.sequence} className="space-y-2" data-conversation-beat-sequence={beat.sequence}>
           {narration && (
             <div
-              data-rp-channel="narration"
+              data-conversation-channel="narration"
               className="mx-auto max-w-[88%] border-y border-violet-200/10 bg-violet-950/15 px-5 py-3 text-center font-serif text-[13px] italic leading-7 text-violet-100/65"
             >
               {narration}
             </div>
           )}
           {speech && (
-            <div className="flex items-start gap-3" data-rp-channel="speech">
+            <div className="flex items-start gap-3" data-conversation-channel="speech">
               <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-violet-300/20 bg-violet-500/10 text-sm text-violet-100">
                 ✦
               </div>
@@ -86,7 +86,7 @@ const RoleplayBeatGroup = ({ beats, characterName, live = false }: RoleplayBeatG
             </div>
           )}
           {(motion || emotion) && (
-            <div className="flex flex-wrap gap-2 pl-11" data-rp-channel="performance">
+            <div className="flex flex-wrap gap-2 pl-11" data-conversation-channel="performance">
               {motion && (
                 <span className="rounded-full border border-amber-300/15 bg-amber-300/5 px-2.5 py-1 text-[10px] text-amber-100/65">
                   动作 · {motion}
@@ -107,7 +107,7 @@ const RoleplayBeatGroup = ({ beats, characterName, live = false }: RoleplayBeatG
 
 const TravelerInputCard = ({ text }: { text: string }) => (
   <section
-    data-rp-channel="traveler-input"
+    data-conversation-channel="traveler-input"
     className="rounded-xl border border-white/8 border-l-2 border-l-zinc-400/35 bg-white/[0.025] px-4 py-3"
   >
     <div className="mb-1.5 text-[10px] font-semibold tracking-[0.12em] text-zinc-500">
@@ -119,30 +119,30 @@ const TravelerInputCard = ({ text }: { text: string }) => (
   </section>
 );
 
-interface RoleplayConversationProps {
+interface StardustConversationProps {
   sessionId?: string;
   onBusyChange?: (busy: boolean) => void;
 }
 
-export default function RoleplayConversation({
-  sessionId = DEFAULT_ROLEPLAY_SESSION_ID,
+export default function StardustConversation({
+  sessionId = DEFAULT_STARDUST_SESSION_ID,
   onBusyChange,
-}: RoleplayConversationProps) {
-  const audioLeaseRef = useRef<ReturnType<typeof claimRoleplayAudioSurface> | null>(null);
+}: StardustConversationProps) {
+  const audioLeaseRef = useRef<ReturnType<typeof claimStardustAudioSurface> | null>(null);
   const sessionIdRef = useRef(sessionId);
   const sessionGenerationRef = useRef(0);
   sessionIdRef.current = sessionId;
-  const [session, setSession] = useState<RpSessionState | null>(null);
+  const [session, setSession] = useState<ConversationSessionState | null>(null);
   const [input, setInput] = useState("");
   const [pendingUserInput, setPendingUserInput] = useState("");
-  const [liveBeats, setLiveBeats] = useState<RpBeat[]>([]);
+  const [liveBeats, setLiveBeats] = useState<ConversationBeat[]>([]);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [listenerReady, setListenerReady] = useState(false);
   const [error, setError] = useState("");
   const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [roleplayConfigReady, setRoleplayConfigReady] = useState(false);
+  const [stardustConfigReady, setStardustConfigReady] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const activeTurnRef = useRef<string | null>(null);
   const audioTurnRef = useRef<string | null>(null);
@@ -162,13 +162,13 @@ export default function RoleplayConversation({
     void commandBus.getRuntimeConfig()
       .then((config) => {
         if (!active) return;
-        setVoiceEnabled(config.roleplay.voiceEnabled);
-        setRoleplayConfigReady(true);
+        setVoiceEnabled(config.stardust.voiceEnabled);
+        setStardustConfigReady(true);
       })
       .catch((reason) => {
         if (!active) return;
         setError(`篇章配置读取失败：${String(reason)}`);
-        setRoleplayConfigReady(false);
+        setStardustConfigReady(false);
       });
     return () => { active = false; };
   }, []);
@@ -179,7 +179,7 @@ export default function RoleplayConversation({
       audioLeaseRef.current = null;
       return;
     }
-    const lease = claimRoleplayAudioSurface();
+    const lease = claimStardustAudioSurface();
     audioLeaseRef.current = lease;
     const stopOnLeaseLoss = lease.subscribe((owned) => {
       if (owned) return;
@@ -221,7 +221,7 @@ export default function RoleplayConversation({
     expectedGeneration: number = sessionGenerationRef.current,
   ) => {
     const requestedSessionId = sessionId;
-    const next = await commandBus.getRpSession(requestedSessionId);
+    const next = await commandBus.getConversationSession(requestedSessionId);
     if (
       mountedRef.current
       && sessionGenerationRef.current === expectedGeneration
@@ -274,7 +274,7 @@ export default function RoleplayConversation({
       settlingTurnRef.current = null;
       cancellingTurnRef.current = null;
       if (activeTurn) {
-        void commandBus.interruptDialogue({
+        void commandBus.interruptConversation(sessionId, {
           kind: "turn_timeout",
           turn_id: activeTurn,
           requested_at: new Date().toISOString(),
@@ -349,18 +349,19 @@ export default function RoleplayConversation({
     listenerReadyRef.current = false;
     setListenerReady(false);
     void listenObjectEvents((event) => {
+      if (event.payload?.owner !== "stardust" || event.payload?.subsystem !== "conversation") return;
       const turnId = activeTurnRef.current;
       const audioTurnId = audioTurnRef.current;
       if (!turnId && !audioTurnId) return;
 
       if (
         turnId
-        && event.source === "engine.dialogue"
+        && event.source === "engine.stardust.conversation"
         && event.status === "delta"
         && event.correlation_id === turnId
         && event.payload?.domain === "dialogue"
-        && event.payload?.event === "rp_output_finalized"
-        && event.payload?.surface_mode === "roleplay"
+        && event.payload?.event === "conversation_output_finalized"
+        && event.payload?.surface_mode === "stardust"
         && event.payload?.session_id === sessionId
         && typeof event.payload?.has_speech === "boolean"
       ) {
@@ -376,7 +377,7 @@ export default function RoleplayConversation({
         && event.source === "engine.multimodal"
         && event.status === "started"
         && event.payload?.capability_id === "capability.speech_synthesis"
-        && event.payload?.surface_mode === "roleplay"
+        && event.payload?.surface_mode === "stardust"
         && event.payload?.session_id === sessionId
         && event.payload?.turn_id === audioTurnId
         && event.payload?.standalone === false
@@ -396,7 +397,7 @@ export default function RoleplayConversation({
       }
 
       const beat = turnId
-        ? matchRoleplayBeatEvent(event, { sessionId, turnId })
+        ? matchStardustBeatEvent(event, { sessionId, turnId })
         : null;
       if (beat) {
         setLiveBeats((current) => {
@@ -410,7 +411,7 @@ export default function RoleplayConversation({
         audioTurnId
         && event.source === "engine.multimodal"
         && event.payload?.capability_id === "capability.speech_synthesis"
-        && event.payload?.surface_mode === "roleplay"
+        && event.payload?.surface_mode === "stardust"
         && event.payload?.session_id === sessionId
         && event.payload?.turn_id === audioTurnId
         && event.payload?.standalone === false
@@ -432,9 +433,9 @@ export default function RoleplayConversation({
       if (
         turnId
         &&
-        event.source === "engine.dialogue"
+        event.source === "engine.stardust.conversation"
         && event.correlation_id === turnId
-        && event.payload?.surface_mode === "roleplay"
+        && event.payload?.surface_mode === "stardust"
         && event.payload?.session_id === sessionId
         && isObjectOperationTerminal(event)
       ) {
@@ -470,7 +471,7 @@ export default function RoleplayConversation({
   }, [sessionId, settleTurn]);
 
   const canonicalTurns = useMemo(
-    () => canonicalRoleplayAlternatives(session),
+    () => canonicalStardustAlternatives(session),
     [session],
   );
 
@@ -489,7 +490,7 @@ export default function RoleplayConversation({
 
   const submit = useCallback(() => {
     const text = input.trim();
-    if (!text || sending || !listenerReadyRef.current || !roleplayConfigReady) return;
+    if (!text || sending || !listenerReadyRef.current || !stardustConfigReady) return;
     const audioLease = audioLeaseRef.current;
     if (voiceEnabledRef.current && !audioLease?.isOwner()) {
       setError("演绎语音所有权尚未就绪，请稍后重试。");
@@ -516,14 +517,13 @@ export default function RoleplayConversation({
         sessionId,
         turnContext: {
           origin: "direct",
-          rp: {
+          conversation: {
             sessionId,
-            mode: "roleplay",
           },
         },
       }, (turnId) => {
         if (voiceEnabledRef.current && !audioLease?.authorizeTurn(sessionId, turnId)) {
-          throw new Error("RP audio surface authorization was lost before dispatch");
+          throw new Error("Stardust audio surface authorization was lost before dispatch");
         }
       });
     } catch (reason) {
@@ -545,7 +545,7 @@ export default function RoleplayConversation({
         setCancelling(true);
         setError("");
       }
-      void commandBus.interruptDialogue({
+      void commandBus.interruptConversation(sessionId, {
         kind: "turn_timeout",
         turn_id: handle.correlationId,
         requested_at: new Date().toISOString(),
@@ -558,7 +558,7 @@ export default function RoleplayConversation({
     void handle.completion.catch((reason) => {
       void settleTurn(handle.correlationId, `演绎请求失败：${String(reason)}`);
     });
-  }, [input, onBusyChange, roleplayConfigReady, sending, sessionId, settleTurn]);
+  }, [input, onBusyChange, stardustConfigReady, sending, sessionId, settleTurn]);
 
   const scene = session?.scene ?? {};
   const location = sceneString(scene, "location");
@@ -595,7 +595,7 @@ export default function RoleplayConversation({
         </div>
 
         {settingsOpen ? (
-          <RoleplayChapterSettings
+          <ConversationSettings
             sessionId={sessionId}
             session={session}
             onSessionChange={setSession}
@@ -605,7 +605,7 @@ export default function RoleplayConversation({
         ) : null}
 
         <details
-          data-rp-mobile-scene
+          data-conversation-mobile-scene
           className="group border-b border-white/5 bg-black/15 lg:hidden"
         >
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs text-violet-100/70 [&::-webkit-details-marker]:hidden">
@@ -644,16 +644,16 @@ export default function RoleplayConversation({
           ) : (
             <div className="mx-auto max-w-3xl space-y-7">
               {canonicalTurns.map((turn) => (
-                <article key={turn.id} className="space-y-4" data-rp-turn-id={turn.turnId}>
+                <article key={turn.id} className="space-y-4" data-conversation-turn-id={turn.turnId}>
                   <TravelerInputCard text={turn.userInput} />
-                  <RoleplayBeatGroup beats={turn.beats} characterName={characterName} />
+                  <StardustBeatGroup beats={turn.beats} characterName={characterName} />
                 </article>
               ))}
               {pendingUserInput && (
-                <article className="space-y-4" data-rp-turn-id={activeTurnRef.current ?? "pending"}>
+                <article className="space-y-4" data-conversation-turn-id={activeTurnRef.current ?? "pending"}>
                   <TravelerInputCard text={pendingUserInput} />
                   {liveBeats.length > 0 ? (
-                    <RoleplayBeatGroup beats={liveBeats} characterName={characterName} live />
+                    <StardustBeatGroup beats={liveBeats} characterName={characterName} live />
                   ) : (
                     <div className="pl-11 text-xs tracking-[0.15em] text-violet-300/45 animate-pulse">
                       {cancelling ? "正在安全中止超时回合…" : `${characterName} 正在回应…`}
@@ -675,7 +675,7 @@ export default function RoleplayConversation({
             <textarea
               rows={2}
               value={input}
-              disabled={sending || !listenerReady || !roleplayConfigReady}
+              disabled={sending || !listenerReady || !stardustConfigReady}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
@@ -683,12 +683,12 @@ export default function RoleplayConversation({
                   submit();
                 }
               }}
-              placeholder={listenerReady && roleplayConfigReady ? "写下你在这段旅程中的言行…" : "正在连接演绎篇章…"}
+              placeholder={listenerReady && stardustConfigReady ? "写下你在这段旅程中的言行…" : "正在连接演绎篇章…"}
               className="min-h-[58px] min-w-0 w-full flex-1 resize-none rounded-2xl border border-violet-300/15 bg-black/35 px-4 py-3 font-serif text-sm leading-6 text-zinc-100 outline-none transition focus:border-violet-300/35 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50"
             />
             <button
               type="button"
-              disabled={sending || !listenerReady || !roleplayConfigReady || !input.trim()}
+              disabled={sending || !listenerReady || !stardustConfigReady || !input.trim()}
               onClick={submit}
               className="h-[58px] w-full rounded-2xl bg-gradient-to-br from-violet-600 to-fuchsia-700 px-6 text-sm font-bold text-white shadow-[0_8px_24px_rgba(124,58,237,0.28)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
             >
@@ -741,7 +741,7 @@ const SceneDetails = ({
   selectedTurnCount,
   alternativeCount,
 }: SceneDetailsProps) => (
-  <div data-rp-scene-details>
+  <div data-conversation-scene-details>
     <div className="mt-3 space-y-2 rounded-2xl border border-white/8 bg-white/[0.025] p-4 text-xs">
       <SceneRow label="地点" value={location || "尚未确定"} />
       <SceneRow label="时间" value={timeLabel || "现在"} />

@@ -1,12 +1,12 @@
-import type { ObjectEventEnvelope } from "./rpBeatEvents.ts";
+import type { ObjectEventEnvelope } from "./objectEvents.ts";
 
-export interface RoleplayAudioRoute {
+export interface StardustAudioRoute {
   sessionId: string;
   turnId: string;
   speechId: string;
 }
 
-export interface RoleplayAudioSegment {
+export interface StardustAudioSegment {
   eventId: string;
   speechId: string;
   sequence: number;
@@ -14,16 +14,18 @@ export interface RoleplayAudioSegment {
   pauseAfterMs: number;
 }
 
-export const takeRoleplayAudioSegment = (
+export const takeStardustAudioSegment = (
   event: ObjectEventEnvelope,
-  expected: RoleplayAudioRoute,
+  expected: StardustAudioRoute,
   playedEventIds: Set<string>,
-): RoleplayAudioSegment | null => {
+): StardustAudioSegment | null => {
   if (event.source !== "engine.multimodal" || event.status !== "delta") return null;
   const payload = event.payload ?? {};
   if (payload.event !== "tts_segment_synthesized") return null;
   if (
-    payload.surface_mode !== "roleplay"
+    payload.owner !== "stardust"
+    || payload.subsystem !== "conversation"
+    || payload.surface_mode !== "stardust"
     || payload.session_id !== expected.sessionId
     || payload.turn_id !== expected.turnId
     || payload.speech_id !== expected.speechId

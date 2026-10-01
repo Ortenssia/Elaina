@@ -15,7 +15,7 @@ const panel = read("src/UI/SettingsPanel.tsx");
 const general = read("src/UI/Settings/SettingsTabGeneral.tsx");
 const hub = read("src/UI/Settings/SettingsTabLumosHub.tsx");
 const companion = read("src/UI/Settings/SettingsTabCompanion.tsx");
-const roleplay = read("src/UI/RoleplayChapterSettings.tsx");
+const stardust = read("src/UI/ConversationSettings.tsx");
 const controller = read("src/Service/useSettingsController.ts");
 const autosave = read("src/Service/settings/settingsAutosave.ts");
 const runtimeTypes = read("src/Service/tts.ts");
@@ -46,33 +46,33 @@ if (existsSync(join(root, "src/Service/settings/socialSettings.ts"))) {
 if (!hub.includes('label: "日常交谈"') || !companion.includes("expansionBias")) {
   fail("Lumos is missing the semantic daily-dialogue control");
 }
-if (/runtimeConfig\.roleplay|RpConfig|director/.test(companion)) {
-  fail("Lumos daily dialogue still owns dedicated RP state");
+if (/runtimeConfig\.stardust|StardustConfig|director/.test(companion)) {
+  fail("Lumos daily dialogue still owns dedicated Stardust state");
 }
 if (!general.includes("Lumos 对话 · 主推理核心") || general.includes("角色扮演")) {
-  fail("Lumos model-role descriptions still claim RP ownership");
+  fail("Lumos model-role descriptions still claim Stardust ownership");
 }
-if (!roleplay.includes("config.roleplay") || !roleplay.includes("篇章设置")) {
-  fail("RP settings are not owned by the dedicated chapter surface");
+if (!stardust.includes("config.stardust") || !stardust.includes("篇章设置")) {
+  fail("Stardust settings are not owned by the dedicated chapter surface");
 }
 if (
-  !roleplay.includes("commandBus.saveRoleplayConfig(draft)")
-  || !commandBus.includes('action: "save_roleplay_config"')
+  !stardust.includes("commandBus.saveStardustConfig(draft)")
+  || !commandBus.includes('action: "save_stardust_config"')
 ) {
-  fail("RP settings still use an unsafe whole-runtime write");
+  fail("Stardust settings still use an unsafe whole-runtime write");
 }
 if (
   !autosave.includes("const latest = await this.io.read()")
   || !autosave.includes("mergeMainSettingsDraft(changed, latest)")
-  || !runtimeTypes.includes("roleplay: normalizeRoleplayConfig(latest.roleplay)")
+  || !runtimeTypes.includes("stardust: normalizeStardustConfig(latest.stardust)")
 ) {
-  fail("main Settings can overwrite a newer RP-owned config snapshot");
+  fail("main Settings can overwrite a newer Stardust-owned config snapshot");
 }
 if (
   !runtimeTypes.includes("maxBeats: boundedInteger(config.maxBeats, 1, 8, 4)")
   || !runtimeTypes.includes("speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2)")
 ) {
-  fail("Roleplay numeric settings are not normalized before the draft is saved");
+  fail("Stardust numeric settings are not normalized before the draft is saved");
 }
 
 console.log("settings/Lumos ownership checks passed");

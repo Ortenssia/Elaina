@@ -1,4 +1,4 @@
-import type { ObjectEventEnvelope } from "./rpBeatEvents.ts";
+import type { ObjectEventEnvelope } from "./objectEvents.ts";
 import { parseCompanionLifeState, type CompanionLifeState } from "./lifeState.ts";
 
 export interface CompanionBeat {

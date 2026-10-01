@@ -1,17 +1,17 @@
-export type AudioSurfaceOwner = "companion" | "roleplay";
+export type AudioSurfaceOwner = "companion" | "stardust";
 
 const AUDIO_SURFACE_LEASE_KEY = "elaina.audio-surface-lease.v1";
 const AUDIO_SURFACE_LEASE_EVENT = "elaina-audio-surface-lease";
 const AUDIO_SURFACE_LEASE_CHANNEL = "elaina-audio-surface-lease-v1";
-const ROLEPLAY_AUDIO_GRANT_KEY = "elaina.roleplay-audio-grant.v1";
-const ROLEPLAY_AUDIO_GRANT_EVENT = "elaina-roleplay-audio-grant";
-const ROLEPLAY_AUDIO_GRANT_CHANNEL = "elaina-roleplay-audio-grant-v1";
+const STARDUST_AUDIO_GRANT_KEY = "elaina.stardust-audio-grant.v1";
+const STARDUST_AUDIO_GRANT_EVENT = "elaina-stardust-audio-grant";
+const STARDUST_AUDIO_GRANT_CHANNEL = "elaina-stardust-audio-grant-v1";
 const AUDIO_SURFACE_LEASE_TTL_MS = 15_000;
 const AUDIO_SURFACE_LEASE_HEARTBEAT_MS = 5_000;
 const AUDIO_SURFACE_LEASE_MAX_FUTURE_MS =
   AUDIO_SURFACE_LEASE_TTL_MS + AUDIO_SURFACE_LEASE_HEARTBEAT_MS;
 let localLeaseValue: string | null = null;
-let localRoleplayGrantValue: string | null = null;
+let localStardustGrantValue: string | null = null;
 
 interface AudioLeaseRecord {
   owner: AudioSurfaceOwner;
@@ -30,12 +30,12 @@ const parseLeaseRecord = (value: string | null): AudioLeaseRecord | null => {
       ? { owner: "companion", issuedAt, raw: value }
       : null;
   }
-  const roleplay = value.match(
-    /^roleplay:([A-Za-z0-9-]{16,64}):(\d{1,16}):(\d{1,16})$/,
+  const stardust = value.match(
+    /^stardust:([A-Za-z0-9-]{16,64}):(\d{1,16}):(\d{1,16})$/,
   );
-  if (!roleplay) return null;
-  const issuedAt = Number(roleplay[2]);
-  const expiresAt = Number(roleplay[3]);
+  if (!stardust) return null;
+  const issuedAt = Number(stardust[2]);
+  const expiresAt = Number(stardust[3]);
   if (
     !Number.isSafeInteger(issuedAt)
     || !Number.isSafeInteger(expiresAt)
@@ -44,17 +44,17 @@ const parseLeaseRecord = (value: string | null): AudioLeaseRecord | null => {
     return null;
   }
   return {
-    owner: "roleplay",
-    token: roleplay[1],
+    owner: "stardust",
+    token: stardust[1],
     issuedAt,
     expiresAt,
     raw: value,
   };
 };
 
-const roleplayLeaseParts = (value: string | null) => {
+const stardustLeaseParts = (value: string | null) => {
   const record = parseLeaseRecord(value);
-  return record?.owner === "roleplay"
+  return record?.owner === "stardust"
     ? { token: record.token!, issuedAt: record.issuedAt, expiresAt: record.expiresAt! }
     : null;
 };
@@ -76,12 +76,12 @@ export const parseAudioSurfaceLeaseValue = (
   value: string | null,
   now: number = Date.now(),
 ): AudioSurfaceOwner => {
-  const lease = roleplayLeaseParts(value);
+  const lease = stardustLeaseParts(value);
   return lease
     && lease.issuedAt <= now + AUDIO_SURFACE_LEASE_HEARTBEAT_MS
     && lease.expiresAt > now
     && lease.expiresAt <= now + AUDIO_SURFACE_LEASE_MAX_FUTURE_MS
-    ? "roleplay"
+    ? "stardust"
     : "companion";
 };
 
@@ -128,22 +128,22 @@ const newLeaseToken = () => {
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
-  throw new Error("Secure Web Crypto is required for RP audio ownership");
+  throw new Error("Secure Web Crypto is required for Stardust audio ownership");
 };
 
 const canonicalRouteId = /^[A-Za-z0-9._:-]{1,128}$/;
 
-export interface RoleplayAudioGrantRecord {
+export interface StardustAudioGrantRecord {
   token: string;
   sessionId: string;
   turnId: string;
   issuedAt: number;
 }
 
-const parseRoleplayGrant = (value: string | null): RoleplayAudioGrantRecord | null => {
+const parseStardustGrant = (value: string | null): StardustAudioGrantRecord | null => {
   if (!value || value.length > 1024) return null;
   try {
-    const parsed = JSON.parse(value) as Partial<RoleplayAudioGrantRecord>;
+    const parsed = JSON.parse(value) as Partial<StardustAudioGrantRecord>;
     if (
       typeof parsed.token !== "string"
       || !/^[A-Za-z0-9-]{16,64}$/.test(parsed.token)
@@ -157,72 +157,72 @@ const parseRoleplayGrant = (value: string | null): RoleplayAudioGrantRecord | nu
     ) {
       return null;
     }
-    return parsed as RoleplayAudioGrantRecord;
+    return parsed as StardustAudioGrantRecord;
   } catch {
     return null;
   }
 };
 
-const readRoleplayGrantValue = () => {
-  if (typeof window === "undefined") return localRoleplayGrantValue;
+const readStardustGrantValue = () => {
+  if (typeof window === "undefined") return localStardustGrantValue;
   try {
-    return window.localStorage.getItem(ROLEPLAY_AUDIO_GRANT_KEY);
+    return window.localStorage.getItem(STARDUST_AUDIO_GRANT_KEY);
   } catch {
-    return localRoleplayGrantValue;
+    return localStardustGrantValue;
   }
 };
 
-const writeRoleplayGrantValue = (value: string | null) => {
-  localRoleplayGrantValue = value;
+const writeStardustGrantValue = (value: string | null) => {
+  localStardustGrantValue = value;
   if (typeof window === "undefined") return;
   try {
-    if (value === null) window.localStorage.removeItem(ROLEPLAY_AUDIO_GRANT_KEY);
-    else window.localStorage.setItem(ROLEPLAY_AUDIO_GRANT_KEY, value);
+    if (value === null) window.localStorage.removeItem(STARDUST_AUDIO_GRANT_KEY);
+    else window.localStorage.setItem(STARDUST_AUDIO_GRANT_KEY, value);
   } catch {
     // A missing cross-Webview grant fails closed in the single audio sink.
   }
-  window.dispatchEvent(new CustomEvent(ROLEPLAY_AUDIO_GRANT_EVENT));
+  window.dispatchEvent(new CustomEvent(STARDUST_AUDIO_GRANT_EVENT));
   if (typeof BroadcastChannel !== "undefined") {
-    const channel = new BroadcastChannel(ROLEPLAY_AUDIO_GRANT_CHANNEL);
+    const channel = new BroadcastChannel(STARDUST_AUDIO_GRANT_CHANNEL);
     channel.postMessage("changed");
     channel.close();
   }
 };
 
-export const readRoleplayAudioGrant = () => {
-  const grant = parseRoleplayGrant(readRoleplayGrantValue());
-  const lease = roleplayLeaseParts(readRawLease());
+export const readStardustAudioGrant = () => {
+  const grant = parseStardustGrant(readStardustGrantValue());
+  const lease = stardustLeaseParts(readRawLease());
   if (
     !grant
     || !lease
     || lease.token !== grant.token
-    || parseAudioSurfaceLeaseValue(readRawLease()) !== "roleplay"
+    || parseAudioSurfaceLeaseValue(readRawLease()) !== "stardust"
   ) {
     return null;
   }
   return grant;
 };
 
-export const subscribeRoleplayAudioGrant = (
-  listener: (grant: RoleplayAudioGrantRecord | null) => void,
+export const subscribeStardustAudioGrant = (
+  listener: (grant: StardustAudioGrantRecord | null) => void,
 ) => {
   if (typeof window === "undefined") return () => undefined;
-  const refresh = () => listener(readRoleplayAudioGrant());
+  const refresh = () => listener(readStardustAudioGrant());
   const onStorage = (event: StorageEvent) => {
-    if (event.key === ROLEPLAY_AUDIO_GRANT_KEY || event.key === AUDIO_SURFACE_LEASE_KEY) {
+    if (event.key === STARDUST_AUDIO_GRANT_KEY || event.key === AUDIO_SURFACE_LEASE_KEY) {
       refresh();
     }
   };
   const channel = typeof BroadcastChannel !== "undefined"
-    ? new BroadcastChannel(ROLEPLAY_AUDIO_GRANT_CHANNEL)
+    ? new BroadcastChannel(STARDUST_AUDIO_GRANT_CHANNEL)
     : null;
   if (channel) channel.onmessage = refresh;
   window.addEventListener("storage", onStorage);
-  window.addEventListener(ROLEPLAY_AUDIO_GRANT_EVENT, refresh);
+  window.addEventListener(STARDUST_AUDIO_GRANT_EVENT, refresh);
   refresh();
   return () => {
     window.removeEventListener("storage", onStorage);
-    window.removeEventListener(ROLEPLAY_AUDIO_GRANT_EVENT, refresh);
+    window.removeEventListener(STARDUST_AUDIO_GRANT_EVENT, refresh);
     channel?.close();
   };
 };
@@ -263,7 +263,7 @@ const subscribeRawLease = (listener: (value: string | null) => void) => {
   };
 };
 
-export interface RoleplayAudioSurfaceLease {
+export interface StardustAudioSurfaceLease {
   authorizeTurn: (sessionId: string, turnId: string) => boolean;
   clearTurn: (turnId?: string) => void;
   isOwner: () => boolean;
@@ -272,11 +272,11 @@ export interface RoleplayAudioSurfaceLease {
 }
 
 /**
- * Claim the sole HTML-audio surface for the dedicated RP room. The returned
+ * Claim the sole HTML-audio surface for the dedicated Stardust room. The returned
  * release is token-bound, so an obsolete room cannot release a newer room's
  * lease after a remount or navigation race.
  */
-export const claimRoleplayAudioSurface = (): RoleplayAudioSurfaceLease => {
+export const claimStardustAudioSurface = (): StardustAudioSurfaceLease => {
   const token = newLeaseToken();
   let owned = false;
   let released = false;
@@ -302,15 +302,15 @@ export const claimRoleplayAudioSurface = (): RoleplayAudioSurfaceLease => {
   const publishOwnedLease = () => {
     const issuedAt = nextIssuedAt();
     publishLease(
-      `roleplay:${token}:${issuedAt}:${issuedAt + AUDIO_SURFACE_LEASE_TTL_MS}`,
+      `stardust:${token}:${issuedAt}:${issuedAt + AUDIO_SURFACE_LEASE_TTL_MS}`,
     );
   };
   const observeRawLease = (value: string | null) => {
     const now = Date.now();
-    const lease = roleplayLeaseParts(value);
+    const lease = stardustLeaseParts(value);
     const nextOwned = !released
       && lease?.token === token
-      && parseAudioSurfaceLeaseValue(value, now) === "roleplay";
+      && parseAudioSurfaceLeaseValue(value, now) === "stardust";
     setOwned(nextOwned);
     if (expiryTimer !== null) window.clearTimeout(expiryTimer);
     expiryTimer = null;
@@ -332,11 +332,11 @@ export const claimRoleplayAudioSurface = (): RoleplayAudioSurfaceLease => {
   publishOwnedLease();
   heartbeat = window.setInterval(() => {
     const value = readRawLease();
-    const lease = roleplayLeaseParts(value);
+    const lease = stardustLeaseParts(value);
     if (
       released
       || lease?.token !== token
-      || parseAudioSurfaceLeaseValue(value) !== "roleplay"
+      || parseAudioSurfaceLeaseValue(value) !== "stardust"
     ) {
       observeRawLease(value);
       return;
@@ -347,20 +347,20 @@ export const claimRoleplayAudioSurface = (): RoleplayAudioSurfaceLease => {
   const release = () => {
     if (released) return;
     released = true;
-    const currentGrant = parseRoleplayGrant(readRoleplayGrantValue());
-    if (currentGrant?.token === token) writeRoleplayGrantValue(null);
+    const currentGrant = parseStardustGrant(readStardustGrantValue());
+    if (currentGrant?.token === token) writeStardustGrantValue(null);
     clearTimers();
     unsubscribeRaw();
-    const stillOwnsRawLease = roleplayLeaseParts(readRawLease())?.token === token;
+    const stillOwnsRawLease = stardustLeaseParts(readRawLease())?.token === token;
     setOwned(false);
     if (stillOwnsRawLease) publishLease(`companion:${nextIssuedAt()}`);
   };
   const isOwner = () => {
     const value = readRawLease();
-    const lease = roleplayLeaseParts(value);
+    const lease = stardustLeaseParts(value);
     const currentOwnership = !released
       && lease?.token === token
-      && parseAudioSurfaceLeaseValue(value) === "roleplay";
+      && parseAudioSurfaceLeaseValue(value) === "stardust";
     if (owned !== currentOwnership) observeRawLease(value);
     return currentOwnership;
   };
@@ -373,19 +373,19 @@ export const claimRoleplayAudioSurface = (): RoleplayAudioSurfaceLease => {
       ) {
         return false;
       }
-      writeRoleplayGrantValue(JSON.stringify({
+      writeStardustGrantValue(JSON.stringify({
         token,
         sessionId,
         turnId,
         issuedAt: Date.now(),
-      } satisfies RoleplayAudioGrantRecord));
+      } satisfies StardustAudioGrantRecord));
       return true;
     },
     clearTurn: (turnId) => {
-      const current = parseRoleplayGrant(readRoleplayGrantValue());
+      const current = parseStardustGrant(readStardustGrantValue());
       if (!current || current.token !== token) return;
       if (turnId && current.turnId !== turnId) return;
-      writeRoleplayGrantValue(null);
+      writeStardustGrantValue(null);
     },
     isOwner,
     subscribe: (listener) => {
@@ -406,9 +406,9 @@ export const subscribeAudioSurfaceOwner = (
   const receiveLease = (value: string | null) => {
     localLeaseValue = value;
     if (expiryTimer !== null) window.clearTimeout(expiryTimer);
-    const lease = roleplayLeaseParts(value);
+    const lease = stardustLeaseParts(value);
     const now = Date.now();
-    if (lease && parseAudioSurfaceLeaseValue(value, now) === "roleplay") {
+    if (lease && parseAudioSurfaceLeaseValue(value, now) === "stardust") {
       expiryTimer = window.setTimeout(() => {
         expiryTimer = null;
         receiveLease(readRawLease());

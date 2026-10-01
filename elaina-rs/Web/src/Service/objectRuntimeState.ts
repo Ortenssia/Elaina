@@ -1,5 +1,5 @@
 import { parseCompanionBeatEvent, type ParsedCompanionBeatEvent } from "./companionBeatEvents.ts";
-import type { ObjectEventEnvelope } from "./rpBeatEvents.ts";
+import type { ObjectEventEnvelope } from "./objectEvents.ts";
 import {
   objectEventStatus,
   isObjectOperationStarted,

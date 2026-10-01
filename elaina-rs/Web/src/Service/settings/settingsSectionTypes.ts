@@ -164,6 +164,8 @@ export interface SettingsAppearanceSection {
 // ── Coding Agent Section ────────────────────────────────────────────
 
 export interface SettingsCodingAgentSection {
+  codingAgentSessionsStatus: "unavailable" | "loading" | "ready" | "error";
+  codingAgentSessionsError: string;
   codingAgentSessions: CodingAgentSessionList | null;
   codingAgentSessionDetail: CodingAgentSessionDetail | null;
   codingAgentDiff: CodingAgentDiffSummary | null;

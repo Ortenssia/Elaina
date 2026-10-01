@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   commandBus,
   type CodingAgentApprovalKind,
@@ -74,6 +74,9 @@ export function useCodingAgentSettings({
   showSystemNotice,
   confirmAction,
 }: UseCodingAgentSettingsParams) {
+  const codingSessionsRequestRevision = useRef(0);
+  const [codingAgentSessionsStatus, setCodingAgentSessionsStatus] = useState<"unavailable" | "loading" | "ready" | "error">("unavailable");
+  const [codingAgentSessionsError, setCodingAgentSessionsError] = useState("");
   const [codingAgentSessions, setCodingAgentSessions] = useState<CodingAgentSessionList | null>(null);
   const [codingAgentSessionDetail, setCodingAgentSessionDetail] = useState<CodingAgentSessionDetail | null>(null);
   const [codingAgentDiff, setCodingAgentDiff] = useState<CodingAgentDiffSummary | null>(null);
@@ -85,10 +88,26 @@ export function useCodingAgentSettings({
   const [sendMessageForm, setSendMessageForm] = useState<SendMessageForm | null>(null);
   const [approveStepForm, setApproveStepForm] = useState<ApproveStepForm | null>(null);
 
-  const refreshCodingAgentSessions = async () => {
+  const loadCodingAgentSessions = async () => {
+    const revision = ++codingSessionsRequestRevision.current;
+    setCodingAgentSessionsStatus("loading");
+    setCodingAgentSessionsError("");
     try {
       const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
+      if (codingSessionsRequestRevision.current !== revision) return;
       setCodingAgentSessions(sessions);
+      setCodingAgentSessionsStatus("ready");
+    } catch (err) {
+      if (codingSessionsRequestRevision.current !== revision) return;
+      setCodingAgentSessionsStatus("error");
+      setCodingAgentSessionsError(String(err));
+      throw err;
+    }
+  };
+
+  const refreshCodingAgentSessions = async () => {
+    try {
+      await loadCodingAgentSessions();
       showSystemNotice("Coding-agent sessions 已刷新。", 2500);
     } catch (err) {
       showSystemNotice(`Coding-agent sessions 刷新失败: ${err}`, 5000);
@@ -143,8 +162,7 @@ export function useCodingAgentSettings({
         workspaceRoot: form.workspaceRoot.trim() || defaultRoot,
         approvalPolicy: "ask_before_mutation",
       });
-      const sessions = await commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true });
-      setCodingAgentSessions(sessions);
+      await loadCodingAgentSessions();
       showSystemNotice(`${adapter} coding-agent session 已启动。`, 3000);
     } catch (err) {
       showSystemNotice(`启动 coding-agent session 失败: ${err}`, 6000);
@@ -250,6 +268,9 @@ export function useCodingAgentSettings({
   };
 
   return {
+    codingAgentSessionsStatus,
+    codingAgentSessionsError,
+    loadCodingAgentSessions,
     codingAgentSessions,
     codingAgentSessionDetail,
     codingAgentDiff,

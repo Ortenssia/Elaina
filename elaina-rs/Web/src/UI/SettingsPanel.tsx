@@ -153,6 +153,8 @@ function renderTabContent(
         <SettingsTabCodingAgent
           developerMode={developerMode}
           codingAgentSessions={codingAgent.codingAgentSessions}
+          codingAgentSessionsStatus={codingAgent.codingAgentSessionsStatus}
+          codingAgentSessionsError={codingAgent.codingAgentSessionsError}
           codingAgentSessionDetail={codingAgent.codingAgentSessionDetail}
           codingAgentDiff={codingAgent.codingAgentDiff}
           codingAgentArtifacts={codingAgent.codingAgentArtifacts}

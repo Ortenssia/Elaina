@@ -15,7 +15,7 @@ export interface MemoryJobsSnapshot {
 
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { ProviderConfig, RpConfig, RpDirectorSettings, RpMode, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -175,9 +175,8 @@ export interface DialogueTurnContext {
   origin: "direct" | "timed_roast" | "idle_greeting" | "life_intent" | "vision";
   proactive_kind?: string;
   tool_policy?: DialogueTurnToolPolicy;
-  rp?: {
+  conversation?: {
     sessionId: string;
-    mode: RpMode;
     alternativeOfTurnId?: string;
   };
 }
@@ -193,7 +192,7 @@ export type DialogueTextDraftOptions = Omit<DialogueTextOptions, "sessionId"> & 
   sessionId?: string;
 };
 
-export interface RpBeat {
+export interface ConversationBeat {
   schemaId: string;
   sequence: number;
   narrationZh: string;
@@ -206,16 +205,16 @@ export interface RpBeat {
   finalBeat: boolean;
 }
 
-export interface RpAlternativeState {
+export interface ConversationAlternativeState {
   id: string;
   turnId: string;
   userInput: string;
-  beats: RpBeat[];
+  beats: ConversationBeat[];
   selected: boolean;
   createdAt: string;
 }
 
-export interface RpBranchState {
+export interface ConversationBranchState {
   id: string;
   parentBranchId?: string | null;
   forkTurnId?: string | null;
@@ -223,7 +222,7 @@ export interface RpBranchState {
   createdAt: string;
 }
 
-export interface RpImportedCharacterCardState {
+export interface ConversationImportedCharacterCardState {
   id: string;
   name: string;
   description: string;
@@ -249,16 +248,15 @@ export interface RpImportedCharacterCardState {
   reviewed: boolean;
 }
 
-export interface RpSessionState {
+export interface ConversationSessionState {
   id: string;
-  mode: RpMode;
-  director: RpDirectorSettings;
+  director: ConversationDirectorSettings;
   scene: Record<string, unknown>;
   activeCharacterId: string;
   activeBranchId: string;
-  branches: RpBranchState[];
-  alternatives: RpAlternativeState[];
-  importedCards: RpImportedCharacterCardState[];
+  branches: ConversationBranchState[];
+  alternatives: ConversationAlternativeState[];
+  importedCards: ConversationImportedCharacterCardState[];
   lastPromptTrace?: Record<string, unknown> | null;
   updatedAt?: string;
 }
@@ -1374,6 +1372,10 @@ const dialogueTextPayload = (text: string, options: DialogueTextOptions) => {
   if (audioContext) payload.audio_context = audioContext;
   payload.session_id = sessionId;
   if (options.turnContext) payload.turn_context = options.turnContext;
+  if (options.turnContext?.conversation) {
+    payload.owner = "stardust";
+    payload.subsystem = "conversation";
+  }
   if (visionContext) payload.vision_context = visionContext;
   return payload;
 };
@@ -1388,7 +1390,7 @@ const startDialogueTextDispatch = (
     protocol_version: "elaina.backend.v1.0",
     id: newClientProtocolId("cmd"),
     source: "ui.frontend",
-    target: "engine.dialogue",
+    target: options.turnContext?.conversation ? "engine.stardust.conversation" : "engine.dialogue",
     kind: "dialogue_send_text",
     correlation_id: correlationId,
     payload: dialogueTextPayload(text, options),
@@ -1511,10 +1513,10 @@ export const commandBus = {
       config,
     }).then(() => undefined),
 
-  saveRoleplayConfig: (roleplay: RpConfig) =>
+  saveStardustConfig: (stardust: StardustConfig) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "save_roleplay_config",
-      roleplay,
+      action: "save_stardust_config",
+      stardust,
     }).then(() => undefined),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────
@@ -1848,6 +1850,14 @@ export const commandBus = {
       "turn",
     ),
 
+  interruptConversation: (sessionId: string, request: DialogueInterruptionRequest) =>
+    dispatchProtocolPayload<DialogueInterruptionResult>(
+      "engine.stardust.conversation",
+      "dialogue_interrupt",
+      { ...request, session_id: sessionId, owner: "stardust", subsystem: "conversation" },
+      "turn",
+    ),
+
   transcribeSpeech: (audio: number[]) =>
     dispatchProtocolCommand("engine.multimodal", "speech_transcribe", { audio }, "task").then(
       () => undefined,
@@ -1859,37 +1869,37 @@ export const commandBus = {
       limit,
     }),
 
-  getRpSession: (sessionId: string) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_read", {
-      scope: "rp_session",
+  getConversationSession: (sessionId: string) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_read", {
+      scope: "conversation_session",
       session_id: sessionId,
     }),
 
-  importRpCharacterCard: (sessionId: string, card: unknown) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
-      action: "rp_import_character_card",
+  importConversationCharacterCard: (sessionId: string, card: unknown) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+      action: "conversation_import_character_card",
       session_id: sessionId,
       card,
     }),
 
-  reviewRpCharacterCard: (sessionId: string, cardId: string, approved: boolean) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
-      action: "rp_review_character_card",
+  reviewConversationCharacterCard: (sessionId: string, cardId: string, approved: boolean) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+      action: "conversation_review_character_card",
       session_id: sessionId,
       card_id: cardId,
       approved,
     }),
 
-  selectRpAlternative: (sessionId: string, alternativeId: string) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
-      action: "rp_select_alternative",
+  selectConversationAlternative: (sessionId: string, alternativeId: string) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+      action: "conversation_select_alternative",
       session_id: sessionId,
       alternative_id: alternativeId,
     }),
 
-  createRpBranch: (sessionId: string, forkTurnId?: string) =>
-    dispatchProtocolPayload<RpSessionState>("runtime.elaina", "settings_write", {
-      action: "rp_create_branch",
+  createConversationBranch: (sessionId: string, forkTurnId?: string) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+      action: "conversation_create_branch",
       session_id: sessionId,
       ...(forkTurnId ? { fork_turn_id: forkTurnId } : {}),
     }),
@@ -2234,10 +2244,35 @@ export const commandBus = {
       target,
     }).then(() => undefined),
 
-  sendCustomAgentMessage: (request: CustomAgentRequest) =>
-    dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
+  sendCustomAgentMessage: (request: CustomAgentRequest) => {
+    const hasConversation = request.conversation_id !== undefined;
+    const hasParticipant = request.participant_id !== undefined;
+    if (hasConversation !== hasParticipant) {
+      throw new Error("Custom agent room scope requires both conversation_id and participant_id");
+    }
+    if (!hasConversation) {
+      return dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
+        ...request,
+      });
+    }
+    const sessionId = request.conversation_id;
+    const participantId = request.participant_id;
+    if (
+      typeof sessionId !== "string"
+      || !/^[A-Za-z0-9._:-]{1,128}$/.test(sessionId)
+      || typeof participantId !== "string"
+      || !/^[A-Za-z0-9._:-]{1,128}$/.test(participantId)
+    ) {
+      throw new Error("Custom agent room scope requires canonical conversation_id and participant_id");
+    }
+    return dispatchProtocolPayload<string>("engine.stardust.conversation", "dialogue_custom_agent", {
       ...request,
-    }),
+      session_id: sessionId,
+      owner: "stardust",
+      subsystem: "conversation",
+      turn_context: { origin: "direct", conversation: { sessionId } },
+    }, "turn");
+  },
 
   startSpeechSynthesisTracked: (
     text: string,

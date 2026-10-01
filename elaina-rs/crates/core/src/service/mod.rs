@@ -10,3 +10,10 @@ pub mod social_account;
 pub mod speech;
 pub mod vision;
 pub mod weather;
+
+pub mod stardust;
+pub mod model_execution;
+
+pub(crate) mod language_guard;
+
+pub(crate) mod ndjson;

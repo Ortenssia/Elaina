@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createSettingsReadRegistry, refreshSettingsSlices } from "./settings/refreshSettingsSlices";
 import {
   commandBus,
   type CapabilityDescriptor,
@@ -46,6 +47,8 @@ export const useSettingsController = ({
   const [registeredCapabilities, setRegisteredCapabilities] = useState<CapabilityDescriptor[]>([]);
   const [platformCompatibility, setPlatformCompatibility] = useState<PlatformSupportSnapshot | null>(null);
   const [ttsProviderMatrix, setTtsProviderMatrix] = useState<TtsProviderMatrixEntry[]>([]);
+  const settingsReads = useRef(createSettingsReadRegistry()).current;
+  const refreshNoticeRevision = useRef(0);
   const loadedSettingsSlicesRef = useRef<Record<string, boolean>>({});
 
   const autoSave = useSettingsAutosave(runtimeConfig, showSettings);
@@ -120,61 +123,30 @@ export const useSettingsController = ({
 
   // ── Cross-domain refresh orchestration ────────────────────────────
 
-  const refreshAll = async () => {
-    try {
-      const [
-        , // system (refreshSystem returns void)
-        , // lumos (load returns void)
-        memoryProfileData,
-        services,
-        auditData,
-        grantData,
-        memoryData,
-        codingAgentData,
-        platformData,
-      ] = await Promise.all([
-        system.refreshSystem(),
-        lumos.load(),
-        commandBus.getMemoryProfile(),
-        commandBus.getTtsServiceStatus(),
-        commandBus.getSecurityAuditLog(),
-        commandBus.getSecurityGrants(),
-        commandBus.getMemoryInfo(),
-        commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true }),
-        commandBus.getPlatformCompatibility(),
-      ]);
-      memory.setMemoryProfile(memoryProfileData);
-      setTtsServices(services);
-      security.setSecurityAuditLog(auditData);
-      security.setSecurityGrants(grantData);
-      setMemoryCounts(memoryData.counts);
-      codingAgent.setCodingAgentSessions(codingAgentData);
-      setPlatformCompatibility(platformData);
-      showSystemNotice("OS 控制台状态已刷新。", 2500);
-    } catch (err) {
-      showSystemNotice(`OS 控制台刷新失败: ${err}`, 5000);
-    }
-  };
+  const refreshSchedulerCrossDomain = async () => refreshSettingsSlices([
+    { name: "记忆档案", refresh: () => settingsReads.read("记忆档案", () => commandBus.getMemoryProfile(), memory.setMemoryProfile) },
+    { name: "安全审计", refresh: () => settingsReads.read("安全审计", () => commandBus.getSecurityAuditLog(), security.setSecurityAuditLog) },
+    { name: "安全授权", refresh: () => settingsReads.read("安全授权", () => commandBus.getSecurityGrants(), security.setSecurityGrants) },
+    { name: "记忆统计", refresh: () => settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)) },
+    { name: "Coding Agents", refresh: codingAgent.loadCodingAgentSessions },
+  ]);
 
-  const refreshSchedulerCrossDomain = async () => {
-    const [
-      memoryProfileData,
-      auditData,
-      grantData,
-      memoryData,
-      codingAgentData,
-    ] = await Promise.all([
-      commandBus.getMemoryProfile(),
-      commandBus.getSecurityAuditLog(),
-      commandBus.getSecurityGrants(),
-      commandBus.getMemoryInfo(),
-      commandBus.readCodingAgentSessions({ limit: 20, includeArchived: true }),
+  const refreshAll = async () => {
+    const noticeRevision = ++refreshNoticeRevision.current;
+    const [ownerFailures, sharedFailures] = await Promise.all([
+      refreshSettingsSlices([
+        { name: "系统", refresh: system.refreshSystem },
+        { name: "Lumos", refresh: lumos.load },
+        { name: "语音服务", refresh: () => settingsReads.read("语音服务", () => commandBus.getTtsServiceStatus(), setTtsServices) },
+        { name: "平台支持", refresh: () => settingsReads.read("平台支持", () => commandBus.getPlatformCompatibility(), setPlatformCompatibility) },
+      ]),
+      refreshSchedulerCrossDomain(),
     ]);
-    memory.setMemoryProfile(memoryProfileData);
-    security.setSecurityAuditLog(auditData);
-    security.setSecurityGrants(grantData);
-    setMemoryCounts(memoryData.counts);
-    codingAgent.setCodingAgentSessions(codingAgentData);
+    const failures = [...ownerFailures, ...sharedFailures];
+    if (noticeRevision !== refreshNoticeRevision.current) return;
+    showSystemNotice(failures.length
+      ? `已刷新可用状态；读取失败：${failures.join("；")}`
+      : "OS 控制台状态已刷新。", failures.length ? 5000 : 2500);
   };
 
   // ── Cross-domain actions ──────────────────────────────────────────
@@ -216,47 +188,27 @@ export const useSettingsController = ({
     if (!showSettings && windowTarget !== "settings") return;
 
     const fetchSettingsData = async () => {
-      try {
-        const [
-          runtimeData,
-          skinsData,
-          memoryData,
-          ttsServiceData,
-          providersData,
-          capabilitiesData,
-          charactersData,
-          matrixData,
-        ] = await Promise.all([
-          commandBus.getRuntimeConfig(),
-          commandBus.getSkins(),
-          commandBus.getMemoryInfo(),
-          commandBus.getTtsServiceStatus(),
-          commandBus.getRegisteredProviders(),
-          commandBus.getRegisteredCapabilities(),
-          commandBus.listCharacters(),
-          commandBus.getTtsProviderMatrix().catch((err) => {
-            console.error("Failed to load tts provider matrix:", err);
-            return [] as TtsProviderMatrixEntry[];
-          }),
-        ]);
-        setRuntimeConfig(normalizeRuntimeConfig(runtimeData));
-        setSkins(skinsData.skins);
-        setCurrentSkinPath(skinsData.current_skin);
-        setSelectedSkinPath(skinsData.current_skin);
-        setMemoryCounts(memoryData.counts);
-        setTtsServices(ttsServiceData);
-        setRegisteredProviders(providersData);
-        setRegisteredCapabilities(capabilitiesData);
-        setTtsProviderMatrix(matrixData);
-        appearance.setCharacters(charactersData.characters);
-        appearance.setActiveCharacterId(charactersData.active_character_id);
-
-        void commandBus.getTtsModels()
-          .then((ttsModelsData) => models.mergeTtsCatalog(ttsModelsData))
-          .catch((err) => console.error("Failed to fetch local TTS models:", err));
-      } catch (err) {
-        console.error("Failed to fetch settings info:", err);
-      }
+      const failures = await refreshSettingsSlices([
+        { name: "设置", refresh: () => settingsReads.read("设置", commandBus.getRuntimeConfig, (data) => setRuntimeConfig(normalizeRuntimeConfig(data))) },
+        { name: "衣装", refresh: () => settingsReads.read("衣装", commandBus.getSkins, (skins) => {
+          setSkins(skins.skins);
+          setCurrentSkinPath(skins.current_skin);
+          setSelectedSkinPath(skins.current_skin);
+        }) },
+        { name: "记忆统计", refresh: () => settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)) },
+        { name: "语音服务", refresh: () => settingsReads.read("语音服务", () => commandBus.getTtsServiceStatus(), setTtsServices) },
+        { name: "提供方", refresh: () => settingsReads.read("提供方", () => commandBus.getRegisteredProviders(), setRegisteredProviders) },
+        { name: "能力目录", refresh: () => settingsReads.read("能力目录", () => commandBus.getRegisteredCapabilities(), setRegisteredCapabilities) },
+        { name: "角色", refresh: () => settingsReads.read("角色", commandBus.listCharacters, (characters) => {
+          appearance.setCharacters(characters.characters);
+          appearance.setActiveCharacterId(characters.active_character_id);
+        }) },
+        { name: "语音提供方", refresh: () => settingsReads.read("语音提供方", () => commandBus.getTtsProviderMatrix(), setTtsProviderMatrix) },
+      ]);
+      if (failures.length) showSystemNotice(`部分设置读取失败：${failures.join("；")}`, 5000);
+      void commandBus.getTtsModels()
+        .then((data) => models.mergeTtsCatalog(data))
+        .catch((err) => console.error("Failed to fetch local TTS models:", err));
     };
 
     fetchSettingsData();
