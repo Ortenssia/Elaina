@@ -77,6 +77,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_drawing_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_agent_read(scope, command) {
+            return result;
+        }
         if let Some(result) = self.dispatch_coding_agent_read(scope, command) {
             return result;
         }

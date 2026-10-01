@@ -9,6 +9,7 @@ mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
 pub mod stardust;
+mod stardust_agent_tools;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
@@ -276,6 +277,19 @@ impl AppRuntime {
                 }),
             ),
         );
+        let agent_config = runtime.config.clone();
+        runtime
+            .stardust
+            .compose_agent(crate::service::stardust::agent::StardustAgentService::new(
+                project_root,
+                Arc::new(move || {
+                    agent_config
+                        .read()
+                        .map(|config| config.clone())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+                }),
+                None,
+            ));
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }

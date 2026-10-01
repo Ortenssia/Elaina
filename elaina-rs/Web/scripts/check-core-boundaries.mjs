@@ -134,7 +134,7 @@ const TEST_ONLY_MATCHES = [
   ["engine-raw-external-io", "engine/life/mod.rs", 983, "std::fs::write(&state_path, future).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 992, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
   ["service-concrete-layer", "service/social_account/tests.rs", 23, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 280, "use crate::runtime::AppRuntime;"],
+  ["service-concrete-layer", "service/agent/tool_adapter.rs", 302, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};"],
   ["service-concrete-layer", "service/activity/builtin.rs", 187, "use crate::engine::activity::SeededRandomProvider;"],
   ["service-concrete-layer", "service/activity/trpg.rs", 707, "use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};"],

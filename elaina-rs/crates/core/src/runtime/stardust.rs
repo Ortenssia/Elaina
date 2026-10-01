@@ -2,6 +2,7 @@
 //! ownership while keeping separate stores, execution, and recovery state.
 use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::interface::ActivityStore;
+use crate::service::stardust::agent::StardustAgentService;
 use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
 use crate::service::stardust::resources::StardustResourcesService;
@@ -16,6 +17,7 @@ pub struct StardustPlatform {
     workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
     resources: OnceLock<std::result::Result<Arc<StardustResourcesService>, String>>,
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
+    agent: OnceLock<std::result::Result<Arc<StardustAgentService>, String>>,
 }
 
 impl StardustPlatform {
@@ -30,6 +32,7 @@ impl StardustPlatform {
             workbench_chat: OnceLock::new(),
             resources: OnceLock::new(),
             drawing: OnceLock::new(),
+            agent: OnceLock::new(),
         }
     }
     pub fn attach_conversation_service(
@@ -92,6 +95,21 @@ impl StardustPlatform {
                 "Stardust 绘图存储不可用：{error}"
             ))),
             None => Err(crate::AppError::Other("Stardust 绘图尚未初始化".into())),
+        }
+    }
+    pub(crate) fn compose_agent(&self, service: crate::Result<Arc<StardustAgentService>>) {
+        if let Err(error) = &service {
+            tracing::error!("Stardust Agent is unavailable: {error}");
+        }
+        let _ = self.agent.set(service.map_err(|error| error.to_string()));
+    }
+    pub fn agent(&self) -> crate::Result<Arc<StardustAgentService>> {
+        match self.agent.get() {
+            Some(Ok(service)) => Ok(service.clone()),
+            Some(Err(error)) => Err(crate::AppError::Other(format!(
+                "Stardust Agent 存储不可用：{error}"
+            ))),
+            None => Err(crate::AppError::Other("Stardust Agent 尚未初始化".into())),
         }
     }
 }

@@ -133,6 +133,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         &root,
         activity_store,
     ));
+    if let Err(error) = runtime.attach_stardust_agent_host() {
+        tracing::warn!("Stardust Agent tools are unavailable: {error}");
+    }
     let shared_config = runtime.config.clone();
     let offline_travel_bridge = Arc::new(std::sync::RwLock::new(
         runtime

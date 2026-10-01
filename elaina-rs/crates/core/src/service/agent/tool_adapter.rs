@@ -80,6 +80,28 @@ pub async fn dispatch_capability(
     tool_name: &str,
     args: Value,
 ) -> Result<String> {
+    dispatch_scoped_capability(
+        runtime,
+        registry,
+        context,
+        tool_name,
+        args,
+        crate::interface::new_protocol_id("cmd_tool"),
+    )
+    .await
+}
+
+/// Use the same governed dispatch path with a caller-owned, single-use command
+/// identity. Stardust binds this identity to an admitted durable tool attempt;
+/// it never exposes task context in the model's argument schema.
+pub(crate) async fn dispatch_scoped_capability(
+    runtime: &dyn AgentRuntimePort,
+    registry: &ObjectRegistry,
+    context: &AgentToolExecutionContext,
+    tool_name: &str,
+    args: Value,
+    command_id: String,
+) -> Result<String> {
     let command_source = context.profile.validated_command_source()?;
 
     // Resolve short name → full capability ID
@@ -127,7 +149,7 @@ pub async fn dispatch_capability(
     // ── Build and dispatch AppCommand ─────────────────────────────
 
     let mut command = AppCommand::new(
-        crate::interface::new_protocol_id("cmd_tool"),
+        command_id,
         command_source,
         &capability_id,
         CommandKind::Custom("agent_tool_call".into()),

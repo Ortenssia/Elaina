@@ -33,5 +33,8 @@ pub mod stardust_resources;
 #[cfg(debug_assertions)]
 pub mod stardust_drawing;
 
+#[cfg(debug_assertions)]
+pub mod stardust_agent;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

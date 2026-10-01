@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const load = (path, requireModule = () => { throw Error("Unexpected dependency"); }) => {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8"), module = { exports: {} };
+  new Function("require", "module", "exports", ts.transpileModule(source, { fileName: path, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText)(requireModule, module, module.exports);
+  return module.exports;
+};
+const types = load("../src/Service/stardustAgentTypes.ts"), state = load("../src/Service/stardustAgentState.ts", () => types), runtime = load("../src/Service/tts.ts");
+assert.deepEqual(runtime.normalizeStardustConfig({ agent_primary: { provider: "Lumos", model: "active" }, modelPrimary: { provider: "Chapter", model: "text" } }).workbench.agent, { defaultModel: null });
+assert.equal(runtime.normalizeStardustConfig({ workbench: { agent: { defaultModel: null, future: true } } }).workbench.agent.future, true);
+const assistant = { id: "assistant.1", revision: 1, name: "Saved assistant", systemPrompt: "  exact\nprompt  ", route: { provider: "Alpha", model: "a", thinkingMode: "disabled" }, searchRoute: null, tools: ["capability.stardust_time"], maxIterations: 8, maxContextMessages: 40, createdAt: "2026-10-02", updatedAt: "2026-10-02" };
+const queued = { id: "task.1", assistantId: assistant.id, assistantRevision: assistant.revision, assistant, route: assistant.route, tools: assistant.tools, parentId: null, prompt: "  literal\ntask  ", status: "queued", seq: 0, revision: 1, output: "", error: null, toolRecords: [], createdAt: "2026-10-02", updatedAt: "2026-10-02" };
+const receipt = { callId: "call.1", tool: "stardust_time", arguments: "{}", sequence: 1, status: "succeeded", output: '{"time":"2026-10-02"}' };
+const running = { ...queued, status: "running", seq: 4, revision: 5, output: "partial", toolRecords: [receipt] }, complete = { ...running, status: "completed", seq: 5, revision: 6, output: "answer" };
+assert.equal(state.isStardustAgentTask(complete), true);
+assert.equal(state.mergeStardustAgentTask(complete, queued), complete, "Late ack reset final history");
+assert.equal(state.mergeStardustAgentTask(complete, { ...complete, status: "running", seq: 6, revision: 7 }), complete, "Terminal was revived");
+assert.equal(state.mergeStardustAgentTask(running, { ...complete, toolRecords: [] }), running, "Durable receipt disappeared");
+assert.equal(state.mergeStardustAgentTask(running, { ...complete, toolRecords: [{ ...receipt, status: "failed" }] }), running, "Executor outcome changed");
+assert.equal(state.mergeStardustAgentTask(running, { ...complete, assistant: { ...assistant, systemPrompt: "changed" } }), running, "Frozen assistant changed");
+for (const bad of [{ ...complete, id: "" }, { ...complete, revision: 99 }, { ...complete, prompt: "\0" }, { ...complete, tools: ["capability.memory_mutation"] }, { ...complete, toolRecords: [{ ...receipt, sequence: 0 }] }, { ...complete, toolRecords: [receipt, receipt] }, { ...complete, output: "x".repeat(64 * 1024 + 1) },
+  { ...complete, toolRecords: [{ ...receipt, arguments: "x".repeat(16 * 1024 + 1) }] }, { ...complete, toolRecords: [{ ...receipt, output: "x".repeat(64 * 1024 + 1) }] }]) assert.equal(state.isStardustAgentTask(bad), false);
+const boundedRecords = Array.from({ length: 48 }, (_, index) => ({ ...receipt, callId: `call.${index + 1}`, sequence: index + 1, status: "not_executed", output: "" }));
+assert.equal(state.isStardustAgentTask({ ...complete, toolRecords: boundedRecords }), true, "Truthful unexecuted records exceeding the iteration budget were discarded");
+assert.equal(state.isStardustAgentTask({ ...complete, toolRecords: [...boundedRecords, { ...receipt, callId: "call.49", sequence: 49 }] }), false);
+for (const status of ["needs_input", "pending_approval", "unknown_outcome", "budget_exhausted", "interrupted", "cancelled", "failed"]) assert.equal(state.isStardustAgentTask({ ...complete, status }), true);
+const calls = [];
+const bus = load("../src/Service/commandBus.ts", (id) => { assert.equal(id, "@tauri-apps/api/core"); return { invoke: async (name, args) => { assert.equal(name, "dispatch_app_command"); calls.push(args.command); return { ok: true, payload: {} }; } }; }).commandBus;
+await bus.getStardustAgentAssistants(); await bus.getStardustAgentAssistant(assistant.id); await bus.getStardustAgentTools(); await bus.getStardustAgentTasks(); await bus.getStardustAgentTask(queued.id);
+const draft = state.stardustAgentAssistantDraft(assistant);
+await bus.createStardustAgentAssistant(draft); await bus.saveStardustAgentAssistant(assistant.id, 1, draft); await bus.deleteStardustAgentAssistant(assistant.id, 1);
+await bus.startStardustAgent({ assistantId: assistant.id, expectedRevision: 1, prompt: queued.prompt, route: assistant.route, tools: assistant.tools, parentId: "parent" }); await bus.cancelStardustAgent(queued.id); await bus.deleteStardustAgentTask(queued.id);
+assert.ok(calls.every((c) => c.source === "ui.frontend" && c.target === "runtime.elaina"));
+assert.deepEqual(calls[6].payload, { action: "stardust_agent_assistant_save", assistant_id: assistant.id, expected_revision: 1, assistant: draft });
+assert.deepEqual(calls[8].payload, { action: "stardust_agent_start", assistant_id: assistant.id, expected_revision: 1, prompt: queued.prompt, route: assistant.route, tools: assistant.tools, parent_id: "parent" });
+assert.deepEqual(calls[9].payload, { action: "stardust_agent_cancel", task_id: queued.id });
+assert.ok(calls.every((c) => !["set_active_agent_profile", "save_runtime_config", "upsert_agent_profile"].includes(c.payload.action)));
+console.log("Stardust Agent protocol passed: owned assistant CAS, literal explicit route/tool admission, independent defaults, frozen history and truthful monotonic executor receipts");

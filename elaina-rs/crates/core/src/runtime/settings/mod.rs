@@ -28,12 +28,13 @@ mod release;
 mod scheduler;
 mod tts_export;
 
+mod agent;
+mod drawing;
+mod resources;
 mod social_account_read;
 mod social_account_write;
 mod tasks;
 mod workbench;
-mod resources;
-mod drawing;
 mod write;
 
 impl super::AppRuntime {

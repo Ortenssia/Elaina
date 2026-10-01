@@ -4998,3 +4998,196 @@ acceptance reports remain in ignored elaina-rs/target/workbench-checks/.
 The task-only commit uses the name above; actual commit/push is reported with
 the task. Remaining full-goal work: generic Agent, Agent Code and truly
 installed/configurable Pi and DeepSeek Harness adapters.
+
+### Stardust generic Agent workspace — implementation plan
+
+Baseline: cf570d0 is committed/pushed to origin/main; checkout is clean.
+Drawing is accepted and synced. This independent update implements real generic
+Agent assistants and tool execution before the Agent Code/harness update.
+
+Scope: saved Stardust assistants with explicit prompt/model/tool policy, durable
+tasks and optional explicit continuation, a neutral bounded agent loop, owned
+tool receipts and cancellation/restart recovery, runtime commands/defaults and
+an actual Agent workspace. Own state under Data/Runtime/Stardust/agent; never
+change global active AgentProfile, companion tasks, Lumos memory/emotion/intent,
+World/browser cache, character settings or role-model defaults.
+
+Affected surfaces: neutral interface DTOs, owned atomic assistant/task store and
+Stardust Agent service; shared AgentRuntime explicit-route/journal entry and
+bounded stream collector; neutral public-page/explicit search transport where
+needed; owner-safe governed tool adapter/composition; strict settings commands;
+optional Stardust workbench Agent default model; Web assistant editor, composer,
+run/tool history and protocol/rendered gates; exact-artifact reliability fixture.
+
+Implementation:
+
+- Define strict neutral route, assistant revision/CAS, tool catalog, admission,
+  task/status and ordered tool record contracts. Keep IDs server-generated;
+  never let display names become paths or editable command principals.
+  Preserve literal prompts. Creation/saving/deletion and start acknowledgements
+  are authoritative and survive restart. Invalid/stale writes leave bytes
+  unchanged and perform no model/tool request.
+- An assistant owns its name, system prompt, explicit model default, optional
+  explicit search route, allowed owner-safe tool IDs and bounded loop/context
+  limits. Start explicitly selects the current assistant revision, provider/
+  model and admitted tool subset. Freeze settings and provenance per run;
+  capture fresh shared provider credentials. Optional continuation accepts only
+  a completed task of the same assistant and bounded immutable history.
+- Add AgentRuntime.run_explicit_streaming using the supplied client/model route
+  without global role fallback or Lumos planner/render stages. Preserve legacy
+  run/run_streaming behavior. Reuse native call validation, deduplication and
+  budget semantics. Bound model requests, batches, call identifiers, arguments,
+  receipts, text/reasoning and serialized transcript; tool transports also bound
+  their own response production. At most one final no-tools request may follow
+  tool budget exhaustion; do not report ignored/malformed tools as success.
+- A journal must durably commit each fully validated proposal before any
+  effect, each attempt before dispatch and each executor receipt before the
+  next model request. Coalesce bounded visible text while flushing at phase/
+  terminal boundaries. Observer failure stops execution; never repeat effects
+  to recover persistence errors. Late callbacks cannot unseal a terminal task.
+- Use only owner-safe tools: actual time, Stardust resource listing/text read/
+  lexical knowledge search, and bounded public webpage read without World
+  writes. Optional web search requires an independent explicit supported
+  search route and real structured search results; generic compatible models
+  must not be presented as hosting search. Sensitive operations remain behind
+  registered capability authorization/audit and real approval contracts.
+  No memory, speech, skin, companion action-plan or global task capabilities.
+- Before each dispatch, intersect admitted tools with the current same owned
+  assistant and the registered owner-safe catalog. Deleted/disabled assistants
+  and removed tools prevent subsequent dispatch; new tools cannot widen an
+  admitted run. Existing shared authorization/grants still apply. Revocation
+  cannot undo an already admitted effect.
+- Persist queued admission before execution, cap simultaneous runs, and seal
+  exact cancellation before dropping local model/tool futures. On reopen mark
+  unfinished runs interrupted and inflight tool effects unknown; never replay
+  automatically. Keep completed history and partial text/receipts. Explicit
+  retry/continuation creates a new ID. Corrupt storage remains an isolated error.
+- Add saved-assistant CRUD/CAS, explicit model/tool composer, retained drafts,
+  task history, actual answer/tool records, cancellation and readback recovery.
+  Render truthful executor statuses, including unknown outcome/not executed;
+  show approval actions only for real supported tickets. Fence selected reads,
+  stale revisions and write acknowledgements; retain controller across workspace
+  navigation. Add independent default model without changing other defaults.
+
+Path/OS compatibility: derive all state from the injected root; OS-specific
+atomic replacement remains behind compatibility helpers. Public fetch uses
+bounded body/timeout and public DNS-pinned transport with no credential
+forwarding or hidden owner cache. No OS autostart or foreground desktop use.
+
+Verification: actual loopback model/tool round trips and structured provider
+requests; assistant CAS/immutable input, explicit model rotation, live tool
+revocation, duplicate/malformed calls, bounded output, effect journal ordering,
+cancel/delete late fences, failure/restart/no replay and atomic disk failure.
+Check owner-safe tool transport and actual resource provenance. Run shared
+AgentRuntime regressions, relevant settings/workbench/drawing tests, workspace
+check and full Web build/gates. Real rendered App suites must cover assistant
+save failures, admission, tool records, lifecycle and owner defaults.
+
+Real-run/Startup plan: build the current Windows debug application through
+scripts/deploy-debug.ps1, sync repository Startup and exercise new typed commands
+in the exact hidden executable. Require exit 0, report ok=true, every new Agent
+flag and prior platform flags; prove Lumos/global profile/task/World settings
+unchanged while retaining audit evidence. Record hash, results, problems, limits
+and task-only commit/push before starting Agent Code.
+
+Rollback/follow-up risks: do not reset corrupted journals or delete unrelated
+state. External providers may continue billed work after local cancellation.
+Public data and tool output remain untrusted data. Bounds are not an OS sandbox;
+unknown effects require explicit user follow-up rather than automatic retry.
+Live paid provider quality and other OS packages remain unverified. Pi/DeepSeek
+Harness installation and coding execution remain the next independent update.
+
+Verification amendment before the compatibility fix: the shared AgentRuntime
+suite exposed an existing companion planning-review recognition defect. The
+planner adds its trusted tool instruction after the neutral context terminator,
+but the prompt recognizer requires the terminator at the very end; this can
+skip the intended action review. Add a narrowly bounded recognition rule for
+that exact trusted suffix and regression coverage, without changing business
+state, model defaults, review decisions or Stardust's explicit-route entry.
+Run the full shared suite again rather than excluding the failed cases. The
+original failures and this correction must be recorded in the results below.
+
+### Stardust generic Agent workspace — verified result
+
+Commit name: `feat(stardust): add governed Agent workspace`.
+
+Implemented saved assistants with revision/CAS, explicit model and admitted
+tool subset, frozen prompt/connection/history, owned durable tasks, truthful
+tool receipts, explicit continuation, cancel/delete fences and restart recovery.
+The independent journal lives under Data/Runtime/Stardust/agent/state.json.
+There is no global active-profile switch, companion task or World mutation.
+The optional Agent default belongs to the Stardust workbench configuration.
+The Agent workspace retains drafts, selected history and authoritative versions
+across navigation; approvals are not fabricated from a model's prose.
+
+Six registered read-only tools use the canonical runtime authorization/audit
+path and one-use bindings to the exact durable attempt. Time, paged source
+metadata, versioned text excerpts and keyword knowledge search execute against
+actual owner services. Public webpage reads are bounded, public-DNS-pinned,
+without proxy/redirect or World cache. Structured web search requires its own
+explicit official DeepSeek route; its effective timeout is validated before
+admission. Credentials remain in the live driver snapshot, never the journal.
+Live assistant deletion/tool removal stops subsequent dispatch without widening
+the frozen allow-list. New requests use current provider configuration while
+an in-flight request preserves its original configuration.
+
+The shared explicit loop reuses native stream assembly, call validation,
+deduplication/budget/receipt semantics. Proposal, attempt and receipt must each
+be saved before the next boundary. Output is capped at64KiB, arguments at16KiB
+per call/256KiB aggregate, receipts at64KiB per call/256KiB aggregate, and the
+serialized transcript at1MiB. Pending-record sealing respects the remaining
+receipt budget, including cancellation/recovery at a completely full journal.
+Repeated canonical calls do not execute or journal again; the outgoing copy
+uses unique native aliases with paired tool results and original receipt
+provenance. Canonical history and ordinary messages remain unchanged.
+
+Problems found and resolved: the first two compilation runs exposed private
+imports, explicit fixture construction, Arc borrowing and a select-closure
+lifetime error. The first shared-loop run exposed repeated native IDs in the
+provider history guard and three existing planner-review regressions. The
+transport copy now satisfies that guard. The planner recognizer accepts only
+the exact trusted instruction suffix and canonical neutral envelope, rejecting
+forged markers; its original Lumos contract branch is preserved. Required
+action-review tests now pass, including negative/malformed/unavailable actions.
+No failed cases were excluded to obtain the final result.
+
+Native Windows verification via target/workbench-checks/agent-verify.ps1 passed:
+14 owned Agent tests,29 shared loop tests (2 explicit live-provider tests remain
+ignored),3 prompt-contract tests,3 one-use bridge tests,3 public-page transport
+tests,4 DeepSeek search tests,17 workbench tests,17 settings tests and14 drawing
+tests;104 passing cases total. `cargo check --workspace` passed. The current
+core-boundary gate passed with zero debt/new violations. Full Web build and
+all production gates passed; actual rendered App suites on index-DDuujcfc.css
+passed10 settings/frame,13 chat,16 resources,17 drawing and22 Agent groups
+(78 total). No frontend production source changed after that build.
+
+Startup synced with scripts/deploy-debug.ps1 -SkipWeb -NoRestart. The exact
+Startup/elaina-tauri-debug.exe hidden --reliability-smoke exited0, reported
+ok=true and all18 Agent flags,16 drawing flags,16 resource flags,13 chat flags,
+10 global-settings flags and native frame checks passed. Actual Agent commands
+proved four real tool results/ordered durable receipts, explicit route and
+literal input, fresh credentials, CAS rejection, parent/assistant snapshot
+retention, live revocation, manual-scope rejection, independent cancellation,
+delete/late fences, reopen without replay and credential-free task bytes.
+Lumos memory/character state, global profile/task/action-plan records, the full
+disposable World subtree, unrelated workspace bytes and settings were unchanged;
+shared authorization audit rows increased. Hidden inner/outer frame remained
+2000x1440 with no native shadow/insets. A WebView cleanup Error1412 appeared
+afterwards; it did not affect exit0 or any required acceptance flag.
+
+Current built/deployed SHA-256:
+`FF2D8F84BEC204455ECF4E633E6EF9A85415D3A81F980E600D2193CD370861CE`.
+Embedded entry: index-R7Xy47J_.js; platform: DialoguePlatform-CWS-rYeQ.js.
+No running copy was stopped and no OS login Startup folder was changed. Logs
+and reports remain in ignored target/workbench-checks/agent-* files.
+
+Limits: native tool execution currently supports OpenAI Chat/Azure OpenAI;
+other configured wire formats can use a no-tools Agent and are rejected before
+admission if tools are requested. Web search is explicit official DeepSeek,
+not model-inferred generic search. Knowledge retrieval remains keyword-based;
+image sources have no extracted text for Agent read_source. These bounds are
+not an OS sandbox. Cancelling local futures cannot revoke remote billed work;
+unknown effects must be reviewed before explicit retry. Live paid-model quality,
+other OS packaging and long-duration soak remain unverified. The remaining
+full-goal update is Agent Code and genuinely installed/configurable Pi and
+DeepSeek Harness plugins. This completed update must commit/push before it starts.

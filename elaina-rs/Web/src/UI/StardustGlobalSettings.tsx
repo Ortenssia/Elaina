@@ -131,6 +131,12 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
                 onChange={(route) => settings.update({ workbench: { ...draft.workbench, drawing: { ...draft.workbench.drawing, defaultModel: route.provider && route.model ? route : null } } })} />
               <p className="text-xs leading-6 text-zinc-500">绘图使用独立模型。所选连接须支持 OpenAI 兼容 Images API；模型和尺寸、质量选项是否可用取决于服务商。</p>
             </div>
+            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">Agent 助手</h4>
+              <ModelRouteSelect name="stardust-default-agent-model" route={draft.workbench.agent.defaultModel ?? { provider: "", model: "" }}
+                groups={settings.groups} optional emptyLabel="创建助手时选择模型" emptyHint="未指定 Agent 助手默认模型。" disabled={locked} className={input}
+                onChange={(route) => settings.update({ workbench: { ...draft.workbench, agent: { ...draft.workbench.agent, defaultModel: route.provider && route.model ? { ...draft.workbench.agent.defaultModel, ...route } : null } } })} />
+              <p className="text-xs leading-6 text-zinc-500">仅用于创建新的 Stardust 助手。已有助手保留自己的模型、提示词和工具选择；Lumos 的活跃 Agent 不会改变。</p>
+            </div>
           </fieldset>
         </section>}
 

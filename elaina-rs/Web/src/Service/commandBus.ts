@@ -19,6 +19,7 @@ import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, Runt
 import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatThread, StardustChatThreadSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
+import type { StardustAgentAssistant, StardustAgentAssistantDraft, StardustAgentStartRequest, StardustAgentTask, StardustAgentToolInfo } from "./stardustAgentTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1629,6 +1630,17 @@ export const commandBus = {
     }),
 
   getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
+  getStardustAgentAssistants: () => dispatchProtocolPayload<StardustAgentAssistant[]>("runtime.elaina", "settings_read", { scope: "stardust_agent_assistants" }),
+  getStardustAgentAssistant: (assistantId: string) => dispatchProtocolPayload<StardustAgentAssistant>("runtime.elaina", "settings_read", { scope: "stardust_agent_assistant", assistant_id: assistantId }),
+  getStardustAgentTools: () => dispatchProtocolPayload<StardustAgentToolInfo[]>("runtime.elaina", "settings_read", { scope: "stardust_agent_tools" }),
+  getStardustAgentTasks: () => dispatchProtocolPayload<StardustAgentTask[]>("runtime.elaina", "settings_read", { scope: "stardust_agent_tasks" }),
+  getStardustAgentTask: (taskId: string) => dispatchProtocolPayload<StardustAgentTask>("runtime.elaina", "settings_read", { scope: "stardust_agent_task", task_id: taskId }),
+  createStardustAgentAssistant: (assistant: StardustAgentAssistantDraft) => dispatchProtocolPayload<StardustAgentAssistant>("runtime.elaina", "settings_write", { action: "stardust_agent_assistant_create", assistant }),
+  saveStardustAgentAssistant: (assistantId: string, expectedRevision: number, assistant: StardustAgentAssistantDraft) => dispatchProtocolPayload<StardustAgentAssistant>("runtime.elaina", "settings_write", { action: "stardust_agent_assistant_save", assistant_id: assistantId, expected_revision: expectedRevision, assistant }),
+  deleteStardustAgentAssistant: (assistantId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", { action: "stardust_agent_assistant_delete", assistant_id: assistantId, expected_revision: expectedRevision }),
+  startStardustAgent: (request: StardustAgentStartRequest) => dispatchProtocolPayload<StardustAgentTask>("runtime.elaina", "settings_write", { action: "stardust_agent_start", assistant_id: request.assistantId, expected_revision: request.expectedRevision, prompt: request.prompt, route: request.route, tools: request.tools, ...(request.parentId ? { parent_id: request.parentId } : {}) }),
+  cancelStardustAgent: (taskId: string) => dispatchProtocolPayload<StardustAgentTask>("runtime.elaina", "settings_write", { action: "stardust_agent_cancel", task_id: taskId }),
+  deleteStardustAgentTask: (taskId: string) => dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", { action: "stardust_agent_delete", task_id: taskId }),
   getStardustDrawingJob: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_read", { scope: "stardust_drawing_job", job_id: jobId }),
   getStardustDrawingImage: (jobId: string) => dispatchProtocolPayload<StardustDrawingImage>("runtime.elaina", "settings_read", { scope: "stardust_drawing_image", job_id: jobId }),
   startStardustDrawing: (request: StardustDrawingRequest) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", {

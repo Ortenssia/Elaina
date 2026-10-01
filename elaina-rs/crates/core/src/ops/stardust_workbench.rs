@@ -88,13 +88,14 @@ pub(super) async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread
 pub(super) struct Captured {
     pub(super) body: Value,
     pub(super) headers: String,
-    reply: oneshot::Sender<String>,
+    reply: oneshot::Sender<(Value, Option<String>)>,
     delivery: oneshot::Receiver<()>,
 }
 pub(super) struct Server {
     pub(super) base_url: String,
     requests: mpsc::Receiver<Captured>,
     task: tokio::task::JoinHandle<()>,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -106,12 +107,17 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}/v1", listener.local_addr()?);
         let (tx, requests) = mpsc::channel(16);
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = count.clone();
         let task = tokio::spawn(async move {
             let mut jobs = tokio::task::JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
                 let tx = tx.clone();
+                let counter = counter.clone();
                 jobs.spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(6), serve(stream, tx)).await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(6), serve(stream, tx, counter))
+                            .await;
                 });
             }
         });
@@ -119,6 +125,7 @@ impl Server {
             base_url,
             requests,
             task,
+            count,
         })
     }
     pub(super) async fn next(&mut self) -> Result<Captured> {
@@ -127,8 +134,15 @@ impl Server {
             .map_err(|_| AppError::Other("Missing loopback chat request".into()))?
             .ok_or_else(|| AppError::Other("Loopback chat server stopped".into()))
     }
+    pub(super) fn request_count(&self) -> usize {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
-async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) -> Result<()> {
+async fn serve(
+    mut stream: tokio::net::TcpStream,
+    tx: mpsc::Sender<Captured>,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> Result<()> {
     let mut bytes = Vec::new();
     let (offset, length, headers) = loop {
         let mut part = [0; 4096];
@@ -158,6 +172,7 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) ->
         bytes.extend_from_slice(&part[..count]);
     }
     let body = serde_json::from_slice(&bytes[offset..offset + length])?;
+    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (reply, rx) = oneshot::channel();
     let (done, delivery) = oneshot::channel();
     tx.send(Captured {
@@ -168,10 +183,10 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) ->
     })
     .await
     .map_err(|e| AppError::Other(e.to_string()))?;
-    let text = rx.await.map_err(|e| AppError::Other(e.to_string()))?;
+    let (delta, finish_reason) = rx.await.map_err(|e| AppError::Other(e.to_string()))?;
     let sse = format!(
         "data: {}\n\ndata: [DONE]\n\n",
-        json!({"choices":[{"delta":{"content":text},"finish_reason":null}]})
+        json!({"choices":[{"delta":delta,"finish_reason":finish_reason}]})
     );
     let delivered = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",sse.len()).as_bytes()).await;
     let _ = done.send(());
@@ -179,9 +194,16 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) ->
     Ok(())
 }
 pub(super) async fn answer(captured: Captured, text: &str) -> Result<()> {
+    answer_delta(captured, json!({"content":text}), Some("stop")).await
+}
+pub(super) async fn answer_delta(
+    captured: Captured,
+    delta: Value,
+    finish_reason: Option<&str>,
+) -> Result<()> {
     captured
         .reply
-        .send(text.into())
+        .send((delta, finish_reason.map(str::to_owned)))
         .map_err(|_| AppError::Other("Loopback response receiver gone".into()))?;
     tokio::time::timeout(Duration::from_secs(5), captured.delivery)
         .await

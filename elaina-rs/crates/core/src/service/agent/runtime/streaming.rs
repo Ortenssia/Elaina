@@ -26,11 +26,11 @@ struct PartialToolCall {
 }
 
 #[derive(Debug)]
-struct CompletedStreamTurn {
-    content: String,
-    reasoning: String,
-    tool_calls: Vec<Value>,
-    finish_reason: String,
+pub(super) struct CompletedStreamTurn {
+    pub(super) content: String,
+    pub(super) reasoning: String,
+    pub(super) tool_calls: Vec<Value>,
+    pub(super) finish_reason: String,
 }
 
 fn protocol_error(message: impl Into<String>) -> AppError {
@@ -105,10 +105,21 @@ fn finalize_tool_calls(partials: BTreeMap<usize, PartialToolCall>) -> Result<Vec
     Ok(completed)
 }
 
-async fn collect_stream_turn(
+pub(super) async fn collect_stream_turn(
+    stream: std::pin::Pin<Box<dyn futures::Stream<Item = Result<ChatStreamEvent>> + Send>>,
+    on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
+    is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<CompletedStreamTurn> {
+    collect_stream_turn_with_heartbeat(stream, on_content, is_cancelled, None).await
+}
+
+// Empty callback text is a flush tick only on the explicit entry. The legacy
+// collector never enables this timer and retains its original callback shape.
+pub(super) async fn collect_stream_turn_with_heartbeat(
     mut stream: std::pin::Pin<Box<dyn futures::Stream<Item = Result<ChatStreamEvent>> + Send>>,
     on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
+    heartbeat: Option<std::time::Duration>,
 ) -> Result<CompletedStreamTurn> {
     let headers_received = std::time::Instant::now();
     let mut first_event_logged = false;
@@ -121,7 +132,20 @@ async fn collect_stream_turn(
     let mut tool_calls = BTreeMap::<usize, PartialToolCall>::new();
     let mut finish_reason = None::<String>;
 
-    while let Some(event) = stream.next().await {
+    let mut tick = tokio::time::interval(heartbeat.unwrap_or(std::time::Duration::from_secs(60)));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        let next = if heartbeat.is_some() {
+            tokio::select! {
+                event = stream.next() => event,
+                _ = tick.tick() => { on_content("")?; continue; }
+            }
+        } else {
+            stream.next().await
+        };
+        let Some(event) = next else {
+            break;
+        };
         if is_cancelled() {
             return Err(AppError::Api("Streaming agent turn cancelled".into()));
         }
@@ -311,7 +335,8 @@ impl AgentRuntime {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
             }
 
-            let can_call_tools = !self.tools_blocked && !self.is_budget_exhausted()
+            let can_call_tools = !self.tools_blocked
+                && !self.is_budget_exhausted()
                 && !self.is_iteration_ceiling_reached()
                 && tools.is_some_and(|schemas| !schemas.is_empty());
             let request_tools = can_call_tools.then_some(tools).flatten();
@@ -388,7 +413,17 @@ impl AgentRuntime {
             if is_cancelled() {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
             }
-            if !self.review_companion_actions(client, route, system_prompt, messages, tools, &tool_calls).await {
+            if !self
+                .review_companion_actions(
+                    client,
+                    route,
+                    system_prompt,
+                    messages,
+                    tools,
+                    &tool_calls,
+                )
+                .await
+            {
                 continue;
             }
             if is_cancelled() {

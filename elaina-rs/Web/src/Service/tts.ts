@@ -153,10 +153,15 @@ export interface StardustDrawingDefaults {
   defaultModel: { provider: string; model: string } | null;
 }
 
+export interface StardustAgentDefaults {
+  defaultModel: { provider: string; model: string; thinkingMode?: string | null } | null;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
+  agent: StardustAgentDefaults;
 }
 
 export interface StardustConfig {
@@ -402,6 +407,10 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
       drawing: {
         ...config.workbench?.drawing,
         defaultModel: config.workbench?.drawing?.defaultModel ? { ...config.workbench.drawing.defaultModel } : null,
+      },
+      agent: {
+        ...config.workbench?.agent,
+        defaultModel: config.workbench?.agent?.defaultModel ? { ...config.workbench.agent.defaultModel } : null,
       },
     },
     promptPresets: {

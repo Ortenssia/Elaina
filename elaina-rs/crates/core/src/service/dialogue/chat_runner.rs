@@ -8,7 +8,7 @@ use crate::Result;
 
 use futures::future::BoxFuture;
 
-const TOOL_PLANNING_INSTRUCTION: &str = r#"## Internal tool-planning pass
+pub(crate) const TOOL_PLANNING_INSTRUCTION: &str = r#"## Internal tool-planning pass
 Decide only whether one or more provided tools are required for this turn.
 If a tool is required, emit the tool call. If no tool is required, output exactly ##FINAL##.
 Do not draft, translate, or format the user-visible answer in this pass."#;

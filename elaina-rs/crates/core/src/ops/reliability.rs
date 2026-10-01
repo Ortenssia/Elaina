@@ -133,6 +133,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     let mut stardust_drawing = Value::Null;
     #[cfg(not(debug_assertions))]
     let stardust_drawing = Value::Null;
+    #[cfg(debug_assertions)]
+    let mut stardust_agent = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_agent = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -152,7 +156,7 @@ pub async fn run(quick: bool) -> Result<Value> {
                     _root.path.join("Config"),
                 )),
             );
-            let runtime = crate::runtime::AppRuntime::new_with_root(
+            let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
                 config.clone(),
                 repo.clone(),
                 bus,
@@ -163,7 +167,8 @@ pub async fn run(quick: bool) -> Result<Value> {
                         database.clone(),
                     ),
                 ),
-            );
+            ));
+            runtime.attach_stardust_agent_host()?;
             let result = runtime
                 .dispatch(
                     AppCommand::new(
@@ -192,6 +197,7 @@ pub async fn run(quick: bool) -> Result<Value> {
                 stardust_resources =
                     crate::ops::stardust_resources::run(&runtime, &_root.path).await?;
                 stardust_drawing = crate::ops::stardust_drawing::run(&runtime, &_root.path).await?;
+                stardust_agent = crate::ops::stardust_agent::run(&runtime, &_root.path).await?;
             }
         }
 
@@ -266,7 +272,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent":stardust_agent,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
     )
 }
 

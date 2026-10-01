@@ -1,6 +1,7 @@
 //! Stardust workbench defaults. New threads capture these independently of
 //! chapter generation and Lumos policy; provider credentials remain shared.
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatThreadSettings};
+use crate::interface::stardust_agent::AgentModelRoute;
 use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,13 @@ pub struct StardustWorkbenchConfig {
     pub chat: StardustChatDefaults,
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
+    pub agent: StardustAgentDefaults,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustAgentDefaults {
+    pub default_model: Option<AgentModelRoute>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -75,6 +83,13 @@ impl StardustWorkbenchConfig {
     pub fn validate(&self) -> Result<()> {
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
+        if let Some(route) = &self.agent.default_model {
+            validate_models(&[ChatModelRoute {
+                provider: route.provider.clone(),
+                model: route.model.clone(),
+                thinking_mode: route.thinking_mode.clone(),
+            }])?;
+        }
         if let Some(route) = &self.drawing.default_model {
             if route.provider.is_empty()
                 || route.provider != route.provider.trim()
@@ -173,6 +188,7 @@ mod tests {
             serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
         assert_eq!(restored.chat.default_models[0].model, "chat");
         assert!(restored.drawing.default_model.is_none());
+        assert!(restored.agent.default_model.is_none());
     }
 
     #[test]
@@ -200,10 +216,20 @@ mod tests {
             model: "image".into(),
         });
         config.validate().unwrap();
+        config.agent.default_model = Some(AgentModelRoute {
+            provider: "fixture".into(),
+            model: "agent".into(),
+            thinking_mode: Some("enabled".into()),
+        });
+        config.validate().unwrap();
         let restored: StardustWorkbenchConfig =
             serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         assert_eq!(restored.drawing.default_model.unwrap().model, "image");
+        assert_eq!(restored.agent.default_model.unwrap().model, "agent");
         assert_eq!(restored.chat.system_prompt, config.chat.system_prompt);
+        config.agent.default_model.as_mut().unwrap().thinking_mode = Some("unknown".into());
+        assert!(config.validate().is_err());
+        config.agent.default_model.as_mut().unwrap().thinking_mode = None;
         config.drawing.default_model.as_mut().unwrap().model = " invalid ".into();
         assert!(config.validate().is_err());
     }
