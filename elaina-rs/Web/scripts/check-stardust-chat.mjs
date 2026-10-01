@@ -56,6 +56,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  const c=args.command,p=c.payload,ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
  assert(c.source==='ui.frontend'&&c.target==='runtime.elaina'&&['settings_read','settings_write'].includes(c.kind),'workbench owner route');commands.push(copy(c));
  if(p.scope==='runtime_config')return ok(copy(saved));
+ if(p.scope==='stardust_resources'||p.scope==='stardust_knowledgebases')return ok([]);
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:await entry(saved.providers.Alpha,['a','c']),Beta:await entry(saved.providers.Beta,['b','translate','d']),Chapter:await entry(saved.providers.Chapter,['chapter','lumos'])}});
  if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='stardust_chat_threads'){

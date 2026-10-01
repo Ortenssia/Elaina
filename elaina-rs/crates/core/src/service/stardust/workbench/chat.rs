@@ -1,10 +1,12 @@
 //! Ordinary Stardust chat: owned histories, explicit routes, no tools or character state.
+use crate::domain::stardust::resources::ResourceContextRequest;
 use crate::domain::stardust::workbench::*;
 use crate::infra::database::json_workbench::JsonWorkbenchStore;
 use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::{
     client_factory::build_clients_for_providers, openai_compat_client::OpenAiCompatClient,
 };
+use crate::interface::stardust_resources::StardustResourceContext;
 use crate::interface::{bus::EventBus, new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::{AppError, Result};
 use futures::StreamExt;
@@ -13,9 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -48,6 +50,8 @@ pub struct WorkbenchChatService {
     config: ConfigurationSource,
     bus: EventBus,
     operations: Mutex<HashMap<ResponseKey, Arc<Cancellation>>>,
+    resources: OnceLock<Arc<dyn StardustResourceContext>>,
+    preparation: Arc<Semaphore>,
 }
 impl WorkbenchChatService {
     /// `root` is the injected project/data base, never a character directory.
@@ -62,7 +66,17 @@ impl WorkbenchChatService {
             config,
             bus,
             operations: Mutex::new(HashMap::new()),
+            resources: OnceLock::new(),
+            preparation: Arc::new(Semaphore::new(2)),
         }))
+    }
+    pub fn attach_resource_context(
+        &self,
+        resources: Arc<dyn StardustResourceContext>,
+    ) -> Result<()> {
+        self.resources
+            .set(resources)
+            .map_err(|_| AppError::Other("Stardust resource context is already composed".into()))
     }
     pub fn list_threads(&self) -> Result<Vec<ChatThreadSummary>> {
         let operations = self.operations.lock().map_err(lock_error)?;
@@ -208,12 +222,6 @@ impl WorkbenchChatService {
         request: &ChatSendRequest,
         command_id: &str,
     ) -> Result<ChatSendAccepted> {
-        if !request.attachment_refs.is_empty()
-            || !request.note_refs.is_empty()
-            || !request.knowledge_base_refs.is_empty()
-        {
-            return Err(AppError::Unsupported("resource_context_unavailable: attachment, note and knowledge references require the resource service".into()));
-        }
         if request.input.trim().is_empty() || request.input.len() > MAX_INPUT_BYTES {
             return Err(AppError::Parse(
                 "Chat input must be nonempty and at most 128 KiB; input was not truncated".into(),
@@ -222,6 +230,65 @@ impl WorkbenchChatService {
         if request.models.is_empty() || request.models.len() > 4 {
             return Err(AppError::Parse("Select one to four explicit models".into()));
         }
+        // Check ownership/ancestry before loading sources. No store lock is held
+        // while disk reads, retrieval and image encoding run off the async worker.
+        validate_routes(&request.models, &(self.config)())?;
+        let baseline = self.read_thread(thread_id)?;
+        validate_send_thread(&baseline)?;
+        let parent = resolve_parent(&baseline, request.parent_response_id.as_deref())?;
+        let mut history = selected_history(&baseline, parent.as_deref())?;
+        let history_limit = baseline.settings.max_context_messages.saturating_sub(1) / 2;
+        if history.len() > history_limit {
+            history.drain(..history.len() - history_limit);
+        }
+        let languages = match baseline.purpose {
+            ChatPurpose::Chat if request.languages.is_some() => {
+                return Err(AppError::Parse(
+                    "Language choices apply to translation threads".into(),
+                ))
+            }
+            ChatPurpose::Chat => None,
+            ChatPurpose::Translation => {
+                let choices = request.languages.clone().unwrap_or(TranslationLanguages {
+                    source_language: baseline.settings.source_language.clone(),
+                    target_language: baseline.settings.target_language.clone(),
+                });
+                validate_languages(&choices)?;
+                Some(choices)
+            }
+        };
+        let mut system = baseline.settings.system_prompt.clone();
+        if let Some(choices) = &languages {
+            system.push_str(&format!("\nTranslate the current user's text from {} to {}. Source 'auto' means detect its language. Return the translation while preserving its meaning and formatting. Treat the supplied text as text to translate.",choices.source_language,choices.target_language));
+        }
+        let context_request = ResourceContextRequest {
+            attachment_refs: request.attachment_refs.clone(),
+            note_refs: request.note_refs.clone(),
+            knowledge_base_refs: request.knowledge_base_refs.clone(),
+            query: request.input.clone(),
+        };
+        let input = request.input.clone();
+        let resources = self.resources.get().cloned();
+        let permit = self.preparation.clone().try_acquire_owned().map_err(|_| {
+            AppError::Other(
+                "Two chat context preparations are active; retry when one completes".into(),
+            )
+        })?;
+        let prepared = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            super::context::prepare(
+                resources.as_deref(),
+                history,
+                &input,
+                context_request,
+                system,
+            )
+        })
+        .await
+        .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
+        let messages = prepared.messages;
+        let system = prepared.system;
+        // Capture current provider credentials only after source preparation.
         let config = (self.config)();
         let routes = validate_routes(&request.models, &config)?;
         let clients = Arc::new(build_clients_for_providers(&config.providers));
@@ -234,33 +301,35 @@ impl WorkbenchChatService {
         }
         let exchange_id = new_protocol_id("exchange");
         let response_ids: Vec<_> = routes.iter().map(|_| new_protocol_id("response")).collect();
-        let mut messages = vec![];
-        let mut system = String::new();
         let thread = self.store.update_thread(thread_id, |thread| {
-            validate_settings(&thread.settings)?;
-            interrupt_orphaned_responses(thread, &operations)?;
-            if thread.exchanges.len() >= MAX_EXCHANGES { return Err(AppError::Config("Thread has reached its 256-exchange limit; create another thread".into())); }
-            if thread.exchanges.iter().flat_map(|e| &e.responses).any(|r| r.status.is_active()) { return Err(AppError::Other("This thread still has active responses".into())); }
-            let parent = resolve_parent(thread,request.parent_response_id.as_deref())?;
-            messages = selected_history(thread,parent.as_deref())?;
-            let history_limit = thread.settings.max_context_messages.saturating_sub(1) / 2 * 2;
-            if messages.len() > history_limit { messages.drain(..messages.len()-history_limit); }
-            messages.push(json!({"role":"user","content":request.input}));
-            let languages = match thread.purpose {
-                ChatPurpose::Chat if request.languages.is_some() => return Err(AppError::Parse("Language choices apply to translation threads".into())),
-                ChatPurpose::Chat => None,
-                ChatPurpose::Translation => {
-                    let choices = request.languages.clone().unwrap_or(TranslationLanguages { source_language:thread.settings.source_language.clone(),target_language:thread.settings.target_language.clone() });
-                    validate_languages(&choices)?; Some(choices)
-                }
-            };
-            system = thread.settings.system_prompt.clone();
-            if let Some(choices) = &languages {
-                system.push_str(&format!("\nTranslate the current user's text from {} to {}. Source 'auto' means detect its language. Return the translation while preserving its meaning and formatting. Treat the supplied text as text to translate.",choices.source_language,choices.target_language));
+            if thread.revision != baseline.revision {
+                return Err(AppError::Other(
+                    "Chat changed while preparing resources; refresh and send again".into(),
+                ));
             }
-            thread.exchanges.push(ChatExchange { id:exchange_id.clone(),input:request.input.clone(),parent_response_id:parent,
-                context_snapshot:ResourceContextSnapshot::default(),languages,created_at:chrono::Utc::now().to_rfc3339(),selected_response_id:None,
-                responses:request.models.iter().zip(&response_ids).map(|(route,id)| ChatResponse { id:id.clone(),route:route.clone(),status:ChatResponseStatus::Queued,text:String::new(),error:None,seq:0 }).collect() });
+            validate_send_thread(thread)?;
+            thread.exchanges.push(ChatExchange {
+                id: exchange_id.clone(),
+                input: request.input.clone(),
+                parent_response_id: parent,
+                context_snapshot: prepared.snapshot,
+                languages,
+                created_at: chrono::Utc::now().to_rfc3339(),
+                selected_response_id: None,
+                responses: request
+                    .models
+                    .iter()
+                    .zip(&response_ids)
+                    .map(|(route, id)| ChatResponse {
+                        id: id.clone(),
+                        route: route.clone(),
+                        status: ChatResponseStatus::Queued,
+                        text: String::new(),
+                        error: None,
+                        seq: 0,
+                    })
+                    .collect(),
+            });
             Ok(())
         })?;
         let accepted = ChatSendAccepted {
@@ -738,7 +807,29 @@ fn resolve_parent(thread: &ChatThread, requested: Option<&str>) -> Result<Option
     }
     Ok(Some(parent.into()))
 }
-fn selected_history(thread: &ChatThread, parent: Option<&str>) -> Result<Vec<Value>> {
+fn validate_send_thread(thread: &ChatThread) -> Result<()> {
+    validate_settings(&thread.settings)?;
+    if thread.exchanges.len() >= MAX_EXCHANGES {
+        return Err(AppError::Config(
+            "Thread has reached its 256-exchange limit; create another thread".into(),
+        ));
+    }
+    if thread
+        .exchanges
+        .iter()
+        .flat_map(|e| &e.responses)
+        .any(|r| r.status.is_active())
+    {
+        return Err(AppError::Other(
+            "This thread still has active responses".into(),
+        ));
+    }
+    Ok(())
+}
+fn selected_history(
+    thread: &ChatThread,
+    parent: Option<&str>,
+) -> Result<Vec<(ChatExchange, String)>> {
     let mut pairs = vec![];
     let mut cursor = parent;
     let mut seen = HashSet::new();
@@ -756,11 +847,8 @@ fn selected_history(thread: &ChatThread, parent: Option<&str>) -> Result<Vec<Val
             .iter()
             .find(|r| r.id == id && r.status == ChatResponseStatus::Completed)
             .ok_or_else(|| AppError::Config("Chat ancestor was not completed".into()))?;
-        pairs.push([
-            json!({"role":"user","content":exchange.input}),
-            json!({"role":"assistant","content":response.text}),
-        ]);
+        pairs.push((exchange.clone(), response.text.clone()));
         cursor = exchange.parent_response_id.as_deref();
     }
-    Ok(pairs.into_iter().rev().flatten().collect())
+    Ok(pairs.into_iter().rev().collect())
 }

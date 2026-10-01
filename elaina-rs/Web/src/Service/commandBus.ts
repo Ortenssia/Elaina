@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatThread, StardustChatThreadSummary } from "./stardustChatTypes";
+import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1566,6 +1567,9 @@ export const commandBus = {
       input: request.input, models: request.models,
       ...(request.parentResponseId === undefined ? {} : { parent_response_id: request.parentResponseId }),
       ...(request.languages === undefined ? {} : { languages: request.languages }),
+      ...(request.attachmentRefs === undefined ? {} : { attachment_refs: request.attachmentRefs }),
+      ...(request.noteRefs === undefined ? {} : { note_refs: request.noteRefs }),
+      ...(request.knowledgeBaseRefs === undefined ? {} : { knowledge_base_refs: request.knowledgeBaseRefs }),
     }),
 
   selectStardustChatResponse: (threadId: string, exchangeId: string, responseId: string) =>
@@ -1578,6 +1582,49 @@ export const commandBus = {
     dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
       action: "stardust_chat_cancel", thread_id: threadId, exchange_id: exchangeId,
       ...(responseId === undefined ? {} : { response_id: responseId }),
+    }),
+
+  getStardustResources: () =>
+    dispatchProtocolPayload<StardustResourceSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_resources" }),
+  getStardustResource: (resourceId: string) =>
+    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_read", { scope: "stardust_resource", resource_id: resourceId }),
+  getStardustResourceContent: (resourceId: string, revision?: number, includeOriginal = false) =>
+    dispatchProtocolPayload<StardustResourceContent>("runtime.elaina", "settings_read", {
+      scope: "stardust_resource_content", resource_id: resourceId,
+      ...(revision === undefined ? {} : { revision }), ...(includeOriginal ? { include_original: true } : {}),
+    }),
+  importStardustResource: (displayName: string, fileBase64: string, mimeType?: string) =>
+    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
+      action: "stardust_resource_import", display_name: displayName, file_base64: fileBase64,
+      ...(mimeType === undefined ? {} : { mime_type: mimeType }),
+    }),
+  createStardustNote: (title: string, text: string) =>
+    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", { action: "stardust_resource_note_create", title, text }),
+  saveStardustNote: (resourceId: string, expectedRevision: number, title: string, text: string) =>
+    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
+      action: "stardust_resource_note_save", resource_id: resourceId, expected_revision: expectedRevision, title, text,
+    }),
+  deleteStardustResource: (resourceId: string, expectedRevision: number) =>
+    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
+      action: "stardust_resource_delete", resource_id: resourceId, expected_revision: expectedRevision,
+    }),
+  getStardustKnowledgeBases: () =>
+    dispatchProtocolPayload<StardustKnowledgeSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_knowledgebases" }),
+  getStardustKnowledgeBase: (knowledgeBaseId: string) =>
+    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_read", { scope: "stardust_knowledgebase", knowledge_base_id: knowledgeBaseId }),
+  createStardustKnowledgeBase: (name: string, members: StardustResourceRef[]) =>
+    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", { action: "stardust_knowledge_create", name, members }),
+  updateStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number, name: string, members: StardustResourceRef[]) =>
+    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", {
+      action: "stardust_knowledge_update", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, name, members,
+    }),
+  deleteStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number) =>
+    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", {
+      action: "stardust_knowledge_delete", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision,
+    }),
+  searchStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number, query: string, limit = 6) =>
+    dispatchProtocolPayload<StardustKnowledgeSearch>("runtime.elaina", "settings_read", {
+      scope: "stardust_knowledge_search", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, query, limit,
     }),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────

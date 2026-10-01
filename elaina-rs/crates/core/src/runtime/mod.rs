@@ -253,6 +253,17 @@ impl AppRuntime {
                 runtime.event_bus.clone(),
             ),
         );
+        runtime.stardust.compose_resources(
+            crate::service::stardust::resources::StardustResourcesService::new(project_root),
+        );
+        if let (Ok(chat), Ok(resources)) = (
+            runtime.stardust.workbench_chat(),
+            runtime.stardust.resources(),
+        ) {
+            if let Err(error) = chat.attach_resource_context(resources) {
+                tracing::error!("Could not attach Stardust resource context: {error}");
+            }
+        }
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }

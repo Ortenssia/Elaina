@@ -1,4 +1,5 @@
 import type { ModelRoute } from "./tts";
+import type { StardustKnowledgeRef, StardustResourceContextSnapshot, StardustResourceRef } from "./stardustResourceTypes";
 
 export type StardustChatPurpose = "chat" | "translation";
 export type StardustChatResponseStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
@@ -27,7 +28,7 @@ export interface StardustChatExchange {
   id: string;
   input: string;
   parentResponseId?: string | null;
-  contextSnapshot: { resources: unknown[]; collections: unknown[]; excerpts: unknown[] };
+  contextSnapshot: StardustResourceContextSnapshot;
   languages?: StardustChatLanguages | null;
   responses: StardustChatResponse[];
   selectedResponseId?: string | null;
@@ -59,6 +60,9 @@ export interface StardustChatSendRequest {
   models: StardustChatModelRoute[];
   parentResponseId?: string;
   languages?: StardustChatLanguages;
+  attachmentRefs?: StardustResourceRef[];
+  noteRefs?: StardustResourceRef[];
+  knowledgeBaseRefs?: StardustKnowledgeRef[];
 }
 export interface StardustChatAccepted {
   threadId: string;

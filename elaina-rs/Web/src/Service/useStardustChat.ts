@@ -9,6 +9,7 @@ import {
   type StardustChatPurpose, type StardustChatThread, type StardustChatThreadSummary,
 } from "./stardustChatTypes";
 import { applyStardustChatEvent, parseStardustChatEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
+import { useStardustChatSources } from "./useStardustChatSources";
 
 const summary = (thread: StardustChatThread): StardustChatThreadSummary => ({
   id: thread.id, purpose: thread.purpose, title: thread.title, revision: thread.revision,
@@ -20,6 +21,7 @@ const order = (threads: StardustChatThreadSummary[]) => [...threads].sort((a, b)
 export function useStardustChat(purpose: StardustChatPurpose) {
   const [threads, setThreads] = useState<StardustChatThreadSummary[]>([]);
   const [thread, setThread] = useState<StardustChatThread | null>(null);
+  const sources = useStardustChatSources(thread?.id);
   const [input, setInput] = useState("");
   const [models, setModels] = useState<ModelRoute[]>([]);
   const [sourceLanguage, setSourceLanguage] = useState("auto");
@@ -262,10 +264,13 @@ export function useStardustChat(purpose: StardustChatPurpose) {
     const choices = models.map(stardustChatModelRoute);
     if (choices.length < 1 || choices.length > 4 || choices.some((route) => !route.provider.trim() || !route.model.trim())) throw new Error("请选择 1–4 个模型。");
     if (new Set(choices.map((route) => `${route.provider}\n${route.model}`)).size !== choices.length) throw new Error("同一提供方的同一模型只能选择一次。");
+    const attachmentRefs = sources.attachmentRefs.map((source) => ({ ...source })), noteRefs = sources.noteRefs.map((source) => ({ ...source })), knowledgeBaseRefs = sources.knowledgeBaseRefs.map((source) => ({ ...source }));
+    if (attachmentRefs.length > 8 || noteRefs.length > 8 || knowledgeBaseRefs.length > 4) throw new Error("引用数量超过上限，请减少来源后重试。");
     const accepted = await commandBus.sendStardustChat({
       threadId: current.id, input: text, models: choices,
       ...(parentResponseId === undefined ? {} : { parentResponseId }),
       ...(purpose === "translation" ? { languages: { sourceLanguage, targetLanguage } } : {}),
+      ...(attachmentRefs.length ? { attachmentRefs } : {}), ...(noteRefs.length ? { noteRefs } : {}), ...(knowledgeBaseRefs.length ? { knowledgeBaseRefs } : {}),
     });
     if (!alive.current || requestedGeneration !== generation.current || activeId.current !== current.id) return;
     const exchange = accepted.thread.exchanges.find((candidate) => candidate.id === accepted.exchangeId);
@@ -273,12 +278,15 @@ export function useStardustChat(purpose: StardustChatPurpose) {
       || accepted.revision !== accepted.thread.revision || !exchange || exchange.input !== text
       || accepted.responseIds.length !== choices.length || new Set(accepted.responseIds).size !== choices.length
       || exchange.responses.length !== choices.length || new Set(exchange.responses.map((answer) => answer.id)).size !== choices.length || exchange.responses.some((answer, index) =>
-        !accepted.responseIds.includes(answer.id) || answer.route.provider !== choices[index].provider || answer.route.model !== choices[index].model))
+        !accepted.responseIds.includes(answer.id) || answer.route.provider !== choices[index].provider || answer.route.model !== choices[index].model)
+      || [...attachmentRefs, ...noteRefs].some((source) => !exchange.contextSnapshot.resources.some((actual) => actual.id === source.id && actual.revision === source.revision))
+      || knowledgeBaseRefs.some((source) => !exchange.contextSnapshot.collections.some((actual) => actual.id === source.id && actual.expectedRevision === source.expectedRevision)))
       throw new Error("响应标识不匹配，请重新读取会话。");
     ++readRevision.current;
     setInput("");
     draftInputs.current.delete(current.id);
     setParentChoice(undefined);
+    sources.clear();
     adopt(accepted.thread);
     void refreshList();
   });
@@ -312,6 +320,6 @@ export function useStardustChat(purpose: StardustChatPurpose) {
     threads, thread, input, setInput, models, setModels, sourceLanguage, setSourceLanguage,
     targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
     activeResponses, selectionRequired, cancelling, create, selectThread, rename, remove,
-    selectResponse, send, cancel, cancelAll, reload,
+    selectResponse, send, cancel, cancelAll, reload, sources,
   };
 }

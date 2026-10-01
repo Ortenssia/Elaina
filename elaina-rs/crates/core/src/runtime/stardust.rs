@@ -3,6 +3,7 @@
 use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::interface::ActivityStore;
 use crate::service::stardust::conversation::ConversationService;
+use crate::service::stardust::resources::StardustResourcesService;
 use crate::service::stardust::workbench::WorkbenchChatService;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -12,6 +13,7 @@ pub struct StardustPlatform {
     pub(crate) activities: ActivitySubsystem,
     conversation_service: OnceLock<Arc<ConversationService>>,
     workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
+    resources: OnceLock<std::result::Result<Arc<StardustResourcesService>, String>>,
 }
 
 impl StardustPlatform {
@@ -24,6 +26,7 @@ impl StardustPlatform {
             activities: ActivitySubsystem::new(activity_store),
             conversation_service: OnceLock::new(),
             workbench_chat: OnceLock::new(),
+            resources: OnceLock::new(),
         }
     }
     pub fn attach_conversation_service(
@@ -54,6 +57,23 @@ impl StardustPlatform {
                 "Stardust 聊天存储不可用：{error}"
             ))),
             None => Err(crate::AppError::Other("Stardust 聊天尚未初始化".into())),
+        }
+    }
+    pub(crate) fn compose_resources(&self, service: crate::Result<Arc<StardustResourcesService>>) {
+        if let Err(error) = &service {
+            tracing::error!("Stardust resources are unavailable: {error}");
+        }
+        let _ = self
+            .resources
+            .set(service.map_err(|error| error.to_string()));
+    }
+    pub fn resources(&self) -> crate::Result<Arc<StardustResourcesService>> {
+        match self.resources.get() {
+            Some(Ok(service)) => Ok(service.clone()),
+            Some(Err(error)) => Err(crate::AppError::Other(format!(
+                "Stardust 资源存储不可用：{error}"
+            ))),
+            None => Err(crate::AppError::Other("Stardust 资源尚未初始化".into())),
         }
     }
 }

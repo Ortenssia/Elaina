@@ -42,39 +42,9 @@ impl Default for ChatThreadSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ResourceRef {
-    pub id: String,
-    pub revision: u64,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct CollectionRef {
-    pub id: String,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ResourceExcerpt {
-    pub citation_id: String,
-    pub source: ResourceRef,
-    pub display_name: String,
-    pub text: String,
-    pub content_hash: String,
-    #[serde(default)]
-    pub page: Option<u32>,
-    #[serde(default)]
-    pub collection_id: Option<String>,
-}
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct ResourceContextSnapshot {
-    pub resources: Vec<ResourceRef>,
-    pub collections: Vec<CollectionRef>,
-    pub excerpts: Vec<ResourceExcerpt>,
-}
+pub use crate::interface::stardust_resources::{
+    CollectionRef, ResourceContextSnapshot, ResourceExcerpt, ResourceImageRef, ResourceRef,
+};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TranslationLanguages {

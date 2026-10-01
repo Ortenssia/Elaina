@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const load = (path, requireModule = () => { throw new Error("Unexpected module dependency"); }) => {
+  const source = readFileSync(new URL(path, import.meta.url), "utf8");
+  const module = { exports: {} };
+  new Function("require", "module", "exports", ts.transpileModule(source, { fileName: path, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX } }).outputText)(requireModule, module, module.exports);
+  return module.exports;
+};
+const files = load("../src/Service/stardustResourceFile.ts");
+const buffer = (bytes) => Uint8Array.from(bytes).buffer;
+for (const length of [1, 2, 3, 24575, 24576, 24577, 49155]) {
+  const bytes = Uint8Array.from({ length }, (_, index) => index % 256);
+  assert.equal(await files.stardustResourceFileBase64({ size: length, arrayBuffer: async () => buffer(bytes) }), Buffer.from(bytes).toString("base64"));
+}
+let read = false;
+await assert.rejects(() => files.stardustResourceFileBase64({ size: 16 * 1024 * 1024 + 1, arrayBuffer: async () => { read = true; return new ArrayBuffer(1); } }), /16 MiB/);
+assert.equal(read, false, "Advertised oversize file was read");
+await assert.rejects(() => files.stardustResourceFileBase64({ size: 3, arrayBuffer: async () => new ArrayBuffer(2) }), /读取不完整/);
+await assert.rejects(() => files.stardustResourceFileBase64({ size: 0, arrayBuffer: async () => new ArrayBuffer(0) }), /为空/);
+await assert.rejects(() => files.stardustResourceFileBase64({ size: 1, arrayBuffer: async () => { throw Error("read failure"); } }), /read failure/);
+for (const signature of [[137,80,78,71,13,10,26,10], [255,216,255], [82,73,70,70,0,0,0,0,87,69,66,80]]) {
+  const bytes = new Uint8Array(8 * 1024 * 1024 + 1); bytes.set(signature);
+  await assert.rejects(() => files.stardustResourceFileBase64({ size: bytes.length, arrayBuffer: async () => bytes.buffer }), /8 MiB/);
+}
+const preview = load("../src/UI/StardustResourcePreview.tsx", (id) => id === "react/jsx-runtime" ? {} : id.endsWith("stardustResourceFile") ? files : load("../src/Service/stardustResourceTypes.ts"));
+const content = { resource: { kind: "image" }, revision: { mimeType: "image/png", byteLen: 3 }, originalBase64: "YWJj" };
+assert.equal(preview.stardustResourceImageUrl(content), "data:image/png;base64,YWJj");
+for (const malformed of [{ ...content, revision: { mimeType: "image/svg+xml", byteLen: 3 } }, { ...content, originalBase64: "javascript:alert(1)" }, { ...content, revision: { mimeType: "image/png", byteLen: 8 * 1024 * 1024 + 1 } }]) assert.equal(preview.stardustResourceImageUrl(malformed), null);
+
+const calls = [];
+const bus = load("../src/Service/commandBus.ts", (id) => {
+  assert.equal(id, "@tauri-apps/api/core"); return { invoke: async (name, args) => { assert.equal(name, "dispatch_app_command"); calls.push(args.command); return { ok: true, payload: {} }; } };
+}).commandBus;
+await bus.getStardustResources(); await bus.getStardustResource("doc"); await bus.getStardustResourceContent("image", 1, true);
+await bus.importStardustResource("../display only.txt", "YWJj", "text/plain");
+await bus.createStardustNote("Title", "  exact\nbody  "); await bus.saveStardustNote("note", 2, "Title2", "  new body  "); await bus.deleteStardustResource("note", 3);
+await bus.getStardustKnowledgeBases(); await bus.getStardustKnowledgeBase("kb"); await bus.createStardustKnowledgeBase("Sources", [{ id: "note", revision: 1 }]);
+await bus.updateStardustKnowledgeBase("kb", 1, "Sources", [{ id: "note", revision: 2 }]); await bus.deleteStardustKnowledgeBase("kb", 2); await bus.searchStardustKnowledgeBase("kb", 2, " keyword ", 6);
+await bus.sendStardustChat({ threadId: "thread", input: "q", models: [{ provider: "Alpha", model: "a" }], attachmentRefs: [{ id: "image", revision: 1 }], noteRefs: [{ id: "note", revision: 2 }], knowledgeBaseRefs: [{ id: "kb", expectedRevision: 2 }] });
+assert.ok(calls.every((command) => command.source === "ui.frontend" && command.target === "runtime.elaina"));
+assert.deepEqual(calls[2].payload, { scope: "stardust_resource_content", resource_id: "image", revision: 1, include_original: true });
+assert.deepEqual(calls[3].payload, { action: "stardust_resource_import", display_name: "../display only.txt", file_base64: "YWJj", mime_type: "text/plain" });
+assert.equal(calls[4].payload.text, "  exact\nbody  "); assert.equal(calls[5].payload.expected_revision, 2);
+assert.equal(calls[10].payload.knowledge_base_id, "kb"); assert.equal(calls[10].payload.expected_revision, 1);
+assert.deepEqual(calls[13].payload.attachment_refs, [{ id: "image", revision: 1 }]); assert.deepEqual(calls[13].payload.note_refs, [{ id: "note", revision: 2 }]); assert.deepEqual(calls[13].payload.knowledge_base_refs, [{ id: "kb", expectedRevision: 2 }]);
+assert.ok(calls.every((command) => !Object.keys(command.payload).some((key) => ["path", "file_path", "filename"].includes(key))), "Selected bytes became an arbitrary path request");
+console.log("Stardust resources protocol passed: intact bounded bytes, safe image previews, owned CRUD/CAS and explicit pinned chat references");

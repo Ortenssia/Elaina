@@ -16,7 +16,7 @@ use tokio::sync::{broadcast, mpsc, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 
 #[derive(Clone)]
-enum Reply {
+pub(super) enum Reply {
     Complete(String),
     Held {
         prefix: String,
@@ -27,15 +27,15 @@ enum Reply {
     HttpFailure,
 }
 
-struct CapturedRequest {
-    headers: String,
-    body: Value,
+pub(super) struct CapturedRequest {
+    pub(super) headers: String,
+    pub(super) body: Value,
 }
 
-struct HttpFixture {
-    provider: ProviderConfig,
+pub(super) struct HttpFixture {
+    pub(super) provider: ProviderConfig,
     requests: mpsc::UnboundedReceiver<CapturedRequest>,
-    count: Arc<AtomicUsize>,
+    pub(super) count: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -47,7 +47,7 @@ impl Drop for HttpFixture {
 }
 
 impl HttpFixture {
-    async fn new(key: &str, replies: &[(&str, Reply)]) -> Self {
+    pub(super) async fn new(key: &str, replies: &[(&str, Reply)]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider = ProviderConfig {
             base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
@@ -93,7 +93,7 @@ impl HttpFixture {
         }
     }
 
-    async fn next_request(&mut self) -> CapturedRequest {
+    pub(super) async fn next_request(&mut self) -> CapturedRequest {
         tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
             .await
             .expect("workbench request was not sent")
@@ -192,7 +192,7 @@ async fn serve(
     let _ = socket.shutdown().await;
 }
 
-struct StoreRoot(std::path::PathBuf);
+pub(super) struct StoreRoot(pub(super) std::path::PathBuf);
 
 impl StoreRoot {
     fn new() -> Self {
@@ -227,7 +227,7 @@ fn isolated_config(provider: &ProviderConfig) -> RuntimeConfig {
     config
 }
 
-fn assert_owned_plain_request(request: &CapturedRequest, model: &str, key: &str) {
+pub(super) fn assert_owned_plain_request(request: &CapturedRequest, model: &str, key: &str) {
     assert_eq!(request.body["model"], model);
     assert_eq!(request.body["stream"], true);
     assert!(request
@@ -265,7 +265,7 @@ fn route(model: &str) -> ChatModelRoute {
     }
 }
 
-fn settings(models: &[&str]) -> ChatThreadSettings {
+pub(super) fn settings(models: &[&str]) -> ChatThreadSettings {
     ChatThreadSettings {
         models: models.iter().map(|model| route(model)).collect(),
         system_prompt: "WORKBENCH_ONLY_INSTRUCTION".into(),
@@ -273,7 +273,7 @@ fn settings(models: &[&str]) -> ChatThreadSettings {
     }
 }
 
-fn request(input: &str, models: &[&str]) -> ChatSendRequest {
+pub(super) fn request(input: &str, models: &[&str]) -> ChatSendRequest {
     ChatSendRequest {
         input: input.into(),
         parent_response_id: None,
@@ -285,16 +285,16 @@ fn request(input: &str, models: &[&str]) -> ChatSendRequest {
     }
 }
 
-struct WorkbenchFixture {
-    root: StoreRoot,
-    config: Arc<RwLock<RuntimeConfig>>,
-    service: Arc<WorkbenchChatService>,
+pub(super) struct WorkbenchFixture {
+    pub(super) root: StoreRoot,
+    pub(super) config: Arc<RwLock<RuntimeConfig>>,
+    pub(super) service: Arc<WorkbenchChatService>,
     events: broadcast::Receiver<AppEvent>,
     observed: Vec<Value>,
 }
 
 impl WorkbenchFixture {
-    fn new(provider: &ProviderConfig) -> Self {
+    pub(super) fn new(provider: &ProviderConfig) -> Self {
         let root = StoreRoot::new();
         let config = Arc::new(RwLock::new(isolated_config(provider)));
         let reader = config.clone();
@@ -327,7 +327,7 @@ impl WorkbenchFixture {
         }
     }
 
-    async fn wait_thread(
+    pub(super) async fn wait_thread(
         &mut self,
         id: &str,
         predicate: impl Fn(&ChatThread) -> bool,
@@ -351,7 +351,7 @@ impl WorkbenchFixture {
         .expect("workbench did not reach the required persisted state")
     }
 
-    async fn settled(&mut self, id: &str) -> ChatThread {
+    pub(super) async fn settled(&mut self, id: &str) -> ChatThread {
         self.wait_thread(id, |thread| {
             thread
                 .exchanges
@@ -362,7 +362,7 @@ impl WorkbenchFixture {
         .await
     }
 
-    async fn idle(&mut self) {
+    pub(super) async fn idle(&mut self) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while self.service.active_operation_count() != 0 {
                 self.drain();
@@ -374,7 +374,7 @@ impl WorkbenchFixture {
         .expect("workbench did not release its finished response drivers");
     }
 
-    fn path(&self) -> std::path::PathBuf {
+    pub(super) fn path(&self) -> std::path::PathBuf {
         self.root.0.join("Data/Runtime/Stardust/workbench.json")
     }
 
@@ -389,7 +389,7 @@ impl WorkbenchFixture {
     }
 }
 
-fn response<'a>(thread: &'a ChatThread, id: &str) -> &'a ChatResponse {
+pub(super) fn response<'a>(thread: &'a ChatThread, id: &str) -> &'a ChatResponse {
     thread
         .exchanges
         .iter()

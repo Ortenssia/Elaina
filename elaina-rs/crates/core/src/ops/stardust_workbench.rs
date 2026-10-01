@@ -21,7 +21,11 @@ fn require(value: bool, message: &str) -> Result<()> {
         )))
     }
 }
-async fn command(runtime: &AppRuntime, kind: CommandKind, payload: Value) -> Result<Value> {
+pub(super) async fn command(
+    runtime: &AppRuntime,
+    kind: CommandKind,
+    payload: Value,
+) -> Result<Value> {
     let result = runtime
         .dispatch(
             AppCommand::new(
@@ -36,10 +40,10 @@ async fn command(runtime: &AppRuntime, kind: CommandKind, payload: Value) -> Res
     require(result.ok, &format!("command failed: {:?}", result.error))?;
     Ok(result.payload)
 }
-async fn write(runtime: &AppRuntime, payload: Value) -> Result<Value> {
+pub(super) async fn write(runtime: &AppRuntime, payload: Value) -> Result<Value> {
     command(runtime, CommandKind::SettingsWrite, payload).await
 }
-async fn read_thread(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+pub(super) async fn read_thread(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
     Ok(serde_json::from_value(
         command(
             runtime,
@@ -49,7 +53,7 @@ async fn read_thread(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
         .await?,
     )?)
 }
-async fn send(
+pub(super) async fn send(
     runtime: &AppRuntime,
     id: &str,
     input: &str,
@@ -63,7 +67,7 @@ async fn send(
     }
     Ok(serde_json::from_value(write(runtime, payload).await?)?)
 }
-async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+pub(super) async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let thread = read_thread(runtime, id).await?;
@@ -81,14 +85,14 @@ async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
     .await
     .map_err(|_| AppError::Other("Workbench responses did not settle".into()))?
 }
-struct Captured {
-    body: Value,
-    headers: String,
+pub(super) struct Captured {
+    pub(super) body: Value,
+    pub(super) headers: String,
     reply: oneshot::Sender<String>,
     delivery: oneshot::Receiver<()>,
 }
-struct Server {
-    base_url: String,
+pub(super) struct Server {
+    pub(super) base_url: String,
     requests: mpsc::Receiver<Captured>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -98,7 +102,7 @@ impl Drop for Server {
     }
 }
 impl Server {
-    async fn new() -> Result<Self> {
+    pub(super) async fn new() -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}/v1", listener.local_addr()?);
         let (tx, requests) = mpsc::channel(16);
@@ -117,7 +121,7 @@ impl Server {
             task,
         })
     }
-    async fn next(&mut self) -> Result<Captured> {
+    pub(super) async fn next(&mut self) -> Result<Captured> {
         tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
             .await
             .map_err(|_| AppError::Other("Missing loopback chat request".into()))?
@@ -174,7 +178,7 @@ async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) ->
     delivered?;
     Ok(())
 }
-async fn answer(captured: Captured, text: &str) -> Result<()> {
+pub(super) async fn answer(captured: Captured, text: &str) -> Result<()> {
     captured
         .reply
         .send(text.into())
@@ -184,7 +188,7 @@ async fn answer(captured: Captured, text: &str) -> Result<()> {
         .map_err(|_| AppError::Other("Loopback delivery did not finish".into()))?
         .map_err(|_| AppError::Other("Loopback delivery task stopped".into()))
 }
-async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
+pub(super) async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
     let before = std::fs::read(path)?;
     let result = runtime
         .dispatch(
@@ -207,7 +211,7 @@ async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<(
     )
 }
 
-fn memory_domain_snapshot(mut snapshot: Value) -> Value {
+pub(super) fn memory_domain_snapshot(mut snapshot: Value) -> Value {
     // Diagnostics includes the shared authorization ledger. Executed commands
     // must add audit rows; retain all business-memory fields and grants.
     snapshot

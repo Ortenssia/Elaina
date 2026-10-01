@@ -25,6 +25,7 @@ pub mod security;
 pub mod semantic_events;
 pub mod social_account;
 pub mod speech_stream;
+pub mod stardust_resources;
 pub mod vision;
 
 pub use activity_store::*;

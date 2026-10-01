@@ -358,10 +358,10 @@ const lockedNavigationButtons = files.platform.match(/disabled=\{stardustNavigat
 if (
   !/const \[stardustBusy, setStardustBusy\] = useState\(false\)/.test(files.platform)
   || !/const stardustNavigationLocked = view === "conversation" && stardustBusy/.test(files.platform)
-  || !/if \(stardustNavigationLocked \|\| stardustBusyRef\.current \|\| settingsBusyRef\.current\)[\s\S]*event\.preventDefault\(\)[\s\S]*return/.test(escapeHandlerSource)
+  || !/if \(stardustNavigationLocked \|\| stardustBusyRef\.current \|\| settingsBusyRef\.current \|\| resourcesBusyRef\.current\)[\s\S]*event\.preventDefault\(\)[\s\S]*return/.test(escapeHandlerSource)
   || !/if \(stardustNavigationLocked\) return/.test(files.platform)
   || lockedNavigationButtons.length < 2
-  || !/disabled=\{stardustNavigationLocked \|\| settingsBusy\}/.test(files.platform)
+  || !/disabled=\{stardustNavigationLocked \|\| settingsBusy \|\| resourcesBusy\}/.test(files.platform)
   || !/data-stardust-navigation=\{target\}/.test(files.platform)
   || !/stardustNavigationLocked \|\| stardustBusyRef\.current/.test(files.platform)
 ) {
@@ -376,10 +376,10 @@ const nativeCloseGuardSource = nativeCloseGuardStart >= 0
 if (
   !/const stardustBusyRef = useRef\(false\)/.test(files.platform)
   || !/stardustBusyRef\.current = busy/.test(files.platform)
-  || !/if \(!stardustBusyRef\.current && !settingsBusyRef\.current\) return/.test(nativeCloseGuardSource)
+  || !/if \(!stardustBusyRef\.current && !settingsBusyRef\.current && !resourcesBusyRef\.current\) return/.test(nativeCloseGuardSource)
   || !/event\.preventDefault\(\)/.test(nativeCloseGuardSource)
 ) {
-  violations.push("the native WebView close request must be prevented only while an Stardust turn is busy");
+  violations.push("native WebView close must be prevented during Stardust chapter execution or an owned settings/resource write");
 }
 
 const navigationAllowed = (view, busy) => !(view === "conversation" && busy);

@@ -27,5 +27,8 @@ pub mod stardust_global_settings;
 #[cfg(debug_assertions)]
 pub mod stardust_workbench;
 
+#[cfg(debug_assertions)]
+pub mod stardust_resources;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

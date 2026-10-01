@@ -2,6 +2,7 @@ pub mod agent_memory;
 pub mod handbook;
 pub mod json_conversation;
 pub mod json_workbench;
+pub mod json_stardust_resources;
 pub mod models;
 pub mod postgres;
 pub mod postgres_activity;

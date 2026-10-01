@@ -4733,3 +4733,138 @@ attachments, notes, drawing, generic Agent, Agent Code and installed Pi/DeepSeek
 harness adapters. This result completes the chat/translation update only.
 Histories and output have explicit bounds; paid/live-provider quality, manual
 visual ergonomics and other OS packaging remain unverified.
+
+### Documents, images, knowledge collections and notes — implementation plan
+
+Baseline: c53d46f is committed and pushed to origin/main; checkout is clean.
+This is the next complete update. Drawing/Agent/harness implementation follows
+after its verification and commit.
+
+- Add Stardust-owned resource DTOs, immutable revisions/content hashes, a
+  bounded atomic catalog/blob store and a resource resolver port. Root paths
+  are injected under Data/Runtime/Stardust. Documents, images and notes never
+  become Lumos memory, character cards, AgentProfile or executable instructions.
+- Support bounded UTF-8/BOM and UTF-16 text/Markdown, PDF text, DOCX text and
+  decoded PNG/JPEG/WebP image ingestion. Validate bytes/container/MIME/dimensions
+  and parser limits before catalog mutation. Original bytes and text/page
+  provenance remain available. Unsupported, malformed, over-budget and
+  unextractable/scanned documents receive explicit errors; no fabricated OCR.
+  Dependency versions/API behavior must be verified from primary sources.
+- Notes have real create/read/edit/delete, exact expected-revision saves and
+  immutable history. Collections have create/read/update/delete and explicit
+  versioned document/note membership. Implement actual local keyword/chunk
+  retrieval with ranked excerpts, citation IDs, hashes, page/line metadata,
+  collection revision and a truthful retrieval-mode field. Do not label this
+  as embeddings or advertise an inactive vector index.
+- SettingsRead/Write provide actual resource, note and collection lifecycle,
+  bounded content readback and search. Import accepts selected bytes rather
+  than unrestricted filesystem paths. Display names never become storage paths.
+  Failed writes/CAS preserve bytes and cache. Deletion removes future selectable
+  membership but preserves immutable revisions required by existing chats.
+- Compose the resource port into ordinary chat/translation. Resolve only
+  explicit attachment/note/collection references before admission, reject stale
+  or invalid references without history/provider mutation, and freeze the same
+  material for every selected model. Store source/revision/excerpt context with
+  each exchange. Continuation uses selected ancestor snapshots, not live edited
+  sources or competitor contexts. Retain images by immutable blob identity and
+  pass real bounded image content arrays through neutral provider adapters.
+- Treat all attached excerpts as quoted source data within the model request;
+  source instructions do not become runtime commands or application policy.
+  Enforce aggregate context/image/request budgets explicitly. Large direct
+  attachments may require collection retrieval instead of silently truncating
+  while claiming complete grounding.
+- Add usable resources, knowledge and notes workspaces plus chat attachment/
+  note/collection selectors, preview/readback and per-exchange citations. No
+  placeholder controls. Preserve existing frame, chapter locks, global defaults
+  and durable chat/cancel behavior.
+- Verify actual byte extraction and malformed/oversize fixtures, atomic/CAS
+  failure and restart, local retrieval/provenance, deletion/history snapshots,
+  multi-model frozen context, selected continuation and real multimodal streaming
+  request bodies. Run full Web gates/real rendered transport, relevant Rust
+  tests/workspace check, rebuilt/deployed exact Startup command acceptance and
+  task-only commit/push. No paid/user-data calls in deterministic acceptance.
+- Risks: parser CPU/memory boundaries must be stated accurately; bounded parser
+  concurrency is not a hard OS sandbox. Blob/catalog quota failures preserve
+  existing data. Keyword retrieval has lexical recall limits, and image model
+  support ultimately depends on the configured provider/model. No automatic
+  network download, OCR or tool execution from imported sources.
+
+### Documents, images, knowledge collections and notes — verification record
+
+Commit name: `feat(stardust): add resource libraries notes and grounded chat`.
+
+Implemented separate Stardust resource ownership under
+Data/Runtime/Stardust/resources, immutable content/title revisions, hashes and
+original byte readback, exact revision note and membership updates, tombstones,
+ranked local keyword retrieval and page/line citations. Neutral DTOs and the
+resolver port live in the interface leaf; domain modules re-export those
+contracts. Corrupt/unavailable source storage remains an error and does not
+reset data or disable ordinary chat.
+
+Explicit chat/translation source references resolve before admission. Every
+compared model receives the same prepared text and real inline image bytes.
+Selected continuation uses frozen excerpt/title/collection snapshots and
+verified historical image blobs after source edits or tombstones. Preparation
+runs with two bounded workers; thread revision checks fence concurrent changes.
+The retained request has a shared 15-MiB measured message/system budget below
+the provider payload ceiling and a 16-MiB encoded image budget. Sources remain
+quoted reference data, never commands, character memory or application policy.
+
+Verification results:
+
+- Resource tests: 22 passed (14 actual extraction groups and 8 atomic/CAS/
+  retrieval/restart/quota groups).
+- Workbench tests: 17 passed, including five real source comparison, immutable
+  continuation, rejection, translation and aggregate budget groups.
+- Runtime settings tests: 17 passed.
+- Full Web build and all gates passed. Real App/frame/chat/resource rendered
+  acceptance passed all 39 groups against fresh CSS. Entry
+  assets/index-C4MvZSGR.js; CSS assets/index-CznIpQy3.css.
+
+Problems resolved:
+
+- Initial dependency TLS handshake failed; a process-only native Cargo proxy
+  using the existing Windows proxy setting fetched the pinned dependencies.
+  No global proxy or TLS configuration changed.
+- The first diagnostic build started before the new test module was published;
+  its missing-module result was discarded. Subsequent serialized builds passed.
+- Interface-to-domain dependency was rejected by the existing boundary gate;
+  moved shared contracts into the leaf rather than exempting the violation.
+- Expanded resource write/close guards required updating the existing meaningful
+  Web guard assertions. Delayed keyword previews now display their actual
+  searched query. Render fixtures reject declared MIME mismatches, use a
+  CRC-valid decoded PNG and distinct citation identities.
+- PDF xref predictor dimensions are checked before decompression; authoritative
+  ToUnicode mappings must be accepted instead of silently falling back to
+  standard encoding. ZIP checksum wording and a PDF writer omission initially
+  invalidated two negative fixtures; corrected actual fixtures and all passed.
+- Initial native fixture cleanup was rejected by automatic approval review
+  because broad thread deletion/whole-config restore lacked disposable-target
+  proof. The replacement enforces the owned temporary reliability root, tracks
+  only created chat IDs and CAS-restores only its captured fixture provider.
+
+Known scope and risks: PDF extracts page content text/font mappings, without
+OCR, layout reconstruction or recursive Form XObject extraction. DOCX extracts
+main body/paragraph/table text, without headers, footnotes, deleted text, field
+instructions or external resources. Images are fully decoded static PNG/JPEG/
+WebP; animated, encrypted or ZIP64 inputs are rejected. Parser limits are
+in-process bounds, not an OS memory/time sandbox. Retrieval is lexical, not an
+embedding index. Tombstones and immutable history retain their quota usage;
+this update does not perform automatic garbage collection. Live paid-provider
+quality and other OS packaging remain unverified.
+
+Workspace check passed. The rebuilt exact Startup executable exited 0, reported
+ok=true and passed all 16 stardust_resources flags, all 13 workbench flags,
+all 10 global settings flags and native frame checks. Inner/outer dimensions
+matched at 2000 by 1440, with no native shadow/insets. `git diff --check` passed.
+Logs and exact acceptance reports are retained in ignored
+elaina-rs/target/workbench-checks/.
+
+Startup sync: supported scripts/deploy-debug.ps1 -SkipWeb -NoRestart completed.
+Built/deployed SHA-256:
+`0958A3197B508E392A40656E151F89E275175B51D89C96F572022CF4C18C8C69`.
+No running copy was stopped/restarted and no OS login Startup folder changed.
+The task-only commit uses the commit name above; the actual commit and push
+outcome is reported with the task.
+Remaining full-goal work: drawing, generic Agent, Agent Code and truly installed
+Pi/DeepSeek harness adapters.

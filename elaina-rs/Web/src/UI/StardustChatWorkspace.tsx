@@ -3,6 +3,8 @@ import { useStardustChat } from "../Service/useStardustChat";
 import { isStardustChatResponseActive, type StardustChatPurpose, type StardustChatResponseStatus } from "../Service/stardustChatTypes";
 import { STARDUST_LANGUAGES, StardustLanguageLabel } from "../Service/stardustLanguages";
 import StardustModelSetPicker from "./StardustModelSetPicker";
+import StardustChatSources from "./StardustChatSources";
+import StardustContextCitations from "./StardustContextCitations";
 
 const button = "rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
 const inputClass = "w-full min-w-0 rounded-lg border border-white/10 bg-black/25 px-3 py-2 text-sm text-zinc-200 outline-none focus:border-violet-300/50";
@@ -51,7 +53,7 @@ export default function StardustChatWorkspace({ purpose }: { purpose: StardustCh
     </aside>
 
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="shrink-0 border-b border-white/10 px-5 py-3">
+      <div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-white/10 px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             {renaming ? <form className="flex min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); void chat.rename(titleDraft).then((ok) => { if (ok) setRenaming(false); }); }}>
@@ -78,6 +80,7 @@ export default function StardustChatWorkspace({ purpose }: { purpose: StardustCh
             {!translation && chat.thread.settings.systemPrompt && <p className="text-[10px] leading-5 text-zinc-500">此会话使用创建时保存的聊天系统提示词。新会话的默认值在全局设置中调整。</p>}
           </div>
         </details>}
+        {chat.thread && <StardustChatSources sources={chat.sources} disabled={chat.mutationBusy} query={chat.input} />}
       </div>
 
       <div ref={timeline} className="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-live="polite">
@@ -95,6 +98,7 @@ export default function StardustChatWorkspace({ purpose }: { purpose: StardustCh
               {exchange.languages && <div className="mb-2 text-[10px] text-zinc-500">{StardustLanguageLabel(exchange.languages.sourceLanguage)} → {StardustLanguageLabel(exchange.languages.targetLanguage)}</div>}
               <div className="whitespace-pre-wrap break-words">{exchange.input}</div>
             </div></div>
+            <StardustContextCitations snapshot={exchange.contextSnapshot} />
             <div className={`grid gap-4 ${exchange.responses.length > 1 ? "lg:grid-cols-2" : ""}`}>
               {exchange.responses.map((response) => {
                 const selected = exchange.selectedResponseId === response.id;
