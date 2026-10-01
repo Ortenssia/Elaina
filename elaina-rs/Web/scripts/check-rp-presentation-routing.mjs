@@ -36,6 +36,37 @@ const files = {
 
 const violations = [];
 
+// Backend prompt ownership is part of the same product boundary as the UI.
+const coreDialogue = (...parts) => readFileSync(
+  join(webRoot, "..", "crates", "core", "src", "service", "dialogue", ...parts),
+  "utf8",
+);
+const productionPromptSource = (name) => coreDialogue(name).split("#[cfg(test)]\nmod tests")[0];
+const lumosBuilder = productionPromptSource("prompt_builder.rs");
+const lumosContract = productionPromptSource("prompt_contract.rs");
+const rpBuilder = productionPromptSource("rp_prompt_builder.rs");
+const rpContract = productionPromptSource("rp_prompt_contract.rs");
+const dialogueService = coreDialogue("service.rs");
+if (
+  /RpPreparedContext|config\.roleplay|build_dialogue_prompt_with_rp|for_roleplay|ROLEPLAY_NO_TOOLS_CONTRACT/.test(lumosBuilder + lumosContract)
+  || !lumosContract.includes("Lumos 日常交谈 Spoken Beat 输出协议")
+  || !lumosBuilder.includes('"character_knowledge": lore_entries')
+  || /"world_book":/.test(lumosBuilder)
+) {
+  violations.push("Lumos prompt construction must own only daily state/memory and its own response contract");
+}
+if (
+  /MemoryContext|CompanionStateSnapshot|render_dynamic_state|offline_travel_bridge|with_handbook_reference|discovery_prompt_cue/.test(rpBuilder)
+  || !rpBuilder.includes("RoleplayPromptContract::new")
+  || !rpBuilder.includes("context.trusted_director_instruction()")
+  || !rpContract.includes("ROLEPLAY_NO_TOOLS_CONTRACT")
+  || /REQUEST_INTERPRETATION_POLICY|LumosPromptContract/.test(rpContract)
+  || !dialogueService.includes("rp_prompt_builder::build_roleplay_prompt")
+  || !/if is_roleplay_surface \{\s*self\.effective_persona_prompt\(\)/.test(dialogueService)
+) {
+  violations.push("Stardust RP must use its dedicated chapter constructor/contract without Lumos state or discovery guidance");
+}
+
 const protocolIdStart = files.commandBus.indexOf("const randomUuid");
 const protocolIdEnd = files.commandBus.indexOf("export const dispatchProtocolCommand", protocolIdStart);
 const protocolIdSource = protocolIdStart >= 0

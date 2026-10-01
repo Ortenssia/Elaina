@@ -30,8 +30,9 @@ use crate::service::dialogue::companion_stream::{
     CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
 };
 use crate::service::dialogue::prompt_builder::{
-    build_dialogue_prompt_with_life_state, build_dialogue_prompt_with_rp, context_source_trace,
+    build_dialogue_prompt_with_life_state, context_source_trace,
 };
+use crate::service::dialogue::rp_prompt_builder::build_roleplay_prompt;
 use crate::service::dialogue::rp::{
     prepare_rp_context, RpBeatStreamParser, RpStreamItem, RpStreamOutput,
 };
@@ -226,8 +227,8 @@ impl DialogueService {
     ///
     /// Falls back to the boot-time `self.system_prompt` when the runtime
     /// reference is not available (e.g. during tests or early initialization).
-    fn effective_system_prompt(&self) -> String {
-        let mut prompt = if let Some(weak_runtime) = self.runtime.as_ref() {
+    fn effective_persona_prompt(&self) -> String {
+        let prompt = if let Some(weak_runtime) = self.runtime.as_ref() {
             if let Some(runtime) = weak_runtime.upgrade() {
                 let skin = runtime.effective_skin();
                 if !skin.is_empty() {
@@ -251,6 +252,12 @@ impl DialogueService {
             self.system_prompt.clone()
         };
 
+        prompt
+    }
+
+    /// Lumos alone may receive autonomous real-world discovery guidance.
+    fn effective_system_prompt(&self) -> String {
+        let mut prompt = self.effective_persona_prompt();
         let discovery_available = self
             .discovery_memory
             .read()
@@ -728,7 +735,11 @@ impl DialogueService {
         // access. A bounded planning pass may run before the final validated
         // beat stream when the selected route does not support streamed tools.
         {
-            let system_prompt = self.effective_system_prompt();
+            let system_prompt = if is_roleplay_surface {
+                self.effective_persona_prompt()
+            } else {
+                self.effective_system_prompt()
+            };
             let mut rp_context = if is_roleplay_surface {
                 Some(prepare_rp_context(
                     &self.rp_store,
@@ -779,10 +790,9 @@ impl DialogueService {
             );
             let life_state = if is_roleplay_surface { None } else { self.current_companion_state() };
             let prompt = if let Some(context) = rp_context.as_ref() {
-                build_dialogue_prompt_with_rp(
+                build_roleplay_prompt(
                     &config,
                     &system_prompt,
-                    &mem_ctx,
                     user_prompt,
                     vision_context,
                     audio_context,

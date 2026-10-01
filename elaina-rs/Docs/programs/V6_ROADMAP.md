@@ -3370,3 +3370,103 @@ Remaining limits:
   evaluated in this change.
 
 Commit: `refactor(web): separate Lumos and Stardust RP ownership`.
+
+## Lumos / Stardust Prompt Construction Separation — 2026-10-01
+
+Status: complete; backend construction is separated and the verified debug
+client is synchronized to repository Startup.
+
+Diagnosis:
+
+- The Lumos prompt entry points still call a combined builder with an optional
+  `RpPreparedContext`. That builder owns imported RP identity, director
+  instructions, scene policy, and both response contracts.
+- Existing service routing normally passes no RP context to Lumos, so shared
+  source does not by itself prove live RP instruction leakage. However, it
+  leaves the requested construction ownership separation incomplete.
+- The Lumos response contract still names RP-only schemas and fields, and
+  canonical character knowledge is described using RP-style World Book terms.
+- The RP service also obtains the persona through the Lumos helper that can
+  append autonomous agent-discovery guidance, despite RP being a no-tools
+  surface.
+
+Implementation scope:
+
+1. Give Lumos and Stardust RP separate prompt builders and response-contract
+   modules. Lumos entry points accept memory/life state, never RP context;
+   the RP builder accepts its governed chapter context, never Lumos memory or
+   life state. Keep only the prompt packet and neutral message, language, and
+   display-preference formatting helpers shared.
+2. Keep Lumos identity, state, daily memory, handbook, continuity, and offline
+   travel. Name canonical character facts as character knowledge in prompt
+   reference data; keep the existing persisted canon/world-book store intact.
+3. Express the Lumos output contract using only its own spoken-beat fields
+   and constraints. Preserve strict parsing, speech language, native tool
+   behavior, and untrusted-reference boundaries.
+4. Route RP exclusively to its own builder/contract, preserving imported-card
+   authority checks, director-before-contract order, narration/scene rules,
+   no-tools policy, and prompt traces. Do not append Lumos discovery guidance
+   or interruption/state/memory policies to RP.
+5. Execute production-builder tests showing RP settings cannot change the
+   Lumos prompt, canonical facts remain untrusted data, and the RP chapter
+   still uses its own imported references and director policy without Lumos
+   state or tool-selection instructions.
+
+Affected surfaces: Rust dialogue prompt builders/contracts and service
+dispatch, plus existing prompt-boundary verification where needed. There are
+no user-data migrations, removed RP features, new backend processes, or new
+configuration fields. Voice engine, language, and Emoji/kaomoji display
+preferences remain shared.
+
+Verification / real-run plan:
+
+- Build Rust before executing the focused prompt/stream/parser tests and
+  relevant no-tools regressions; use deterministic in-memory chapter state.
+- Run `cargo check --workspace`, current core-boundary/release gates, Markdown
+  links, and `git diff --check`.
+- Rebuild the Windows debug desktop client with the supported deployment
+  script; verify that its hash matches the repository Startup executable.
+- Update this record with concrete test, deployment, and limitation evidence,
+  commit only this task, then push.
+
+Compatibility / rollback risk: keep schema IDs and persisted RP session
+shapes unchanged. Prompt wording/ownership changes can affect live model
+style; verify packet content and parsing locally without real provider calls.
+Revert the isolated commit if a constructor or no-tools regression fails.
+
+Implementation / verification results:
+
+- Removed the combined optional-RP constructor. `prompt_builder.rs` and
+  `LumosPromptContract` now own daily dialogue; `rp_prompt_builder.rs` and
+  `RoleplayPromptContract` own the Stardust chapter. The service resolves only
+  base persona for RP, so autonomous discovery guidance is Lumos-only.
+- The Lumos builder no longer accepts RP context or reads RP configuration.
+  Its prompt reference JSON uses `character_knowledge`; the persisted canon
+  store and schema IDs remain unchanged. RP accepts no daily memory/life-state
+  input and returns no companion reply plan or state snapshot.
+- Windows native `cargo build -p elaina-core` and `cargo check --workspace`
+  passed. After the core build, the background-silent executable suite
+  `cargo test -p elaina-core --lib service::dialogue:: -- --test-threads=1`
+  passed **57 tests, 0 failed**. Scenarios include real production prompt
+  assembly, RP configuration invariance, reviewed imported card/world-book
+  references, untrusted boundaries, neutral tool planning, spoken-beat parsing,
+  state-constrained motion, and RP narration/no-tools routing.
+- The first test compilation exposed an incorrect test-only custom-hour value;
+  it was corrected to `Some(3)` before the passing run. Existing unused-import
+  and dead-code warnings remain outside this task; no compilation errors or
+  test failures remain.
+- `Web/scripts/check-rp-presentation-routing.mjs` now checks backend ownership
+  as well as UI/audio routing, and passed. Core boundaries passed with zero
+  known debt occurrences; the release gate passed. Rustfmt checks for the
+  prompt modules, planning-document local links, and `git diff --check` passed.
+- The supported Windows `scripts/deploy-debug.ps1 -SkipWeb` pipeline rebuilt
+  `elaina-tauri`, verified the embedded Web bundle is current, and synchronized
+  `Startup/elaina-tauri-debug.exe`. Built and deployed SHA-256:
+  `9C4D700216DFDB9A240A991DE99F4DF063634BACC56AFB66FA012AEFA1644C5E`.
+  The old artifact is retained as `elaina-tauri-debug.previous.exe`; no running
+  Startup process needed stopping or restarting.
+- Remaining limitation: tests verify generated prompt packets and local reply
+  contracts without calling a real provider. Live model wording, perceived
+  voice, and foreground interaction quality have not been evaluated here.
+
+Commit: `refactor(dialogue): isolate Lumos and Stardust prompts`.
