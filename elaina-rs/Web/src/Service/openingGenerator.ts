@@ -231,21 +231,43 @@ const dynamicGenerators: (() => Opening)[] = [
 // ── 公共 API ──
 
 let cachedPool: Opening[] | null = null;
+const OPENING_CACHE_KEY = "elaina.opening-pool.v1";
+const MAX_POOL_SIZE = 30;
+
+function isOpening(value: unknown): value is Opening {
+  if (!value || typeof value !== "object") return false;
+  const opening = value as Record<string, unknown>;
+  return ["zh", "ja", "en", "mood"].every(key =>
+    typeof opening[key] === "string" && opening[key].length > 0 && opening[key].length <= 2000)
+    && (opening.source === "static" || opening.source === "dynamic");
+}
 
 /** 预热开场白池（启动时调用一次） */
 export function warmupOpeningPool(poolSize: number = 30): void {
   if (cachedPool) return;
 
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(OPENING_CACHE_KEY) ?? "null");
+    if (Array.isArray(stored) && stored.length > 0 && stored.length <= MAX_POOL_SIZE && stored.every(isOpening)) {
+      cachedPool = stored;
+      return;
+    }
+  } catch { /* Storage may be disabled or contain an obsolete/corrupt pool. */ }
+
   const pool: Opening[] = [...authoritativeOpenings];
 
   // Generate dynamic openings to fill the pool
-  const dynamicCount = Math.max(0, poolSize - pool.length);
+  const targetSize = Number.isFinite(poolSize) ? Math.min(MAX_POOL_SIZE, Math.max(pool.length, Math.floor(poolSize))) : MAX_POOL_SIZE;
+  const dynamicCount = targetSize - pool.length;
   for (let i = 0; i < dynamicCount; i++) {
     const gen = pick(dynamicGenerators);
     pool.push(gen());
   }
 
   cachedPool = pool;
+  try {
+    window.localStorage.setItem(OPENING_CACHE_KEY, JSON.stringify(pool));
+  } catch { /* In-memory selection still works when persistence is unavailable. */ }
 }
 
 /** 随机获取一条开场白 */

@@ -56,16 +56,6 @@ pub struct ContinuityPlanner {
     config: Arc<RwLock<RuntimeConfig>>,
 }
 
-/// A substantial absence merits a completed outline before the main window
-/// becomes ready. Brief pauses may still be organized after bootstrap.
-pub fn story_requires_loading_barrier(bridge: &OfflineTravelBridge) -> bool {
-    bridge.story.is_none()
-        && bridge
-            .resumed_at
-            .signed_duration_since(bridge.last_observed_at)
-            >= Duration::hours(6)
-}
-
 impl ContinuityPlanner {
     pub fn new(
         repo: Arc<dyn MemoryRepo>,

@@ -8,6 +8,7 @@ export interface BootstrapStep {
   label: string;
   sublabel?: string;
   status: "pending" | "loading" | "done" | "error";
+  background?: boolean;
 }
 
 interface RuntimeBootstrapActions {
@@ -22,9 +23,9 @@ interface RuntimeBootstrapActions {
 
 const initialBootstrapSteps = (): BootstrapStep[] => [
   { id: "backend", label: "后台引擎连接", sublabel: "连接 Rust 核心服务", status: "loading" },
-  { id: "journey", label: "旅途手记整理", sublabel: "回想这段时间的旅程", status: "loading" },
+  { id: "journey", label: "旅途手记整理", sublabel: "回想这段时间的旅程", status: "loading", background: true },
   { id: "config", label: "运行配置加载", sublabel: "读取 setting.yaml", status: "pending" },
-  { id: "tts", label: "语音引擎就绪", sublabel: "Style-Bert-VITS2 / TTS", status: "pending" },
+  { id: "tts", label: "语音引擎就绪", sublabel: "Style-Bert-VITS2 / TTS", status: "pending", background: true },
   { id: "persona", label: "角色人格唤醒", sublabel: "初始化伊蕾娜人格模块", status: "pending" },
 ];
 
@@ -50,40 +51,55 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
 
     let disposed = false;
     let statusPollTimer: number | undefined;
+    const timers = new Set<number>();
+    const delay = (ms: number) => new Promise<void>((resolve) => {
+      const timer = window.setTimeout(() => { timers.delete(timer); resolve(); }, ms);
+      timers.add(timer);
+    });
+    const within = async <T,>(request: Promise<T>, ms: number): Promise<T> => {
+      let timer: number | undefined;
+      try {
+        return await Promise.race([request, new Promise<never>((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error("后台初始化等待超时")), ms);
+          timers.add(timer);
+        })]);
+      } finally {
+        if (timer !== undefined) { window.clearTimeout(timer); timers.delete(timer); }
+      }
+    };
     const safeUpdateLoadingStep = (id: string, patch: Partial<BootstrapStep>) => {
       if (!disposed) updateLoadingStep(id, patch);
     };
 
     const bootstrap = async () => {
-      try {
-        const mode = await commandBus.getLaunchMode();
+      void within(commandBus.getLaunchMode(), 3000).then((mode) => {
         if (!disposed) setLaunchMode(mode === "dev" ? "dev" : "prod");
-      } catch (err) {
+      }).catch((err) => {
         console.warn("Failed to get launch mode, defaulting to prod:", err);
-      }
+      });
 
-      // Retry getStatus with backoff — in release builds the Rust backend may
-      // still be bootstrapping when the frontend first loads.
-      const bootstrapMaxRetries = 30;
-      const bootstrapRetryDelayMs = 1500;
+      // One wall-clock budget, including IPC latency. Native status discovery
+      // fails fast while pending and reports terminal bootstrap errors.
+      const deadline = Date.now() + 30_000;
       let statusResult: RuntimeStatus | null = null;
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < bootstrapMaxRetries; attempt++) {
+      while (Date.now() < deadline) {
         if (disposed) return;
         try {
-          const s = await commandBus.getStatus();
+          const s = await within(commandBus.getStatus(), Math.max(1, deadline - Date.now()));
           statusResult = s;
           lastErr = null;
           break;
         } catch (err) {
           lastErr = err;
-          if (attempt < bootstrapMaxRetries - 1) {
-            await new Promise((r) => window.setTimeout(r, bootstrapRetryDelayMs));
-          }
+          if (String(err).includes("Backend bootstrap failed:")) break;
+          const remaining = deadline - Date.now();
+          if (remaining > 0) await delay(Math.min(500, remaining));
         }
       }
 
-      if (statusResult && !disposed) {
+      if (disposed) return;
+      if (statusResult) {
         actions.setCharacterState(statusResult.intimacy, statusResult.mood);
         actions.setLevelDesc(statusResult.level_description);
         actions.setMascotMood(statusResult.mood);
@@ -103,8 +119,8 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         return;
       }
 
-      try {
-        const life = await commandBus.getLifeState();
+      const loadJourney = async () => { try {
+        const life = await within(commandBus.getLifeState(), 30_000);
         if (disposed) return;
         const journey = selectStartupJourney(life.offline_travel_bridge);
         setOfflineJourney(journey);
@@ -114,12 +130,13 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         });
       } catch (err) {
         safeUpdateLoadingStep("journey", { status: "error", sublabel: shortError(err) });
-      }
+      } };
+      void loadJourney();
 
       safeUpdateLoadingStep("config", { status: "loading" });
       let loadedConfig: RuntimeConfig | null = null;
       try {
-        const runtimeData = await commandBus.getRuntimeConfig();
+        const runtimeData = await within(commandBus.getRuntimeConfig(), 5000);
         loadedConfig = normalizeRuntimeConfig(runtimeData);
         if (disposed) return;
         actions.setRuntimeConfig(loadedConfig);
@@ -130,6 +147,8 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
       } catch (err) {
         safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(err) });
       }
+      if (disposed) return;
+      safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
 
       safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在启动语音服务，准备模型与试合成..." });
       const configuredProvider = loadedConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA";
@@ -160,11 +179,6 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         probing = false;
         window.clearTimeout(statusPollTimer);
       }
-      if (disposed) return;
-
-      safeUpdateLoadingStep("persona", { status: "loading" });
-
-      safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
     };
 
     void bootstrap();
@@ -172,6 +186,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
     return () => {
       disposed = true;
       window.clearTimeout(statusPollTimer);
+      timers.forEach((timer) => window.clearTimeout(timer));
     };
   }, []);
 

@@ -46,6 +46,7 @@ function fakeClock() {
   let serial = 0;
   const timers = new Map();
   return {
+    now: () => now,
     setTimeout(fn, delay) {
       const id = ++serial;
       timers.set(id, { fn, due: now + delay });
@@ -159,7 +160,7 @@ function checkLoadingCompletion(skip) {
 }
 
 function checkReadinessGate() {
-  for (const scenario of ["success", "failure", "interaction", "unmount"]) {
+  for (const scenario of ["success", "failure", "core_failure", "interaction", "unmount"]) {
     const clock = fakeClock();
     globalThis.window = { ...clock, location: { hash: "", search: "" } };
     const hooks = hookHarness();
@@ -168,7 +169,9 @@ function checkReadinessGate() {
     const calls = []; let completions = 0;
     const props = {
       closePlatform() {}, onQuit() {}, launchMode: "dev",
-      loadingSteps: [{ id: "tts", label: "TTS", status: "loading" }],
+      loadingSteps: [{ id: "backend", label: "Core", status: "loading" },
+        { id: "tts", label: "TTS", status: "loading", background: true },
+        { id: "journey", label: "Journey", status: "loading", background: true }],
       loadingVisible: true, windowReady: false,
       setLoadingVisible(value) { props.loadingVisible = value; },
       showPlatform: false, showWelcomeBubble(value) { calls.push(value); },
@@ -182,15 +185,116 @@ function checkReadinessGate() {
     assert.equal(completions, 1, "duplicate animation completion must be ignored");
     assert.equal(calls.length, 0, "skip must not bypass pending engine readiness");
     if (scenario === "interaction") { props.suppressWelcomeBubble = true; render(); props.suppressWelcomeBubble = false; }
-    props.loadingSteps[0].status = scenario === "failure" ? "error" : "done";
+    props.loadingSteps[0].status = scenario === "core_failure" ? "error" : "done";
+    props.loadingSteps[1].status = scenario === "failure" ? "error" : "loading";
     render(); clock.advance(1000);
     assert.equal(calls.length, 0, "opening must wait for companion geometry as well");
     props.windowReady = true; render();
     if (scenario === "unmount") hooks.unmount();
     clock.advance(1000);
-    assert.deepEqual(calls, scenario === "success" ? [opening] : [], "readiness, cancellation and cleanup must gate the exact opening");
-    if (scenario !== "unmount") { render(); clock.advance(1000); assert.equal(calls.length, scenario === "success" ? 1 : 0); hooks.unmount(); }
+    const plays = scenario === "success" || scenario === "failure";
+    assert.deepEqual(calls, plays ? [opening] : [], "optional work must not block text; core readiness, cancellation and cleanup still gate it");
+    if (scenario !== "unmount") { render(); clock.advance(1000); assert.equal(calls.length, plays ? 1 : 0); hooks.unmount(); }
   }
+}
+
+function checkOpeningCache() {
+  const stored = new Map();
+  globalThis.window = { localStorage: {
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+  } };
+  const first = loadSource({})("src/Service/openingGenerator.ts");
+  first.warmupOpeningPool();
+  const serialized = [...stored.values()][0];
+  const pool = JSON.parse(serialized);
+  assert.equal(pool.length, 30);
+  // A fresh module models another launch with the same WebView storage.
+  const reloaded = loadSource({})("src/Service/openingGenerator.ts");
+  reloaded.warmupOpeningPool();
+  assert.equal([...stored.values()][0], serialized);
+  for (let i = 0; i < 50; i++) {
+    const selected = JSON.stringify(reloaded.getRandomOpening());
+    assert(pool.some(item => JSON.stringify(item) === selected));
+  }
+  for (const corrupt of ["{", "[]", '[{"zh":"incomplete"}]', JSON.stringify(Array(31).fill(pool[0]))]) {
+    stored.set("elaina.opening-pool.v1", corrupt);
+    loadSource({})("src/Service/openingGenerator.ts").warmupOpeningPool();
+    assert.equal(JSON.parse(stored.get("elaina.opening-pool.v1")).length, 30);
+  }
+  globalThis.window = { get localStorage() { throw Error("storage disabled"); } };
+  assert(loadSource({})("src/Service/openingGenerator.ts").getRandomOpening().zh);
+}
+
+async function checkBootstrapBudget() {
+  const realNow = Date.now;
+  try {
+    for (const scenario of ["pending", "hung", "terminal", "background"]) {
+      const clock = fakeClock();
+      Date.now = clock.now;
+      globalThis.window = { ...clock, location: { hash: "", search: "" } };
+      const hooks = hookHarness();
+      let statusCalls = 0;
+      const never = () => new Promise(() => {});
+      const load = loadSource({ react: hooks.api,
+        "./commandBus": { commandBus: {
+          getLaunchMode: async () => "prod",
+          getStatus: () => {
+            statusCalls++;
+            if (scenario === "background") return Promise.resolve({ mood: "Normal", level_description: "fixture" });
+            if (scenario === "hung") return never();
+            return Promise.reject(Error(scenario === "terminal" ? "Backend bootstrap failed: fixture database unavailable" : "App not bootstrapped"));
+          },
+          getLifeState: never,
+          getRuntimeConfig: async () => ({ tts_primary: { provider: "fixture", model: "fixture" } }),
+          getTtsServiceStatus: async () => [],
+          prepareTtsService: never,
+        } },
+        "./offlineJourney": { selectStartupJourney: () => null },
+        "./tts": { normalizeRuntimeConfig: value => value, ttsServiceIdForProvider: value => value },
+      });
+      const { useRuntimeBootstrap } = load("src/Service/useRuntimeBootstrap.ts");
+      let notices = 0;
+      const noop = () => {};
+      const actions = { setCharacterState: noop, setLevelDesc: noop, setMascotMood: noop,
+        setRuntimeConfig: noop, setStatusText: noop, setTtsServices: noop, showSystemNotice: () => notices++ };
+      const render = () => hooks.render(() => useRuntimeBootstrap(actions));
+      render();
+      for (let elapsed = 0; elapsed <= 30_000; elapsed += 100) {
+        for (let turn = 0; turn < 12; turn++) await Promise.resolve();
+        if (elapsed < 30_000) clock.advance(100);
+      }
+      const result = render();
+      if (scenario === "background") {
+        assert(result.loadingSteps.filter(step => !step.background).every(step => step.status === "done"));
+        assert.equal(result.loadingSteps.find(step => step.id === "tts").status, "loading");
+        assert.equal(notices, 0);
+      } else {
+        assert(result.loadingSteps.every(step => step.status === "error"), "backend discovery must terminate by its 30-second budget");
+        assert.equal(notices, 1);
+        if (scenario === "terminal" || scenario === "hung") assert.equal(statusCalls, 1);
+        else assert(statusCalls <= 60);
+      }
+      hooks.unmount();
+    }
+  } finally { Date.now = realNow; }
+}
+
+async function checkCachedSpeechDispatch() {
+  let dispatched = 0;
+  const { useCompanionVoice } = loadSource({
+    "./audioSurfaceLease": { readAudioSurfaceOwner: () => "companion" },
+    "./commandBus": { commandBus: { startSpeechSynthesisTracked: (_text, _mood, _route, _language, prepared) => {
+      dispatched++; prepared("cached-speech"); return { completion: Promise.resolve() };
+    } } },
+  })("src/Service/useCompanionVoice.ts");
+  const voice = useCompanionVoice({
+    audio: { beginPlaybackIntent: () => 1, isPlaybackIntentCurrent: () => true,
+      expectSpeech: () => true, clearExpectedSpeech() {}, transitionSpeechPlayback() {} },
+    voiceEnabled: true, sessionId: "fixture", setStatusText() {}, showSystemNotice() {},
+  });
+  assert.equal(await voice.speakText(opening.ja, opening.mood), true);
+  assert.equal(dispatched, 1, "cached speech must reach Rust without a frontend engine-start barrier");
 }
 
 async function checkWelcomeIdentityAndLifetime() {
@@ -244,6 +348,9 @@ async function checkWelcomeIdentityAndLifetime() {
 }
 
 checkReadinessGate();
+checkOpeningCache();
+await checkBootstrapBudget();
+await checkCachedSpeechDispatch();
 checkLoadingCompletion(false);
 checkLoadingCompletion(true);
 await checkWelcomeIdentityAndLifetime();

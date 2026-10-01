@@ -12,6 +12,7 @@ export interface LoadingStep {
   label: string;
   sublabel?: string;
   status: "pending" | "loading" | "done" | "error";
+  background?: boolean;
 }
 
 export interface LoadingScreenModel {
@@ -150,7 +151,7 @@ export default function LoadingScreen({ actions, model }: Props) {
     };
   }, [visible, openingLine, launchMode]);
 
-  const allDone = steps.length > 0 && steps.every((s) => s.status === "done" || s.status === "error");
+  const allDone = steps.length > 0 && steps.every((s) => s.background || s.status === "done" || s.status === "error");
   useEffect(() => {
     if (!visible) return;
     if (allDone && textDone) {

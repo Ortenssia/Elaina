@@ -30,6 +30,7 @@ use crate::Result;
 use crate::interface::ObjectRegistry;
 
 const TTS_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+const TTS_READY_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Resolve the idle-unload window from configuration. `0` disables the idle
 /// reaper so engines stay resident until they are stopped explicitly.
@@ -131,7 +132,7 @@ pub struct TtsService {
     activation_lock: Arc<tokio::sync::Mutex<()>>,
     usage: Arc<TtsRuntimeUsage>,
     enabled: AtomicBool,
-    prewarm_lock: tokio::sync::Mutex<()>,
+    prewarm_lock: tokio::sync::Mutex<Option<(String, u32)>>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -243,7 +244,7 @@ impl TtsService {
             activation_lock: Arc::new(tokio::sync::Mutex::new(())),
             usage: Arc::new(TtsRuntimeUsage::new()),
             enabled: AtomicBool::new(true),
-            prewarm_lock: tokio::sync::Mutex::new(()),
+            prewarm_lock: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -353,7 +354,8 @@ impl TtsService {
         self.start_tts_service_unleased(provider)
             .await
             .map_err(crate::AppError::Other)?;
-        for _ in 0..90 {
+        let deadline = tokio::time::Instant::now() + TTS_READY_TIMEOUT;
+        while tokio::time::Instant::now() < deadline {
             if is_port_online(spec.port) {
                 return Ok(());
             }
@@ -372,7 +374,7 @@ impl TtsService {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         Err(crate::AppError::Other(format!(
-            "TTS provider '{provider}' did not become ready within 45 seconds"
+            "TTS provider '{provider}' did not become ready within 90 seconds"
         )))
     }
 
@@ -1018,13 +1020,33 @@ impl TtsService {
     }
 
     pub async fn prewarm_selected_provider(&self) -> std::result::Result<(), String> {
+        tokio::time::timeout(TTS_READY_TIMEOUT, self.prewarm_selected_provider_inner())
+            .await
+            .map_err(|_| "TTS readiness timed out after 90 seconds".to_string())?
+    }
+
+    async fn prewarm_selected_provider_inner(&self) -> std::result::Result<(), String> {
         // Bootstrap and explicit readiness checks can overlap. Never run their
         // cold-model probes concurrently or mistake cached audio for readiness.
-        let _prewarm = self.prewarm_lock.lock().await;
+        let mut prewarm = self.prewarm_lock.lock().await;
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
         let config = self.config.read().unwrap().clone();
         let provider = normalize_tts_provider(&config.tts_primary.provider)
             .map_err(|error| error.to_string())?;
+        let language = match config.companion.tts_speech_language.as_str() {
+            "zh" => "zh",
+            "en" => "en",
+            _ => "ja",
+        };
+        let route = serde_json::json!([provider, config.tts_primary.model, language]).to_string();
+        let status = self
+            .supervisor
+            .status(provider)
+            .map_err(|error| error.to_string())?;
+        if prewarm_cache_matches(prewarm.as_ref(), &route, &status) {
+            return Ok(());
+        }
+        *prewarm = None;
         let session = self.usage.gate.clone().read_owned().await;
         let provider_usage = self
             .usage
@@ -1036,7 +1058,8 @@ impl TtsService {
             .map_err(|error| error.to_string())?;
         let connection = spec.connection().map_err(|error| error.to_string())?;
         let port = spec.port;
-        for _ in 0..60 {
+        let deadline = tokio::time::Instant::now() + TTS_READY_TIMEOUT;
+        while tokio::time::Instant::now() < deadline {
             if is_port_online(port) {
                 if provider == "style-bert-vits2-jpextra" {
                     crate::infra::providers::local_tts::style_bert::prewarm_style_bert(
@@ -1078,6 +1101,14 @@ impl TtsService {
                     language,
                     "TTS provider warm-up synthesis completed"
                 );
+                if let Some(pid) = self
+                    .supervisor
+                    .status(provider)
+                    .ok()
+                    .and_then(|status| status.pid)
+                {
+                    *prewarm = Some((route, pid));
+                }
                 return Ok(());
             }
             let supervised = self
@@ -1102,7 +1133,7 @@ impl TtsService {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         Err(format!(
-            "TTS provider '{provider}' did not become ready within 30 seconds"
+            "TTS provider '{provider}' did not become ready within 90 seconds"
         ))
     }
 
@@ -1165,6 +1196,17 @@ impl TtsService {
         }
         self.get_tts_service_status()
     }
+}
+
+fn prewarm_cache_matches(
+    cached: Option<&(String, u32)>,
+    route: &str,
+    status: &ExternalServiceStatus,
+) -> bool {
+    status.status == ProcessStatus::Healthy
+        && cached.is_some_and(|(previous_route, pid)| {
+            previous_route == route && status.pid == Some(*pid)
+        })
 }
 
 /// Deterministic FNV-1a 64-bit hash for stable cache keys across process restarts.
@@ -1546,6 +1588,41 @@ mod tests {
         };
         assert!(message.contains("exhausted its restart budget (3/3)"));
         assert!(message.contains("Exited with status 1"));
+    }
+
+    #[test]
+    fn prewarm_cache_requires_same_route_and_live_managed_process() {
+        let mut status = supervised_status(ProcessStatus::Healthy, 0, 3);
+        status.pid = Some(42);
+        let cached = ("model-a:ja".to_string(), 42);
+        assert!(super::prewarm_cache_matches(
+            Some(&cached),
+            "model-a:ja",
+            &status
+        ));
+        for route in ["model-b:ja", "model-a:zh"] {
+            assert!(!super::prewarm_cache_matches(Some(&cached), route, &status));
+        }
+        status.pid = Some(43);
+        assert!(!super::prewarm_cache_matches(
+            Some(&cached),
+            "model-a:ja",
+            &status
+        ));
+        status.pid = Some(42);
+        status.status = ProcessStatus::Degraded;
+        assert!(!super::prewarm_cache_matches(
+            Some(&cached),
+            "model-a:ja",
+            &status
+        ));
+        status.pid = None;
+        status.status = ProcessStatus::Healthy;
+        assert!(!super::prewarm_cache_matches(
+            Some(&cached),
+            "model-a:ja",
+            &status
+        ));
     }
 
     #[test]

@@ -120,3 +120,116 @@ CUDA spatial FP32, the validated balanced fallback for this model, and
   the build and its native acceptance run passed.
 - Release and OS login Startup were unchanged.
 - Commit name: `fix: gate startup presentation on readiness`.
+
+## Startup latency and cached opening repair (2026-10-01)
+
+Scope: remove optional voice and offline-story work from the core UI readiness
+barrier, bound backend discovery, preserve a single opening even when optional
+services fail, and reuse opening text/audio across launches.
+
+Affected surfaces: frontend runtime bootstrap, loading and opening bindings,
+opening generator, Tauri bootstrap/transport, TTS prewarming, and executable
+startup regression fixtures. No new public command or settings schema is needed.
+
+Path/OS compatibility check: persist the bounded, versioned opening pool through
+the existing WebView storage surface with an in-memory fallback; reuse the
+runtime-owned, route-sensitive WAV cache. Keep native transport and service
+operations in their existing platform adapters and derive all paths from roots.
+
+Implementation steps:
+1. Publish Rust core readiness before optional offline-story generation; expose
+   terminal bootstrap failure and make status discovery fail fast while pending.
+2. Apply one total backend discovery deadline. Fetch optional journey data and
+   prepare voice in the background after configuration/persona readiness. Keep
+   their progress/failure visible in the existing badge without gating loading.
+3. Gate opening text on core/persona and window readiness only. Cancel after user
+   interaction, not after an unread handbook notice. Retain speech lifecycle and
+   playback cancellation ownership.
+4. Persist a bounded opening pool so later launches reuse exact text and its
+   existing synthesis cache. Share successful voice warm-up by model/language
+   and managed-process identity; retain uncached probing after a real restart.
+   Replace iteration-based service waiting with a wall-clock deadline.
+5. Exercise delayed/failed voice, backend failure/deadline, journey notices,
+   cache reload/corruption, exactly-once opening and cancellation scenarios.
+
+Verification: production-hook deterministic clocks, existing headless loading
+and speech lifecycle fixtures, frontend build/gates, relevant Rust tests,
+`cargo check --workspace`, and Windows Debug build.
+
+Real-run plan: run background-silent browser behavior fixtures against rebuilt
+production modules and the exact deployed executable's reliability smoke.
+Use isolated temporary state/loopback providers; do not play audio, call paid
+providers, or use foreground desktop control. Record limits of native evidence.
+
+Startup sync plan: use `scripts/deploy-debug.ps1 -NoRestart` to build and sync the
+verified Debug artifact into repository-root Startup, preserve its previous copy,
+and verify the deployed artifact through a hidden, owned-process smoke.
+
+Rollback/follow-up risks: restore the preceding Startup Debug artifact and revert
+this update. Cached audio must retain model/language/tuning identity; cached text
+must tolerate unavailable/corrupt storage. Background voice must not block text
+or interrupt a new conversation. Cold model initialization itself still costs
+about 52 seconds, but it must no longer hold the UI loading barrier.
+
+### Results (2026-10-01)
+
+Changed:
+- Core readiness is published before offline-story enrichment. Status discovery
+  fails fast while pending, terminal bootstrap errors stop retries, and frontend
+  discovery has a 30-second total budget including IPC latency.
+- Journey and TTS preparation are background steps. Core/persona and settled
+  geometry gate opening text; unread handbook notices do not cancel it. User
+  interaction and playback-intent cancellation continue to prevent interruptions.
+- A validated, versioned pool of at most 30 openings survives WebView launches.
+  Corrupt/unavailable storage falls back to generation. Companion speech reaches
+  Rust without a frontend engine-start gate, allowing the existing model,
+  language, delivery and outfit-sensitive WAV cache to serve offline playback.
+- Successful prewarming is shared for the same route and live managed PID.
+  Restarts, changed routes and unhealthy processes require fresh uncached probes.
+  Readiness uses a 90-second wall-clock budget instead of counting slow probes.
+
+Verified:
+- Full Windows frontend build passed TypeScript and all existing boundary,
+  speech, settings, protocol and release gates.
+- Production-hook checks passed optional-service failure/pending states, core
+  failure, a hung IPC deadline, exactly-once opening, user cancellation, opening
+  cache reload/corruption/unavailable storage and direct cached-speech dispatch.
+- Headless Edge exercised production modules: automatic entry while voice was
+  pending, failed voice with one text opening, repeated callbacks, native-region
+  cleanup, polling cleanup and existing window controls. Three entries produced
+  exactly three openings. Native APIs/provider readiness were controlled fixtures.
+- Six TTS unit tests and seven existing cache/lifecycle behavior tests passed.
+  Two special fixture entry points remained intentionally ignored. Cached WAV
+  synthesis succeeded; corrupted/different-model audio required inference and
+  cached audio could not satisfy an uncached readiness probe.
+- Windows `cargo check --workspace` and Debug Tauri build passed.
+
+Real-run result: the exact deployed Startup executable passed
+`--reliability-smoke` with `ok=true`, eight embedded assets, governed settings,
+100 disposable database rows and 12 deterministic loopback requests. It exited
+zero in 7.526 seconds. This is a local orchestration smoke, not a measurement of
+full GUI startup, audible quality, live-provider quality or prolonged operation.
+
+Startup sync result: the versioned `scripts/deploy-debug.ps1 -SkipWeb -NoRestart`
+deployed the isolated, verified Debug build through a junction to the project's
+Startup directory. The previous executable was retained; no running copy was
+stopped. Deployed SHA-256:
+`044892f6d5e5a1b06baa0b4b20f7441ad8ccbacfc2527a05adb5f4a41858dd59`.
+
+Problems encountered: another authorized Lumos/Stardust migration was editing
+the shared workspace and temporarily prevented combined builds. Acceptance used
+an isolated snapshot of `e816be5` plus this task's changes; unrelated App and
+transport hunks were excluded from its patch. Dependencies/target/Startup used
+native directory junctions. Shell-launched tools lacked usable extension lookup;
+temporary native tool adapters supplied Windows PATHEXT. The snapshot's required
+root resource was restored before the successful build. Shared migration files
+were preserved. Evidence is retained under the system temporary directory in
+`elaina-startup-fix-20261001/` (build, browser, Rust, cache and Startup smoke logs).
+
+Remaining risks/follow-up: cold model initialization remains about 52 seconds in
+the background; an uncached first voice still waits for it. Cache storage may be
+cleared by the WebView/user and regenerates safely. Full desktop timing and
+audible output were not measured. The concurrent migration needs its own
+combined build and deployment after completion.
+
+Commit: `fix(startup): decouple optional readiness and cache openings`.

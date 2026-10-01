@@ -43,7 +43,8 @@ export const useShellPanelsBinding = ({
   const played = useRef(false);
   const welcome = useRef(showWelcomeBubble);
   welcome.current = showWelcomeBubble;
-  const ready = loadingSteps.length > 0 && loadingSteps.every(step => step.status === "done");
+  const coreSteps = loadingSteps.filter(step => !step.background);
+  const ready = coreSteps.length > 0 && coreSteps.every(step => step.status === "done");
 
   useEffect(() => {
     // A late opening must never interrupt a conversation begun during startup.

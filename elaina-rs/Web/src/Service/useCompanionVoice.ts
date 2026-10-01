@@ -12,7 +12,6 @@ interface CompanionVoiceAudio {
 
 interface UseCompanionVoiceParams {
   audio: CompanionVoiceAudio;
-  ensureCurrentTtsServiceReady: () => Promise<unknown>;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
   voiceEnabled: boolean;
@@ -21,7 +20,6 @@ interface UseCompanionVoiceParams {
 
 export const useCompanionVoice = ({
   audio,
-  ensureCurrentTtsServiceReady,
   setStatusText,
   showSystemNotice,
   voiceEnabled,
@@ -36,7 +34,8 @@ export const useCompanionVoice = ({
     try {
       audio.transitionSpeechPlayback("synthesis_started");
       setStatusText("synthesizing");
-      await ensureCurrentTtsServiceReady();
+      // Rust resolves cached audio before acquiring a live model. A frontend
+      // readiness barrier would force cached greetings through cold startup.
       const intentCurrent = audio.isPlaybackIntentCurrent(intentEpoch);
       if (readAudioSurfaceOwner() !== "companion" || !intentCurrent) {
         if (intentCurrent) {

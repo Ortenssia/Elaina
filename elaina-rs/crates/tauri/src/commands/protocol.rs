@@ -11,10 +11,29 @@ pub async fn dispatch_app_command(
     state: State<'_, ManagedAppState>,
     command: AppCommand,
 ) -> Result<CommandResult, String> {
+    // Launch mode is a read-only shell property and does not depend on runtime
+    // authorization or bootstrap. All other window commands retain the gate.
+    if command.target == "window.main" && matches!(&command.kind, CommandKind::WindowLaunchModeRead)
+    {
+        if let Some(result) =
+            crate::commands::window::dispatch_window_command(&app, command.clone()).await
+        {
+            return Ok(result);
+        }
+    }
+    let discovery = matches!(&command.kind, CommandKind::SettingsRead)
+        && command
+            .payload
+            .get("scope")
+            .and_then(serde_json::Value::as_str)
+            == Some("status");
     let mut retries = 0;
     let (runtime, session_id) = loop {
         let ctx_opt = {
             let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+            if let Some(error) = &state_guard.bootstrap_error {
+                return Err(format!("Backend bootstrap failed: {error}"));
+            }
             state_guard.app_context.clone()
         };
         if let Some(ctx) = ctx_opt {
@@ -27,7 +46,7 @@ pub async fn dispatch_app_command(
                 .clone();
             break (ctx.runtime.clone(), session_id);
         }
-        if retries > 150 {
+        if discovery || retries > 150 {
             return Err("App not bootstrapped".to_string());
         }
         retries += 1;
@@ -120,6 +139,9 @@ pub async fn dispatch_mobile_command(
     let runtime = loop {
         let ctx_opt = {
             let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+            if let Some(error) = &state_guard.bootstrap_error {
+                return Err(format!("Backend bootstrap failed: {error}"));
+            }
             state_guard.app_context.clone()
         };
         if let Some(ctx) = ctx_opt {

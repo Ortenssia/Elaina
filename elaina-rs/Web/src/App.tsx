@@ -227,7 +227,7 @@ function MainWindow() {
     userBubbleVisible,
   } = speechBubbles;
 
-  const { launchMode, loadingSteps, loadingVisible, offlineJourney, setLoadingVisible } = useRuntimeBootstrap({
+  const { launchMode, loadingSteps, loadingVisible, setLoadingVisible } = useRuntimeBootstrap({
     setCharacterState,
     setLevelDesc,
     setMascotMood,
@@ -285,7 +285,6 @@ function MainWindow() {
   });
   const companionVoice = useCompanionVoice({
     audio: companionAudio,
-    ensureCurrentTtsServiceReady: settingsController.tts.ensureCurrentTtsServiceReady,
     setStatusText,
     showSystemNotice,
     voiceEnabled,
@@ -556,7 +555,7 @@ function MainWindow() {
     showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     windowReady: windowShell.isWindowReady,
-    suppressWelcomeBubble: offlineJourney !== null || journeyInbox.latest !== null || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
+    suppressWelcomeBubble: submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
   });
   useCompanionShortcuts({
     ready: !loadingVisible && !wizard.loading && wizard.completed,

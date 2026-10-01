@@ -33,6 +33,7 @@ pub mod window_manager;
 
 pub struct AppState {
     pub app_context: Option<Arc<AppContext>>,
+    pub bootstrap_error: Option<String>,
     pub event_bus: EventBus,
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
     pub last_pointer_position: Option<(i32, i32)>,
@@ -777,6 +778,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(AppState {
             app_context: None,
+            bootstrap_error: None,
             event_bus: forward_bus,
             window_manager: None,
             last_pointer_position: None,
@@ -819,20 +821,6 @@ pub fn run() {
                     match bootstrap(bootstrap_bus).await {
                         Ok(ctx) => {
                             let ctx = Arc::new(ctx);
-                            let wait_for_story = ctx
-                                .offline_travel_bridge
-                                .read()
-                                .ok()
-                                .and_then(|bridge| {
-                                    bridge.as_ref().map(
-                                        elaina_core::service::agent::continuity::story_requires_loading_barrier,
-                                    )
-                                })
-                                .unwrap_or(false);
-                            if wait_for_story {
-                                tracing::info!("Organizing long offline journey during loading");
-                                organize_startup_offline_story(&ctx).await;
-                            }
                             if low_memory_sleep_requested() {
                                 ctx.dialogue_service.set_speech_streaming_enabled(false);
                                 ctx.tts_service.set_enabled(false);
@@ -847,14 +835,13 @@ pub fn run() {
                             }
                             tracing::info!("Bootstrap complete");
 
-                            if !wait_for_story {
-                                tauri::async_runtime::spawn({
-                                    let context = ctx.clone();
-                                    async move {
-                                        organize_startup_offline_story(&context).await;
-                                    }
-                                });
-                            }
+                            // Narrative enrichment must not hold core readiness.
+                            tauri::async_runtime::spawn({
+                                let context = ctx.clone();
+                                async move {
+                                    organize_startup_offline_story(&context).await;
+                                }
+                            });
 
                             // Start mobile HTTP command relay if configured.
                             mobile_server::start_mobile_server_if_configured(
@@ -1004,6 +991,9 @@ pub fn run() {
                         }
                         Err(e) => {
                             tracing::error!("Bootstrap failed: {}", e);
+                            if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
+                                state.bootstrap_error = Some(e.to_string());
+                            }
                         }
                     }
                 }
