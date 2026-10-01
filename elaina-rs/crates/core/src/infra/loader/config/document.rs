@@ -143,6 +143,7 @@ fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
 
 pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
     config.stardust.prompt_presets.validate()?;
+    config.stardust.workbench.validate()?;
     let doc = serde_json::json!({
         "runtime": {
             "providers": config.providers,

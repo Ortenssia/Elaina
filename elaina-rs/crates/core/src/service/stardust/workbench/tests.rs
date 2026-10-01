@@ -1,0 +1,1356 @@
+//! Real local HTTP/SSE boundaries for workbench ownership and lifecycle tests.
+use super::WorkbenchChatService;
+use crate::domain::stardust::workbench::*;
+use crate::infra::database::json_workbench::JsonWorkbenchStore;
+use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
+use crate::interface::bus::EventBus;
+use crate::interface::event_types::AppEvent;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, Notify};
+use tokio::task::{JoinHandle, JoinSet};
+
+#[derive(Clone)]
+enum Reply {
+    Complete(String),
+    Held {
+        prefix: String,
+        suffix: String,
+        release: Arc<Notify>,
+    },
+    Truncated(String),
+    HttpFailure,
+}
+
+struct CapturedRequest {
+    headers: String,
+    body: Value,
+}
+
+struct HttpFixture {
+    provider: ProviderConfig,
+    requests: mpsc::UnboundedReceiver<CapturedRequest>,
+    count: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for HttpFixture {
+    fn drop(&mut self) {
+        // Dropping the server's JoinSet aborts held socket children too.
+        self.task.abort();
+    }
+}
+
+impl HttpFixture {
+    async fn new(key: &str, replies: &[(&str, Reply)]) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let provider = ProviderConfig {
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            api_key: key.into(),
+            timeout_seconds: 10,
+            max_tokens: 1024,
+            temperature: 0.0,
+            api_type: Default::default(),
+            model_parameters: Default::default(),
+        };
+        let replies: HashMap<String, Reply> = replies
+            .iter()
+            .map(|(model, reply)| ((*model).to_owned(), reply.clone()))
+            .collect();
+        let replies = Arc::new(replies);
+        let count = Arc::new(AtomicUsize::new(0));
+        let server_count = count.clone();
+        let (requests_tx, requests) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut children = JoinSet::new();
+            loop {
+                tokio::select! {
+                    socket = listener.accept() => {
+                        let Ok((socket, _)) = socket else { break };
+                        let replies = replies.clone();
+                        let requests_tx = requests_tx.clone();
+                        let server_count = server_count.clone();
+                        children.spawn(async move {
+                            let _ = tokio::time::timeout(Duration::from_secs(15), async move {
+                                serve(socket, replies, requests_tx, server_count).await;
+                            }).await;
+                        });
+                    }
+                    _ = children.join_next(), if !children.is_empty() => {}
+                }
+            }
+        });
+        Self {
+            provider,
+            requests,
+            count,
+            task,
+        }
+    }
+
+    async fn next_request(&mut self) -> CapturedRequest {
+        tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+            .await
+            .expect("workbench request was not sent")
+            .expect("fixture server ended")
+    }
+}
+
+async fn capture(socket: &mut TcpStream) -> CapturedRequest {
+    let mut bytes = Vec::new();
+    loop {
+        assert!(bytes.len() <= 1024 * 1024, "fixture request exceeded bound");
+        let mut buffer = [0; 4096];
+        let read = socket.read(&mut buffer).await.unwrap();
+        assert_ne!(read, 0, "request ended before its body");
+        bytes.extend_from_slice(&buffer[..read]);
+        let Some(split) = bytes.windows(4).position(|bytes| bytes == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8(bytes[..split].to_vec()).unwrap();
+        let length: usize = headers
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length: ")
+                    .map(str::to_owned)
+            })
+            .expect("fixture requires a sized JSON request")
+            .trim()
+            .parse()
+            .unwrap();
+        if bytes.len() < split + 4 + length {
+            continue;
+        }
+        return CapturedRequest {
+            headers,
+            body: serde_json::from_slice(&bytes[split + 4..split + 4 + length]).unwrap(),
+        };
+    }
+}
+
+fn delta(text: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"choices":[{"delta":{"content":text}}]})
+    )
+}
+
+async fn serve(
+    mut socket: TcpStream,
+    replies: Arc<HashMap<String, Reply>>,
+    capture_tx: mpsc::UnboundedSender<CapturedRequest>,
+    count: Arc<AtomicUsize>,
+) {
+    let request = capture(&mut socket).await;
+    count.fetch_add(1, Ordering::SeqCst);
+    let reply = request.body["model"]
+        .as_str()
+        .and_then(|model| replies.get(model))
+        .cloned()
+        .unwrap_or(Reply::HttpFailure);
+    let _ = capture_tx.send(request);
+    let (prefix, suffix, release, truncated, status) = match reply {
+        Reply::Complete(text) => (delta(&text), "data: [DONE]\n\n".into(), None, false, 200),
+        Reply::Held {
+            prefix,
+            suffix,
+            release,
+        } => (
+            delta(&prefix),
+            format!("{}data: [DONE]\n\n", delta(&suffix)),
+            Some(release),
+            false,
+            200,
+        ),
+        Reply::Truncated(text) => (delta(&text), String::new(), None, true, 200),
+        Reply::HttpFailure => (
+            r#"{"error":{"message":"fixture provider rejected request"}}"#.into(),
+            String::new(),
+            None,
+            false,
+            400,
+        ),
+    };
+    let length = prefix.len() + suffix.len() + if truncated { 8192 } else { 0 };
+    let headers = format!("HTTP/1.1 {status} Fixture\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+    if socket.write_all(headers.as_bytes()).await.is_err()
+        || socket.write_all(prefix.as_bytes()).await.is_err()
+    {
+        return;
+    }
+    let _ = socket.flush().await;
+    if let Some(release) = release {
+        release.notified().await;
+    }
+    let _ = socket.write_all(suffix.as_bytes()).await;
+    let _ = socket.shutdown().await;
+}
+
+struct StoreRoot(std::path::PathBuf);
+
+impl StoreRoot {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(crate::interface::new_protocol_id("workbench-loopback")))
+    }
+}
+
+impl Drop for StoreRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn isolated_config(provider: &ProviderConfig) -> RuntimeConfig {
+    let mut config = RuntimeConfig::default();
+    config.providers.clear();
+    config.providers.insert("selected".into(), provider.clone());
+    config.reason_primary.provider = "LUMOS_ROUTE_MUST_NOT_BE_USED".into();
+    config.reason_primary.model = "LUMOS_MODEL_MUST_NOT_BE_USED".into();
+    config.traveler.persona = "LUMOS_MEMORY_PERSONA_MUST_NOT_LEAK".into();
+    config.stardust.persona = "CHAPTER_PERSONA_MUST_NOT_LEAK".into();
+    config.stardust.prompt_presets.enabled = true;
+    config.stardust.prompt_presets.selected_preset_id = "chapter-only".into();
+    config.stardust.prompt_presets.presets.push(
+        crate::infra::loader::config::StardustPromptPreset {
+            id: "chapter-only".into(),
+            name: "chapter-only".into(),
+            main_prompt: "CHAPTER_MAIN_MUST_NOT_LEAK".into(),
+            post_history_instructions: "CHAPTER_POST_MUST_NOT_LEAK".into(),
+        },
+    );
+    config
+}
+
+fn assert_owned_plain_request(request: &CapturedRequest, model: &str, key: &str) {
+    assert_eq!(request.body["model"], model);
+    assert_eq!(request.body["stream"], true);
+    assert!(request
+        .headers
+        .to_ascii_lowercase()
+        .contains(&format!("authorization: bearer {key}")));
+    assert!(
+        request.body.get("tools").is_none(),
+        "ordinary chat exposed tools"
+    );
+    assert!(request.body.get("tool_choice").is_none());
+    let serialized = request.body.to_string();
+    for forbidden in [
+        "CHAPTER_PERSONA_MUST_NOT_LEAK",
+        "CHAPTER_MAIN_MUST_NOT_LEAK",
+        "CHAPTER_POST_MUST_NOT_LEAK",
+        "LUMOS_MEMORY_PERSONA_MUST_NOT_LEAK",
+        "conversation-beat",
+        "finalBeat",
+        "narrationZh",
+        "LUMOS_MODEL_MUST_NOT_BE_USED",
+    ] {
+        assert!(
+            !serialized.contains(forbidden),
+            "request leaked {forbidden}"
+        );
+    }
+}
+
+fn route(model: &str) -> ChatModelRoute {
+    ChatModelRoute {
+        provider: "selected".into(),
+        model: model.into(),
+        thinking_mode: None,
+    }
+}
+
+fn settings(models: &[&str]) -> ChatThreadSettings {
+    ChatThreadSettings {
+        models: models.iter().map(|model| route(model)).collect(),
+        system_prompt: "WORKBENCH_ONLY_INSTRUCTION".into(),
+        ..Default::default()
+    }
+}
+
+fn request(input: &str, models: &[&str]) -> ChatSendRequest {
+    ChatSendRequest {
+        input: input.into(),
+        parent_response_id: None,
+        models: models.iter().map(|model| route(model)).collect(),
+        attachment_refs: vec![],
+        note_refs: vec![],
+        knowledge_base_refs: vec![],
+        languages: None,
+    }
+}
+
+struct WorkbenchFixture {
+    root: StoreRoot,
+    config: Arc<RwLock<RuntimeConfig>>,
+    service: Arc<WorkbenchChatService>,
+    events: broadcast::Receiver<AppEvent>,
+    observed: Vec<Value>,
+}
+
+impl WorkbenchFixture {
+    fn new(provider: &ProviderConfig) -> Self {
+        let root = StoreRoot::new();
+        let config = Arc::new(RwLock::new(isolated_config(provider)));
+        let reader = config.clone();
+        let (bus, events) = EventBus::new(1024);
+        let service = WorkbenchChatService::new(
+            &root.0,
+            Arc::new(move || reader.read().unwrap().clone()),
+            bus,
+        )
+        .unwrap();
+        Self {
+            root,
+            config,
+            service,
+            events,
+            observed: vec![],
+        }
+    }
+
+    fn record(&mut self, event: AppEvent) {
+        match event {
+            AppEvent::Object(event) => self.observed.push(serde_json::to_value(event).unwrap()),
+            _ => panic!("workbench emitted a legacy event instead of its owned ObjectEvent"),
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            self.record(event);
+        }
+    }
+
+    async fn wait_thread(
+        &mut self,
+        id: &str,
+        predicate: impl Fn(&ChatThread) -> bool,
+    ) -> ChatThread {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                self.drain();
+                let thread = self.service.read_thread(id).unwrap();
+                if predicate(&thread) {
+                    return thread;
+                }
+                let event = self
+                    .events
+                    .recv()
+                    .await
+                    .expect("workbench event bus closed or lagged");
+                self.record(event);
+            }
+        })
+        .await
+        .expect("workbench did not reach the required persisted state")
+    }
+
+    async fn settled(&mut self, id: &str) -> ChatThread {
+        self.wait_thread(id, |thread| {
+            thread
+                .exchanges
+                .iter()
+                .flat_map(|exchange| &exchange.responses)
+                .all(|response| !response.status.is_active())
+        })
+        .await
+    }
+
+    async fn idle(&mut self) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.service.active_operation_count() != 0 {
+                self.drain();
+                tokio::task::yield_now().await;
+            }
+            self.drain();
+        })
+        .await
+        .expect("workbench did not release its finished response drivers");
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.root.0.join("Data/Runtime/Stardust/workbench.json")
+    }
+
+    fn assert_events_owned(&mut self, purpose: &str) {
+        self.drain();
+        assert!(!self.observed.is_empty());
+        for event in &self.observed {
+            assert_eq!(event["payload"]["owner"], "stardust");
+            assert_eq!(event["payload"]["workspace"], purpose);
+            assert!(event["payload"]["thread_id"].is_string());
+        }
+    }
+}
+
+fn response<'a>(thread: &'a ChatThread, id: &str) -> &'a ChatResponse {
+    thread
+        .exchanges
+        .iter()
+        .flat_map(|exchange| &exchange.responses)
+        .find(|response| response.id == id)
+        .expect("accepted response missing")
+}
+
+#[tokio::test]
+async fn plain_stream_is_owned_and_provider_rotation_applies_to_next_request() {
+    let release = Arc::new(Notify::new());
+    let mut old = HttpFixture::new(
+        "old-key",
+        &[(
+            "old-model",
+            Reply::Held {
+                prefix: "old partial".into(),
+                suffix: " complete".into(),
+                release: release.clone(),
+            },
+        )],
+    )
+    .await;
+    let mut new = HttpFixture::new(
+        "new-key",
+        &[("new-model", Reply::Complete("new plain answer".into()))],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&old.provider);
+    let first = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "first", settings(&["old-model"]))
+        .unwrap();
+    let accepted = fixture
+        .service
+        .send(
+            &first.id,
+            &request("original question", &["old-model"]),
+            "old-command",
+        )
+        .await
+        .unwrap();
+    let sent = old.next_request().await;
+    assert_owned_plain_request(&sent, "old-model", "old-key");
+    assert_eq!(
+        sent.body["messages"][0]["content"],
+        "WORKBENCH_ONLY_INSTRUCTION"
+    );
+    assert_eq!(
+        sent.body["messages"].as_array().unwrap().last().unwrap()["content"],
+        "original question"
+    );
+    fixture
+        .wait_thread(&first.id, |thread| {
+            response(thread, &accepted.response_ids[0]).text == "old partial"
+        })
+        .await;
+    fixture
+        .config
+        .write()
+        .unwrap()
+        .providers
+        .insert("selected".into(), new.provider.clone());
+    let second = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "second", settings(&["new-model"]))
+        .unwrap();
+    fixture
+        .service
+        .send(
+            &second.id,
+            &request("next question", &["new-model"]),
+            "new-command",
+        )
+        .await
+        .unwrap();
+    assert_owned_plain_request(&new.next_request().await, "new-model", "new-key");
+    let second = fixture.settled(&second.id).await;
+    assert_eq!(second.exchanges[0].responses[0].text, "new plain answer");
+    release.notify_one();
+    let first = fixture.settled(&first.id).await;
+    assert_eq!(
+        response(&first, &accepted.response_ids[0]).text,
+        "old partial complete"
+    );
+    assert_eq!(
+        response(&first, &accepted.response_ids[0]).status,
+        ChatResponseStatus::Completed
+    );
+    assert_eq!(old.count.load(Ordering::SeqCst), 1);
+    assert_eq!(new.count.load(Ordering::SeqCst), 1);
+    fixture.assert_events_owned("chat");
+    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened.get(&first.id).unwrap()).unwrap(),
+        serde_json::to_value(first).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(reopened.get(&second.id).unwrap()).unwrap(),
+        serde_json::to_value(second).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn translation_uses_explicit_languages_and_retains_plain_result() {
+    let mut server = HttpFixture::new(
+        "translation-key",
+        &[("translator", Reply::Complete("Bonjour le monde.".into()))],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let thread = fixture
+        .service
+        .create_thread(
+            ChatPurpose::Translation,
+            "translation",
+            settings(&["translator"]),
+        )
+        .unwrap();
+    let mut input = request("Hello world.", &["translator"]);
+    input.languages = Some(TranslationLanguages {
+        source_language: "en".into(),
+        target_language: "fr".into(),
+    });
+    fixture
+        .service
+        .send(&thread.id, &input, "translation-command")
+        .await
+        .unwrap();
+    let sent = server.next_request().await;
+    assert_owned_plain_request(&sent, "translator", "translation-key");
+    let messages = sent.body["messages"].as_array().unwrap();
+    let system = messages
+        .iter()
+        .filter(|message| message["role"] == "system")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        system.contains("from en to fr"),
+        "translation language choices did not reach the model: {system}"
+    );
+    assert_eq!(messages.last().unwrap()["content"], "Hello world.");
+    let done = fixture.settled(&thread.id).await;
+    assert_eq!(done.purpose, ChatPurpose::Translation);
+    assert_eq!(
+        done.exchanges[0]
+            .languages
+            .as_ref()
+            .unwrap()
+            .source_language,
+        "en"
+    );
+    assert_eq!(
+        done.exchanges[0]
+            .languages
+            .as_ref()
+            .unwrap()
+            .target_language,
+        "fr"
+    );
+    assert_eq!(done.exchanges[0].responses[0].text, "Bonjour le monde.");
+    assert_eq!(
+        done.exchanges[0].responses[0].status,
+        ChatResponseStatus::Completed
+    );
+    fixture.assert_events_owned("translation");
+}
+
+#[tokio::test]
+async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance() {
+    let server = HttpFixture::new("unused-key", &[]).await;
+    let fixture = WorkbenchFixture::new(&server.provider);
+    let thread = fixture
+        .service
+        .create_thread(
+            ChatPurpose::Chat,
+            "unchanged",
+            settings(&["explicit-model"]),
+        )
+        .unwrap();
+    let before = std::fs::read(fixture.path()).unwrap();
+    let mut cases = vec![
+        request("missing models", &[]),
+        request("too many models", &["a", "b", "c", "d", "e"]),
+    ];
+    let mut unknown = request("unknown provider", &["model"]);
+    unknown.models[0].provider = "unknown-provider".into();
+    cases.push(unknown);
+    cases.push(request("empty model", &[""]));
+    let mut attachment = request("attachment", &["explicit-model"]);
+    attachment.attachment_refs.push(ResourceRef {
+        id: "attachment-one".into(),
+        revision: 1,
+    });
+    cases.push(attachment);
+    let mut note = request("note", &["explicit-model"]);
+    note.note_refs.push(ResourceRef {
+        id: "note-one".into(),
+        revision: 1,
+    });
+    cases.push(note);
+    let mut knowledge = request("knowledge", &["explicit-model"]);
+    knowledge.knowledge_base_refs.push(CollectionRef {
+        id: "collection-one".into(),
+        expected_revision: Some(1),
+    });
+    cases.push(knowledge);
+    for input in cases {
+        assert!(
+            fixture
+                .service
+                .send(&thread.id, &input, "rejected-command")
+                .await
+                .is_err(),
+            "invalid input was accepted: {}",
+            input.input
+        );
+        assert_eq!(
+            std::fs::read(fixture.path()).unwrap(),
+            before,
+            "rejected request mutated durable state"
+        );
+        assert_eq!(
+            fixture.service.read_thread(&thread.id).unwrap().revision,
+            thread.revision
+        );
+    }
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn reopening_interrupts_only_unfinished_answers_without_replaying_network() {
+    let server = HttpFixture::new("unused-key", &[]).await;
+    let fixture = WorkbenchFixture::new(&server.provider);
+    let thread = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "recovered", settings(&["model"]))
+        .unwrap();
+    fixture
+        .service
+        .store
+        .update_thread(&thread.id, |thread| {
+            thread.exchanges.push(ChatExchange {
+                id: "interrupted-exchange".into(),
+                input: "saved input".into(),
+                parent_response_id: None,
+                context_snapshot: Default::default(),
+                languages: None,
+                selected_response_id: Some("finished".into()),
+                created_at: thread.created_at.clone(),
+                responses: [
+                    ("queued", ChatResponseStatus::Queued, ""),
+                    ("running", ChatResponseStatus::Running, "saved partial"),
+                    ("finished", ChatResponseStatus::Completed, "complete"),
+                    (
+                        "cancelled",
+                        ChatResponseStatus::Cancelled,
+                        "cancelled partial",
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, status, text)| ChatResponse {
+                    id: id.into(),
+                    route: route("model"),
+                    status,
+                    text: text.into(),
+                    error: None,
+                    seq: 3,
+                })
+                .collect(),
+            });
+            Ok(())
+        })
+        .unwrap();
+    // Read the raw persisted catalog before simulating restart. A live service
+    // read intentionally repairs missing drivers and would recover it early.
+    let saved = fixture.service.store.get(&thread.id).unwrap();
+    assert_eq!(
+        response(&saved, "queued").status,
+        ChatResponseStatus::Queued
+    );
+    assert_eq!(
+        response(&saved, "running").status,
+        ChatResponseStatus::Running
+    );
+    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
+    let recovered = reopened.get(&thread.id).unwrap();
+    assert_eq!(recovered.revision, saved.revision + 1);
+    for id in ["queued", "running"] {
+        assert_eq!(
+            response(&recovered, id).status,
+            ChatResponseStatus::Interrupted
+        );
+        assert!(response(&recovered, id).error.is_some());
+        assert_eq!(response(&recovered, id).seq, 4);
+    }
+    assert_eq!(response(&recovered, "running").text, "saved partial");
+    assert_eq!(
+        response(&recovered, "finished").status,
+        ChatResponseStatus::Completed
+    );
+    assert_eq!(
+        response(&recovered, "cancelled").status,
+        ChatResponseStatus::Cancelled
+    );
+    assert_eq!(
+        recovered.exchanges[0].selected_response_id.as_deref(),
+        Some("finished")
+    );
+    let once = std::fs::read(fixture.path()).unwrap();
+    let twice = JsonWorkbenchStore::open(fixture.path()).unwrap();
+    assert_eq!(twice.get(&thread.id).unwrap().revision, recovered.revision);
+    assert_eq!(std::fs::read(fixture.path()).unwrap(), once);
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread() {
+    let gates = [
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
+    ];
+    let mut server = HttpFixture::new(
+        "comparison-key",
+        &[
+            (
+                "alpha",
+                Reply::Held {
+                    prefix: "alpha partial".into(),
+                    suffix: " late".into(),
+                    release: gates[0].clone(),
+                },
+            ),
+            (
+                "beta",
+                Reply::Held {
+                    prefix: "beta partial".into(),
+                    suffix: " complete".into(),
+                    release: gates[1].clone(),
+                },
+            ),
+            (
+                "independent",
+                Reply::Held {
+                    prefix: "other partial".into(),
+                    suffix: " complete".into(),
+                    release: gates[2].clone(),
+                },
+            ),
+        ],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let compared = fixture
+        .service
+        .create_thread(
+            ChatPurpose::Chat,
+            "comparison",
+            settings(&["alpha", "beta"]),
+        )
+        .unwrap();
+    let accepted = fixture
+        .service
+        .send(
+            &compared.id,
+            &request("compare this", &["alpha", "beta"]),
+            "comparison-command",
+        )
+        .await
+        .unwrap();
+    let first = server.next_request().await;
+    let second = server.next_request().await;
+    let mut models = [
+        first.body["model"].as_str().unwrap(),
+        second.body["model"].as_str().unwrap(),
+    ];
+    models.sort_unstable();
+    assert_eq!(models, ["alpha", "beta"]);
+    assert_owned_plain_request(
+        &first,
+        first.body["model"].as_str().unwrap(),
+        "comparison-key",
+    );
+    assert_owned_plain_request(
+        &second,
+        second.body["model"].as_str().unwrap(),
+        "comparison-key",
+    );
+    fixture
+        .wait_thread(&compared.id, |thread| {
+            response(thread, &accepted.response_ids[0]).text == "alpha partial"
+                && response(thread, &accepted.response_ids[1]).text == "beta partial"
+        })
+        .await;
+    let independent = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "independent", settings(&["independent"]))
+        .unwrap();
+    let other = fixture
+        .service
+        .send(
+            &independent.id,
+            &request("separate question", &["independent"]),
+            "other-command",
+        )
+        .await
+        .unwrap();
+    assert_owned_plain_request(
+        &server.next_request().await,
+        "independent",
+        "comparison-key",
+    );
+    fixture
+        .wait_thread(&independent.id, |thread| {
+            response(thread, &other.response_ids[0]).text == "other partial"
+        })
+        .await;
+    let cancelled = fixture
+        .service
+        .cancel(
+            &compared.id,
+            &accepted.exchange_id,
+            Some(&accepted.response_ids[0]),
+        )
+        .unwrap();
+    assert_eq!(
+        response(&cancelled, &accepted.response_ids[0]).status,
+        ChatResponseStatus::Cancelled
+    );
+    assert_eq!(
+        response(&cancelled, &accepted.response_ids[0]).text,
+        "alpha partial"
+    );
+    assert!(response(&cancelled, &accepted.response_ids[1])
+        .status
+        .is_active());
+    assert!(response(
+        &fixture.service.read_thread(&independent.id).unwrap(),
+        &other.response_ids[0]
+    )
+    .status
+    .is_active());
+    let after_cancel = std::fs::read(fixture.path()).unwrap();
+    assert!(fixture
+        .service
+        .cancel(
+            &independent.id,
+            &other.exchange_id,
+            Some(&accepted.response_ids[1])
+        )
+        .is_err());
+    assert_eq!(
+        std::fs::read(fixture.path()).unwrap(),
+        after_cancel,
+        "wrong-thread cancellation mutated another operation"
+    );
+    for gate in &gates {
+        gate.notify_one();
+    }
+    let compared = fixture.settled(&compared.id).await;
+    let independent = fixture.settled(&independent.id).await;
+    fixture.idle().await;
+    assert_eq!(
+        response(&compared, &accepted.response_ids[0]).status,
+        ChatResponseStatus::Cancelled
+    );
+    assert_eq!(
+        response(&compared, &accepted.response_ids[0]).text,
+        "alpha partial"
+    );
+    assert_eq!(
+        response(&compared, &accepted.response_ids[1]).status,
+        ChatResponseStatus::Completed
+    );
+    assert_eq!(
+        response(&compared, &accepted.response_ids[1]).text,
+        "beta partial complete"
+    );
+    assert_eq!(
+        response(&independent, &other.response_ids[0]).status,
+        ChatResponseStatus::Completed
+    );
+    assert_eq!(
+        response(&independent, &other.response_ids[0]).text,
+        "other partial complete"
+    );
+    fixture.assert_events_owned("chat");
+    for event in &fixture.observed {
+        let payload = &event["payload"];
+        let response_id = payload["response_id"].as_str().unwrap();
+        let (thread_id, exchange_id, model) = if response_id == accepted.response_ids[0] {
+            (&compared.id, &accepted.exchange_id, "alpha")
+        } else if response_id == accepted.response_ids[1] {
+            (&compared.id, &accepted.exchange_id, "beta")
+        } else {
+            assert_eq!(response_id, other.response_ids[0]);
+            (&independent.id, &other.exchange_id, "independent")
+        };
+        assert_eq!(payload["thread_id"], thread_id.as_str());
+        assert_eq!(payload["exchange_id"], exchange_id.as_str());
+        assert_eq!(payload["provider"], "selected");
+        assert_eq!(payload["model"], model);
+        assert!(payload["seq"].as_u64().unwrap() > 0);
+        assert!(payload["revision"].as_u64().unwrap() > 1);
+    }
+    assert_eq!(server.count.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
+    let mut selected = HttpFixture::new(
+        "partial-key",
+        &[
+            ("broken", Reply::Truncated("retained partial".into())),
+            ("healthy", Reply::Complete("retry succeeded".into())),
+        ],
+    )
+    .await;
+    let backup = HttpFixture::new(
+        "backup-key",
+        &[("backup-model", Reply::Complete("must not be called".into()))],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&selected.provider);
+    {
+        let mut config = fixture.config.write().unwrap();
+        config
+            .providers
+            .insert("forbidden-backup".into(), backup.provider.clone());
+        config.reason_backup.provider = "forbidden-backup".into();
+        config.reason_backup.model = "backup-model".into();
+    }
+    let thread = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "partial failure", settings(&["broken"]))
+        .unwrap();
+    let accepted = fixture
+        .service
+        .send(
+            &thread.id,
+            &request("question survives", &["broken"]),
+            "partial-command",
+        )
+        .await
+        .unwrap();
+    assert_owned_plain_request(&selected.next_request().await, "broken", "partial-key");
+    let failed = fixture.settled(&thread.id).await;
+    let partial = response(&failed, &accepted.response_ids[0]);
+    assert_eq!(partial.status, ChatResponseStatus::Failed);
+    assert_eq!(partial.text, "retained partial");
+    assert!(partial
+        .error
+        .as_ref()
+        .is_some_and(|error| !error.is_empty()));
+    assert_eq!(failed.exchanges[0].input, "question survives");
+    assert!(failed.exchanges[0].selected_response_id.is_none());
+    let before = std::fs::read(fixture.path()).unwrap();
+    assert!(fixture
+        .service
+        .select_response(&thread.id, &accepted.exchange_id, &accepted.response_ids[0])
+        .is_err());
+    assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    assert_eq!(selected.count.load(Ordering::SeqCst), 1);
+    assert_eq!(backup.count.load(Ordering::SeqCst), 0);
+    let reopened = JsonWorkbenchStore::open(fixture.path())
+        .unwrap()
+        .get(&thread.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened).unwrap(),
+        serde_json::to_value(failed).unwrap()
+    );
+    fixture.idle().await;
+    fixture
+        .service
+        .send(
+            &thread.id,
+            &request("retry fresh question", &["healthy"]),
+            "retry-command",
+        )
+        .await
+        .unwrap();
+    let retried = selected.next_request().await;
+    assert_eq!(
+        retried.body["messages"],
+        json!([
+            {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
+            {"role":"user","content":"retry fresh question"},
+        ])
+    );
+    let recovered = fixture.settled(&thread.id).await;
+    assert_eq!(recovered.exchanges.len(), 2);
+    assert_eq!(
+        recovered.exchanges[0].responses[0].status,
+        ChatResponseStatus::Failed
+    );
+    assert_eq!(recovered.exchanges[0].responses[0].text, "retained partial");
+    assert_eq!(
+        recovered.exchanges[1].responses[0].status,
+        ChatResponseStatus::Completed
+    );
+    assert!(recovered.exchanges[1].parent_response_id.is_none());
+    assert_eq!(selected.count.load(Ordering::SeqCst), 2);
+    assert_eq!(backup.count.load(Ordering::SeqCst), 0);
+    fixture.assert_events_owned("chat");
+}
+
+#[tokio::test]
+async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
+    let release = Arc::new(Notify::new());
+    let mut server = HttpFixture::new(
+        "ancestry-key",
+        &[
+            ("alpha", Reply::Complete("SELECTED_ALPHA_ANSWER".into())),
+            ("beta", Reply::Complete("COMPETING_BETA_ANSWER".into())),
+            (
+                "continuation",
+                Reply::Held {
+                    prefix: "CONTINUATION_ANSWER".into(),
+                    suffix: String::new(),
+                    release: release.clone(),
+                },
+            ),
+            ("last", Reply::Complete("LAST_ANSWER".into())),
+        ],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let thread = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "branch", settings(&["alpha", "beta"]))
+        .unwrap();
+    let comparison = fixture
+        .service
+        .send(
+            &thread.id,
+            &request("FIRST_QUESTION", &["alpha", "beta"]),
+            "compare-command",
+        )
+        .await
+        .unwrap();
+    server.next_request().await;
+    server.next_request().await;
+    fixture.settled(&thread.id).await;
+    let before = std::fs::read(fixture.path()).unwrap();
+    assert!(fixture
+        .service
+        .send(
+            &thread.id,
+            &request("ambiguous continuation", &["continuation"]),
+            "rejected-command"
+        )
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    fixture
+        .service
+        .select_response(
+            &thread.id,
+            &comparison.exchange_id,
+            &comparison.response_ids[0],
+        )
+        .unwrap();
+    let continued = fixture
+        .service
+        .send(
+            &thread.id,
+            &request("SECOND_QUESTION", &["continuation"]),
+            "continue-command",
+        )
+        .await
+        .unwrap();
+    let sent = server.next_request().await;
+    let expected = json!([
+        {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
+        {"role":"user","content":"FIRST_QUESTION"},
+        {"role":"assistant","content":"SELECTED_ALPHA_ANSWER"},
+        {"role":"user","content":"SECOND_QUESTION"},
+    ]);
+    assert_eq!(sent.body["messages"], expected);
+    fixture
+        .wait_thread(&thread.id, |thread| {
+            response(thread, &continued.response_ids[0]).text == "CONTINUATION_ANSWER"
+        })
+        .await;
+    // Changing the older comparison choice after admission must not rewrite
+    // the parent captured by the already accepted child exchange.
+    fixture
+        .service
+        .select_response(
+            &thread.id,
+            &comparison.exchange_id,
+            &comparison.response_ids[1],
+        )
+        .unwrap();
+    release.notify_one();
+    fixture.settled(&thread.id).await;
+    fixture
+        .service
+        .send(
+            &thread.id,
+            &request("THIRD_QUESTION", &["last"]),
+            "last-command",
+        )
+        .await
+        .unwrap();
+    let sent = server.next_request().await;
+    assert_eq!(
+        sent.body["messages"],
+        json!([
+            {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
+            {"role":"user","content":"FIRST_QUESTION"},
+            {"role":"assistant","content":"SELECTED_ALPHA_ANSWER"},
+            {"role":"user","content":"SECOND_QUESTION"},
+            {"role":"assistant","content":"CONTINUATION_ANSWER"},
+            {"role":"user","content":"THIRD_QUESTION"},
+        ])
+    );
+    assert!(!sent.body.to_string().contains("COMPETING_BETA_ANSWER"));
+    let done = fixture.settled(&thread.id).await;
+    assert_eq!(
+        done.exchanges[1].parent_response_id.as_deref(),
+        Some(comparison.response_ids[0].as_str())
+    );
+    assert_eq!(
+        done.exchanges[2].parent_response_id.as_deref(),
+        Some(continued.response_ids[0].as_str())
+    );
+    assert_eq!(server.count.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn context_limit_keeps_complete_selected_pairs_and_current_input() {
+    let mut server = HttpFixture::new(
+        "bounded-key",
+        &[("model", Reply::Complete("answer".into()))],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let mut bounded = settings(&["model"]);
+    bounded.max_context_messages = 4;
+    let thread = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "bounded", bounded)
+        .unwrap();
+    for input in ["first", "second", "third"] {
+        fixture
+            .service
+            .send(&thread.id, &request(input, &["model"]), "bounded-command")
+            .await
+            .unwrap();
+        let sent = server.next_request().await;
+        if input == "third" {
+            assert_eq!(
+                sent.body["messages"],
+                json!([
+                    {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
+                    {"role":"user","content":"second"},
+                    {"role":"assistant","content":"answer"},
+                    {"role":"user","content":"third"},
+                ])
+            );
+        }
+        fixture.settled(&thread.id).await;
+    }
+    assert_eq!(
+        fixture
+            .service
+            .read_thread(&thread.id)
+            .unwrap()
+            .exchanges
+            .len(),
+        3,
+        "context trimming erased durable history"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owners() {
+    let release = Arc::new(Notify::new());
+    let mut server = HttpFixture::new(
+        "delete-key",
+        &[(
+            "held",
+            Reply::Held {
+                prefix: "saved before delete".into(),
+                suffix: "must never revive".into(),
+                release: release.clone(),
+            },
+        )],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let chapter = fixture
+        .root
+        .0
+        .join("Data/Runtime/Stardust/conversations.json");
+    let lumos = fixture.root.0.join("Data/Runtime/Lumos/state.json");
+    std::fs::create_dir_all(lumos.parent().unwrap()).unwrap();
+    std::fs::write(&chapter, b"chapter-owner-sentinel").unwrap();
+    std::fs::write(&lumos, b"lumos-owner-sentinel").unwrap();
+    let before_config = serde_json::to_value(&*fixture.config.read().unwrap()).unwrap();
+    let kept = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "kept thread", settings(&["held"]))
+        .unwrap();
+    let doomed = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "delete me", settings(&["held"]))
+        .unwrap();
+    let accepted = fixture
+        .service
+        .send(
+            &doomed.id,
+            &request("delete while streaming", &["held"]),
+            "delete-command",
+        )
+        .await
+        .unwrap();
+    server.next_request().await;
+    fixture
+        .wait_thread(&doomed.id, |thread| {
+            response(thread, &accepted.response_ids[0]).text == "saved before delete"
+        })
+        .await;
+    assert!(fixture.service.delete_thread(&doomed.id).unwrap());
+    release.notify_one();
+    fixture.idle().await;
+    assert!(fixture.service.read_thread(&doomed.id).is_err());
+    assert!(!fixture.service.delete_thread(&doomed.id).unwrap());
+    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
+    assert!(reopened.get(&doomed.id).is_err());
+    assert_eq!(reopened.list().unwrap().len(), 1);
+    assert_eq!(reopened.get(&kept.id).unwrap().exchanges.len(), 0);
+    assert_eq!(std::fs::read(chapter).unwrap(), b"chapter-owner-sentinel");
+    assert_eq!(std::fs::read(lumos).unwrap(), b"lumos-owner-sentinel");
+    assert_eq!(
+        serde_json::to_value(&*fixture.config.read().unwrap()).unwrap(),
+        before_config
+    );
+    assert_eq!(server.count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn failed_disk_flush_recovers_orphaned_partial_only_after_writable_restore() {
+    let release = Arc::new(Notify::new());
+    let mut server = HttpFixture::new(
+        "disk-failure-key",
+        &[
+            (
+                "held",
+                Reply::Held {
+                    prefix: "durable partial".into(),
+                    suffix: "unpersisted suffix".into(),
+                    release: release.clone(),
+                },
+            ),
+            ("retry", Reply::Complete("recovered answer".into())),
+        ],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let thread = fixture
+        .service
+        .create_thread(ChatPurpose::Chat, "disk failure", settings(&["held"]))
+        .unwrap();
+    let accepted = fixture
+        .service
+        .send(
+            &thread.id,
+            &request("saved question", &["held"]),
+            "disk-failure-command",
+        )
+        .await
+        .unwrap();
+    server.next_request().await;
+    let partial = fixture
+        .wait_thread(&thread.id, |thread| {
+            response(thread, &accepted.response_ids[0]).text == "durable partial"
+        })
+        .await;
+    let saved_bytes = std::fs::read(fixture.path()).unwrap();
+    let backup_path = fixture.root.0.join("saved-workbench.json");
+    // A directory at the target file path rejects atomic replacement on both
+    // Windows and Unix without changing process permissions or user data.
+    std::fs::rename(fixture.path(), &backup_path).unwrap();
+    std::fs::create_dir(fixture.path()).unwrap();
+    release.notify_one();
+    fixture.idle().await;
+    assert_eq!(std::fs::read(&backup_path).unwrap(), saved_bytes);
+    assert!(
+        fixture.service.read_thread(&thread.id).is_err(),
+        "failed persistence was acknowledged as recovered history"
+    );
+    assert_eq!(std::fs::read(&backup_path).unwrap(), saved_bytes);
+    std::fs::remove_dir(fixture.path()).unwrap();
+    std::fs::rename(&backup_path, fixture.path()).unwrap();
+    let recovered = fixture.service.read_thread(&thread.id).unwrap();
+    let interrupted = response(&recovered, &accepted.response_ids[0]);
+    assert_eq!(interrupted.status, ChatResponseStatus::Interrupted);
+    assert_eq!(interrupted.text, "durable partial");
+    assert!(interrupted
+        .error
+        .as_ref()
+        .is_some_and(|error| !error.is_empty()));
+    assert!(interrupted.seq > response(&partial, &accepted.response_ids[0]).seq);
+    assert!(recovered.revision > partial.revision);
+    assert_eq!(
+        fixture.service.list_threads().unwrap()[0].active_responses,
+        0
+    );
+    let recovered_bytes = std::fs::read(fixture.path()).unwrap();
+    fixture.service.read_thread(&thread.id).unwrap();
+    assert_eq!(
+        std::fs::read(fixture.path()).unwrap(),
+        recovered_bytes,
+        "recovery repeated after the orphan was persisted"
+    );
+    assert_eq!(
+        server.count.load(Ordering::SeqCst),
+        1,
+        "recovery replayed the provider request"
+    );
+    fixture
+        .service
+        .send(
+            &thread.id,
+            &request("explicit retry", &["retry"]),
+            "disk-retry-command",
+        )
+        .await
+        .unwrap();
+    let retry = server.next_request().await;
+    assert_eq!(
+        retry.body["messages"],
+        json!([
+            {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
+            {"role":"user","content":"explicit retry"},
+        ])
+    );
+    let done = fixture.settled(&thread.id).await;
+    fixture.idle().await;
+    assert_eq!(
+        done.exchanges[0].responses[0].status,
+        ChatResponseStatus::Interrupted
+    );
+    assert_eq!(done.exchanges[0].responses[0].text, "durable partial");
+    assert_eq!(
+        done.exchanges[1].responses[0].status,
+        ChatResponseStatus::Completed
+    );
+    assert_eq!(done.exchanges[1].responses[0].text, "recovered answer");
+    assert_eq!(server.count.load(Ordering::SeqCst), 2);
+    let reopened = JsonWorkbenchStore::open(fixture.path())
+        .unwrap()
+        .get(&thread.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened).unwrap(),
+        serde_json::to_value(done).unwrap()
+    );
+}

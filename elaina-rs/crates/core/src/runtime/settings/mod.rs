@@ -31,6 +31,7 @@ mod tts_export;
 mod social_account_read;
 mod social_account_write;
 mod tasks;
+mod workbench;
 mod write;
 
 impl super::AppRuntime {

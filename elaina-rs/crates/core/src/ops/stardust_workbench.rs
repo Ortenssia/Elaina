@@ -1,0 +1,484 @@
+//! Hidden executable acceptance through the production Settings command path.
+//! Uses only the reliability harness's disposable root and loopback providers.
+use crate::domain::stardust::workbench::{ChatSendAccepted, ChatThread};
+use crate::infra::database::json_workbench::JsonWorkbenchStore;
+use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
+use crate::interface::command::{AppCommand, CommandKind};
+use crate::runtime::AppRuntime;
+use crate::{AppError, Result};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
+
+fn require(value: bool, message: &str) -> Result<()> {
+    if value {
+        Ok(())
+    } else {
+        Err(AppError::Other(format!(
+            "Stardust workbench fixture: {message}"
+        )))
+    }
+}
+async fn command(runtime: &AppRuntime, kind: CommandKind, payload: Value) -> Result<Value> {
+    let result = runtime
+        .dispatch(
+            AppCommand::new(
+                crate::interface::new_protocol_id("chat-smoke"),
+                "ui.frontend",
+                "runtime.elaina",
+                kind,
+            )
+            .with_payload(payload),
+        )
+        .await?;
+    require(result.ok, &format!("command failed: {:?}", result.error))?;
+    Ok(result.payload)
+}
+async fn write(runtime: &AppRuntime, payload: Value) -> Result<Value> {
+    command(runtime, CommandKind::SettingsWrite, payload).await
+}
+async fn read_thread(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+    Ok(serde_json::from_value(
+        command(
+            runtime,
+            CommandKind::SettingsRead,
+            json!({"scope":"stardust_chat_thread","thread_id":id}),
+        )
+        .await?,
+    )?)
+}
+async fn send(
+    runtime: &AppRuntime,
+    id: &str,
+    input: &str,
+    models: Value,
+    extra: Value,
+) -> Result<ChatSendAccepted> {
+    let mut payload =
+        json!({"action":"stardust_chat_send","thread_id":id,"input":input,"models":models});
+    if let Some(extra) = extra.as_object() {
+        payload.as_object_mut().unwrap().extend(extra.clone());
+    }
+    Ok(serde_json::from_value(write(runtime, payload).await?)?)
+}
+async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let thread = read_thread(runtime, id).await?;
+            if thread
+                .exchanges
+                .iter()
+                .flat_map(|e| &e.responses)
+                .all(|r| !r.status.is_active())
+            {
+                return Ok(thread);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| AppError::Other("Workbench responses did not settle".into()))?
+}
+struct Captured {
+    body: Value,
+    headers: String,
+    reply: oneshot::Sender<String>,
+    delivery: oneshot::Receiver<()>,
+}
+struct Server {
+    base_url: String,
+    requests: mpsc::Receiver<Captured>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Server {
+    async fn new() -> Result<Self> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}/v1", listener.local_addr()?);
+        let (tx, requests) = mpsc::channel(16);
+        let task = tokio::spawn(async move {
+            let mut jobs = tokio::task::JoinSet::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                let tx = tx.clone();
+                jobs.spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(6), serve(stream, tx)).await;
+                });
+            }
+        });
+        Ok(Self {
+            base_url,
+            requests,
+            task,
+        })
+    }
+    async fn next(&mut self) -> Result<Captured> {
+        tokio::time::timeout(Duration::from_secs(5), self.requests.recv())
+            .await
+            .map_err(|_| AppError::Other("Missing loopback chat request".into()))?
+            .ok_or_else(|| AppError::Other("Loopback chat server stopped".into()))
+    }
+}
+async fn serve(mut stream: tokio::net::TcpStream, tx: mpsc::Sender<Captured>) -> Result<()> {
+    let mut bytes = Vec::new();
+    let (offset, length, headers) = loop {
+        let mut part = [0; 4096];
+        let count = stream.read(&mut part).await?;
+        if count == 0 || bytes.len() > 1024 * 1024 {
+            return Err(AppError::Other("Invalid chat fixture request".into()));
+        }
+        bytes.extend_from_slice(&part[..count]);
+        if let Some(offset) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..offset]).into_owned();
+            let length = headers
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                .filter(|n| *n <= 1024 * 1024)
+                .ok_or_else(|| AppError::Other("Invalid fixture content length".into()))?;
+            break (offset + 4, length, headers);
+        }
+    };
+    while bytes.len() < offset + length {
+        let mut part = [0; 4096];
+        let count = stream.read(&mut part).await?;
+        if count == 0 {
+            return Err(AppError::Other("Truncated fixture body".into()));
+        }
+        bytes.extend_from_slice(&part[..count]);
+    }
+    let body = serde_json::from_slice(&bytes[offset..offset + length])?;
+    let (reply, rx) = oneshot::channel();
+    let (done, delivery) = oneshot::channel();
+    tx.send(Captured {
+        body,
+        headers,
+        reply,
+        delivery,
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))?;
+    let text = rx.await.map_err(|e| AppError::Other(e.to_string()))?;
+    let sse = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        json!({"choices":[{"delta":{"content":text},"finish_reason":null}]})
+    );
+    let delivered = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",sse.len()).as_bytes()).await;
+    let _ = done.send(());
+    delivered?;
+    Ok(())
+}
+async fn answer(captured: Captured, text: &str) -> Result<()> {
+    captured
+        .reply
+        .send(text.into())
+        .map_err(|_| AppError::Other("Loopback response receiver gone".into()))?;
+    tokio::time::timeout(Duration::from_secs(5), captured.delivery)
+        .await
+        .map_err(|_| AppError::Other("Loopback delivery did not finish".into()))?
+        .map_err(|_| AppError::Other("Loopback delivery task stopped".into()))
+}
+async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
+    let before = std::fs::read(path)?;
+    let result = runtime
+        .dispatch(
+            AppCommand::new(
+                crate::interface::new_protocol_id("chat-reject"),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(payload),
+        )
+        .await;
+    require(
+        result.map(|r| !r.ok).unwrap_or(true),
+        "invalid send succeeded",
+    )?;
+    require(
+        std::fs::read(path)? == before,
+        "rejected send mutated stored history",
+    )
+}
+
+fn memory_domain_snapshot(mut snapshot: Value) -> Value {
+    // Diagnostics includes the shared authorization ledger. Executed commands
+    // must add audit rows; retain all business-memory fields and grants.
+    snapshot
+        .as_object_mut()
+        .expect("memory snapshot object")
+        .remove("security_audit_log");
+    snapshot["counts"]
+        .as_object_mut()
+        .expect("memory counts object")
+        .remove("security_audit_log");
+    snapshot
+}
+
+async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) -> Result<Value> {
+    let mut server = Server::new().await?;
+    let memory_before = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
+    let character_before = serde_json::to_value(runtime.repo.get_all_character_states()?)?;
+    let models = json!([{"provider":"chat-fixture","model":"plain-a"},{"provider":"chat-fixture","model":"plain-b"}]);
+    let first=write(runtime,json!({"action":"upsert_provider_config","provider_id":"chat-fixture","expected_provider":null,
+        "provider":{"base_url":server.base_url,"api_key":"first-local-key","temperature":0.25,"max_tokens":512,"timeout_seconds":5}})).await?;
+    let mut defaults = serde_json::to_value(&baseline.stardust)?;
+    defaults["workbench"] = json!({"chat":{"defaultModels":models,"systemPrompt":"OWNED_CHAT_SYSTEM","maxContextMessages":40},
+        "translation":{"defaultModels":[{"provider":"chat-fixture","model":"translate"}],"sourceLanguage":"en","targetLanguage":"zh"}});
+    write(runtime,json!({"action":"save_stardust_config","stardust":defaults,"expected_stardust":baseline.stardust})).await?;
+    let chat: ChatThread = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_create","purpose":"chat","title":"Fixture comparison"}),
+        )
+        .await?,
+    )?;
+    require(
+        chat.settings.models.len() == 2 && chat.settings.system_prompt == "OWNED_CHAT_SYSTEM",
+        "new thread did not capture chat defaults",
+    )?;
+    let store_path = root.join("Data/Runtime/Stardust/workbench.json");
+    rejected(runtime,&store_path,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":models,"attachment_refs":[{"id":"unknown","revision":1}]})).await?;
+    rejected(
+        runtime,
+        &store_path,
+        json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":[]}),
+    )
+    .await?;
+    let accepted = send(
+        runtime,
+        &chat.id,
+        "literal first question",
+        models.clone(),
+        Value::Null,
+    )
+    .await?;
+    require(
+        accepted.thread.exchanges[0]
+            .responses
+            .iter()
+            .all(|r| r.status == crate::domain::stardust::workbench::ChatResponseStatus::Queued),
+        "acceptance did not contain persisted queued responses",
+    )?;
+    let first_request = server.next().await?;
+    let second_request = server.next().await?;
+    for captured in [first_request, second_request] {
+        require(
+            captured.body["stream"] == true && captured.body.get("tools").is_none(),
+            "chat did not use plain streaming",
+        )?;
+        require(
+            captured.body["messages"][0]["content"] == "OWNED_CHAT_SYSTEM"
+                && captured.body["messages"][1]["content"] == "literal first question",
+            "request mixed unrelated context",
+        )?;
+        let model = captured.body["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        require(
+            matches!(model.as_str(), "plain-a" | "plain-b"),
+            "unexpected model fallback",
+        )?;
+        answer(captured, &format!("answer-{model}")).await?;
+    }
+    let comparison = settled(runtime, &chat.id).await?;
+    let exchange = &comparison.exchanges[0];
+    require(
+        exchange.responses.len() == 2
+            && exchange.responses.iter().all(|r| {
+                r.status == crate::domain::stardust::workbench::ChatResponseStatus::Completed
+                    && r.text == format!("answer-{}", r.route.model)
+            }),
+        "comparison answers lost identity",
+    )?;
+    rejected(runtime,&store_path,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"unselected","models":[models[0].clone()]})).await?;
+    let selected = exchange
+        .responses
+        .iter()
+        .find(|r| r.route.model == "plain-b")
+        .unwrap();
+    write(runtime,json!({"action":"stardust_chat_select_response","thread_id":chat.id,"exchange_id":exchange.id,"response_id":selected.id})).await?;
+    let mut rotated = first["providers"]["chat-fixture"].clone();
+    rotated["api_key"] = json!("rotated-local-key");
+    rotated["temperature"] = json!(0.5);
+    write(runtime,json!({"action":"upsert_provider_config","provider_id":"chat-fixture","provider":rotated,"expected_provider":first["providers"]["chat-fixture"]})).await?;
+    send(
+        runtime,
+        &chat.id,
+        "follow selected answer",
+        json!([models[0].clone()]),
+        Value::Null,
+    )
+    .await?;
+    let continuation = server.next().await?;
+    require(
+        continuation.body["messages"][2]["content"] == "answer-plain-b"
+            && !continuation.body.to_string().contains("answer-plain-a"),
+        "continuation combined competitors",
+    )?;
+    require(
+        continuation
+            .headers
+            .to_ascii_lowercase()
+            .contains("bearer rotated-local-key")
+            && continuation.body["temperature"] == 0.5,
+        "next turn retained old provider snapshot",
+    )?;
+    answer(continuation, "continued plain text").await?;
+    settled(runtime, &chat.id).await?;
+    let translation:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"translation","title":"Fixture translation"})).await?)?;
+    require(
+        translation.settings.models[0].model == "translate"
+            && translation.settings.system_prompt.is_empty(),
+        "translation inherited chat defaults",
+    )?;
+    send(
+        runtime,
+        &translation.id,
+        "Hello world",
+        json!([{"provider":"chat-fixture","model":"translate"}]),
+        json!({"languages":{"sourceLanguage":"en","targetLanguage":"zh"}}),
+    )
+    .await?;
+    let translation_request = server.next().await?;
+    require(
+        translation_request.body["messages"][0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("from en to zh")
+            && translation_request.body["messages"][1]["content"] == "Hello world",
+        "translation request ignored languages/input",
+    )?;
+    answer(translation_request, "你好，世界").await?;
+    let translated = settled(runtime, &translation.id).await?;
+    require(
+        translated.exchanges[0].responses[0].text == "你好，世界",
+        "translation output was altered",
+    )?;
+    let stopping = send(
+        runtime,
+        &chat.id,
+        "cancel held provider",
+        json!([models[0].clone()]),
+        Value::Null,
+    )
+    .await?;
+    let held = server.next().await?;
+    write(runtime,json!({"action":"stardust_chat_cancel","thread_id":chat.id,"exchange_id":stopping.exchange_id,"response_id":stopping.response_ids[0]})).await?;
+    answer(held, "LATE_MUST_NOT_REVIVE").await?;
+    let stopped = settled(runtime, &chat.id).await?;
+    require(
+        stopped.exchanges.last().unwrap().responses[0].status
+            == crate::domain::stardust::workbench::ChatResponseStatus::Cancelled,
+        "cancelled response revived",
+    )?;
+    require(
+        !serde_json::to_string(&stopped)?.contains("LATE_MUST_NOT_REVIVE"),
+        "late cancelled answer persisted",
+    )?;
+    let renamed:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_rename","thread_id":chat.id,"title":"Renamed durable chat"})).await?)?;
+    require(renamed.title == "Renamed durable chat", "rename failed")?;
+    let reopened = JsonWorkbenchStore::open(&store_path)?;
+    require(
+        serde_json::to_value(reopened.get(&chat.id)?)? == serde_json::to_value(&renamed)?,
+        "reopened history differs",
+    )?;
+    let summaries = command(
+        runtime,
+        CommandKind::SettingsRead,
+        json!({"scope":"stardust_chat_threads","purpose":"translation"}),
+    )
+    .await?;
+    require(
+        summaries.as_array().is_some_and(|items| {
+            items.iter().any(|t| t["id"] == translation.id)
+                && items.iter().all(|t| t["purpose"] == "translation")
+        }),
+        "thread summary purpose filter failed",
+    )?;
+    let deleted = write(
+        runtime,
+        json!({"action":"stardust_chat_delete","thread_id":translation.id}),
+    )
+    .await?;
+    require(
+        deleted["deleted"] == true
+            && runtime
+                .stardust
+                .workbench_chat()?
+                .read_thread(&translation.id)
+                .is_err(),
+        "delete did not remove history",
+    )?;
+    let memory_after = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
+    require(
+        memory_after["counts"]["security_audit_log"]
+            .as_i64()
+            .unwrap_or(0)
+            > memory_before["counts"]["security_audit_log"]
+                .as_i64()
+                .unwrap_or(0),
+        "production commands bypassed the authorization audit ledger",
+    )?;
+    require(
+        memory_domain_snapshot(memory_after) == memory_domain_snapshot(memory_before)
+            && serde_json::to_value(runtime.repo.get_all_character_states()?)? == character_before,
+        "workbench changed Lumos business memory or character state",
+    )?;
+    let current = runtime.current_runtime_config();
+    let mut unchanged = serde_json::to_value(&current)?;
+    let mut original = serde_json::to_value(baseline)?;
+    for field in ["providers", "stardust"] {
+        unchanged.as_object_mut().unwrap().remove(field);
+        original.as_object_mut().unwrap().remove(field);
+    }
+    require(
+        unchanged == original,
+        "workbench changed unrelated configuration",
+    )?;
+    Ok(
+        json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
+        "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
+        "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"lumos_memory_and_settings_unchanged":true,
+        "authorization_audit_ledger_retained":true}),
+    )
+}
+pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
+    let baseline = load_runtime_config(&root.join("Config"))?;
+    let result = run_inner(runtime, root, &baseline).await;
+    let restored = async {
+        for thread in runtime.stardust.workbench_chat()?.list_threads()? {
+            runtime
+                .stardust
+                .workbench_chat()?
+                .delete_thread(&thread.id)?;
+        }
+        write(
+            runtime,
+            json!({"action":"save_stardust_config","stardust":baseline.stardust}),
+        )
+        .await?;
+        write(
+            runtime,
+            json!({"action":"save_runtime_config","config":baseline}),
+        )
+        .await?;
+        Ok::<(), AppError>(())
+    }
+    .await;
+    match (result, restored) {
+        (Ok(report), Ok(())) => Ok(report),
+        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+        (Err(error), Err(restore)) => Err(AppError::Other(format!(
+            "{error}; fixture restore failed: {restore}"
+        ))),
+    }
+}

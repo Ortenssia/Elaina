@@ -112,7 +112,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  const navRect=document.querySelector('nav[aria-label="Stardust 工作区"]').getBoundingClientRect();
  const workspaceRect=document.querySelector('[data-stardust-workspace]').getBoundingClientRect();
  assert(navRect.width>=176&&navRect.right<=workspaceRect.left+1&&workspaceRect.right<=rect.right,'sidebar workspace sizing');
- assert(document.querySelectorAll('[data-stardust-navigation]').length===5,'unexpected placeholder routes');
+ assert(document.querySelectorAll('[data-stardust-navigation]').length===7,'unexpected placeholder routes');
 
  nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
  assert(initialCatalogRelease,'initial catalog request missing');
@@ -139,11 +139,11 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  await choose('stardust-model-primary',JSON.stringify(['Alpha','manual-c']));
  document.querySelector('[data-stardust-global-settings] details').open=true;
  await input('默认角色设定','edited chapter draft');await input('每轮最大段数','8');
- saved.stardust.persona='external chapter change';btn('保存篇章默认设置').click();await wait(()=>document.body.textContent.includes('fixture Stardust conflict'));
+ saved.stardust.persona='external chapter change';btn('保存全部默认设置').click();await wait(()=>document.body.textContent.includes('fixture Stardust conflict'));
  assert(field('默认角色设定').value==='edited chapter draft','CAS conflict lost draft');
  btn('重新读取配置').click();await wait(()=>field('默认角色设定').value==='external chapter change');
  await choose('stardust-model-primary',JSON.stringify(['Alpha','manual-c']));await input('默认角色设定','persisted chapter');await input('每轮最大段数','8');
- btn('保存篇章默认设置').click();await wait(()=>saved.stardust.persona==='persisted chapter'&&!close().disabled);
+ btn('保存全部默认设置').click();await wait(()=>saved.stardust.persona==='persisted chapter'&&!close().disabled);
  assert(saved.stardust.modelPrimary.model==='manual-c'&&saved.stardust.maxBeats===8,'defaults not persisted');
  assert(canonical(saved.stardust.promptPresets)===canonical(prompts)&&saved.stardust.cardImportEnabled&&saved.stardust.futureWorkspace.retained,'chapter/additive settings overwritten');
  assert(JSON.stringify(ownedUnchanged)===JSON.stringify({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other}),'unrelated owners changed');

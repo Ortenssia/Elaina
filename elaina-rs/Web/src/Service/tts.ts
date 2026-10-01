@@ -137,6 +137,23 @@ export interface ConversationPromptPresetsSettings {
   preferCharacterPrompts: boolean;
 }
 
+export interface StardustChatDefaults {
+  defaultModels: ModelRoute[];
+  systemPrompt: string;
+  maxContextMessages: number;
+}
+
+export interface StardustTranslationDefaults {
+  defaultModels: ModelRoute[];
+  sourceLanguage: string;
+  targetLanguage: string;
+}
+
+export interface StardustWorkbenchConfig {
+  chat: StardustChatDefaults;
+  translation: StardustTranslationDefaults;
+}
+
 export interface StardustConfig {
   modelPrimary: ModelRoute;
   modelBackup: ModelRoute | null;
@@ -150,6 +167,7 @@ export interface StardustConfig {
   speechLookahead: number;
   cardImportEnabled: boolean;
   promptPresets: ConversationPromptPresetsSettings;
+  workbench: StardustWorkbenchConfig;
 }
 
 export type CompanionExpansionBias = "concise" | "balanced" | "rich";
@@ -362,6 +380,21 @@ const boundedInteger = (
 export function normalizeStardustConfig(config: StardustConfig): StardustConfig {
   return {
     ...config,
+    workbench: {
+      ...config.workbench,
+      chat: {
+        ...config.workbench?.chat,
+        defaultModels: (config.workbench?.chat?.defaultModels ?? []).map((route) => ({ ...route })),
+        systemPrompt: config.workbench?.chat?.systemPrompt ?? "",
+        maxContextMessages: boundedInteger(config.workbench?.chat?.maxContextMessages, 2, 200, 40),
+      },
+      translation: {
+        ...config.workbench?.translation,
+        defaultModels: (config.workbench?.translation?.defaultModels ?? []).map((route) => ({ ...route })),
+        sourceLanguage: config.workbench?.translation?.sourceLanguage ?? "auto",
+        targetLanguage: config.workbench?.translation?.targetLanguage ?? "zh",
+      },
+    },
     promptPresets: {
       enabled: config.promptPresets?.enabled ?? false,
       selectedPresetId: config.promptPresets?.selectedPresetId ?? "",

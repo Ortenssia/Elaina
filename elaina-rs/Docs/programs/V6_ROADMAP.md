@@ -4606,3 +4606,130 @@ translation, drawing, generic Agent, Agent Code and actual harness installation/
 adapters, knowledge collections, document/image attachments and durable notes.
 These are not marked complete or represented by placeholder navigation. Manual
 visual ergonomics, live-provider quality and other OS packaging are unverified.
+
+### Ordinary chat, model comparison and translation — implementation plan
+
+Baseline: 6ec6c1e is committed and pushed to the existing origin/main; checkout
+was clean. This is the next complete update; drawing and coding implementation
+start after its verification and commit.
+
+- Add independent `stardust.workbench.chat` defaults (`defaultModels`,
+  `systemPrompt`, `maxContextMessages`) and `translation` defaults
+  (`defaultModels`, `sourceLanguage`, `targetLanguage`). Defaults never inherit
+  chapter prompts, Lumos routes/persona/memory, global AgentProfile or tools.
+- Add owned records/store/service under domain/stardust/workbench,
+  infra/database/json_workbench and service/stardust/workbench. Inject data
+  roots and fresh shared configuration through platform composition. Atomic
+  durable threads contain exchanges and separately identified model answers;
+  persist accepted input/status before network execution and retain partial
+  text/errors. Reopen marks unfinished answers interrupted, without replay.
+- SettingsRead `stardust_chat_threads` and `stardust_chat_thread` return owned
+  summaries/full records. SettingsWrite `stardust_chat_create`, `_rename`,
+  `_delete`, `_send`, `_select_response`, `_cancel` provide real lifecycle.
+  Send payload uses `thread_id`, `input`, explicit `models` (one to four),
+  optional `parent_response_id`, optional resource references and optional
+  translation language choices. Backend generates exchange/response IDs and
+  returns acceptance IDs; ObjectEvents carry fixed Stardust/chat or translation
+  identity, route, sequence/revision and operation IDs. No DialogueEvent mirroring.
+- Each explicitly selected model runs independently with no hidden backup
+  fanout. Preserve route/status/text/error identity. A continued comparison
+  must select one completed answer; freeze its ancestor chain and never combine
+  competing responses. Cancellation uses exact thread/exchange/response IDs,
+  drops stream waits promptly and prevents late writes reviving terminal state.
+- Reuse neutral provider clients and plain model_execution streaming. Reject
+  invalid/nonexistent routes and unsupported nonempty resource references until
+  the real attachment/knowledge resolver is composed. Do not add fake controls
+  or claim source grounding. Prepare immutable context DTOs without a dependency
+  cycle so later attachments/notes/collections can be injected.
+- Wire actual chat/comparison and translation workspaces, durable selection,
+  create/rename/delete, explicit model/language controls, streamed answers,
+  individual/all stop, errors and reload/restart history. Global settings expose
+  these defaults independently of chapter settings. Preserve existing workspaces
+  and their close/busy ownership; background turns remain recoverable on reopen.
+- Verify loopback HTTP request bodies, plain streaming, concurrent model
+  identity, failed/partial/cancelled answers, explicit continuation ancestry,
+  translation request/output, store reopen/interruption and other-owner
+  isolation. Actual App/controller/native commands must exercise the same
+  production routes; full Web gates, relevant Rust tests/workspace check,
+  rebuilt/deployed exact Startup acceptance and task-only commit/push.
+- Risks: bounded histories/streams and atomic persistence must fail explicitly
+  without data loss; stale events/results are fenced by IDs/revisions. Capture
+  configuration per admitted operation while subsequent requests read new
+  defaults. No paid calls or user histories are used for deterministic tests.
+
+### Ordinary chat, model comparison and translation — result
+
+Completed update. Commit name:
+`feat(stardust): add durable chat comparison and translation`.
+
+- Added independent workbench defaults and owned durable chat/translation
+  records. Each new thread captures its defaults; each admitted request captures
+  fresh shared provider settings. Explicit one-to-four models stream independent
+  answers without backup fanout, chapter/persona prompts, tools or Lumos memory.
+- Added production Settings commands, standalone chat/translation navigation,
+  model/language choices, literal input preservation, comparison selection and
+  selected ancestry, rename/delete, individual/all cancellation, partial error
+  retention and restart interruption without automatic replay. Per-response
+  sequences allow interleaved models while terminal responses remain fenced.
+- Atomic storage publishes cache/events after successful replacement. A disk
+  failure preserves admitted input and durable partial output. Read/list/send
+  reconcile active rows that have no execution task into durable Interrupted
+  records after writable storage returns; failed recovery remains an error.
+- Resource references are currently rejected before mutation/networking. The
+  next update supplies their actual resolver and usable attachment/knowledge/
+  note surfaces; this update does not advertise placeholder resource controls.
+
+Verified on Windows with native Cargo/Node and hidden Edge:
+
+- `cargo test -p elaina-core --lib workbench`: 12 passed, including two defaults
+  tests and ten real loopback HTTP/SSE groups for provider snapshots, translation,
+  plain requests, independent comparison, selected ancestry, complete context
+  pairs, partial failures/retry, cancellation, deletion, restart and induced
+  atomic-write failure followed by persisted recovery.
+- `cargo test -p elaina-core --lib runtime::settings::`: 17 passed, retaining
+  shared-provider CAS, unrelated-owner, chapter card/prompt and failure guards.
+- `cargo check --workspace`: passed. Frontend refresh was suppressed only for
+  this check; the final deployment used the freshly built current frontend and
+  retained the build script's freshness verification.
+- Full Web build passed, including the new chat protocol gate. Both real
+  App/React harnesses passed against `index-DZYQyMZ1.css`: existing frame/settings/
+  chapter harness ten groups; chat/translation harness thirteen groups, eight
+  sends and four cancellations. Covered pre-ack streaming, sequence/identity
+  fences, comparison continuation, failed/partial responses, stop/retry,
+  background close/remount without send replay, interrupted recovery, stale
+  reads/errors, rename/delete failures, independent defaults, four-model and
+  empty-choice behavior, malformed acknowledgements and preserved drafts.
+  Comparison cards measured 394px side by side, and the composer stayed inside
+  the single clipped 1px/16px/no-shadow frame.
+- Exact deployed `Startup/elaina-tauri-debug.exe --reliability-smoke`: process
+  exit 0, report `ok=true`, all thirteen `stardust_workbench` flags true through
+  actual runtime commands and loopback streams. All ten global-settings flags
+  and existing native frame acceptance remained true. Native hidden platform
+  inner/outer dimensions matched at 2000 by 1440 with no native shadow/insets.
+- `git diff --check`: passed. Logs and failed/accepted exact-artifact reports
+  are retained in ignored `elaina-rs/target/workbench-checks/`.
+
+Problems resolved during acceptance:
+
+- The retired `defaultMode` literal check also matched `defaultModels`; limited
+  it to exact identifier boundaries while preserving the retirement ban.
+- The existing restart fixture used the newly recovering service read before
+  reopening storage, incorrectly expecting a second revision increment. Its
+  baseline now reads the durable store and asserts unfinished preconditions.
+- Initial exact-artifact memory equality included the shared security audit
+  log, which correctly grows when commands execute. The fixture now compares
+  all business-memory fields/counts, grants and character states unchanged,
+  while separately requiring the authorization audit count to increase. That
+  failed report was rejected; the rebuilt exact artifact passed every flag.
+
+Startup sync: supported `scripts/deploy-debug.ps1 -SkipWeb -NoRestart` completed.
+Final built/deployed SHA-256:
+`602B078FA1AB6ADDD01CE72781E46AEF1618CAF007AF27852D5F944EB05DD940`.
+Embedded entry `assets/index-nqHwbqID.js`; CSS `assets/index-DZYQyMZ1.css`.
+No running copy was stopped/restarted and no OS login Startup folder changed.
+
+Remaining full-goal work: actual knowledge collections, document/image
+attachments, notes, drawing, generic Agent, Agent Code and installed Pi/DeepSeek
+harness adapters. This result completes the chat/translation update only.
+Histories and output have explicit bounds; paid/live-provider quality, manual
+visual ergonomics and other OS packaging remain unverified.

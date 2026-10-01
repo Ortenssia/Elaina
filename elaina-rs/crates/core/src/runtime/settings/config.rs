@@ -395,6 +395,9 @@ impl super::super::AppRuntime {
                         ))))
                     }
                 };
+                if let Err(error) = stardust.workbench.validate() {
+                    return Some(Err(error));
+                }
                 let config = {
                     let _config_write = runtime_config_write_lock().lock().await;
                     let current = match load_runtime_config(&get_config_dir()) {

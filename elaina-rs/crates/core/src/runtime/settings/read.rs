@@ -68,6 +68,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_conversation_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_workbench_read(scope, command) {
+            return result;
+        }
         if let Some(result) = self.dispatch_coding_agent_read(scope, command) {
             return result;
         }

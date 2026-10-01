@@ -107,7 +107,7 @@ if (
 ) {
   violations.push("every companion dialogue source must carry the configured canonical session instead of using an implicit default");
 }
-if (/defaultMode|voiceNarration/.test(files.tts + files.settings)) {
+if (/\b(?:defaultMode|voiceNarration)\b/.test(files.tts + files.settings)) {
   violations.push("removed default-mode or narration-voice configuration remains in Web types/settings");
 }
 if (

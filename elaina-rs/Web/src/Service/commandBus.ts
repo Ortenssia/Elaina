@@ -16,6 +16,7 @@ export interface MemoryJobsSnapshot {
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatThread, StardustChatThreadSummary } from "./stardustChatTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1532,6 +1533,52 @@ export const commandBus = {
         expected_provider: expectedProvider,
       },
     ),
+
+  getStardustChatThreads: (purpose?: StardustChatPurpose) =>
+    dispatchProtocolPayload<StardustChatThreadSummary[]>("runtime.elaina", "settings_read", {
+      scope: "stardust_chat_threads", ...(purpose === undefined ? {} : { purpose }),
+    }),
+
+  getStardustChatThread: (threadId: string) =>
+    dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_read", {
+      scope: "stardust_chat_thread", thread_id: threadId,
+    }),
+
+  createStardustChatThread: (purpose: StardustChatPurpose, title: string, settings?: StardustChatSettings) =>
+    dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_create", purpose, title,
+      ...(settings === undefined ? {} : { settings }),
+    }),
+
+  renameStardustChatThread: (threadId: string, title: string) =>
+    dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_rename", thread_id: threadId, title,
+    }),
+
+  deleteStardustChatThread: (threadId: string) =>
+    dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_delete", thread_id: threadId,
+    }),
+
+  sendStardustChat: (request: StardustChatSendRequest) =>
+    dispatchProtocolPayload<StardustChatAccepted>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_send", thread_id: request.threadId,
+      input: request.input, models: request.models,
+      ...(request.parentResponseId === undefined ? {} : { parent_response_id: request.parentResponseId }),
+      ...(request.languages === undefined ? {} : { languages: request.languages }),
+    }),
+
+  selectStardustChatResponse: (threadId: string, exchangeId: string, responseId: string) =>
+    dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_select_response", thread_id: threadId,
+      exchange_id: exchangeId, response_id: responseId,
+    }),
+
+  cancelStardustChat: (threadId: string, exchangeId: string, responseId?: string) =>
+    dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_cancel", thread_id: threadId, exchange_id: exchangeId,
+      ...(responseId === undefined ? {} : { response_id: responseId }),
+    }),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────
 

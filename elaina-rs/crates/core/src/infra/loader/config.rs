@@ -16,6 +16,8 @@ mod budgets;
 mod document;
 mod stardust_prompts;
 pub use stardust_prompts::{StardustPromptPreset, StardustPromptPresets};
+mod workbench;
+pub use workbench::{StardustChatDefaults, StardustTranslationDefaults, StardustWorkbenchConfig};
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
 
@@ -208,6 +210,7 @@ impl ProactiveTopicResearchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct StardustConfig {
+    pub workbench: StardustWorkbenchConfig,
     pub model_primary: ModelRoute,
     pub model_backup: Option<ModelRoute>,
     pub persona: String,
@@ -225,6 +228,7 @@ pub struct StardustConfig {
 impl Default for StardustConfig {
     fn default() -> Self {
         Self {
+            workbench: StardustWorkbenchConfig::default(),
             model_primary: ModelRoute {
                 provider: "MainmodelAPI".into(),
                 model: "deepseek-v4-flash".into(),

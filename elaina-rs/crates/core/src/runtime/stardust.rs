@@ -3,6 +3,7 @@
 use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::interface::ActivityStore;
 use crate::service::stardust::conversation::ConversationService;
+use crate::service::stardust::workbench::WorkbenchChatService;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -10,6 +11,7 @@ pub struct StardustPlatform {
     pub conversations: Arc<JsonConversationStore>,
     pub(crate) activities: ActivitySubsystem,
     conversation_service: OnceLock<Arc<ConversationService>>,
+    workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
 }
 
 impl StardustPlatform {
@@ -21,6 +23,7 @@ impl StardustPlatform {
             conversations,
             activities: ActivitySubsystem::new(activity_store),
             conversation_service: OnceLock::new(),
+            workbench_chat: OnceLock::new(),
         }
     }
     pub fn attach_conversation_service(
@@ -33,6 +36,25 @@ impl StardustPlatform {
     }
     pub fn conversation_service(&self) -> Option<Arc<ConversationService>> {
         self.conversation_service.get().cloned()
+    }
+
+    pub(crate) fn compose_workbench_chat(&self, service: crate::Result<Arc<WorkbenchChatService>>) {
+        if let Err(error) = &service {
+            tracing::error!("Stardust workbench chat is unavailable: {error}");
+        }
+        let _ = self
+            .workbench_chat
+            .set(service.map_err(|error| error.to_string()));
+    }
+
+    pub fn workbench_chat(&self) -> crate::Result<Arc<WorkbenchChatService>> {
+        match self.workbench_chat.get() {
+            Some(Ok(service)) => Ok(service.clone()),
+            Some(Err(error)) => Err(crate::AppError::Other(format!(
+                "Stardust 聊天存储不可用：{error}"
+            ))),
+            None => Err(crate::AppError::Other("Stardust 聊天尚未初始化".into())),
+        }
     }
 }
 

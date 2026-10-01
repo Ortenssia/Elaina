@@ -240,6 +240,19 @@ impl AppRuntime {
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
         };
+        let workbench_config = runtime.config.clone();
+        runtime.stardust.compose_workbench_chat(
+            crate::service::stardust::workbench::WorkbenchChatService::new(
+                project_root,
+                Arc::new(move || {
+                    workbench_config
+                        .read()
+                        .map(|config| config.clone())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+                }),
+                runtime.event_bus.clone(),
+            ),
+        );
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }

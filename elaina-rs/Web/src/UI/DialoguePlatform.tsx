@@ -9,6 +9,7 @@ import StardustActivityPanel from "./StardustActivityPanel";
 import ThornRuinsActivityRenderer from "./ThornRuinsActivityRenderer";
 import WerewolfActivityRenderer from "./WerewolfActivityRenderer";
 import StardustGlobalSettings from "./StardustGlobalSettings";
+import StardustChatWorkspace from "./StardustChatWorkspace";
 
 export interface DialoguePlatformModel {
   show: boolean;
@@ -31,10 +32,12 @@ interface DialogueHistoryMessage {
   timestamp: string;
 }
 
-type PlatformView = "memories" | "history" | "conversation" | "activities" | "stardust" | "settings";
+type PlatformView = "memories" | "history" | "conversation" | "activities" | "stardust" | "settings" | "chat" | "translation";
 
 const PLATFORM_NAVIGATION: [PlatformView, string, string][] = [
   ["memories", "工作台", "✦"],
+  ["chat", "普通聊天", "◌"],
+  ["translation", "翻译", "文"],
   ["conversation", "演绎篇章", "☽"],
   ["history", "日常回忆", "◷"],
   ["activities", "权威活动", "✧"],
@@ -69,6 +72,8 @@ const normalizeHistory = (rows: unknown[]): DialogueHistoryMessage[] => rows.fla
 
 const viewHeading = (view: PlatformView) => {
   switch (view) {
+    case "chat": return ["普通聊天", "选择模型，比较回答并继续对话"];
+    case "translation": return ["翻译", "保存原文、语言与各模型译文"];
     case "history": return ["日常回忆", "翻阅与 Lumos 相处时留下的日常记录"];
     case "conversation": return ["演绎篇章", "在专用时间线中继续角色与场景的旅程"];
     case "activities": return ["权威活动", "规则、身份与随机由运行时裁决"];
@@ -250,6 +255,14 @@ export default function DialoguePlatform({ actions, model }: Props) {
       {view === "memories" && (
         <main className="min-h-0 flex-1 overflow-y-auto bg-[radial-gradient(circle_at_top,rgba(124,58,237,0.12),transparent_38%)] p-8">
           <div className="mx-auto grid max-w-5xl gap-5 lg:grid-cols-2">
+            <button type="button" onClick={() => navigate("chat")} className="rounded-2xl border border-violet-300/20 bg-violet-500/[0.07] p-6 text-left transition hover:bg-violet-500/10">
+              <h4 className="text-lg font-semibold text-violet-100">普通聊天</h4>
+              <p className="mt-3 text-sm leading-7 text-zinc-400">同时向 1–4 个模型提问，独立比较回答，选择一个继续。会话与生成结果会保存到你的工作台。</p>
+            </button>
+            <button type="button" onClick={() => navigate("translation")} className="rounded-2xl border border-sky-300/15 bg-sky-500/[0.05] p-6 text-left transition hover:bg-sky-500/10">
+              <h4 className="text-lg font-semibold text-sky-100">翻译</h4>
+              <p className="mt-3 text-sm leading-7 text-zinc-400">选择源语言、目标语言与翻译模型，保留原文和译文，比较不同模型的表达。</p>
+            </button>
             <button
               type="button"
               onClick={() => setView("conversation")}
@@ -378,6 +391,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
         </main>
       )}
       {settingsVisited && <div hidden={view !== "settings"} className="min-h-0 flex-1 overflow-hidden"><StardustGlobalSettings onBusyChange={handleSettingsBusyChange} /></div>}
+      {(view === "chat" || view === "translation") && <StardustChatWorkspace key={view} purpose={view} />}
         </div>
       </div>
     </div>
