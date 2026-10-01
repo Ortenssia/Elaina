@@ -49,6 +49,9 @@ if (!hub.includes('label: "日常交谈"') || !companion.includes("expansionBias
 if (/runtimeConfig\.roleplay|RpConfig|director/.test(companion)) {
   fail("Lumos daily dialogue still owns dedicated RP state");
 }
+if (!general.includes("Lumos 对话 · 主推理核心") || general.includes("角色扮演")) {
+  fail("Lumos model-role descriptions still claim RP ownership");
+}
 if (!roleplay.includes("config.roleplay") || !roleplay.includes("篇章设置")) {
   fail("RP settings are not owned by the dedicated chapter surface");
 }

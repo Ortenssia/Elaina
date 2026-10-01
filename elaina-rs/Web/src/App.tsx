@@ -18,6 +18,7 @@ import { useCompanionWaitingSpeech } from "./Service/useCompanionWaitingSpeech";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
+import { useStardustAudioBridge } from "./Service/useStardustAudioBridge";
 import {
   listenForSkinChanges,
   listenForWardrobeConflict,
@@ -318,7 +319,7 @@ function MainWindow() {
     if (!result.didFinish) return;
 
     const voiceLanguage = runtimeConfig?.companion.tts_speech_language ?? "ja";
-    // Always prefer the backend's validated RP speech field over the
+    // Always prefer the backend's validated Lumos speech field over the
     // display-text fallback.
     let speech: string;
     if (voiceOverride !== undefined) {
@@ -383,6 +384,12 @@ function MainWindow() {
     statusText,
     wardrobeIdentity: `${runtime.snapshot.currentSkinPath}:${skinRenderRevision}`,
   });
+  useStardustAudioBridge({
+    audio: companionAudio,
+    roleplaySurfaceOpen: showPlatform,
+    roleplaySurfaceResolved: platformWindowResolved,
+    showSystemNotice,
+  });
   const companionEventBridge = useCompanionEventBridge({
     waitingSpeech,
     sessionId: runtimeConfig?.companion.session_id ?? "default",
@@ -407,8 +414,6 @@ function MainWindow() {
     addCapabilityBubble,
     dismissCapabilityBubble,
     clearAllCapabilityBubbles,
-    roleplaySurfaceOpen: showPlatform,
-    roleplaySurfaceResolved: platformWindowResolved,
     voiceEnabled,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin

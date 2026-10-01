@@ -3264,3 +3264,109 @@ Remaining risks/follow-up:
 V6.0 closure repair status: complete.
 
 Commit: `fix(activity): close V6.0 repair acceptance`.
+
+## Lumos / Stardust RP Ownership Cleanup — 2026-10-01
+
+Status: complete; verified implementation and Startup synchronization.
+
+User request: the main companion feature is Lumos. RP belongs to the
+dedicated Stardust Memories (星屑之忆) surface and must not be presented or
+implemented as part of Lumos daily conversation.
+
+Scope and implementation:
+
+- Remove RP claims from the Lumos model-role descriptions and identify the
+  primary daily-conversation role as Lumos. Keep shared model configuration
+  and existing persisted settings compatible.
+- Move dedicated RP audio-event handling out of the Companion event bridge
+  into a Stardust-owned bridge wired by the application shell. Keep the
+  shared physical audio sink and exclusive cross-window lease; do not
+  duplicate playback or weaken session/turn/grant validation.
+- Make the Lumos event bridge ignore RP-routed events. Keep RP narration,
+  chapter settings, character cards, world books, branches, and history in
+  星屑之忆; do not delete RP data or rename its wire protocol to Lumos.
+- Refresh the existing presentation/ownership gates and execute controlled
+  production-hook scenarios for valid RP playback, rejected routes, lease
+  loss, and Lumos/RP event isolation.
+
+Affected surfaces: `Web/src/App.tsx`, Companion and Stardust event bridges,
+model-role descriptions, and the existing Web ownership verification scripts.
+There are no database migrations or changes to Rust public contracts.
+
+Compatibility: all paths stay relative to the module/project roots. Existing
+Web Crypto lease, session IDs, audio grant tokens, and platform-resolution
+behavior remain authoritative on Windows and other supported WebViews.
+
+Verification / real-run plan:
+
+- Build Web with all current gates, including the executed hook harness.
+- Build the Windows debug Tauri client and sync it with
+  `scripts/deploy-debug.ps1`; record the built/deployed hash.
+- Use background production-hook execution to verify event routing and
+  ordered playback without real LLM/TTS requests or foreground UI control.
+- Run planning-record/link checks and `git diff --check`, then commit only
+  this task and push.
+
+Risk / rollback: audio ownership and listener cleanup must stay correct
+through window changes. Revert this isolated change if the executed routing
+scenarios fail. Existing RP content and settings remain readable throughout.
+
+Planned commit: `refactor(web): separate Lumos and Stardust RP ownership`.
+
+### Result Record
+
+Implemented:
+
+- The model-role UI identifies the daily primary role as Lumos conversation
+  and describes everyday memory without RP/world-setting claims. Dedicated
+  chapter settings explicitly identify Stardust Memories as the RP owner.
+- `useCompanionEventBridge` no longer holds RP playback state, grant
+  subscriptions, window state, or audio-segment processing. It rejects
+  RP-routed object events before they can alter Lumos status or playback.
+- `useStardustAudioBridge` independently subscribes to object events and owns
+  RP playback validation and lifecycle cleanup. The application shell wires
+  it to the existing sole audio sink. Existing model routes, persisted
+  settings, RP sessions, chapter content, and wire schemas remain compatible.
+- Updated ownership gates to enforce this split. Extended the production-hook
+  harness with RP/Lumos isolation, ordered and deduplicated RP audio, wrong
+  session/turn/speech rejection, shell rerenders, stale grants, grant/owner
+  revocation, window closure, restored windows, failure notices, and async
+  listener cleanup.
+
+Verified:
+
+- Windows Node.js 24.11.0: `npm run build` passed TypeScript compilation, all
+  current Web gates, executed production-hook scenarios, and Vite bundling.
+- Linux Node.js 24.21.0: the speech-ownership, RP-presentation, and
+  settings/Lumos-boundary checks passed.
+- Windows: `cargo check --workspace` passed.
+- Windows: `scripts/deploy-debug.ps1 -SkipWeb` built the debug Tauri client,
+  verified that its embedded Web bundle was current, and synchronized Startup.
+- Local Markdown links and `git diff --check` passed. The commit includes
+  this planning/result record for the repository planning guard.
+
+Startup sync:
+
+- `target/debug/elaina-tauri.exe` and
+  `Startup/elaina-tauri-debug.exe` have identical SHA-256:
+  `1065CB87A2BC8F8E88CABE0D423D86110FFBFA3162E90A3DFC00FBD6F47A8043`.
+- No running Startup copy needed to be stopped or restarted.
+
+Problems encountered:
+
+- Native executable invocation from this PowerShell terminal did not set
+  `LASTEXITCODE`, so the first deployment attempts stopped before building.
+  Frontend build ran directly with Windows Node. The deployment script's
+  supported `ELAINA_CARGO` override used a temporary, external PowerShell
+  adapter with `Start-Process -Wait` and the actual process exit code. No
+  repository build/deployment script was changed or check bypassed.
+
+Remaining limits:
+
+- Model providers and the physical audio sink are shared infrastructure;
+  feature state, routing, and RP settings have separate owners.
+- Acceptance used background production-hook execution and artifact checks.
+  Foreground appearance, perceived audio, and live-provider quality were not
+  evaluated in this change.
+
+Commit: `refactor(web): separate Lumos and Stardust RP ownership`.

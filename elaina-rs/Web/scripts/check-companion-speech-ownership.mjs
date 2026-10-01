@@ -81,6 +81,9 @@ function hookHarness() {
       pending.forEach((effect) => effect());
       return result;
     },
+    unmount() {
+      slots.forEach((slot) => slot?.cleanup?.());
+    },
   };
 }
 
@@ -193,8 +196,6 @@ function companionScenario(waitingSpeech) {
       statusText: "ready",
       reserveSubmissionLock: () => true,
       releaseSubmissionLock: noop,
-      roleplaySurfaceOpen: false,
-      roleplaySurfaceResolved: true,
       voiceEnabled: true,
     });
   });
@@ -246,10 +247,185 @@ function companionScenario(waitingSpeech) {
     status: () => status,
     speechRequests: () => speechRequests,
     semantic(type, payload) { listener.onSemanticEvent({ event_type: type, payload }); },
+    object(event) { listener.onObjectEvent(event); },
   };
 }
 
+// RP envelopes must not mutate Lumos playback, status, or synthesis state,
+// even when a stale/misrouted envelope carries the current Lumos session ID.
 let run = companionScenario();
+run.begin();
+const lumosStatus = run.status();
+run.emit(true, "", "started", { surface_mode: "roleplay" });
+run.emit(true, "tts_segment_synthesized", "delta", {
+  surface_mode: "roleplay", wav_path: "rp.wav", sequence: 1,
+});
+run.emit(false, "status_changed", "delta", {
+  surface_mode: "roleplay", status: "tts_fallback:primary->backup:ja",
+});
+assert.equal(run.playback.length, 0);
+assert.equal(run.speechRequests(), 0);
+assert.equal(run.status(), lumosStatus);
+assert.deepEqual(run.notices, []);
+
+function stardustScenario(initial = {}) {
+  const harness = hookHarness();
+  let owner = "roleplay";
+  let grant = {
+    token: "rp-grant", sessionId: "roleplay.default", turnId: "rp-turn",
+    issuedAt: Date.now() + 1000,
+  };
+  const ownerListeners = new Set();
+  const grantListeners = new Set();
+  const played = [];
+  const stopped = [];
+  const cancelled = [];
+  const notices = [];
+  let listener;
+  let registrations = 0;
+  let unregistrations = 0;
+  let serial = 0;
+  const subscribe = (listeners) => (callback) => {
+    listeners.add(callback);
+    return () => listeners.delete(callback);
+  };
+  const load = loader({
+    react: harness.api,
+    "./eventBus": {
+      listenObjectEvents: async (callback) => {
+        listener = callback;
+        registrations += 1;
+        return () => { unregistrations += 1; };
+      },
+    },
+    "./commandBus": {
+      commandBus: { cancelSpeech: async (...route) => cancelled.push(route) },
+    },
+    "./audioSurfaceLease": {
+      readAudioSurfaceOwner: () => owner,
+      readRoleplayAudioGrant: () => grant,
+      subscribeAudioSurfaceOwner: subscribe(ownerListeners),
+      subscribeRoleplayAudioGrant: subscribe(grantListeners),
+    },
+  });
+  const { useStardustAudioBridge } = load("src/Service/useStardustAudioBridge.ts");
+  const audio = {
+    playWav: (path, callbacks) => played.push({ path, callbacks }),
+    stopAudio: (...args) => { stopped.push(args); return 1; },
+  };
+  let options = {
+    audio, roleplaySurfaceOpen: true, roleplaySurfaceResolved: true,
+    showSystemNotice: (notice) => notices.push(notice), ...initial,
+  };
+  const render = (patch = {}) => {
+    options = { ...options, ...patch };
+    harness.render(() => useStardustAudioBridge(options));
+  };
+  render();
+  const event = (status, payload = {}, envelope = {}) => ({
+    id: `rp-event-${++serial}`, source: "engine.multimodal",
+    kind: status === "delta" ? "output_delta" : "capability_started",
+    status, correlation_id: "rp-speech",
+    payload: {
+      surface_mode: "roleplay", session_id: "roleplay.default",
+      turn_id: "rp-turn", speech_id: "rp-speech", standalone: false,
+      capability_id: "capability.speech_synthesis", ...payload,
+    }, ...envelope,
+  });
+  return {
+    played, stopped, cancelled, notices, render, event,
+    start: (payload = {}, envelope = {}) => listener(event("started", payload, envelope)),
+    emit: (event) => listener(event),
+    segment: (sequence, payload = {}, envelope = {}) => listener(event("delta", {
+      event: "tts_segment_synthesized", sequence, wav_path: `rp-${sequence}.wav`,
+      pause_after_ms: 0, ...payload,
+    }, envelope)),
+    changeGrant(next) {
+      grant = next;
+      grantListeners.forEach((callback) => callback(grant));
+    },
+    changeOwner(next) {
+      owner = next;
+      ownerListeners.forEach((callback) => callback(owner));
+    },
+    registrations: () => registrations,
+    unregistrations: () => unregistrations,
+    unmount: harness.unmount,
+  };
+}
+
+let rp = stardustScenario();
+rp.start({ surface_mode: "companion" });
+rp.segment(1, { surface_mode: "companion" });
+assert.equal(rp.played.length, 0);
+assert.equal(rp.cancelled.length, 0, "Stardust must leave Lumos speech alone");
+rp.start();
+rp.segment(2);
+assert.equal(rp.played.length, 0, "out-of-order RP audio waits for the missing segment");
+const first = rp.event("delta", {
+  event: "tts_segment_synthesized", sequence: 1,
+  wav_path: "rp-1.wav", pause_after_ms: 300,
+});
+rp.emit(first);
+rp.emit(first);
+assert.deepEqual(rp.played.map((entry) => entry.path), ["rp-1.wav", "rp-2.wav"]);
+assert.equal(rp.played[0].callbacks.pauseAfterMs, 300);
+assert.equal(rp.played[0].callbacks.surface, "roleplay");
+assert.equal(rp.played[0].callbacks.roleplayGrantToken, "rp-grant");
+assert.equal(rp.played[0].callbacks.sessionId, "roleplay.default");
+rp.render();
+assert.equal(rp.registrations(), 1, "a shell render must not restart the RP listener");
+rp.segment(3, { session_id: "other-session" });
+rp.segment(3, { turn_id: "other-turn" });
+rp.segment(3, {}, { correlation_id: "other-speech" });
+assert.equal(rp.played.length, 2, "mismatched audio cannot enter the RP queue");
+rp.emit(rp.event("failed", { turn_id: "other-turn" }));
+assert.deepEqual(rp.notices, []);
+rp.segment(3);
+assert.equal(rp.played.length, 3);
+rp.emit(rp.event("finished"));
+assert.equal(rp.stopped.length, 1, "successful synthesis must let queued audio finish");
+rp.segment(4);
+assert.equal(rp.played.length, 3);
+rp.unmount();
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(rp.unregistrations(), 1, "async listener registration must clean up after unmount");
+
+rp = stardustScenario();
+rp.start({ session_id: "other-session" });
+assert.deepEqual(rp.cancelled, [["rp-speech", "rp-turn"]]);
+rp.start({ standalone: true });
+assert.equal(rp.cancelled.length, 2);
+rp.changeGrant({ token: "old", sessionId: "roleplay.default", turnId: "rp-turn", issuedAt: 0 });
+rp.start();
+assert.equal(rp.cancelled.length, 3, "a new RP window cannot inherit an older turn grant");
+
+for (const revoke of [
+  (run) => run.changeGrant(null),
+  (run) => run.changeOwner("companion"),
+  (run) => run.render({ roleplaySurfaceOpen: false }),
+]) {
+  rp = stardustScenario();
+  rp.start();
+  revoke(rp);
+  assert.deepEqual(rp.cancelled, [["rp-speech", "rp-turn"]]);
+  assert(rp.stopped.every(([, surface]) => surface === "roleplay"));
+  rp.segment(1);
+  assert.equal(rp.played.length, 0, "revoked RP audio must stay out of the queue");
+}
+
+rp = stardustScenario({ roleplaySurfaceOpen: false, roleplaySurfaceResolved: false });
+rp.changeGrant({ token: "restored", sessionId: "roleplay.default", turnId: "rp-turn", issuedAt: 0 });
+rp.render({ roleplaySurfaceOpen: true, roleplaySurfaceResolved: true });
+rp.start();
+rp.segment(1);
+assert.equal(rp.played.length, 1, "a shell reload must preserve an already-open RP window's grant");
+rp.emit(rp.event("failed"));
+assert(rp.notices[0].startsWith("星屑之忆："));
+rp.segment(2);
+assert.equal(rp.played.length, 1);
+
+run = companionScenario();
 run.begin();
 run.startSpeech();
 run.segment(1);

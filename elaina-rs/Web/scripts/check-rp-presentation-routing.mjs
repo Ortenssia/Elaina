@@ -24,6 +24,7 @@ const files = {
   roleplay: src("UI", "RoleplayConversation.tsx"),
   roleplaySettings: src("UI", "RoleplayChapterSettings.tsx"),
   roleplayAudio: src("Service", "roleplayAudioEvents.ts"),
+  stardustAudioBridge: src("Service", "useStardustAudioBridge.ts"),
   rpBeatEvents: src("Service", "rpBeatEvents.ts"),
   roleplaySession: src("Service", "roleplaySession.ts"),
   settings: src("UI", "Settings", "SettingsTabCompanion.tsx"),
@@ -92,11 +93,15 @@ if (
 ) {
   violations.push("dedicated RP chapter settings must own RP pacing and voice state independently");
 }
-const roleplayAudioHandlerStart = files.eventBridge.indexOf("const handleRoleplayAudioEvent");
-const roleplayAudioHandlerEnd = files.eventBridge.indexOf("const trackObjectEvent", roleplayAudioHandlerStart);
-const roleplayAudioHandler = roleplayAudioHandlerStart >= 0
-  ? files.eventBridge.slice(roleplayAudioHandlerStart, roleplayAudioHandlerEnd >= 0 ? roleplayAudioHandlerEnd : undefined)
-  : "";
+const roleplayAudioHandler = files.stardustAudioBridge;
+if (
+  /handleRoleplayAudioEvent|RoleplayPlaybackTracker|roleplaySurface|takeRoleplayAudioSegment/.test(files.eventBridge)
+  || !/payload\.surface_mode === "roleplay"/.test(files.eventBridge)
+  || !/useStardustAudioBridge\(\{/.test(files.app)
+  || !/listenObjectEvents\(\(event\) =>/.test(files.stardustAudioBridge)
+) {
+  violations.push("Lumos must reject RP events; Stardust must own the separately wired RP audio bridge");
+}
 if (
   /voicePreference|readVoiceEnabledPreference|subscribeVoiceEnabledPreference/.test(files.roleplay)
   || !/config\.roleplay\.voiceEnabled/.test(files.roleplay)
@@ -184,11 +189,11 @@ if (
   || !/playedEventIds\.has\(eventId\)/.test(roleplayAudioMatcherSource)
   || !/playedEventIds\.add\(eventId\)/.test(roleplayAudioMatcherSource)
   || !/Number\.isSafeInteger\(pauseAfterMs\)/.test(roleplayAudioMatcherSource)
-  || !/handleRoleplayAudioEvent/.test(files.eventBridge)
-  || !/takeRoleplayAudioSegment/.test(files.eventBridge)
-  || !/audio\.playWav\(queued\.wavPath/.test(files.eventBridge)
-  || !/surface: "roleplay"/.test(files.eventBridge)
-  || !/enqueueOrderedSpeechSegment/.test(files.eventBridge)
+  || !/handleRoleplayAudioEvent/.test(files.stardustAudioBridge)
+  || !/takeRoleplayAudioSegment/.test(files.stardustAudioBridge)
+  || !/audio\.playWav\(queued\.wavPath/.test(files.stardustAudioBridge)
+  || !/surface: "roleplay"/.test(files.stardustAudioBridge)
+  || !/enqueueOrderedSpeechSegment/.test(files.stardustAudioBridge)
 ) {
   violations.push("RP speech must be routed, ordered, and deduplicated through the main window's single audio sink");
 }
@@ -210,9 +215,9 @@ if (
   || !/audioLease\?\.authorizeTurn\(sessionId, turnId\)/.test(files.roleplay)
   || !/startDialogueTextTracked\([\s\S]*?\(turnId\) =>/.test(files.roleplay)
   || !/readAudioSurfaceOwner\(\) !== "companion"/.test(files.voice)
-  || !/readRoleplayAudioGrant\(\)/.test(files.eventBridge)
-  || !/grant\?\.sessionId !== sessionId/.test(files.eventBridge)
-  || !/roleplayGrantToken: active\.grantToken/.test(files.eventBridge)
+  || !/readRoleplayAudioGrant\(\)/.test(files.stardustAudioBridge)
+  || !/grant\?\.sessionId !== sessionId/.test(files.stardustAudioBridge)
+  || !/roleplayGrantToken: active\.grantToken/.test(files.stardustAudioBridge)
   || !/if \(activeSpeechOperationIdRef\.current !== effect\.operationId\) return;/.test(files.eventBridge)
 ) {
   violations.push("audio playback must be fenced at the final sink by a token-owned cross-Webview surface lease");
@@ -240,8 +245,8 @@ if (
   || !/lifecycleRevisionRef\.current === reconciliationRevision/.test(files.managedWindow)
   || !/platformWindowResolved: platformWindow\.isResolved/.test(files.windowShell)
   || !/roleplaySurfaceResolved: platformWindowResolved/.test(files.app)
-  || !/roleplaySurfaceResolvedRef/.test(files.eventBridge)
-  || !/roleplaySurfaceResolvedRef\.current && !roleplaySurfaceOpenRef\.current/.test(files.eventBridge)
+  || !/roleplaySurfaceResolvedRef/.test(files.stardustAudioBridge)
+  || !/roleplaySurfaceResolvedRef\.current && !roleplaySurfaceOpenRef\.current/.test(files.stardustAudioBridge)
 ) {
   violations.push("a main-Webview reload must reconcile the already-open RP window before accepting or cancelling routed audio");
 }

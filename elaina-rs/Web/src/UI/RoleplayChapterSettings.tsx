@@ -79,7 +79,7 @@ export default function RoleplayChapterSettings({
           <div>
             <h3 className="font-serif text-base font-bold text-violet-100">篇章设置</h3>
             <p className="mt-1 leading-relaxed text-zinc-500">
-              只控制星屑之忆中的演绎节奏、旁白和 RP 参考资料；不会改变桌宠日常交谈的长度与状态。
+              RP 属于星屑之忆；这里控制演绎节奏、旁白和参考资料。Lumos 的日常交谈与生命状态在 Lumos 设置中调整。
             </p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg border border-white/10 px-3 py-1.5 text-zinc-400 hover:bg-white/5">
