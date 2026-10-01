@@ -4323,3 +4323,286 @@ Problems resolved/remaining risks:
   unverified. Existing test-helper and Vite chunk/mixed-import warnings remain.
 
 Commit: `feat(stardust): import image character cards`.
+
+## Stardust AI Workbench — 2026-10-02
+
+Status: active implementation program; full objective is not yet verified.
+
+User objective:
+
+- Stardust (the visible "Memories of Stardust" platform) becomes a configurable
+  AI workbench similar in purpose to Cherry Studio. It has platform-global
+  settings, one correctly clipped rounded outer frame, Agent and Agent Code
+  workspaces, installable/configurable coding-harness plugins, ordinary AI chat
+  and image generation. Pi and the official deepseek-ai/deepseek-harness are
+  explicitly requested. User settings select the harness, executable/runtime,
+  model/provider and working directory.
+- Preserve the established platform ownership: Stardust is not an RP mode.
+  Lumos daily companionship, memory, persona and live agent profile must not be
+  silently changed by a Stardust conversation or plugin setting.
+- User confirmed that knowledge bases, document attachments, concurrent model
+  responses, translation and notes are included in this same objective. These
+  are required deliverables, not future suggestions. Do not claim the workbench
+  complete from implementing only the earlier explicitly listed workspaces.
+
+Current evidence:
+
+- Baseline commit 09c86fe is clean. DialoguePlatform currently offers a Memories
+  landing screen, Lumos history, platform chapters and authoritative activities.
+  Its root owns a rounded border/shadow and its header; global workbench
+  settings, general chat, coding and drawing are absent from that navigation.
+- Existing coding-agent settings are presentational over a reusable controller.
+  Existing extension settings also mutate the active global AgentProfile and
+  use browser-local MCP drafts, so they cannot be transplanted wholesale as
+  owner-isolated durable Stardust settings.
+- Shared provider/image-generation infrastructure and the plugin/coding runtime
+  are being traced through CodeGraph before choosing adapter boundaries.
+- Primary harness sources provide actual stdio protocols. Pi RPC accepts a
+  prompt before the agent settles; DeepSeek SDK queues a message before the
+  matching session returns idle. Adapters must track the real terminal state,
+  not treat acknowledgement as task completion.
+
+Scope/required acceptance:
+
+1. A persistent platform shell provides visible workspaces and global settings.
+   Settings save/readback/restart affect the selected Stardust feature, preserve
+   other domains, and do not rely on localStorage as the business authority.
+2. The shell has a single outer frame with coherent corner clipping. Inspect
+   all host/content frame layers and verify the rendered DOM/layout in a silent
+   browser route when available, without routine foreground desktop control.
+3. General chat supports normal model responses, durable threads/history,
+   thread creation/selection, model/provider choice, streaming, error recovery
+   and stopping a turn. It must not reuse companion memory effects or require
+   chapter beat JSON. Preserve operation/session ownership across workspaces.
+4. Agent work and Agent Code are accessible in Stardust. Coding harnesses are
+   installed/removed/enabled/configured as explicit plugins, with real Pi and
+   DeepSeek adapters, durable runs/session state, process/event/status output,
+   workspace selection and stop/recovery. Custom plugin launch configuration
+   remains possible without hard-coding one harness.
+5. Drawing provides model/provider configuration, a prompt and generation
+   controls, actual image-generation execution, visible progress/error/cancel
+   states, and persisted generated artifacts/history usable after restart.
+6. A knowledge workspace supports creating/selecting collections, ingesting
+   supported documents/notes, deleting sources, durable indexing and relevant
+   source retrieval grounded in the collections explicitly selected for chat.
+   Keep this corpus separate from Lumos memory. Report supported extraction and
+   embedding/search behavior accurately; unsupported files do not create empty
+   fake successes.
+7. Document attachments can be selected/imported, previewed/removed and used in
+   chat requests. File identity, extracted/reference data and relationships to
+   thread turns survive restart. Reuse bounded extraction/image handling for
+   the knowledge importer and expose usable supported-format/error behavior.
+8. One prompt can receive simultaneous responses from multiple explicitly
+   selected models. Preserve each provider/model identity, streaming/terminal
+   state and result; cancellation is owned, and history identifies the answer
+   selected for a continued conversation instead of silently mixing responses.
+9. A translation workspace accepts source content and language/model choices,
+   produces actual translation output and saves readable translation history.
+10. A notes workspace supports creating, editing, searching and deleting durable
+    notes; notes can be attached or ingested into selected knowledge collections.
+    Editing/deleting a source must not corrupt unrelated chat/artifact records.
+11. These workflows share global provider/model configuration and a coherent
+    workbench navigation. No placeholder entry or passing source-string check
+    proves a feature usable. Existing chapters, cards/prompts, history and
+    activities retain their verified behavior.
+
+Affected surfaces:
+
+- Stardust domain/configuration/storage/platform composition and event commands.
+- Shared provider ports and coding/plugin adapters where explicitly reused;
+  owner bindings, process lifecycle and operation cancellation.
+- DialoguePlatform and its native/window host, workbench settings/controllers,
+  chat/agent/coding/drawing components and real component/protocol tests.
+- Debug executable fixtures and native artifact smoke/deployment; only add
+  dependencies justified by the selected adapters and verified workflows.
+
+Path/OS compatibility check:
+
+- Resolve all stores/artifacts/plugin installations from runtime/project/app
+  roots, and workspaces/executables from explicit user configuration. Production
+  code contains no workspace drive letters or user-profile absolute paths.
+- Put native command launching, npm shim resolution, process-group cleanup and
+  local artifact URL access behind explicit platform helpers. Report actual
+  availability and unsupported/degraded behavior; do not assume Windows shells
+  on Unix or Unix signals on Windows.
+- External harnesses are separately trusted executable processes. Existing
+  core per-tool approvals cannot be claimed to intercept every external Pi/DSH
+  action. Launch is explicit and governed; secrets/environment propagation and
+  process/workspace ownership are deliberate and configured.
+
+Implementation sequence and commit cadence:
+
+1. Complete focused current-state/provider/plugin and upstream protocol tracing.
+   Record concrete contracts before editing their owning modules.
+2. Implement the platform shell, global settings and frame repair as a complete
+   small update, execute its native/UI acceptance, update this record, commit
+   and push before beginning the next independently complete update.
+3. Implement ordinary chat and drawing through owned durable backend services
+   and real providers; wire their production views/controllers and verify
+   request -> events -> persistence -> restart, cancellation and isolation.
+4. Implement the coding-harness plugin lifecycle and actual Pi/DeepSeek session
+   adapters. Wire Agent/Agent Code controls, prove queued versus running versus
+   terminal states, bounded stream handling, cancellation/reaping and restart.
+5. Deliver the clarified additional workbench scope, then audit every original
+   requirement against current source, executable behavior and rendered state.
+   Small updates are reviewable commits; they do not complete the larger goal.
+
+Verification:
+
+- Relevant Rust tests and cargo check --workspace; rebuild the affected debug
+  core/Tauri layer. Full Web build/gates after production UI/protocol edits.
+- Real component/controller/protocol tests cover navigation, shared settings,
+  owner isolation, data loss/races, completion/cancellation and artifact URLs.
+- Deterministic loopback model/image providers and actual owned subprocess
+  fixtures verify provider requests, streaming, stop, event parsing, durable
+  state and reopen. Upstream adapters use captured versioned protocol fixtures
+  and, where available, isolated real harness SDK initialization tests.
+- Silent rendered browser/layout evidence for the frame fix when executable;
+  otherwise do not claim pixel acceptance from source inspection alone.
+- Exact rebuilt/deployed Startup artifact smoke checks both process exit and
+  the structured success report. Git whitespace, staged planning guard and
+  task-only commit/push after each complete update.
+
+Real-run plan:
+
+- Use dedicated temporary workbench configuration/stores/workspaces and local
+  deterministic providers, never user catalogs or paid model calls. Exercise
+  the same runtime actions and controllers as the production UI. Preserve
+  scenario-specific logs and artifact reports in ignored target evidence.
+- Plugin probes/startup use isolated test workspaces and explicit environments;
+  long-running jobs are observed through live handles, not stale lock files.
+
+Startup sync plan:
+
+- Deploy successful Windows debug builds with scripts/deploy-debug.ps1 to the
+  repository Startup directory. Record built/deployed SHA-256, embedded bundle,
+  exact-artifact result and whether an existing copy was stopped/restarted.
+  No OS-login autostart change is authorized or required.
+
+Rollback/follow-up risks:
+
+- Settings/catalog changes remain additive with explicit defaults/validation
+  and recovery; persisted user work is not deleted to establish a clean test.
+- Provider/harness APIs evolve. Record actual supported adapter versions and
+  status; do not silently invent protocols or mark an acknowledgement complete.
+- External harness actions run with their configured process permissions.
+  Process launch/cancellation cannot pretend to sandbox arbitrary third-party
+  tools. Keep this visible where choosing/running the plugin matters.
+- Cherry Studio is a functional reference. Build project-native components and
+  adapters, not an unexplained copy of its code or a link to another application.
+- Live-provider quality, manual visual ergonomics and untested OS packaging
+  remain distinct from deterministic functional evidence.
+
+Result records and completion audit will be appended after each verified
+update, with its commit name and remaining full-goal requirements.
+
+### Workbench shell and global settings contract — implementation plan
+
+- Add SettingsWrite `upsert_provider_config` with `provider_id`, `provider`,
+  and required `expected_provider` (null means a new ID). Under the shared
+  config write lock, reload the authoritative document, compare the expected
+  provider snapshot, update only that provider, validate and atomically save,
+  then publish. Return `success` and the fresh `providers` map. Reject stale
+  snapshots without writes. No provider rename/delete or route rebinding is
+  part of this update; shared connections remain explicitly shared.
+- Extend `save_stardust_config` with optional `expected_stardust` compare-and-
+  swap while retaining existing callers. The global editor supplies its last
+  authoritative snapshot and preserves chapter presets/import settings.
+- Add Stardust-owned global settings controller/view for shared connections,
+  catalog refresh/manual model entries, and platform model/persona/director/
+  voice/bounds defaults. Do not instantiate the Lumos settings controller or
+  write an active AgentProfile. Keep errors and drafts visible for retry.
+- DialoguePlatform supplies persistent navigation for existing workspaces and
+  the working global editor. Add new workspaces only with their implementations.
+  Preserve owned chapter busy/close/navigation behavior.
+- Disable native shadows only for the transparent undecorated `platform`
+  descriptor, retaining its single CSS outer frame. Windows adds a 1px native
+  border when shadow is enabled on undecorated windows; other descriptors keep
+  existing behavior. A compatibility helper describes platform support.
+- Verify real runtime writes, stale-write rejection, unrelated-domain
+  preservation and persisted reload in the exact debug artifact. Verify real
+  rendered shell/settings interactions, catalog identity, failure/retry and
+  frame clipping in the silent browser harness, plus full Web gates and Rust
+  workspace checks. Deploy through the supported Startup script, record hashes
+  and exact-artifact `ok`, then commit/push this completed update.
+- Unrelated startup/voice changes currently present in this shared checkout
+  belong to another task and must be preserved and excluded from this commit.
+
+### Workbench shell and global settings — verified result
+
+Status: this update is verified; the complete AI workbench remains active.
+Commit name: `feat(stardust): add global workbench settings`.
+The concurrent startup/voice task committed separately as f3066ce before final
+verification; its changes are excluded from this update.
+
+Changed:
+
+- Added persistent working navigation and a single named, clipped CSS frame.
+  The settings editor stays mounted during sidebar navigation. Chapter busy
+  state still blocks sidebar/back/close/native-close/Escape, and pending global
+  writes block closing until acknowledgement or failure.
+- Added real shared connection add/update, API type and request defaults,
+  matching-endpoint catalog refresh/manual models, and separate chapter
+  defaults. Errors keep drafts for retry; stale reads cannot replace newer
+  catalogs. Provider snapshots use own-key lookup, including valid IDs such as
+  `constructor`. Chapter presets/import flags and other owners are preserved.
+- Added atomic, lock/reload/CAS provider writes and optional Stardust snapshot
+  validation. The global and chapter editors supply snapshots. Compatibility
+  callers omitting `expected_stardust` retain the older API semantics; this is
+  not a claim of universal conflict prevention for every legacy writer.
+- Disabled native shadows only for the transparent undecorated platform
+  descriptor. Other window descriptors retain their shadow behavior. Added
+  isolated hidden native-window and actual runtime-command acceptance.
+
+Verified on Windows using native Cargo/Node and hidden Edge:
+
+- `cargo test -p elaina-core --lib runtime::settings::`: 17 passed, including
+  seven provider regressions for canonical snapshots, invalid/stale no-write,
+  failure no-publish, simultaneous same/different IDs, resolved placeholders
+  and unrelated-domain preservation.
+- `cargo test -p elaina-tauri --lib
+  css_platform_frame_owns_only_its_native_shadow`: one passed.
+- `cargo check --workspace`: passed. Frontend auto-refresh was disabled only
+  for this check and the isolated Rust unit test; final deployment used a
+  separately rebuilt current frontend and verified its freshness.
+- Full `npm --prefix elaina-rs/Web run build`: passed after the final production
+  correction, including typecheck and all protocol/ownership/release gates.
+- `node Web/scripts/check-stardust-workbench.mjs`: ten real App/React scenario
+  groups passed through deterministic native transport, including save failures
+  and retry, provider/default CAS, held-save close protection, endpoint/catalog
+  races, model selection, remount/readback, owner preservation and actual
+  chapter send/terminal navigation locks. Production CSS was used. The frame
+  measured 1166 by 853 pixels, border 1px, radius 16px, shadow none and clipped
+  overflow; html/body/root/host had no second border/radius/shadow.
+- Exact deployed `Startup/elaina-tauri-debug.exe --reliability-smoke`: true
+  process exit 0 and `ok=true`, all ten `stardust_global_settings` assertions
+  true, existing cards/prompts/ownership fixtures true. The real hidden native
+  platform window had matching 2000 by 1440 physical inner/outer sizes and no
+  native shadow/insets. Fixtures used temporary roots and local providers.
+- `git diff --check`: passed. Evidence is retained in ignored
+  `elaina-rs/target/workbench-checks/` logs.
+
+Problems resolved during verification:
+
+- An old literal Settings boundary check rejected the new snapshot argument;
+  it now requires that argument and retains the whole-runtime-write ban.
+- Native auto-refresh in the WSL-launched Cargo test could not locate `tsc`.
+  Used the proven native Node build route and limited refresh suppression to
+  check/unit execution. The final build did not bypass freshness acceptance.
+- A concurrent earlier build left a stale regular core library although the
+  newer unit tests passed. The first exact-artifact report lacked the new
+  fixture and was rejected. Forced a fresh core/Tauri build after source edits
+  settled, and required each new acceptance flag in addition to `ok` and exit.
+
+Startup sync: supported `scripts/deploy-debug.ps1 -SkipWeb -NoRestart` completed
+with freshly built Web/dist. Built/deployed SHA-256:
+`9BD078CA5BA446FE8777A88E5B4F021B457895EB71790D43512490368140FE85`.
+Embedded entry: `assets/index-B0IVORCP.js`; stylesheet:
+`assets/index-DScZgdBQ.css`. No running copy was stopped or restarted; no OS
+login Startup folder was changed.
+
+Remaining full-goal work: owned ordinary chat, simultaneous model answers,
+translation, drawing, generic Agent, Agent Code and actual harness installation/
+adapters, knowledge collections, document/image attachments and durable notes.
+These are not marked complete or represented by placeholder navigation. Manual
+visual ergonomics, live-provider quality and other OS packaging are unverified.

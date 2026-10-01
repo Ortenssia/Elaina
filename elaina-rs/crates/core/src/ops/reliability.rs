@@ -117,6 +117,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     let mut stardust_image_cards = Value::Null;
     #[cfg(not(debug_assertions))]
     let stardust_image_cards = Value::Null;
+    #[cfg(debug_assertions)]
+    let mut stardust_global_settings = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_global_settings = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -169,6 +173,8 @@ pub async fn run(quick: bool) -> Result<Value> {
             {
                 stardust_image_cards =
                     crate::ops::stardust_image_cards::run(&runtime, &_root.path, &config).await?;
+                stardust_global_settings =
+                    crate::ops::stardust_global_settings::run(&runtime, &_root.path).await?;
             }
         }
 
@@ -243,7 +249,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
     )
 }
 

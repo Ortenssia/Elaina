@@ -1,0 +1,196 @@
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, existsSync, rmSync } from "node:fs";
+import { resolve, join, sep, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { tmpdir } from "node:os";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { build } from "vite";
+
+// Real App router, Stardust shell, settings controller, chapter controller and
+// command bus. Only native transport/provider persistence are deterministic.
+// Run after the production Web build so computed styles use the current CSS.
+const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const fixture = mkdtempSync(join(tmpdir(), "elaina-stardust-workbench-"));
+const profile = mkdtempSync(join(tmpdir(), "elaina-stardust-browser-"));
+const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", "/"));
+const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
+  ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
+const assets = join(web, "dist/assets");
+const cssName = readdirSync(assets).find((name) => name.endsWith(".css"));
+if (!cssName) throw new Error("Build the production Web CSS before running the rendered workbench test");
+const css = readFileSync(join(assets, cssName));
+writeFileSync(join(fixture, "index.html"), `<html><head><meta charset="utf-8"><link rel="stylesheet" href="/production.css"><script>
+window.__ELAINA_WINDOW_ID__='platform';
+window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'platform'},currentWebview:{label:'platform'}},invoke:async()=>{throw Error('unexpected early native call')},transformCallback:()=>1,unregisterCallback:()=>{}};
+</script></head><body><div id="root"></div><script type="module" src="/entry.tsx"></script></body></html>`);
+writeFileSync(join(fixture, "entry.tsx"), `
+import React,{useState}from'react';import{createRoot}from'react-dom/client';
+import App from ${source("App.tsx")};
+import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts")};
+const copy=v=>structuredClone(v);const assert=(v,m)=>{if(!v)throw Error(m)};
+const pause=()=>new Promise(r=>setTimeout(r,20));
+const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
+const canonical=value=>JSON.stringify((function sort(v){return Array.isArray(v)?v.map(sort):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v})(value));
+const originalProvider={api_type:'openai_chat',base_url:'https://a.invalid/v1',api_key:'fixture-key',timeout_seconds:60,max_tokens:3000,temperature:0.5,model_parameters:{retained:{max_tokens:1234}}};
+let saved={providers:{Alpha:copy(originalProvider),Other:{...originalProvider,base_url:'https://other.invalid/v1'}},
+ companion:{session_id:'lumos.fixture',voice_thoughts:true},reason_primary:{provider:'Other',model:'lumos-model'},
+ stardust:{modelPrimary:{provider:'Alpha',model:'model-a'},modelBackup:null,persona:'original chapter',voiceEnabled:false,
+ director:{pace:'natural',initiative:'natural',narration:'light',perspective:'third_person',allowUserActions:false},
+ maxBeats:4,speechLookahead:2,worldBookMaxEntries:6,worldBookMaxChars:1800,styleExampleMax:2,cardImportEnabled:true,
+ promptPresets:{enabled:true,selectedPresetId:'retained',preferCharacterPrompts:true,presets:[{id:'retained',name:'Retained',mainPrompt:'keep exact',postHistoryInstructions:'keep post'}]},
+ futureWorkspace:{retained:'unknown additive setting'}},traveler:{name:'unchanged'}};
+const ownedUnchanged=copy({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other});
+const prompts=copy(saved.stardust.promptPresets);let writes=[],closeCalls=0,destroyCalls=0,lastTurn;
+let failProvider=false,providerRelease,initialCatalogRelease,refreshRelease,holdRefresh=false;
+const callbacks=new Map(),listeners=new Map();let nextId=0;
+const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url.replace(/\\/+$/,''),source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
+const session=()=>({id:'stardust.default',activeCharacterId:'elaina',activeBranchId:'branch',branches:[{id:'branch',selectedAlternativeIds:[]}],alternatives:[],scene:{},importedCards:[]});
+window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
+window.__TAURI_INTERNALS__.transformCallback=fn=>{const id=++nextId;callbacks.set(id,fn);return id};
+window.__TAURI_INTERNALS__.unregisterCallback=id=>callbacks.delete(id);
+window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
+ if(name==='plugin:event|listen'){const id=++nextId;listeners.set(id,args);return id}
+ if(name==='plugin:event|unlisten'){listeners.delete(args.eventId);return}
+ if(name==='plugin:window|close'){closeCalls++;return}
+ if(name==='plugin:window|destroy'){destroyCalls++;return}
+ assert(name==='dispatch_app_command','unexpected native call '+name);
+ const c=args.command,p=c.payload;assert(c.source==='ui.frontend','wrong source');
+ const ok=payload=>({ok:true,payload});const fail=message=>({ok:false,error:{message}});
+ if(p.scope==='runtime_config')return ok(copy(saved));
+ if(p.scope==='model_catalog'){
+  const snapshot={version:1,providers:{Alpha:await entry(copy(originalProvider),['model-a'])}};
+  return await new Promise(resolve=>initialCatalogRelease=()=>resolve(ok(snapshot)));
+ }
+ if(p.scope==='conversation_session')return ok(session());
+ if(p.scope==='dialogue_history')return ok([]);
+ if(p.action==='upsert_provider_config'){
+  assert(c.target==='runtime.elaina'&&c.kind==='settings_write','provider ownership');
+  assert(Object.prototype.hasOwnProperty.call(p,'expected_provider'),'missing expected provider');
+  writes.push(copy(p));if(providerRelease===true)await new Promise(resolve=>providerRelease=resolve);
+  if(failProvider){failProvider=false;return fail('fixture provider failure')}
+  const current=Object.prototype.hasOwnProperty.call(saved.providers,p.provider_id)?saved.providers[p.provider_id]:null;
+  if(canonical(p.expected_provider)!==canonical(current))return fail('fixture provider conflict');
+  saved.providers[p.provider_id]=copy(p.provider);return ok({success:true,providers:copy(saved.providers)});
+ }
+ if(p.action==='save_stardust_config'){
+  assert(c.target==='runtime.elaina'&&c.kind==='settings_write','defaults ownership');
+  writes.push(copy(p));if(canonical(p.expected_stardust)!==canonical(saved.stardust))return fail('fixture Stardust conflict');
+  saved.stardust=copy(p.stardust);return ok({success:true,stardust:copy(saved.stardust)});
+ }
+ if(p.action==='refresh_provider_models'||p.action==='upsert_manual_model'){
+  const models=p.action==='upsert_manual_model'?[p.model]:[new URL(p.provider_config.base_url).host.startsWith('c.')?'model-c':'model-b'];
+  const result=await entry(copy(p.provider_config),models);
+  if(holdRefresh){holdRefresh=false;return await new Promise(resolve=>refreshRelease=()=>resolve(ok(result)))}
+  return ok(result);
+ }
+ if(c.kind==='dialogue_send_text'){
+  assert(c.target==='engine.stardust.conversation'&&p.owner==='stardust'&&p.subsystem==='conversation','chapter owner route');
+  lastTurn=c.correlation_id;return ok({accepted:true});
+ }
+ throw Error('unexpected protocol '+c.kind+' '+JSON.stringify(p));
+};
+const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(args.event===event)await callbacks.get(args.handler)?.({event,id,payload})};
+function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
+createRoot(document.getElementById('root')).render(<Fixture/>);
+const nav=id=>document.querySelector('[data-stardust-navigation="'+id+'"]');
+const close=()=>document.querySelector('[data-conversation-navigation="close"]');
+const field=label=>document.querySelector('[aria-label="'+label+'"]');
+const btn=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
+const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label);const type=e.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;Object.getOwnPropertyDescriptor(type.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));await pause()};
+const choose=async(name,value)=>{const e=document.querySelector('select[name="'+name+'"]');assert(e,'missing select '+name);e.value=value;e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
+const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接口模型"] span')).some(e=>e.textContent===id);
+(async()=>{
+ await wait(()=>nav('settings'),'real App platform routing');
+ const frame=document.querySelector('[data-stardust-frame]');assert(document.querySelectorAll('[data-stardust-frame]').length===1,'multiple frames');
+ const style=getComputedStyle(frame),rect=frame.getBoundingClientRect();
+ const frameMetrics={width:rect.width,height:rect.height,border:style.borderTopWidth,radius:style.borderRadius,shadow:style.boxShadow,clipping:style.overflowX};
+ assert(style.borderTopWidth==='1px'&&style.borderRadius==='16px'&&style.boxShadow==='none','frame style');
+ assert(style.overflowX==='hidden'&&style.overflowY==='hidden','frame does not clip');
+ const ancestors=[document.documentElement,document.body,document.getElementById('root'),frame.parentElement];
+ for(const e of ancestors){const s=getComputedStyle(e);assert(s.borderTopWidth==='0px'&&s.borderRadius==='0px'&&s.boxShadow==='none','extra host frame');}
+ assert(Math.abs(rect.width-window.innerWidth)<1&&Math.abs(rect.height-window.innerHeight)<1,'frame does not fit host');
+ const navRect=document.querySelector('nav[aria-label="Stardust 工作区"]').getBoundingClientRect();
+ const workspaceRect=document.querySelector('[data-stardust-workspace]').getBoundingClientRect();
+ assert(navRect.width>=176&&navRect.right<=workspaceRect.left+1&&workspaceRect.right<=rect.right,'sidebar workspace sizing');
+ assert(document.querySelectorAll('[data-stardust-navigation]').length===5,'unexpected placeholder routes');
+
+ nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
+ assert(initialCatalogRelease,'initial catalog request missing');
+ await input('接口地址','https://b.invalid/v1');holdRefresh=true;btn('刷新此连接模型').click();await wait(()=>refreshRelease);
+ await input('接口地址','https://c.invalid/v1');refreshRelease();await wait(()=>!btn('正在读取模型…'));
+ assert(!modelSpan('model-b'),'stale endpoint refresh shown');btn('刷新此连接模型').click();await wait(()=>modelSpan('model-c'));
+ initialCatalogRelease();await pause();await pause();assert(modelSpan('model-c'),'late initial catalog overwrote refresh');
+ assert(!Array.from(document.querySelector('[name="stardust-model-primary"]').options).some(o=>!o.disabled&&o.textContent.includes('model-a')),'stale endpoint model selectable');
+
+ failProvider=true;providerRelease=true;btn('保存连接').click();close().click();await wait(()=>typeof providerRelease==='function');
+ assert(close().disabled,'close enabled during save');const escaped=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escaped);assert(escaped.defaultPrevented,'Escape escaped pending save');
+ await emit('tauri://close-requested',null);assert(closeCalls===0&&destroyCalls===0,'pending native close not blocked');
+ nav('memories').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='memories');nav('settings').click();
+ providerRelease();providerRelease=null;await wait(()=>document.body.textContent.includes('fixture provider failure'));
+ assert(!close().disabled&&field('接口地址').value==='https://c.invalid/v1','failed save lost draft/lock');
+ btn('保存连接').click();await wait(()=>saved.providers.Alpha.base_url==='https://c.invalid/v1'&&!close().disabled);
+ assert(saved.providers.Alpha.model_parameters.retained.max_tokens===1234,'provider overrides lost');
+ await input('手动模型 ID','manual-c');btn('登记模型').click();await wait(()=>modelSpan('manual-c'),'manual model registration');
+ await input('新连接标识','Added');btn('添加连接').click();await input('接口地址','https://added.invalid/v1');btn('保存连接').click();await wait(()=>saved.providers.Added&&!close().disabled);
+ assert(writes.find(p=>p.provider_id==='Added')?.expected_provider===null,'new provider expected snapshot');
+ await input('新连接标识','constructor');btn('添加连接').click();await input('接口地址','https://constructor.invalid/v1');btn('保存连接').click();await wait(()=>Object.prototype.hasOwnProperty.call(saved.providers,'constructor')&&!close().disabled);
+ assert(writes.find(p=>p.provider_id==='constructor')?.expected_provider===null,'inherited property became expected snapshot');
+ const providerSelect=field('已保存的连接');providerSelect.value='Alpha';providerSelect.dispatchEvent(new Event('change',{bubbles:true}));await pause();await wait(()=>modelSpan('manual-c'),'Alpha catalog restore');
+ await choose('stardust-model-primary',JSON.stringify(['Alpha','manual-c']));
+ document.querySelector('[data-stardust-global-settings] details').open=true;
+ await input('默认角色设定','edited chapter draft');await input('每轮最大段数','8');
+ saved.stardust.persona='external chapter change';btn('保存篇章默认设置').click();await wait(()=>document.body.textContent.includes('fixture Stardust conflict'));
+ assert(field('默认角色设定').value==='edited chapter draft','CAS conflict lost draft');
+ btn('重新读取配置').click();await wait(()=>field('默认角色设定').value==='external chapter change');
+ await choose('stardust-model-primary',JSON.stringify(['Alpha','manual-c']));await input('默认角色设定','persisted chapter');await input('每轮最大段数','8');
+ btn('保存篇章默认设置').click();await wait(()=>saved.stardust.persona==='persisted chapter'&&!close().disabled);
+ assert(saved.stardust.modelPrimary.model==='manual-c'&&saved.stardust.maxBeats===8,'defaults not persisted');
+ assert(canonical(saved.stardust.promptPresets)===canonical(prompts)&&saved.stardust.cardImportEnabled&&saved.stardust.futureWorkspace.retained,'chapter/additive settings overwritten');
+ assert(JSON.stringify(ownedUnchanged)===JSON.stringify({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other}),'unrelated owners changed');
+ assert(writes.every(p=>['upsert_provider_config','save_stardust_config'].includes(p.action)),'full-runtime or profile write');
+
+ close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='memories');
+ nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert(field('已保存的连接').querySelector('option[value="Added"]'),'provider missing after remount');
+ nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-workspace="conversation"] textarea:not(:disabled)'));
+ const text=document.querySelector('[data-stardust-workspace="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
+ await wait(()=>document.querySelector('[data-stardust-frame]').dataset.conversationNavigationLocked==='true');
+ assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled),'busy sidebar/close bypass');
+ await emit('tauri://close-requested',null);assert(destroyCalls===0,'busy chapter native close bypass');
+ const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escape);assert(escape.defaultPrevented,'busy chapter Escape bypass');
+ await emit('object-event',{id:'terminal',source:'engine.stardust.conversation',status:'finished',correlation_id:lastTurn,payload:{owner:'stardust',subsystem:'conversation',surface_mode:'stardust',session_id:'stardust.default'}});
+ await wait(()=>!nav('settings').disabled);nav('settings').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='settings');
+ const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,checks:['real App router and host CSS','single clipped frame and persistent sidebar','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock','real chapter busy navigation and terminal release']});document.body.append(evidence);
+})().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),status:document.querySelector('[data-stardust-global-settings] [role="status"]')?.textContent});document.body.append(evidence)});
+`);
+let server;
+try {
+  const out = join(fixture, "dist");
+  await build({ root: fixture, configFile: join(web, "vite.config.ts"), logLevel: "warn",
+    build: { outDir: out, emptyOutDir: true, rollupOptions: { input: { index: join(fixture, "index.html") } } } });
+  server = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/production.css") { res.setHeader("Content-Type", "text/css"); return res.end(css); }
+    const file = resolve(out, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
+    if (!file.startsWith(out + sep) || !existsSync(file)) { res.writeHead(404); return res.end(); }
+    res.setHeader("Content-Type", file.endsWith(".js") ? "application/javascript" : file.endsWith(".css") ? "text/css" : "text/html");
+    res.end(readFileSync(file));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  let output = "", errors = "";
+  await new Promise((done, fail) => {
+    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile,
+      "--virtual-time-budget=16000", "--window-size=1200,950", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
+    child.on("error", fail);
+    const timer = setTimeout(() => { child.kill(); fail(new Error("Rendered workbench browser timeout")); }, 45000);
+    child.on("close", (code) => { clearTimeout(timer); code === 0 ? done() : fail(new Error(`Browser exit ${code}`)); });
+  });
+  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
+  if (!match) throw new Error("No rendered workbench evidence: " + errors.slice(-1200));
+  const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
+  console.log(JSON.stringify({ ...result, productionCss: cssName }, null, 2));
+  if (!result.passed) throw new Error(result.error);
+} finally {
+  if (server) await new Promise((done) => server.close(done));
+  for (const dir of [fixture, profile]) try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+}

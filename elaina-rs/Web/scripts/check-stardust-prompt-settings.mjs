@@ -99,7 +99,8 @@ let reviewFailure = false;
 let reviewGate = null;
 const commandBus = {
   getRuntimeConfig: async () => structuredClone(saved),
-  saveStardustConfig: async (config) => {
+  saveStardustConfig: async (config, expected) => {
+    assert.deepEqual(expected, saved.stardust, "Chapter saves must compare the last authoritative Stardust snapshot");
     writes.push(structuredClone(config));
     saved.stardust = structuredClone(config);
   },

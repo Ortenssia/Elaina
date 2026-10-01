@@ -324,6 +324,7 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match action {
+            "upsert_provider_config" => Some(self.upsert_provider_config(command).await),
             "save_runtime_config" => {
                 let config_value = match command.payload.get("config").cloned() {
                     Some(v) => v,
@@ -374,6 +375,10 @@ impl super::super::AppRuntime {
                 })))
             }
             "save_stardust_config" => {
+                let expected = match super::providers::parse_expected_stardust(&command.payload) {
+                    Ok(expected) => expected,
+                    Err(error) => return Some(Err(error)),
+                };
                 let stardust_value = match command.payload.get("stardust").cloned() {
                     Some(value) => value,
                     None => {
@@ -396,6 +401,12 @@ impl super::super::AppRuntime {
                         Ok(config) => config,
                         Err(error) => return Some(Err(error)),
                     };
+                    if let Err(error) = super::providers::check_stardust_snapshot(
+                        &current.stardust,
+                        expected.as_ref(),
+                    ) {
+                        return Some(Err(error));
+                    }
                     let config = merge_stardust_settings_for_write(current, stardust);
                     if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
                         return Some(Err(error));

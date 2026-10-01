@@ -21,5 +21,8 @@ pub mod stardust_prompts;
 #[cfg(debug_assertions)]
 pub mod stardust_image_cards;
 
+#[cfg(debug_assertions)]
+pub mod stardust_global_settings;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

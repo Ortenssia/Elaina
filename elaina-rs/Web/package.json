@@ -11,6 +11,7 @@
     "check:render-sync": "node scripts/check-render-object-sync.mjs",
     "check:speech-lifecycle": "node scripts/check-speech-playback-lifecycle.mjs && node scripts/check-companion-speech-ownership.mjs && node scripts/check-startup-opening.mjs",
     "check:stardust-platform": "node scripts/check-stardust-platform.mjs && node scripts/check-stardust-requests.mjs && node scripts/check-stardust-retirement.mjs && node scripts/check-stardust-prompt-settings.mjs",
+    "check:stardust-workbench": "node scripts/check-stardust-workbench.mjs",
     "check:mouth-signal": "node scripts/check-mouth-signal.mjs",
     "check:tts-regression": "node scripts/check-tts-regression-matrix.mjs",
     "check:release-gate": "node scripts/check-release-gate.mjs",

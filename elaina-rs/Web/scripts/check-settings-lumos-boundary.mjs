@@ -56,8 +56,10 @@ if (!stardust.includes("config.stardust") || !stardust.includes("篇章设置"))
   fail("Stardust settings are not owned by the dedicated chapter surface");
 }
 if (
-  !stardust.includes("commandBus.saveStardustConfig(draft)")
+  !stardust.includes("commandBus.saveStardustConfig(draft, runtimeConfig.stardust)")
+  || /commandBus\.saveRuntimeConfig\(/.test(stardust)
   || !commandBus.includes('action: "save_stardust_config"')
+  || !commandBus.includes("expected_stardust: expectedStardust")
 ) {
   fail("Stardust settings still use an unsafe whole-runtime write");
 }

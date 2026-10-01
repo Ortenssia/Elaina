@@ -56,14 +56,14 @@ export default function ConversationSettings({
     setSaving(true);
     setMessage("");
     try {
-      await commandBus.saveStardustConfig(draft);
+      await commandBus.saveStardustConfig(draft, runtimeConfig.stardust);
       const latest = await commandBus.getRuntimeConfig();
       setRuntimeConfig(latest);
       setDraft(normalizeStardustConfig(latest.stardust));
       onConfigChange(latest.stardust);
       setMessage("篇章设置已保存；下一轮演绎生效。");
     } catch (error) {
-      setMessage(`篇章设置保存失败：${String(error)}`);
+      setMessage(`篇章设置保存失败：${String(error)}。草稿已保留；如配置已改变，请收起并重新打开设置读取最新配置。`);
     } finally {
       setSaving(false);
     }

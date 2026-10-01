@@ -1,5 +1,40 @@
-//! Debug artifact acceptance without a window, tray, live root or paid model.
+//! Debug artifact acceptance with an isolated hidden window and local fixtures.
+#[cfg(target_os = "windows")]
+struct BrowserFixtureProfile {
+    path: std::path::PathBuf,
+    previous: Option<std::ffi::OsString>,
+}
+
+#[cfg(target_os = "windows")]
+impl BrowserFixtureProfile {
+    fn new() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("elaina-reliability-webview-{}", std::process::id()));
+        let previous = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER");
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &path);
+        Self { path, previous }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for BrowserFixtureProfile {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", value),
+            None => std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER"),
+        }
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(&self.path).is_ok() || !self.path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
 pub fn run() -> i32 {
+    #[cfg(target_os = "windows")]
+    let _profile = BrowserFixtureProfile::new();
     let mut context = tauri::generate_context!();
     context.config_mut().app.windows.clear();
     let names: std::collections::HashSet<_> = context
@@ -32,11 +67,13 @@ pub fn run() -> i32 {
     drop(index);
     let asset_count = names.len();
     let application = tauri::Builder::default().setup(move |app| {
+        let native_frame = elaina_tauri::window_manager::verify_stardust_frame(app.handle())
+            .map_err(std::io::Error::other)?;
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             let result = tokio::time::timeout(std::time::Duration::from_secs(60), elaina_core::ops::reliability::run(true)).await;
             let (code, report) = match result {
-                Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"core":core})),
+                Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"native_stardust_frame":native_frame,"core":core})),
                 Ok(Err(error)) => (1, serde_json::json!({"ok":false,"error":error.to_string()})),
                 Err(_) => (1, serde_json::json!({"ok":false,"error":"Native fixture timed out"})),
             };

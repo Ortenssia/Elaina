@@ -1516,11 +1516,22 @@ export const commandBus = {
       config,
     }).then(() => undefined),
 
-  saveStardustConfig: (stardust: StardustConfig) =>
+  saveStardustConfig: (stardust: StardustConfig, expectedStardust?: StardustConfig) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
       action: "save_stardust_config",
       stardust,
+      ...(expectedStardust === undefined ? {} : { expected_stardust: expectedStardust }),
     }).then(() => undefined),
+
+  upsertProviderConfig: (providerId: string, provider: ProviderConfig, expectedProvider: ProviderConfig | null) =>
+    dispatchProtocolPayload<{ success: boolean; providers: Record<string, ProviderConfig> }>(
+      "runtime.elaina", "settings_write", {
+        action: "upsert_provider_config",
+        provider_id: providerId,
+        provider,
+        expected_provider: expectedProvider,
+      },
+    ),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────
 

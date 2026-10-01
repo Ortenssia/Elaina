@@ -22,6 +22,7 @@ mod memory;
 mod model_catalog;
 mod platform_compatibility;
 pub(crate) mod proactive;
+mod providers;
 mod read;
 mod release;
 mod scheduler;
