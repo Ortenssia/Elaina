@@ -3486,8 +3486,13 @@ User clarification: Stardust is the platform itself. Its architecture does not
 need a separate RP business owner or an RP-versus-normal conversation mode.
 The previous `StardustRpService` proposal and Activity-as-a-third-owner model
 are superseded by one Stardust platform boundary with conversation and Activity
-subsystems. Existing RP names describe legacy implementation and compatibility
-formats, not the target ownership model.
+subsystems. Existing RP names describe the legacy implementation only.
+
+Final user requirement: RP is removed when this work is complete. Transitional
+compatibility may exist during migration, but no active RP module, runtime
+mode, protocol alias, configuration namespace, product entry or compatibility
+facade may remain at closure. The conversation/content capabilities and saved
+records move into Stardust platform ownership before the legacy system retires.
 
 Documentation read: `Docs/README.md`, `Docs/ENGINEERING_GUIDE.md`, and this
 active V6 program. The engineering constraints are plan-first changes, local
@@ -3564,12 +3569,42 @@ migration. That policy does not define the entire Stardust platform: Activity
 legal actions, governed effects and GOD authority retain their existing
 contracts. This refactor does not widen any capability authorization.
 
-In scope: platform/service ownership, typed routing and dependency ports,
-feature configuration projections, state/persistence boundaries, turn and
-speech lifecycle isolation, compatibility adapters and behavioral gates.
+### Final RP Retirement Contract
 
-Out of scope: separate OS processes or database servers, wholesale data
-migration, new game rules, delivery of all remaining V6 platform features,
+Completion requires all of the following; legacy RP cleanup cannot be deferred
+as a follow-up while declaring backend decoupling complete:
+
+- Replace active RP domain/service/prompt/parser/store types and modules with
+  Stardust conversation types and ports. Remove `domain/rp`, `rp_*` service
+  modules and `Rp*` business types after their responsibilities are migrated.
+- Replace active RP/roleplay command targets, settings scopes/actions, event
+  routes, surface/mode discriminators, schema IDs and configuration keys with
+  Stardust platform contracts. Update every maintained caller and consumer,
+  including shell/mobile adapters, Web/audio routes, gates and fixtures.
+- Migrate saved conversations, cards/world books, review/authority provenance,
+  scenes, selected alternatives, branch links and prompt traces into the
+  Stardust format. Preserve identities or record deterministic mappings,
+  content, timestamps, selection and permissions; do not discard user records.
+- Verify an idempotent, bounded migration using backups, content/count checks,
+  branch/provenance assertions and restart/recovery before switching the
+  authoritative store. Backups remain outside active runtime read/config paths.
+- Delete the transitional aliases, old-mode branches, facades and legacy
+  production loaders at final cutover. Starting the final application must use
+  only Stardust contracts and migrated storage; retired wire requests must not
+  silently re-enable RP or fall through to Lumos.
+- Rename maintained RP-specific checks/test suites/product strings around
+  Stardust behavior. Archived documentation, Git history and offline backups
+  may retain historical identifiers; they are not active implementations.
+  Temporary migration input fixtures must be clearly bounded migration evidence
+  and must not provide a shipped runtime compatibility route.
+
+In scope: platform/service ownership, typed routing and dependency ports,
+feature configuration projections, bounded legacy content/config migration,
+state/persistence boundaries, turn and speech lifecycle isolation,
+transitional adapters, complete RP retirement and behavioral gates.
+
+Out of scope: separate OS processes or database servers, unrelated datastore
+rewrites, new game rules, delivery of all remaining V6 platform features,
 real-provider tuning and an agent-runtime redesign. Existing platform contracts
 are reused; incomplete roadmap features do not become prerequisites for this
 separation. The `memory_info` error masking and connection-pool issue retain
@@ -3587,18 +3622,19 @@ separate repair evidence.
   these subsystems and their contracts; it must not become a single class
   containing every rule, parser and datastore implementation.
 - A temporary legacy dialogue facade may dispatch to the two owners during
-  migration. It owns no persona, memory, scene state or cancellation flag.
+  migration. It owns no persona, memory, scene state or cancellation flag and
+  is deleted before final acceptance.
 - Give Lumos typed companion-state, daily-memory, handbook and governed-tool
   ports. Give Stardust conversation execution only platform conversation
   storage/content and model/speech ports; no Memora, Lumos-state,
   discovery-memory or real-world tool-executor dependency is needed for the
   migrated chapter behavior.
-- Keep existing `domain/life`, `domain/rp` and `domain/activity` data readable.
-  Normalize legacy `RpTurnContext`/`RpMode` input into a validated Stardust
-  conversation request at the compatibility edge. New internal routing uses
-  the platform owner and subsystem, not `is_roleplay_surface` or optional-RP
-  metadata in the Lumos context. Public schema IDs remain compatible until
-  their callers have deliberately migrated.
+- Keep legacy records readable during the bounded migration. Convert
+  `domain/rp` data and `RpTurnContext`/`RpMode` requests into Stardust
+  conversation contracts, then retire the old domain and adapter. New routing
+  uses platform/subsystem identities. Replace old schema IDs and remove every
+  maintained caller of `is_roleplay_surface` or optional-RP metadata by closure.
+  Existing Life and Activity domain contracts retain their own ownership.
 - Extract neutral provider execution and owned speech-segment transport from
   `service/dialogue/service.rs` and `service/dialogue/stream_runner.rs`.
   Prompt assembly, parsing, state mutation and finalization stay with their
@@ -3616,10 +3652,10 @@ separate repair evidence.
 - Preserve globally unique speech IDs, exclusive physical audio leases and
   existing per-speech maps in `crates/core/src/engine/multimodal_engine.rs`.
   Extend owner validation where needed without replacing the shared actor.
-- Route `runtime/settings/{life,handbook,rp,activity}.rs` to the relevant
-  Lumos/Stardust ports. Legacy `rp_*` names remain compatibility aliases,
-  rather than defining a third business boundary. Report per-owner health and
-  errors, with unavailable/loading states distinct from disabled or empty.
+- Route life/handbook settings to Lumos and conversation/Activity settings to
+  Stardust. Migrate `runtime/settings/rp.rs` and the persisted roleplay settings
+  to the platform contracts, then delete `rp_*` aliases at closure. Report
+  per-owner health/errors, with unavailable/loading distinct from disabled/empty.
 - Move Lumos cue consumption and idle/relationship effects out of generic
   Tauri transport. Review `runtime/mod.rs`,
   `crates/tauri/src/commands/protocol.rs`, interface contracts, runtime
@@ -3659,8 +3695,8 @@ requirements; final acceptance does not postpone those obligations.
      no-tools model calls, finalization and persistence into platform
      conversation execution. Connect the existing Activity subsystem through
      its current platform contracts.
-   - Remove chapter/RP dependencies and mode checks from Lumos. Keep legacy
-     adaptation at the protocol boundary only.
+   - Remove chapter/RP dependencies and mode checks from Lumos. Legacy
+     adaptation exists at the protocol boundary only until final cutover.
    - Verification: real Lumos/Stardust service execution, existing chapter
      prompt/no-tools regressions and forbidden-dependency spy assertions.
 4. Isolate owned operation and cancellation lifecycles.
@@ -3670,17 +3706,22 @@ requirements; final acceptance does not postpone those obligations.
    - Verification: concurrent Lumos/Stardust operations, multiple Stardust
      conversations, Activity effects, reused textual session IDs, stale
      callbacks, retries, window closure and lease loss.
-5. Enforce configuration, projection and persistence boundaries.
+5. Migrate configuration/content and enforce persistence boundaries.
    - Give each owner/subsystem only its configuration and storage interfaces.
-     Keep daily-history access read-only and preserve existing chapter
-     branches/cards/traces and Activity restart/replay behavior.
-   - Verification: settings invariance, write/read spies, existing-store
-     compatibility, independent settings refresh and restart/recovery.
-6. Close gates and verify the deployed debug artifact.
-   - Remove obsolete facade state and RP-as-owner branches. Update maintained
-     dependency/ownership gates with executable behavioral coverage.
-   - Verification: workspace checks, Web gates, production-path fixtures,
-     Windows debug build, Startup synchronization and exact-artifact smoke.
+     Keep daily-history access read-only. Back up and idempotently migrate
+     legacy settings, scenes, cards, selected branches and traces into Stardust;
+     preserve Activity restart/replay behavior.
+   - Verification: settings invariance, write/read spies, representative legacy
+     content migration, retry/partial-failure recovery, content and branch
+     equivalence, independent refresh and restart/recovery.
+6. Remove RP completely and verify the deployed debug artifact.
+   - Migrate maintained callers and retire RP modules/types, mode branches,
+     schema/command/config names, production loaders and transitional facades.
+     Update gates and runtime fixtures to Stardust platform terminology.
+   - Require the Final RP Retirement Contract before declaring completion.
+   - Verification: scoped active-symbol/contract inventory, negative requests
+     for retired aliases, functional platform regression fixtures, workspace/Web
+     gates, Windows debug build, Startup sync and exact-artifact smoke.
 
 ### Verification Plan And Acceptance Criteria
 
@@ -3694,7 +3735,7 @@ cargo test -p elaina-core --lib service::dialogue:: -- --test-threads=1
 cargo test -p elaina-core --lib runtime::tests -- --test-threads=1
 cargo test -p elaina-core --lib activity -- --test-threads=1
 npm --prefix Web run check:protocol
-npm --prefix Web run check:rp-presentation
+npm --prefix Web run check:stardust-platform
 npm --prefix Web run check:speech-lifecycle
 npm --prefix Web run check:core-boundaries
 npm --prefix Web run check:settings-boundary
@@ -3702,9 +3743,13 @@ npm --prefix Web run check:release-gate
 npm --prefix Web run build
 ```
 
-Add focused executable tests at the final owner/subsystem paths. Existing
-`rp` command/test names are compatibility coverage; they do not determine the
-new platform architecture. Static import checks only support functional tests.
+`check:stardust-platform` is a planned final gate replacing the current
+`check:rp-presentation`; use the current gate during intermediate migration
+until that replacement exists, and remove the old npm entry/script at cutover.
+Add executable tests at final owner/subsystem paths. Legacy-named suites may
+support intermediate migration but must move to platform behavior tests before
+closure. Static import/symbol checks support, but do not replace, functional
+acceptance.
 
 Required observations:
 
@@ -3732,6 +3777,15 @@ Required observations:
   Activity facts or cross-write another stream.
 - A failed Stardust/settings read does not suppress an independently successful
   Lumos refresh. Failed/loading/unavailable state is not disabled/empty state.
+- Active source, imports, protocol/settings schemas, event/UI routes, config
+  defaults and production loaders contain no retired RP implementation or
+  compatibility entry. Use an explicit inventory of RP-owned identifiers and
+  files, not an unqualified substring scan of third-party code or history.
+- Representative pre-migration saves become equivalent Stardust records;
+  rerunning migration creates no duplicate or lost branch/authority metadata.
+  Final-runtime startup reads the new store without invoking an RP loader.
+- Retired commands/modes receive a clear unsupported response and cannot
+  dispatch to Lumos, recreate RP state or bypass the platform policy.
 
 Real-run plan: deterministic local providers and app-native/background
 harnesses execute request -> platform/owner -> model/parser -> persistence ->
@@ -3749,9 +3803,13 @@ supported/degraded/unsupported reporting.
 
 ### Rollback / Follow-Up Risks
 
-- Preserve legacy `rp_*` commands, speech identity, branch formats and settings
-  while adapting them into the platform. Do not conflate compatibility names
-  with target architecture or require a destructive rename/data migration.
+- Transitional legacy adapters are removed at final cutover, so every
+  maintained shell/mobile/Web caller must migrate in the same closure. An
+  unmaintained external caller must receive an explicit unsupported result;
+  permanent aliases are not the fallback strategy.
+- A failed migration keeps the original records and can restore the prior
+  artifact/config/store from verified backups. Backups are rollback material,
+  not a live compatibility dependency of the final application.
 - Shared audio leases may intentionally preempt playback; this must not cancel
   another owner's generation or mutate its business state.
 - Per-session ordering must preserve idempotent writes through retry and
@@ -3761,22 +3819,21 @@ supported/degraded/unsupported reporting.
 
 ### Planning Result Record
 
-Changed: Corrected the plan to two business boundaries, Lumos and the Stardust
-platform. Conversation, Activity, participants, history/branches and effects
-are Stardust subsystems/contracts. Removed the separate `StardustRpService`
-and third-owner proposal. No source, configuration, runtime state or user data
-was changed.
-Verified: Local Markdown links, platform ownership/planning fields, the
-existing release gate, and `git diff --check` passed. These validate the
-planning correction; functional implementation acceptance remains pending.
-Real-run result: Not applicable to this planning-only correction. All proposed
-implementation acceptance remains pending.
-Startup sync result: Not applicable to this planning-only correction.
-Problems encountered: No new implementation diagnosis. The earlier CodeGraph
-caller-edge limitation remains a reason to map composition/command adapters
-explicitly during implementation.
-Remaining risks/follow-up: All six implementation steps and executable
-acceptance remain pending. This corrects scope without adding new platform
-features or widening capabilities.
+Changed: Added complete RP retirement as a mandatory closure condition.
+Compatibility is transitional only. The plan now includes bounded content/
+configuration migration, removal of active RP modules/contracts/routes and
+loaders, caller/gate migration and executable retirement acceptance. No source,
+configuration, runtime state or saved user content was changed in this update.
+Verified: Local Markdown links, RP-retirement planning fields, the existing
+release gate, and `git diff --check` passed. These validate the planning update;
+functional migration/removal acceptance remains pending.
+Real-run result: Not applicable to this planning-only update. Functional
+migration/retirement acceptance remains pending.
+Startup sync result: Not applicable to this planning-only update.
+Problems encountered: None in this planning update.
+Remaining risks/follow-up: All six implementation steps, migration validation,
+complete RP removal and executable acceptance remain pending. RP cleanup is
+part of completion, not a deferred follow-up.
 Initial planning commit: `b6dc504` (`docs: plan Lumos and Stardust backend decoupling`).
-Commit: `docs: clarify Stardust platform ownership in decoupling plan`.
+Platform clarification commit: `5a60129` (`docs: clarify Stardust platform ownership in decoupling plan`).
+Commit: `docs: require full RP retirement after Stardust migration`.
