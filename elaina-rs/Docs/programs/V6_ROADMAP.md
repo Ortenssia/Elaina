@@ -3470,3 +3470,269 @@ Implementation / verification results:
   voice, and foreground interaction quality have not been evaluated here.
 
 Commit: `refactor(dialogue): isolate Lumos and Stardust prompts`.
+
+## Lumos / Stardust Backend Ownership Decoupling — 2026-10-01
+
+Status: proposed; planning only. Implementation has not started.
+
+### Purpose And Architecture Context
+
+Separate the daily companion and Stardust business services, dependencies,
+state effects, and turn lifecycles. Shared provider and speech infrastructure
+must remain reusable through explicit ports and operation identities.
+
+Documentation read: `Docs/README.md`, `Docs/ENGINEERING_GUIDE.md`, and this
+active V6 program. The engineering constraints are plan-first changes, local
+ownership, explicit protocol contracts, portable paths, platform boundaries,
+background executable acceptance, debug Startup synchronization, and small
+verified commits.
+
+This extends the completed UI/audio and prompt-construction separation. It
+does not reopen those changes or present prompt separation as full backend
+separation.
+
+### Current Diagnosis / Baseline
+
+Confirmed from the current source and CodeGraph exploration:
+
+- Baseline commit `6f78fb6` already provides separate Lumos and RP prompt
+  builders and response contracts. The worktree was clean at planning start.
+- `crates/core/src/service/dialogue/service.rs::DialogueService` still owns
+  `MemoryService`, capability/profile/runtime access, `JsonRpSessionStore`,
+  offline-travel state, one cancellation flag, and both stream parsers. Its
+  streaming method selects business behavior using `is_roleplay_surface`.
+- The normal streaming path already excludes RP from daily memory retrieval,
+  companion-state charging, and daily consolidation. Preserve these existing
+  guarantees while replacing their conditional implementation with separate
+  service dependencies and typed contexts.
+- `crates/tauri/src/commands/protocol.rs::dispatch_app_command` takes a Lumos
+  interruption cue for either dialogue-send kind before business routing. It
+  also resets the companion idle timer after any successful dialogue send.
+- `crates/core/src/runtime/mod.rs::dispatch_authorized` processes
+  `DialogueInterrupt` through `record_life_interruption` before target
+  dispatch. Ownership must be resolved before companion side effects.
+- Existing RP persistence and Activity authority are already distinct from
+  daily memory storage. Physical datastore replacement is not required to
+  establish business ownership.
+
+Not yet verified: a live cross-surface cancellation or interruption failure.
+The shared state and transport side-effect locations are confirmed; their
+user-visible concurrency impact remains an acceptance scenario.
+
+### Scope And Ownership Contract
+
+| Owner | Inputs and state | Allowed durable effects |
+|---|---|---|
+| Lumos daily dialogue | Persona/character knowledge, daily Memora context, LifeState snapshot, handbook, time/rhythm, proactive intent | Daily dialogue and memory derivation; governed companion state and relationship effects; authorized agent-runtime requests |
+| Stardust RP | Reviewed cards/world books, chapter director, scene, selected branch history, RP turn context | RP beats, selected alternatives, scene changes within existing authority rules, branches and prompt traces |
+| Stardust Activity | Cartridge, participant-visible state, legal actions, governed random inputs, checkpoints | Authoritative Activity events, rule state, replay/branches, governed effect and GOD audit records |
+| Shared infrastructure | Validated provider requests, explicit model route, language/display preferences, owned speech segments and operation identities | Provider transport, bounded retries, speech jobs, leases, protocol transport and audit infrastructure |
+
+Stardust's daily-history view consumes a read-only Lumos history projection.
+Displaying a record does not transfer write ownership. RP fictional events do
+not become daily user facts, relationship milestones, LifeIntents, handbook
+entries, or agent-discovery memories. Any future transfer needs a separately
+specified explicit import operation; no automatic transfer is added here.
+
+Activity rule authority stays independent of RP scene deltas. LLM narration
+cannot mutate rule state. Shared character manifests may be read as immutable
+content; mutable persona/session selection belongs to its feature owner.
+
+In scope: backend service extraction, typed routing and dependency ports,
+feature configuration projections, state/persistence ownership, turn and
+speech lifecycle isolation, compatibility adapters, and behavioral gates.
+
+Out of scope: separate OS processes, separate database servers, wholesale
+storage migration, new game rules, real-provider tuning, and a redesign of the
+agent runtime. The previously diagnosed `memory_info` error masking and
+connection-pool contention require their own repair evidence; they are not
+proof that datastore servers must be split.
+
+### Target Design And Affected Surfaces
+
+- Retain `AppRuntime` as the composition and authorization entry point. Resolve
+  a validated business owner before state mutation, interruption handling,
+  provider dispatch, or persistence. Shell, mobile, proactive, and capability
+  transports must reach the same resolver.
+- Introduce separate `LumosDialogueService` and `StardustRpService`. Keep the
+  existing Activity engine/service as the third business owner. A legacy
+  dialogue facade may dispatch to them during migration, but must own no
+  persona, memory, RP state, or global cancellation flag.
+- Give Lumos a typed companion-state port, daily-memory port, handbook port,
+  and governed tool port. Give RP only an RP-session port, chapter content,
+  neutral persona content where applicable, and model/speech ports. RP has no
+  Memora, Lumos-state, discovery-memory, or tool-executor dependency.
+- Keep `domain/life`, `domain/rp`, and `domain/activity` authoritative for their
+  types. Replace the internal optional-RP context with distinct validated
+  request types. Preserve public schema IDs through transport adaptation.
+- Extract neutral provider execution and owned speech-segment transport from
+  `service/dialogue/service.rs` and `service/dialogue/stream_runner.rs`.
+  Business prompt assembly, parsing, state mutation, and finalization stay in
+  their owner. Avoid a new common pipeline that imports both LifeState and
+  RpPreparedContext and reproduces the current mode branches.
+- Project `RuntimeConfig` into feature-specific settings at composition time:
+  Lumos policy, RP director/narration policy, Activity policy, and shared
+  provider/presentation options. RP model selection must not implicitly change
+  when the active Lumos AgentProfile changes. Preserve existing provider/model
+  defaults and persisted configuration compatibility.
+- Introduce an owned turn identity containing owner, session, turn, and
+  operation identity. RP also carries its selected branch where relevant.
+  Maintain per-turn cancellation tokens and terminal state. Serial ordering
+  is per session; concurrent unrelated sessions cannot reset each other's
+  cancellation state. Preserve globally unique speech IDs and the exclusive
+  physical audio lease.
+- Preserve the existing per-speech maps in
+  `crates/core/src/engine/multimodal_engine.rs`; extend owner validation where
+  needed without replacing the shared speech actor or weakening its identities.
+- Route `runtime/settings/{life,handbook,rp,activity}.rs` to their owning
+  services/ports. Keep existing persistence paths and formats readable. Expose
+  per-owner health/errors and let the UI refresh each owner independently; an
+  unavailable response must not render as disabled or an empty successful list.
+- Move Lumos cue consumption and idle/relationship effects out of generic
+  Tauri transport. Review `runtime/mod.rs` interruption dispatch,
+  `interface` command/event contracts, runtime composition/registration,
+  dialogue command handlers, and shell/mobile adapters together.
+- Refresh `Web/src/Service/commandBus.ts`, existing audio/event bridges, and
+  ownership gates only where the compatible backend route contract requires
+  it. Frontend filtering supports the boundary; backend validation enforces it.
+
+Dependency direction: transports -> validated routing -> independent business
+services -> domain-specific ports and shared infrastructure. Neither business
+service depends on the other. Shared infrastructure must not retrieve business
+context or trigger companion/RP persistence on its own.
+
+### Implementation Direction And Commit Cadence
+
+Every step requires scoped verification, a result update in this record, and
+its own commit and push before starting the next step. Do not combine unrelated
+changes or rely on a final bulk commit.
+
+1. Define routing and side-effect ownership.
+   - Add typed internal requests and one resolver for all transports. Reject
+     contradictory, malformed, or ambiguous RP ownership metadata; preserve
+     documented legacy daily defaults only when unambiguous.
+   - Route interruption-cue consumption, idle activity, and relationship
+     effects exclusively to the resolved Lumos owner.
+   - Verification: executable request-routing scenarios across shell, mobile,
+     proactive, and direct runtime dispatch; RP cannot consume a pending Lumos
+     cue or trigger a companion relationship effect.
+2. Extract neutral provider and speech ports.
+   - Retain fallback, bounded retry, language repair, strict output validation,
+     and audio lease behavior. Pass explicit policy and operation identities.
+   - Verification: deterministic provider streaming/fallback, malformed-output,
+     speech repair/cancellation, and ordered segment regressions.
+3. Extract the Stardust RP service, then narrow Lumos.
+   - Move RP preparation, parser, no-tools model calls, scene authority checks,
+     finalization, and persistence behind the RP service. Remove RP dependencies
+     and mode checks from the Lumos service. Keep only a temporary routing
+     adapter at the protocol edge.
+   - Verification: production-service calls for both surfaces, existing prompt
+     and no-tools regressions, and spy-port assertions for forbidden access.
+4. Isolate turn and cancellation lifecycle.
+   - Replace the shared dialogue cancellation flag with an owned turn registry;
+     scope retries, timeout, interruption, speech cancellation and finalization
+     to the validated target. Reject stale callbacks and owner/session mismatch.
+   - Verification: concurrent Lumos/RP turns, two RP sessions, same textual
+     session IDs across owners, timeout/retry, window closure, and lease loss.
+5. Enforce configuration and persistence boundaries.
+   - Give each service only its settings and storage interfaces. Keep daily
+     history browsing read-only and preserve RP branches/cards/traces and
+     Activity restore/replay behavior through restart.
+   - Verification: settings invariance in both directions, durable-write spies,
+     existing-store compatibility, and background restart/replay scenarios.
+6. Close gates and deploy the verified debug artifact.
+   - Remove obsolete facade state and business mode branches. Update maintained
+     dependency/ownership gates with executable behavioral coverage.
+   - Verification: workspace checks, Web gates, production-path fixture scenarios,
+     Windows debug build, repository Startup sync and exact-artifact smoke.
+
+### Verification Plan And Acceptance Criteria
+
+Build the affected layer before executable verification. Planned commands,
+from `elaina-rs` unless stated otherwise:
+
+```text
+cargo build -p elaina-core
+cargo check --workspace
+cargo test -p elaina-core --lib service::dialogue:: -- --test-threads=1
+cargo test -p elaina-core --lib runtime::tests -- --test-threads=1
+cargo test -p elaina-core --lib activity -- --test-threads=1
+npm --prefix Web run check:protocol
+npm --prefix Web run check:rp-presentation
+npm --prefix Web run check:speech-lifecycle
+npm --prefix Web run check:core-boundaries
+npm --prefix Web run check:settings-boundary
+npm --prefix Web run check:release-gate
+npm --prefix Web run build
+```
+
+Add focused executable coverage for the extracted owners at their final module
+paths; select filters after those modules exist. Static import checks are
+supporting evidence, not functional acceptance.
+
+Required observations:
+
+- RP makes zero daily-memory reads/writes, companion resource/relationship
+  updates, Lumos cue consumption, or tool-executor calls; Lumos makes zero RP
+  store reads/writes. Prove this through injected port spies and persisted-state
+  comparisons around real service execution.
+- Imported RP instructions requesting native tools cannot expose schemas or
+  execute tool calls, including through fallback and language-repair paths.
+- Cancelling/timing out one owned turn leaves unrelated turns alive. Starting
+  or retrying another turn cannot clear the first turn's cancellation.
+- A pending Lumos interruption cue survives an RP turn and is consumed once
+  by the appropriate next Lumos turn. Cancelling RP has no intimacy/trust cost.
+- RP settings, card/world-book/branch changes leave the Lumos prompt and state
+  unchanged; Lumos rhythm/state/AgentProfile changes leave the RP chapter and
+  its selected model route unchanged, except explicitly shared presentation
+  and provider settings.
+- Daily history remains readable; RP branch recovery and Activity replay remain
+  correct after restart. Narration failures cannot roll back Activity facts.
+- A failed RP/settings read cannot suppress an independently successful Lumos
+  refresh, and unavailable/failed/loading states remain distinct from disabled
+  or successfully empty state.
+
+Real-run plan: use deterministic local providers and app-native/background
+harnesses to execute the full request -> owner -> model/parser -> persistence
+-> event/speech lifecycle path. Cover provider primary/fallback and spoken/
+silent RP variants independently. Record platform, scenario, command, trace,
+exit status, and limitations. No paid model or foreground UI is required for
+boundary acceptance; live wording and perceived audio remain separately
+unverified.
+
+Startup sync plan: run the supported Windows
+`scripts/deploy-debug.ps1` pipeline from `elaina-rs`, verify the embedded Web
+bundle and built/deployed SHA-256, then run a scoped background acceptance
+scenario against the exact deployed debug artifact. Repository-root `Startup`
+is the only routine deployment destination. Paths derive from runtime/project
+helpers. Preserve existing OS adapters and supported/degraded/unsupported
+reporting; do not introduce Windows-only domain assumptions.
+
+### Rollback / Follow-Up Risks
+
+- Legacy commands, speech identity, branch formats, and settings consumers must
+  remain compatible while the adapter exists. Remove the adapter only after
+  the current callers and protocol gates have migrated.
+- Shared physical audio may intentionally preempt playback through the lease;
+  that is distinct from cancelling another owner's generation or state.
+- Per-session serialization and new turn ownership must avoid duplicate durable
+  commits on retries and races between cancellation and finalization.
+- Roll back one verified slice at a time while retaining stored records; avoid
+  destructive data rewrites as part of this separation.
+
+### Planning Result Record
+
+Changed: This backend ownership plan was added to the existing V6 program;
+no source, configuration, runtime state, or persisted user data was changed.
+Verified: Local Markdown links, required planning fields, the existing release
+gate, and `git diff --check` passed. These checks validate the planning update,
+not the proposed implementation.
+Real-run result: Not applicable to this planning-only update. Implementation
+acceptance remains pending.
+Startup sync result: Not applicable to this planning-only update.
+Problems encountered: None during planning; CodeGraph has no indexed caller
+edge for `reply_stream`, so implementation must map composition and command
+adapters explicitly rather than infer an absence of callers.
+Remaining risks/follow-up: All six implementation steps and their executable
+acceptance remain pending.
+Commit: `docs: plan Lumos and Stardust backend decoupling`.
