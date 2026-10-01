@@ -1885,6 +1885,13 @@ export const commandBus = {
       card,
     }),
 
+  importConversationCharacterCardFile: (sessionId: string, fileBase64: string) =>
+    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
+      action: "conversation_import_character_card",
+      session_id: sessionId,
+      file_base64: fileBase64,
+    }),
+
   reviewConversationCharacterCard: (
     sessionId: string,
     cardId: string,

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import ts from "typescript";
 
 const load = (path, requireModule = () => { throw new Error("Unexpected module dependency"); }) => {
@@ -14,6 +15,44 @@ const load = (path, requireModule = () => { throw new Error("Unexpected module d
   return module.exports;
 };
 const runtime = load("../src/Service/tts.ts");
+const cardFile = load("../src/Service/conversationCharacterCardFile.ts");
+const importedCardJson = { spec: "chara_card_v2", spec_version: "2.0", data: {
+  name: "测试角色", system_prompt: "角色主提示 {{original}}", post_history_instructions: "替换后的后置提示",
+} };
+const jsonCardBytes = Buffer.from(JSON.stringify(importedCardJson), "utf8");
+const pngChunk = (kind, contents) => {
+  const payload = Buffer.concat([Buffer.from(kind, "ascii"), contents]);
+  let crc = 0xffffffff;
+  for (const value of payload) {
+    crc ^= value;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  const chunk = Buffer.alloc(contents.length + 12);
+  chunk.writeUInt32BE(contents.length, 0);
+  payload.copy(chunk, 4);
+  chunk.writeUInt32BE((crc ^ 0xffffffff) >>> 0, chunk.length - 4);
+  return chunk;
+};
+const imageHeader = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const imageData = pngChunk("IDAT", deflateSync(Buffer.from([0, 0, 0, 0, 255])));
+const pngCardBytes = Buffer.concat([
+  pngSignature, pngChunk("IHDR", imageHeader),
+  pngChunk("tEXt", Buffer.from(`chara\0${jsonCardBytes.toString("base64")}`, "ascii")),
+  imageData, pngChunk("IEND", Buffer.alloc(0)),
+]);
+const plainPngBytes = Buffer.concat([pngSignature, pngChunk("IHDR", imageHeader), imageData, pngChunk("IEND", Buffer.alloc(0))]);
+const fixtureCards = new Map([
+  [jsonCardBytes.toString("base64"), importedCardJson],
+  [pngCardBytes.toString("base64"), importedCardJson],
+]);
+const byteBuffer = (bytes) => Uint8Array.from(bytes).buffer;
+// Transport must preserve all octets across chunk boundaries and padding.
+for (const length of [1, 2, 3, 24575, 24576, 24577, 49155]) {
+  const bytes = Uint8Array.from({ length }, (_, index) => index % 256);
+  assert.equal(await cardFile.conversationCharacterCardFileBase64({ size: length, arrayBuffer: async () => byteBuffer(bytes) }),
+    Buffer.from(bytes).toString("base64"));
+}
 assert.deepEqual(runtime.normalizeStardustConfig({}).promptPresets, {
   enabled: false, selectedPresetId: "", presets: [], preferCharacterPrompts: false,
 }, "Old configuration must retain disabled prompt defaults");
@@ -64,9 +103,11 @@ const commandBus = {
     writes.push(structuredClone(config));
     saved.stardust = structuredClone(config);
   },
-  importConversationCharacterCard: async (sessionId, card) => {
-    imports.push([sessionId, card]);
+  importConversationCharacterCardFile: async (sessionId, fileBase64) => {
+    imports.push([sessionId, fileBase64]);
     assert.equal(sessionId, session.id);
+    const card = fixtureCards.get(fileBase64);
+    if (!card) throw new Error("fixture: 图片没有嵌入角色资料或数据损坏");
     return { ...session, importedCards: session.importedCards.map((candidate) => ({
       ...candidate, systemPrompt: card.data.system_prompt,
       postHistoryInstructions: card.data.post_history_instructions,
@@ -96,6 +137,7 @@ const Settings = load("../src/UI/ConversationSettings.tsx", (id) => {
   if (id === "react/jsx-runtime") return jsx;
   if (id === "react") return react;
   if (id === "../Service/tts") return runtime;
+  if (id === "../Service/conversationCharacterCardFile") return cardFile;
   if (id === "../Service/commandBus") return { commandBus };
   if (id === "./ConversationPromptSettings") return { default: PromptSettings };
   throw new Error(`Unexpected dependency ${id}`);
@@ -190,23 +232,23 @@ assert.equal(session.importedCards[0].promptInstructionsReviewed, false,
   "Character confirmation must not approve card prompts");
 // Start the real file input before stale preview handlers can review it.
 const stalePromptApproval = button("单独确认卡内提示词");
-const staleImportInput = control("导入 JSON", "input");
+const staleImportInput = control("导入角色卡", "input");
 const read = deferred();
 let duplicateFileReads = 0;
-staleImportInput.props.onChange({ target: { files: [{ size: 128, text: () => read.promise }], value: "fixture.json" } });
+staleImportInput.props.onChange({ target: { files: [{ size: jsonCardBytes.length, name: "misleading.png", type: "image/jpeg", arrayBuffer: () => read.promise }], value: "misleading.png" } });
 const reviewsBeforeImport = reviews.length;
 stalePromptApproval.props.onClick();
-staleImportInput.props.onChange({ target: { files: [{ size: 128, text: () => { duplicateFileReads++; return Promise.resolve("{}"); } }], value: "duplicate.json" } });
+staleImportInput.props.onChange({ target: { files: [{ size: 128, arrayBuffer: () => { duplicateFileReads++; return Promise.resolve(byteBuffer(jsonCardBytes)); } }], value: "duplicate.json" } });
 assert.equal(reviews.length, reviewsBeforeImport, "Import lock must fence even stale review handlers before React rerenders");
 assert.equal(duplicateFileReads, 0, "Import lock must be acquired before reading another file");
-assert.equal(control("导入 JSON", "input").props.disabled, true);
+assert.equal(control("导入角色卡", "input").props.disabled, true);
 assert.equal(button("单独确认卡内提示词").props.disabled, true);
 assert.equal(button("停用角色").props.disabled, true);
-read.resolve(JSON.stringify({ spec: "chara_card_v2", data: {
-  system_prompt: "角色主提示 {{original}}", post_history_instructions: "替换后的后置提示",
-} }));
+read.resolve(byteBuffer(jsonCardBytes));
 await tick();
 assert.equal(imports.length, 1);
+assert.deepEqual(Buffer.from(imports[0][1], "base64"), jsonCardBytes,
+  "JSON bytes must be transported even with misleading image name/MIME");
 assert.equal(session.importedCards[0].promptInstructionsReviewed, false, "Reimport must not opt into prompts");
 assert.equal(session.activeCharacterId, "card.fixture");
 const currentCharacterBadges = () => allNodes(render()).filter((node) => node.type === "span" && text(node) === "当前角色");
@@ -218,18 +260,18 @@ assert.equal(currentCharacterBadges().length, 1);
 reviewGate = deferred();
 const importsBeforeReview = imports.length;
 const approvalBeforeReview = button("单独确认卡内提示词");
-const importBeforeReview = control("导入 JSON", "input");
+const importBeforeReview = control("导入角色卡", "input");
 approvalBeforeReview.props.onClick();
 const reviewsAfterFirstApproval = reviews.length;
 approvalBeforeReview.props.onClick();
-importBeforeReview.props.onChange({ target: { files: [{ size: 128, text: () => {
-  duplicateFileReads++; return Promise.resolve("{}");
+importBeforeReview.props.onChange({ target: { files: [{ size: 128, arrayBuffer: () => {
+  duplicateFileReads++; return Promise.resolve(byteBuffer(jsonCardBytes));
 } }], value: "blocked.json" } });
-assert.equal(control("导入 JSON", "input").props.disabled, true);
+assert.equal(control("导入角色卡", "input").props.disabled, true);
 assert.equal(button("单独确认卡内提示词").props.disabled, true);
 assert.equal(reviews.length, reviewsAfterFirstApproval, "Review lock must fence stale duplicate handlers");
 assert.equal(imports.length, importsBeforeReview);
-assert.equal(duplicateFileReads, 0, "Review lock must fence imports before file.text");
+assert.equal(duplicateFileReads, 0, "Review lock must fence imports before arrayBuffer");
 reviewGate.resolve();
 await tick();
 reviewGate = null;
@@ -245,6 +287,49 @@ await click("单独确认卡内提示词");
 assert(text(render()).includes("fixture review denied"), "Review rejection must be visible instead of an unhandled promise");
 assert.equal(session.importedCards[0].promptInstructionsReviewed, false);
 reviewFailure = false;
+
+const importFixture = async (file) => {
+  control("导入角色卡", "input").props.onChange({ target: { files: file ? [file] : [], value: file?.name ?? "" } });
+  await tick();
+  assert.equal(control("导入角色卡", "input").props.disabled, false, "Every import outcome must release the mutation lock");
+};
+const stateBeforeFailures = structuredClone(session);
+const importsBeforeFailures = imports.length;
+await importFixture(null);
+assert.equal(imports.length, importsBeforeFailures, "Cancelling the chooser must not dispatch an import");
+await importFixture({ name: "failed.png", size: 1, arrayBuffer: async () => { throw new Error("fixture read failure"); } });
+assert(text(render()).includes("fixture read failure"));
+assert.deepEqual(session, stateBeforeFailures);
+let oversizedReadAttempted = false;
+await importFixture({ name: "huge.png", size: cardFile.MAX_CONVERSATION_CHARACTER_CARD_FILE_BYTES + 1,
+  arrayBuffer: async () => { oversizedReadAttempted = true; return byteBuffer(jsonCardBytes); },
+});
+assert.equal(oversizedReadAttempted, false, "Advertised file bound must be checked before reading");
+assert(text(render()).includes("16 MiB"));
+await importFixture({ name: "dishonest.json", size: 1,
+  arrayBuffer: async () => new Uint8Array(cardFile.MAX_CONVERSATION_CHARACTER_CARD_FILE_BYTES + 1).buffer,
+});
+assert(text(render()).includes("16 MiB"));
+await importFixture({ name: "empty.png", size: 0, arrayBuffer: async () => new ArrayBuffer(0) });
+assert(text(render()).includes("角色卡文件为空"));
+assert.equal(imports.length, importsBeforeFailures, "Read errors, empty files and both size checks must fail before dispatch");
+for (const bytes of [Uint8Array.of(0, 255, 128, 3), plainPngBytes]) {
+  await importFixture({ name: "misleading.json", type: "application/json", size: bytes.length,
+    arrayBuffer: async () => byteBuffer(bytes),
+  });
+  assert(text(render()).includes("没有嵌入角色资料"), "Backend import rejection must be visible");
+  assert.deepEqual(session, stateBeforeFailures, "Rejected binary/plain-image input must not mutate the session");
+}
+await importFixture({ name: "renamed.data", type: "application/json", size: pngCardBytes.length,
+  arrayBuffer: async () => byteBuffer(pngCardBytes),
+});
+assert.deepEqual(Buffer.from(imports.at(-1)[1], "base64"), pngCardBytes,
+  "The actual file handler must preserve PNG bytes despite misleading filename and MIME");
+assert.equal(session.importedCards[0].reviewed, false);
+assert.equal(session.importedCards[0].promptInstructionsReviewed, false);
+assert.equal(currentCharacterBadges().length, 0);
+assert.equal(control("启用高级提示词", "input").props.checked, false, "Image import must not enable creative instructions");
+await click("确认角色");
 
 session.importedCards.push({ ...session.importedCards[0], id: "card.other", name: "另一角色",
   reviewed: true, systemPrompt: "", postHistoryInstructions: "", promptInstructionsReviewed: false,
@@ -299,5 +384,12 @@ assert(!("expected_post_history_instructions" in requests[2].payload));
 assert.throws(() => actualCommands.reviewConversationCharacterCard(session.id, "card.fixture", true, true),
   /previewed prompt snapshot/);
 assert.equal(requests.length, 3, "Incomplete approval must fail before dispatch");
+await actualCommands.importConversationCharacterCardFile(session.id, pngCardBytes.toString("base64"));
+assert.equal(requests[3].payload.action, "conversation_import_character_card");
+assert.equal(requests[3].payload.file_base64, pngCardBytes.toString("base64"));
+assert(!("card" in requests[3].payload), "File import must carry only raw base64 input");
+await actualCommands.importConversationCharacterCard(session.id, importedCardJson);
+assert.deepEqual(requests[4].payload.card, importedCardJson, "The legacy JSON object command must remain available");
+assert(!("file_base64" in requests[4].payload));
 assert(requests.every((request) => request.target === "runtime.elaina" && request.payload.session_id === session.id));
-console.log("Stardust production prompt settings controls, Unicode bounds, save/readback, preview-bound approval, import/review locks, same-ID reimport, card-only selection, owner isolation and optional protocol flags passed.");
+console.log("Stardust production prompt settings controls, preview-bound approval, PNG/JSON binary imports, size/read/backend rejection, chooser cancellation, import/review locks, same-ID reimport, card-only selection, owner isolation and protocol flags passed.");

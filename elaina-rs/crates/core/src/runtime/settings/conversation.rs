@@ -1,5 +1,10 @@
+use crate::infra::loader::character_card::{
+    decode_character_card_file, MAX_CHARACTER_CARD_FILE_BYTES,
+};
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
+use base64::Engine;
+use std::borrow::Cow;
 
 use super::super::helpers::payload_str;
 
@@ -60,13 +65,11 @@ impl super::super::AppRuntime {
                                 .into(),
                         ));
                     }
-                    let card = command.payload.get("card").ok_or_else(|| {
-                        AppError::Parse("Missing Character Card V2 payload".into())
-                    })?;
+                    let card = character_card_import_payload(&command.payload)?;
                     serde_json::to_value(
                         self.stardust
                             .conversations
-                            .import_character_card(session_id, card)?,
+                            .import_character_card(session_id, card.as_ref())?,
                     )
                     .map_err(AppError::from)
                 }))
@@ -101,6 +104,48 @@ impl super::super::AppRuntime {
             _ => None,
         };
         result
+    }
+}
+
+fn character_card_import_payload(
+    payload: &serde_json::Value,
+) -> Result<Cow<'_, serde_json::Value>> {
+    match (payload.get("card"), payload.get("file_base64")) {
+        (Some(card), None) if card.is_object() => Ok(Cow::Borrowed(card)),
+        (Some(_), None) => Err(AppError::Parse(
+            "Character card JSON payload must be an object".into(),
+        )),
+        (None, Some(file)) => {
+            let encoded = file.as_str().ok_or_else(|| {
+                AppError::Parse("Character card file_base64 must be a string".into())
+            })?;
+            // Reject large encoded input before allocating the decoded buffer.
+            // The final decoded check covers a partially filled base64 quartet.
+            const MAX_ENCODED_BYTES: usize = (MAX_CHARACTER_CARD_FILE_BYTES + 2) / 3 * 4;
+            if encoded.len() > MAX_ENCODED_BYTES {
+                return Err(AppError::Parse(
+                    "Character card file exceeds the 16 MiB limit".into(),
+                ));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| {
+                    AppError::Parse(
+                        "Character card file_base64 must contain strict standard base64".into(),
+                    )
+                })?;
+            if bytes.len() > MAX_CHARACTER_CARD_FILE_BYTES {
+                return Err(AppError::Parse(
+                    "Character card file exceeds the 16 MiB limit".into(),
+                ));
+            }
+            decode_character_card_file(&bytes)
+                .map(Cow::Owned)
+                .map_err(|error| AppError::Parse(error.to_string()))
+        }
+        _ => Err(AppError::Parse(
+            "Character card import requires exactly one of card or file_base64".into(),
+        )),
     }
 }
 
@@ -148,6 +193,84 @@ fn prompt_instruction_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn character_card_import_accepts_one_authoritative_json_or_file_source() {
+        let card = serde_json::json!({
+            "spec": "chara_card_v3", "spec_version": "3.0", "data": {"name": "Nova"}
+        });
+        assert_eq!(
+            character_card_import_payload(&serde_json::json!({"card":card})).unwrap(),
+            Cow::Borrowed(&card)
+        );
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&card).unwrap());
+        assert_eq!(
+            character_card_import_payload(&serde_json::json!({"file_base64":encoded})).unwrap(),
+            Cow::Borrowed(&card)
+        );
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({"path":"ignored.png"}),
+            serde_json::json!({"card":card,"file_base64":encoded}),
+            serde_json::json!({"card":card,"file_base64":null}),
+            serde_json::json!({"card":null,"file_base64":encoded}),
+        ] {
+            assert!(character_card_import_payload(&payload).is_err());
+        }
+    }
+
+    #[test]
+    fn character_card_import_rejects_wrong_types_invalid_base64_and_missing_metadata() {
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!([]),
+            serde_json::json!("{}"),
+        ] {
+            assert!(character_card_import_payload(&serde_json::json!({"card":value})).is_err());
+        }
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                character_card_import_payload(&serde_json::json!({"file_base64":value})).is_err()
+            );
+        }
+        for encoded in [
+            "!invalid",
+            "e30",
+            "e30=\n",
+            "data:application/json;base64,e30=",
+            "_w==",
+        ] {
+            let error = character_card_import_payload(&serde_json::json!({"file_base64":encoded}))
+                .unwrap_err();
+            assert!(error.to_string().contains("strict standard base64"));
+        }
+        let plain =
+            base64::engine::general_purpose::STANDARD.encode(b"ordinary content, not a card");
+        assert!(character_card_import_payload(&serde_json::json!({"file_base64":plain})).is_err());
+    }
+
+    #[test]
+    fn character_card_import_enforces_encoded_and_decoded_file_limits() {
+        let too_long = "A".repeat((MAX_CHARACTER_CARD_FILE_BYTES + 2) / 3 * 4 + 4);
+        let error = character_card_import_payload(&serde_json::json!({"file_base64":too_long}))
+            .unwrap_err();
+        assert!(error.to_string().contains("16 MiB"));
+        let bytes = vec![0; MAX_CHARACTER_CARD_FILE_BYTES + 1];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        assert!(encoded.len() <= (MAX_CHARACTER_CARD_FILE_BYTES + 2) / 3 * 4);
+        let error =
+            character_card_import_payload(&serde_json::json!({"file_base64":encoded})).unwrap_err();
+        assert!(error.to_string().contains("16 MiB"));
+    }
 
     #[test]
     fn character_prompt_review_payload_requires_an_explicit_boolean() {

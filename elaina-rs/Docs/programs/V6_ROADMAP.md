@@ -4176,3 +4176,150 @@ Remaining risks/follow-up:
   mixed-import warnings remain.
 
 Commit: `feat(stardust): add conversation prompt presets`.
+
+## Stardust Image Character-Card Import — 2026-10-02
+
+Status: implementation verified.
+
+Scope:
+
+- Extend the existing Stardust character-card importer to image-embedded cards,
+  retaining JSON import. Support standard PNG/APNG chara/ccv3 metadata and
+  JPEG/WebP EXIF UserComment cards using the confirmed community convention.
+- Prefer CCV3 when present and map the supported static V2-compatible fields of
+  V3, including both creative prompt fields, into the same reviewable catalog.
+  Unsupported V3 assets/extensions are explicitly reported as quarantined data.
+- Keep ordinary photographs without card metadata distinct from character
+  cards. This change does not infer a character through OCR or image generation.
+  It does not introduce archive extraction or executable extension support.
+
+Affected surfaces:
+
+- Portable, bounded character-card file/metadata decoder and its dependencies.
+- Existing runtime import action, static card parser/store and regression tests.
+- Web file chooser, binary transport, ownership-safe card import handler and
+  production component/protocol tests.
+- Debug reliability fixture for actual image decode/import/review/restart.
+
+Path/OS compatibility check:
+
+- Read user-selected bytes, never accept or open an arbitrary client file path.
+  Sniff binary signatures rather than trusting MIME types or extensions.
+  Pure Rust metadata decoding and browser file reads are platform independent.
+- Keep image inputs bounded to 16 MiB and extracted JSON to 1 MiB; decompression
+  must stop at a bounded output limit. No full pixel decode or image transcoder
+  is required. Only supported card fields are persisted, not full image bytes.
+
+Implementation steps:
+
+1. Verify standard container conventions and inspect the active import path.
+2. Implement strict bounded PNG text decoding, deterministic chara/ccv3
+   selection, and JPEG/WebP EXIF UserComment decoding with chunk-local TIFF
+   bounds. Do not invent XMP keys or infer data from ordinary pictures.
+3. Accept exactly one JSON card or base64 file payload on the existing import
+   action, preserving the existing import-disable and review checks.
+4. Extend the chooser/import flow and meaningful tests for real binary files,
+   signature sniffing, metadata selection, invalid/oversized inputs, compressed
+   payloads, duplicate metadata and non-activation of imported instructions.
+5. Build/check/test, deploy the debug artifact through the supported script,
+   run it silently, update this record, then commit and push task-only changes.
+
+Verification:
+
+- Native core build, cargo check --workspace and relevant decoder/store/runtime
+  tests, plus existing Stardust prompt/review regressions.
+- Full Web build with production file-input/import/protocol harnesses.
+- Deterministic valid PNG/APNG, JPEG and WebP fixtures; malformed,
+  plain-image, truncated, CRC/bounds, unsupported-version and decompression-limit
+  cases must fail before mutating the catalog.
+- Exact Startup reliability smoke, staged planning guard, local Markdown links
+  and Git whitespace checks.
+
+Real-run plan:
+
+- Decode fixture image bytes through the production path into a temporary
+  catalog, verify identity/reference/prompt content, review explicitly, reopen
+  and compare the saved result. Confirm missing metadata and stale/invalid
+  imports leave the catalog unchanged. No live card files or paid providers.
+
+Startup sync plan:
+
+- Supported scripts/deploy-debug.ps1 debug build/deploy; record built/deployed
+  checksum, embedded bundle identity, exact artifact exit and fixture report.
+
+Rollback/follow-up risks:
+
+- Container compatibility does not imply complete V3 semantic or plugin
+  compatibility. Report ignored assets/fields, do not silently fetch external
+  assets, and keep card/prompt approval disabled on import and replacement.
+- Preserve prior JSON imports and old catalogs. Older binaries may reject V3
+  inputs; rollback uses the previous artifact and matching catalog/settings.
+- JPEG/WebP support is specifically the EXIF UserComment convention, not a
+  claim that every producer embeds cards in those formats. Other containers
+  require a supported export; plain photographs are not character-card data.
+
+Implementation/results:
+
+- Added a portable file decoder for JSON, PNG/APNG chara/ccv3 text chunks and
+  JPEG/WebP EXIF UserComment. PNG supports tEXt, zTXt and iTXt; CCV3 takes
+  precedence without silently falling back after invalid preferred metadata.
+  CRC, container structure, chunk-local TIFF offsets, duplicate metadata,
+  UTF-8/UTF-16, base64, JSON and bounded zlib output are checked before import.
+- The existing runtime action accepts exactly one object card or strict base64
+  file. The import switch is checked first, and all decoding finishes before
+  catalog mutation. V2/2.0 and V3/3.0 shared static fields use the same store;
+  unsupported V3 field names are reported with bounded diagnostics while their
+  values, image bytes and asset URLs are not persisted or fetched.
+- The production chooser reads bounded binary bytes and supports the listed
+  formats. Separate character/prompt approvals, exact preview comparison and
+  synchronous import/review ownership locks remain in place. Reimport resets
+  approvals even when the card ID is unchanged.
+
+Verification completed:
+
+- Native cargo check --workspace passed. Four targeted native core test runs
+  passed: character_card (14), json_conversation (14), stardust (37), and
+  runtime::settings::conversation (5), covering 66 distinct tests.
+- Full native Node Web build passed with all repository gates and the actual
+  component/import handler harness. It verifies exact PNG/JSON bytes, misleading
+  names/MIME types, chunked base64, advertised/actual size bounds, read/backend
+  failures, cancellation, review races and unchanged approval semantics.
+- Supported debug deployment rebuilt core/Tauri and verified the Startup copy.
+  Exact deployed artifact background smoke exited 0 with ok=true and every
+  stardust_image_cards assertion true. Existing ownership, prompt, isolation
+  and memory fixtures also passed. No paid provider or user catalog was used.
+- Git whitespace checks passed. No new local Markdown links were introduced.
+
+Real run/Startup sync:
+
+- Imported a complete 1x1 PNG containing distinct V2 and V3 payloads through
+  actual AppRuntime commands into a temporary catalog. Verified V3 selection,
+  unchanged prompts, inactive import, explicit review, reopen equivalence,
+  same-ID replacement with cleared reviews, stale preview rejection, invalid
+  file atomicity, the import-disable switch and discarded source resources.
+- Built/deployed SHA-256:
+  `1EBD45CAD2AB37CE86D41E72249DB73CC1FED69B2343AD4FFDFDBE95D14F3D9C`.
+  Embedded frontend: `assets/index-Cmo7DuH2.js`. Deployment used
+  scripts/deploy-debug.ps1 -SkipWeb -NoRestart after the full Web build; no
+  running copy was stopped. Acceptance used the exact Startup executable.
+
+Problems resolved/remaining risks:
+
+- Parser review caught missing JPEG frame/scan validation and an uncompressed
+  iTXt method check; both were corrected and covered by regressions. A test-only
+  variable typo was corrected before the passing test run.
+- The first native fixture propagated an expected direct runtime rejection.
+  The fixture now handles both direct errors and failed command results, then
+  checks unchanged catalog bytes. Artifact acceptance checks the JSON success
+  report as well as process exit, preventing a zero-exit failed report from
+  being mistaken for a pass. The final exact artifact report passed.
+- An initial PowerShell Web wrapper lacked command/rg lookup paths; the proven
+  native Node/npm invocation completed the full build without a production
+  build-script workaround.
+- Full V3 assets, nickname semantics, executable extensions, image/portrait
+  preservation and archive containers remain outside this static import slice.
+  Ordinary images require embedded card data. Native acceptance was Windows;
+  foreground visual interaction, real user cards and Linux/macOS packaging are
+  unverified. Existing test-helper and Vite chunk/mixed-import warnings remain.
+
+Commit: `feat(stardust): import image character cards`.

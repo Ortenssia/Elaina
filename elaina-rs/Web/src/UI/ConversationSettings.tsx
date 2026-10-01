@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { commandBus, type ConversationImportedCharacterCardState, type ConversationSessionState } from "../Service/commandBus";
 import { normalizeStardustConfig, type StardustConfig, type RuntimeConfig } from "../Service/tts";
+import { conversationCharacterCardFileBase64 } from "../Service/conversationCharacterCardFile";
 import ConversationPromptSettings from "./ConversationPromptSettings";
 
 interface ConversationSettingsProps {
@@ -101,16 +102,12 @@ export default function ConversationSettings({
 
   const importCard = async (file: File) => {
     if (cardMutationLock.current) return;
-    if (file.size > 1024 * 1024) {
-      setMessage("角色卡超过 1 MiB，已拒绝读取。");
-      return;
-    }
     cardMutationLock.current = true;
     setImportingCard(true);
     setMessage("");
     try {
-      const raw = await file.text();
-      const updated = await commandBus.importConversationCharacterCard(sessionId, JSON.parse(raw));
+      const rawBase64 = await conversationCharacterCardFileBase64(file);
+      const updated = await commandBus.importConversationCharacterCardFile(sessionId, rawBase64);
       onSessionChange(updated);
       setMessage("角色卡已导入；请重新确认角色和卡内提示词。");
     } catch (error) {
@@ -209,12 +206,12 @@ export default function ConversationSettings({
           <div className="flex items-center justify-between gap-3">
             <div><div className="font-semibold text-violet-200/75">角色卡与世界书</div><div className="mt-1 text-[10px] text-zinc-500">角色与参考资料确认后生效；卡内提示词需要预览并单独确认。</div></div>
             <label className="cursor-pointer rounded-lg border border-violet-300/20 px-3 py-2 text-violet-100">
-              导入 JSON
+              导入角色卡
               <input
                 className="hidden"
                 type="file"
                 disabled={!draft.cardImportEnabled || importingCard || reviewingCardId !== null}
-                accept="application/json,.json"
+                accept="application/json,image/png,image/apng,image/jpeg,image/webp,.json,.png,.apng,.jpg,.jpeg,.webp"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (!file) return;
@@ -224,6 +221,7 @@ export default function ConversationSettings({
               />
             </label>
           </div>
+          <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">支持 JSON、PNG/APNG，以及在 EXIF 中携带角色卡的 JPEG/WebP。图片须包含嵌入的角色资料；图片最多 16 MiB，角色资料最多 1 MiB。</p>
           <div className="mt-3 space-y-2">
             {session?.importedCards.map((card) => (
               <div key={card.id} className="space-y-2 rounded-lg border border-white/6 bg-black/20 px-3 py-2">
@@ -245,7 +243,7 @@ export default function ConversationSettings({
                     </div>
                   </details>
                 ) : <p className="text-[10px] text-zinc-500">这张卡没有主提示词或历史后指令。</p>}
-                {card.quarantinedFields.length ? <p className="break-words text-[10px] text-zinc-500">未执行的扩展字段：{card.quarantinedFields.join("、")}</p> : null}
+                {card.quarantinedFields.length ? <p className="break-words text-[10px] text-zinc-500">未导入的资源与扩展字段：{card.quarantinedFields.join("、")}</p> : null}
               </div>
             ))}
           </div>

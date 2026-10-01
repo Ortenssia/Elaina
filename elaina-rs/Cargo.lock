@@ -992,6 +992,8 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "crc32fast",
+ "flate2",
  "futures",
  "rand 0.8.6",
  "regex",

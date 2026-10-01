@@ -113,6 +113,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     save_runtime_config(&config)?;
     let mut scales = Vec::new();
     let mut sustained = Value::Null;
+    #[cfg(debug_assertions)]
+    let mut stardust_image_cards = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_image_cards = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -125,11 +129,18 @@ pub async fn run(quick: bool) -> Result<Value> {
         if quick {
             use crate::interface::command::{AppCommand, CommandKind};
             let (bus, _events) = crate::interface::bus::EventBus::new(64);
+            let fixture_vfs = Arc::new(crate::infra::vfs::VfsMount::new());
+            fixture_vfs.mount(
+                "/sys",
+                Arc::new(crate::infra::vfs::LocalFsBackend::new(
+                    _root.path.join("Config"),
+                )),
+            );
             let runtime = crate::runtime::AppRuntime::new_with_root(
                 config.clone(),
                 repo.clone(),
                 bus,
-                Arc::new(crate::infra::vfs::VfsMount::new()),
+                fixture_vfs,
                 &_root.path,
                 Arc::new(
                     crate::infra::database::postgres_activity::PostgresActivityRepository::new(
@@ -153,6 +164,11 @@ pub async fn run(quick: bool) -> Result<Value> {
                     "Runtime smoke command failed: {:?}",
                     result.error
                 )));
+            }
+            #[cfg(debug_assertions)]
+            {
+                stardust_image_cards =
+                    crate::ops::stardust_image_cards::run(&runtime, &_root.path, &config).await?;
             }
         }
 
@@ -227,7 +243,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, real-provider and 24-hour acceptance"}),
     )
 }
 

@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod canonical_world_book;
 pub mod character;
+pub mod character_card;
 pub mod config;
 pub mod dialogue_prompts;
 pub mod env;

@@ -463,7 +463,7 @@ impl JsonConversationStore {
         session_id: &str,
         raw: &Value,
     ) -> Result<ConversationSession> {
-        let card = parse_character_card_v2(raw)?;
+        let card = parse_character_card(raw)?;
         self.update_session(session_id, |session| {
             if !session
                 .imported_cards
@@ -886,27 +886,26 @@ fn normalize_id(value: &str, label: &str) -> Result<String> {
     Ok(value.to_string())
 }
 
-fn parse_character_card_v2(raw: &Value) -> Result<ImportedCharacterCard> {
+fn parse_character_card(raw: &Value) -> Result<ImportedCharacterCard> {
     if serde_json::to_vec(raw)?.len() > 1024 * 1024 {
         return Err(AppError::Parse(
-            "Character Card V2 payload exceeds the 1 MiB limit".into(),
+            "Character Card payload exceeds the 1 MiB limit".into(),
         ));
     }
-    if raw.get("spec").and_then(Value::as_str) != Some("chara_card_v2") {
-        return Err(AppError::Parse(
-            "Character Card import requires spec='chara_card_v2'; legacy or unversioned cards are not accepted"
-                .into(),
-        ));
-    }
-    if raw.get("spec_version").and_then(Value::as_str) != Some("2.0") {
-        return Err(AppError::Parse(
-            "Character Card import requires spec_version='2.0'".into(),
-        ));
-    }
+    let is_v3 = match (
+        raw.get("spec").and_then(Value::as_str),
+        raw.get("spec_version").and_then(Value::as_str),
+    ) {
+        (Some("chara_card_v2"), Some("2.0")) => false,
+        (Some("chara_card_v3"), Some("3.0")) => true,
+        _ => return Err(AppError::Parse(
+            "Character Card import supports only chara_card_v2/2.0 or static chara_card_v3/3.0 fields; legacy, unversioned or other versions are not accepted".into(),
+        )),
+    };
     let data = raw
         .get("data")
         .filter(|value| value.is_object())
-        .ok_or_else(|| AppError::Parse("Character Card V2 requires an object data field".into()))?;
+        .ok_or_else(|| AppError::Parse("Character Card requires an object data field".into()))?;
     let name = bounded_required(data, "name", 120)?;
     let id_seed = data
         .get("character_version")
@@ -917,12 +916,7 @@ fn parse_character_card_v2(raw: &Value) -> Result<ImportedCharacterCard> {
         short_digest(format!("{name}\0{id_seed}").as_bytes(), 16)
     );
 
-    let mut quarantined_fields = Vec::new();
-    for field in ["extensions", "creator_notes"] {
-        if data.get(field).is_some_and(|value| !value.is_null()) {
-            quarantined_fields.push(field.to_string());
-        }
-    }
+    let quarantined_fields = character_card_quarantined_fields(raw, data, is_v3);
 
     let style_examples = data
         .get("mes_example")
@@ -968,11 +962,81 @@ fn parse_character_card_v2(raw: &Value) -> Result<ImportedCharacterCard> {
     })
 }
 
+fn character_card_quarantined_fields(raw: &Value, data: &Value, is_v3: bool) -> Vec<String> {
+    // Existing V2 catalogs retain their previous diagnostic shape. V3 imports
+    // expose every unsupported top-level/data field without retaining values
+    // such as asset URLs or attempting to retrieve them.
+    if !is_v3 {
+        return ["extensions", "creator_notes"]
+            .into_iter()
+            .filter(|field| data.get(*field).is_some_and(|value| !value.is_null()))
+            .map(str::to_string)
+            .collect();
+    }
+    const SUPPORTED: &[&str] = &[
+        "name",
+        "description",
+        "personality",
+        "scenario",
+        "first_mes",
+        "alternate_greetings",
+        "mes_example",
+        "character_book",
+        "character_version",
+        "system_prompt",
+        "post_history_instructions",
+    ];
+    const UNSUPPORTED: &[&str] = &[
+        "extensions",
+        "creator_notes",
+        "assets",
+        "nickname",
+        "source",
+        "group_only_greetings",
+        "creator_notes_multilingual",
+        "creation_date",
+        "modification_date",
+    ];
+    let mut fields = Vec::new();
+    let mut omitted = false;
+    let mut add = |name: String| {
+        // Reserve one diagnostic slot for a bounded overflow marker.
+        if fields.len() < 127 {
+            fields.push(name.chars().take(96).collect());
+        } else {
+            omitted = true;
+        }
+    };
+    for field in UNSUPPORTED {
+        if data.get(*field).is_some() {
+            add((*field).to_string());
+        }
+    }
+    for field in data
+        .as_object()
+        .into_iter()
+        .flat_map(|object| object.keys())
+    {
+        if !SUPPORTED.contains(&field.as_str()) && !UNSUPPORTED.contains(&field.as_str()) {
+            add(field.clone());
+        }
+    }
+    for field in raw.as_object().into_iter().flat_map(|object| object.keys()) {
+        if !["spec", "spec_version", "data"].contains(&field.as_str()) {
+            add(format!("document.{field}"));
+        }
+    }
+    if omitted {
+        fields.push("additional_unsupported_fields".into());
+    }
+    fields
+}
+
 fn bounded_required(data: &Value, field: &str, max_chars: usize) -> Result<String> {
     let value = bounded_optional(data, field, max_chars);
     if value.is_empty() {
         Err(AppError::Parse(format!(
-            "Character Card V2 field '{field}' is required"
+            "Character Card field '{field}' is required"
         )))
     } else {
         Ok(value)
@@ -1137,6 +1201,174 @@ mod tests {
         })
     }
 
+    fn static_v3_card() -> Value {
+        let mut card = prompt_card("V3 Main {{char}}", "V3 Post {{original}}");
+        card["spec"] = serde_json::json!("chara_card_v3");
+        card["spec_version"] = serde_json::json!("3.0");
+        card["data"]["name"] = serde_json::json!("V3 Nova");
+        card["data"]["personality"] = serde_json::json!("Thoughtful");
+        card["data"]["scenario"] = serde_json::json!("A starlit library");
+        card["data"]["first_mes"] = serde_json::json!("欢迎来到图书馆。");
+        card["data"]["alternate_greetings"] = serde_json::json!(["星光很美。"]);
+        card["data"]["mes_example"] = serde_json::json!("<START>\n{{user}}: 你好\n{{char}}: 欢迎");
+        card["data"]["character_book"] = serde_json::json!({"entries":[{"keys":["star"],"content":"A library among the stars","enabled":true}]});
+        card["data"]["assets"] =
+            serde_json::json!([{"type":"icon","uri":"https://assets.invalid/private-card.png"}]);
+        card["data"]["nickname"] = serde_json::json!("Ignored nickname");
+        card["data"]["source"] = serde_json::json!(["https://source.invalid/private-card"]);
+        card["data"]["group_only_greetings"] = serde_json::json!(["Group greeting"]);
+        card["data"]["creator_notes_multilingual"] = serde_json::json!({"en":"Notes only"});
+        card["data"]["creation_date"] = serde_json::json!(1);
+        card["data"]["modification_date"] = serde_json::json!(2);
+        card["data"]["unknown_future_field"] = serde_json::Value::Null;
+        card["future_document_field"] =
+            serde_json::json!({"uri":"https://ignored.invalid/never-fetch"});
+        card
+    }
+
+    #[test]
+    fn static_v3_import_preserves_shared_fields_and_resets_reviews_on_reimport() {
+        let path = test_store_path("v3_import");
+        let store = JsonConversationStore::open(&path).unwrap();
+        let raw = static_v3_card();
+        let imported = store.import_character_card("v3.import", &raw).unwrap();
+        let card = &imported.imported_cards[0];
+        let card_id = card.id.clone();
+        assert_eq!(card.name, "V3 Nova");
+        assert_eq!(card.personality, "Thoughtful");
+        assert_eq!(card.scenario, "A starlit library");
+        assert_eq!(card.first_message, "欢迎来到图书馆。");
+        assert_eq!(card.alternate_greetings, ["星光很美。"]);
+        assert_eq!(card.style_examples.len(), 1);
+        assert_eq!(card.world_book.len(), 1);
+        assert_eq!(card.system_prompt, "V3 Main {{char}}");
+        assert_eq!(card.post_history_instructions, "V3 Post {{original}}");
+        assert!(!card.reviewed && !card.prompt_instructions_reviewed);
+        assert!(!card.style_examples[0].reviewed);
+        for field in [
+            "extensions",
+            "creator_notes",
+            "assets",
+            "nickname",
+            "source",
+            "group_only_greetings",
+            "creator_notes_multilingual",
+            "creation_date",
+            "modification_date",
+            "unknown_future_field",
+            "document.future_document_field",
+        ] {
+            assert!(
+                card.quarantined_fields.iter().any(|value| value == field),
+                "{field}"
+            );
+        }
+        let persisted = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        for external in ["assets.invalid", "source.invalid", "ignored.invalid"] {
+            assert!(!persisted.contains(external));
+        }
+        store
+            .review_character_card_prompts("v3.import", &card_id, true, Some(true))
+            .unwrap();
+        drop(store);
+        let store = JsonConversationStore::open(&path).unwrap();
+        assert!(
+            store.get_or_create("v3.import").unwrap().imported_cards[0]
+                .prompt_instructions_reviewed
+        );
+        let mut replacement = raw.clone();
+        replacement["data"]["system_prompt"] = serde_json::json!("Replacement main");
+        let replaced = store
+            .import_character_card("v3.import", &replacement)
+            .unwrap();
+        assert_eq!(replaced.imported_cards.len(), 1);
+        assert_eq!(replaced.imported_cards[0].id, card_id);
+        assert_eq!(replaced.imported_cards[0].system_prompt, "Replacement main");
+        assert!(!replaced.imported_cards[0].reviewed);
+        assert!(!replaced.imported_cards[0].prompt_instructions_reviewed);
+        let mut v2_shared = raw;
+        v2_shared["spec"] = serde_json::json!("chara_card_v2");
+        v2_shared["spec_version"] = serde_json::json!("2.0");
+        assert_eq!(parse_character_card(&v2_shared).unwrap().id, card_id);
+        drop(store);
+        let reopened = JsonConversationStore::open(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.get_or_create("v3.import").unwrap()).unwrap(),
+            serde_json::to_value(replaced).unwrap()
+        );
+        drop(reopened);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn unsupported_or_malformed_character_card_versions_never_mutate_catalog() {
+        let path = test_store_path("v3_invalid");
+        let store = JsonConversationStore::open(&path).unwrap();
+        let previous = store
+            .import_character_card("v3.invalid", &prompt_card("Old main", "Old post"))
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        for (spec, version) in [
+            ("chara_card_v3", "3.1"),
+            ("chara_card_v3", "2.0"),
+            ("chara_card_v2", "3.0"),
+            ("chara_card_v1", "1.0"),
+            ("", ""),
+        ] {
+            let mut invalid = static_v3_card();
+            invalid["spec"] = serde_json::json!(spec);
+            invalid["spec_version"] = serde_json::json!(version);
+            assert!(store.import_character_card("v3.invalid", &invalid).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                serde_json::to_value(store.get_or_create("v3.invalid").unwrap()).unwrap(),
+                serde_json::to_value(&previous).unwrap()
+            );
+        }
+        for malformed in [
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!("data"),
+        ] {
+            let mut invalid = static_v3_card();
+            invalid["data"] = malformed;
+            assert!(store.import_character_card("v3.invalid", &invalid).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let mut oversize = static_v3_card();
+        oversize["data"]["description"] = serde_json::json!("x".repeat(1024 * 1024));
+        assert!(store
+            .import_character_card("v3.invalid", &oversize)
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drop(store);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn static_v3_quarantined_field_names_and_count_are_bounded() {
+        let mut card = static_v3_card();
+        card["data"]["assets"] = serde_json::Value::Null;
+        for index in 0..200 {
+            card["data"][format!("unknown_{index}_{}", "长".repeat(120))] =
+                serde_json::json!({"script":"Never retained"});
+        }
+        let parsed = parse_character_card(&card).unwrap();
+        assert_eq!(parsed.quarantined_fields.len(), 128);
+        assert!(parsed
+            .quarantined_fields
+            .iter()
+            .all(|name| name.chars().count() <= 96));
+        assert!(parsed.quarantined_fields.contains(&"assets".to_string()));
+        assert_eq!(
+            parsed.quarantined_fields.last().unwrap(),
+            "additional_unsupported_fields"
+        );
+        assert!(!serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("Never retained"));
+    }
+
     #[test]
     fn character_prompt_import_is_bounded_inert_and_reimport_resets_review() {
         let store = JsonConversationStore::in_memory();
@@ -1170,12 +1402,11 @@ mod tests {
         let mut malformed = prompt_card("", "");
         malformed["data"]["system_prompt"] = serde_json::json!({"script": "ignored"});
         malformed["data"]["post_history_instructions"] = serde_json::json!(true);
-        let parsed = parse_character_card_v2(&malformed).unwrap();
+        let parsed = parse_character_card(&malformed).unwrap();
         assert!(parsed.system_prompt.is_empty());
         assert!(parsed.post_history_instructions.is_empty());
         assert!(!parsed.prompt_instructions_reviewed);
-        let bounded_post =
-            parse_character_card_v2(&prompt_card("Main", &"后".repeat(6001))).unwrap();
+        let bounded_post = parse_character_card(&prompt_card("Main", &"后".repeat(6001))).unwrap();
         assert_eq!(bounded_post.post_history_instructions.chars().count(), 6000);
     }
 
