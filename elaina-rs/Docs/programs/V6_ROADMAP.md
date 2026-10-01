@@ -3477,9 +3477,17 @@ Status: proposed; planning only. Implementation has not started.
 
 ### Purpose And Architecture Context
 
-Separate the daily companion and Stardust business services, dependencies,
-state effects, and turn lifecycles. Shared provider and speech infrastructure
-must remain reusable through explicit ports and operation identities.
+Separate Lumos daily-companion ownership from the complete Stardust platform,
+including business dependencies, state effects, and turn lifecycles. Shared
+provider and speech infrastructure remains reusable through explicit ports and
+operation identities.
+
+User clarification: Stardust is the platform itself. Its architecture does not
+need a separate RP business owner or an RP-versus-normal conversation mode.
+The previous `StardustRpService` proposal and Activity-as-a-third-owner model
+are superseded by one Stardust platform boundary with conversation and Activity
+subsystems. Existing RP names describe legacy implementation and compatibility
+formats, not the target ownership model.
 
 Documentation read: `Docs/README.md`, `Docs/ENGINEERING_GUIDE.md`, and this
 active V6 program. The engineering constraints are plan-first changes, local
@@ -3521,135 +3529,163 @@ user-visible concurrency impact remains an acceptance scenario.
 
 ### Scope And Ownership Contract
 
-| Owner | Inputs and state | Allowed durable effects |
+There are two top-level business owners: Lumos and Stardust. Activity,
+conversation, participants, history/branches, and governed effects are Stardust
+platform responsibilities rather than peers of the platform.
+
+| Boundary | Inputs and state | Durable responsibilities |
 |---|---|---|
-| Lumos daily dialogue | Persona/character knowledge, daily Memora context, LifeState snapshot, handbook, time/rhythm, proactive intent | Daily dialogue and memory derivation; governed companion state and relationship effects; authorized agent-runtime requests |
-| Stardust RP | Reviewed cards/world books, chapter director, scene, selected branch history, RP turn context | RP beats, selected alternatives, scene changes within existing authority rules, branches and prompt traces |
-| Stardust Activity | Cartridge, participant-visible state, legal actions, governed random inputs, checkpoints | Authoritative Activity events, rule state, replay/branches, governed effect and GOD audit records |
-| Shared infrastructure | Validated provider requests, explicit model route, language/display preferences, owned speech segments and operation identities | Provider transport, bounded retries, speech jobs, leases, protocol transport and audit infrastructure |
+| Lumos | Persona/character knowledge, daily Memora context, LifeState snapshot, handbook, time/rhythm, proactive intent | Daily companionship, memory derivation, companion state and relationship effects, authorized agent-runtime requests |
+| Stardust platform | Conversations/rooms, participants and identities, messages/revisions/branches, chapter context and content, Activity instances/cartridges, event/effect/audit streams | Conversation history and projections, reviewed character/world content, narrative/director policy, Activity rule authority, persistence/recovery and governed effects |
+| Shared infrastructure | Validated provider requests, explicit model route, language/display preferences, owned speech segments and operation identities | Provider transport, bounded retries, speech jobs/leases, protocol transport and audit mechanisms |
+
+Stardust may have separate internal `ConversationService` and `ActivityService`
+modules, but both belong to `StardustPlatform`. No standalone
+`StardustRpService`, third top-level Activity owner, or new RP mode selector is
+introduced. Director, scene, narration and character-card behavior are
+conversation policy/content, not a choice between two different platform
+identities.
 
 Stardust's daily-history view consumes a read-only Lumos history projection.
-Displaying a record does not transfer write ownership. RP fictional events do
-not become daily user facts, relationship milestones, LifeIntents, handbook
-entries, or agent-discovery memories. Any future transfer needs a separately
-specified explicit import operation; no automatic transfer is added here.
+Displaying a record does not transfer write ownership. Platform conversation
+or Activity content does not automatically become daily user facts,
+relationship milestones, LifeIntents, handbook entries or agent-discovery
+memories. A future cross-domain transfer requires an explicitly specified
+import contract.
 
-Activity rule authority stays independent of RP scene deltas. LLM narration
-cannot mutate rule state. Shared character manifests may be read as immutable
-content; mutable persona/session selection belongs to its feature owner.
+Activity rule authority stays independent of conversation scene changes. LLM
+narration cannot mutate rule state. Both subsystems reuse the Stardust identity,
+event, permission, persistence and recovery contracts; neither creates a new
+parallel platform. Shared character manifests may be immutable content, while
+mutable persona/session selection belongs to its owner.
 
-In scope: backend service extraction, typed routing and dependency ports,
-feature configuration projections, state/persistence ownership, turn and
-speech lifecycle isolation, compatibility adapters, and behavioral gates.
+The existing chapter conversation no-tools policy must remain enforced during
+migration. That policy does not define the entire Stardust platform: Activity
+legal actions, governed effects and GOD authority retain their existing
+contracts. This refactor does not widen any capability authorization.
 
-Out of scope: separate OS processes, separate database servers, wholesale
-storage migration, new game rules, real-provider tuning, and a redesign of the
-agent runtime. The previously diagnosed `memory_info` error masking and
-connection-pool contention require their own repair evidence; they are not
-proof that datastore servers must be split.
+In scope: platform/service ownership, typed routing and dependency ports,
+feature configuration projections, state/persistence boundaries, turn and
+speech lifecycle isolation, compatibility adapters and behavioral gates.
+
+Out of scope: separate OS processes or database servers, wholesale data
+migration, new game rules, delivery of all remaining V6 platform features,
+real-provider tuning and an agent-runtime redesign. Existing platform contracts
+are reused; incomplete roadmap features do not become prerequisites for this
+separation. The `memory_info` error masking and connection-pool issue retain
+separate repair evidence.
 
 ### Target Design And Affected Surfaces
 
 - Retain `AppRuntime` as the composition and authorization entry point. Resolve
-  a validated business owner before state mutation, interruption handling,
-  provider dispatch, or persistence. Shell, mobile, proactive, and capability
+  Lumos or Stardust ownership before state mutation, interruption handling,
+  provider dispatch or persistence. Shell, mobile, proactive and capability
   transports must reach the same resolver.
-- Introduce separate `LumosDialogueService` and `StardustRpService`. Keep the
-  existing Activity engine/service as the third business owner. A legacy
-  dialogue facade may dispatch to them during migration, but must own no
-  persona, memory, RP state, or global cancellation flag.
-- Give Lumos a typed companion-state port, daily-memory port, handbook port,
-  and governed tool port. Give RP only an RP-session port, chapter content,
-  neutral persona content where applicable, and model/speech ports. RP has no
-  Memora, Lumos-state, discovery-memory, or tool-executor dependency.
-- Keep `domain/life`, `domain/rp`, and `domain/activity` authoritative for their
-  types. Replace the internal optional-RP context with distinct validated
-  request types. Preserve public schema IDs through transport adaptation.
+- Introduce `LumosDialogueService` and a Stardust platform composition boundary.
+  Within Stardust, `ConversationService` owns platform conversations and the
+  existing Activity engine/service owns activities. `StardustPlatform` wires
+  these subsystems and their contracts; it must not become a single class
+  containing every rule, parser and datastore implementation.
+- A temporary legacy dialogue facade may dispatch to the two owners during
+  migration. It owns no persona, memory, scene state or cancellation flag.
+- Give Lumos typed companion-state, daily-memory, handbook and governed-tool
+  ports. Give Stardust conversation execution only platform conversation
+  storage/content and model/speech ports; no Memora, Lumos-state,
+  discovery-memory or real-world tool-executor dependency is needed for the
+  migrated chapter behavior.
+- Keep existing `domain/life`, `domain/rp` and `domain/activity` data readable.
+  Normalize legacy `RpTurnContext`/`RpMode` input into a validated Stardust
+  conversation request at the compatibility edge. New internal routing uses
+  the platform owner and subsystem, not `is_roleplay_surface` or optional-RP
+  metadata in the Lumos context. Public schema IDs remain compatible until
+  their callers have deliberately migrated.
 - Extract neutral provider execution and owned speech-segment transport from
   `service/dialogue/service.rs` and `service/dialogue/stream_runner.rs`.
-  Business prompt assembly, parsing, state mutation, and finalization stay in
-  their owner. Avoid a new common pipeline that imports both LifeState and
-  RpPreparedContext and reproduces the current mode branches.
-- Project `RuntimeConfig` into feature-specific settings at composition time:
-  Lumos policy, RP director/narration policy, Activity policy, and shared
-  provider/presentation options. RP model selection must not implicitly change
-  when the active Lumos AgentProfile changes. Preserve existing provider/model
+  Prompt assembly, parsing, state mutation and finalization stay with their
+  owner. Shared execution must not retrieve LifeState, daily memory or
+  conversation scene context itself.
+- Project `RuntimeConfig` into Lumos settings, Stardust conversation/Activity
+  settings and shared provider/presentation options. Stardust model selection
+  must not implicitly follow the active Lumos AgentProfile. Preserve current
   defaults and persisted configuration compatibility.
-- Introduce an owned turn identity containing owner, session, turn, and
-  operation identity. RP also carries its selected branch where relevant.
-  Maintain per-turn cancellation tokens and terminal state. Serial ordering
-  is per session; concurrent unrelated sessions cannot reset each other's
-  cancellation state. Preserve globally unique speech IDs and the exclusive
-  physical audio lease.
-- Preserve the existing per-speech maps in
-  `crates/core/src/engine/multimodal_engine.rs`; extend owner validation where
-  needed without replacing the shared speech actor or weakening its identities.
-- Route `runtime/settings/{life,handbook,rp,activity}.rs` to their owning
-  services/ports. Keep existing persistence paths and formats readable. Expose
-  per-owner health/errors and let the UI refresh each owner independently; an
-  unavailable response must not render as disabled or an empty successful list.
+- Use an owned operation identity with top-level owner, subsystem, conversation
+  or Activity instance, turn/operation and relevant branch identity. Reuse
+  participant identities where the platform contract requires them. Ordering
+  and cancellation are scoped to the resolved operation; unrelated sessions
+  cannot reset each other's cancellation state.
+- Preserve globally unique speech IDs, exclusive physical audio leases and
+  existing per-speech maps in `crates/core/src/engine/multimodal_engine.rs`.
+  Extend owner validation where needed without replacing the shared actor.
+- Route `runtime/settings/{life,handbook,rp,activity}.rs` to the relevant
+  Lumos/Stardust ports. Legacy `rp_*` names remain compatibility aliases,
+  rather than defining a third business boundary. Report per-owner health and
+  errors, with unavailable/loading states distinct from disabled or empty.
 - Move Lumos cue consumption and idle/relationship effects out of generic
-  Tauri transport. Review `runtime/mod.rs` interruption dispatch,
-  `interface` command/event contracts, runtime composition/registration,
-  dialogue command handlers, and shell/mobile adapters together.
-- Refresh `Web/src/Service/commandBus.ts`, existing audio/event bridges, and
-  ownership gates only where the compatible backend route contract requires
-  it. Frontend filtering supports the boundary; backend validation enforces it.
+  Tauri transport. Review `runtime/mod.rs`,
+  `crates/tauri/src/commands/protocol.rs`, interface contracts, runtime
+  composition/registration and all command adapters together.
+- Refresh `Web/src/Service/commandBus.ts`, audio/event bridges and ownership
+  gates where backend compatibility requires it. The Stardust product entry
+  remains a platform entry. Frontend filtering supports the boundary; backend
+  validation enforces it.
 
-Dependency direction: transports -> validated routing -> independent business
-services -> domain-specific ports and shared infrastructure. Neither business
-service depends on the other. Shared infrastructure must not retrieve business
-context or trigger companion/RP persistence on its own.
+Dependency direction: transports -> validated Lumos/Stardust routing -> owner
+services and platform subsystems -> domain ports/shared infrastructure. Lumos
+and Stardust do not depend on each other's mutable services. Stardust subsystems
+cooperate through platform contracts. A read-only daily-history projection is
+an explicit integration, not a shared mutable context.
 
 ### Implementation Direction And Commit Cadence
 
-Every step requires scoped verification, a result update in this record, and
-its own commit and push before starting the next step. Do not combine unrelated
-changes or rely on a final bulk commit.
+After each small step, rebuild the affected layer, execute scoped acceptance,
+update this record, commit and push before starting the next step. Functional
+steps also follow the engineering guide's debug build/Startup synchronization
+requirements; final acceptance does not postpone those obligations.
 
-1. Define routing and side-effect ownership.
-   - Add typed internal requests and one resolver for all transports. Reject
-     contradictory, malformed, or ambiguous RP ownership metadata; preserve
-     documented legacy daily defaults only when unambiguous.
-   - Route interruption-cue consumption, idle activity, and relationship
-     effects exclusively to the resolved Lumos owner.
-   - Verification: executable request-routing scenarios across shell, mobile,
-     proactive, and direct runtime dispatch; RP cannot consume a pending Lumos
-     cue or trigger a companion relationship effect.
+1. Establish platform ownership and route side effects.
+   - Define Lumos/Stardust requests and the Stardust subsystem discriminator.
+     Normalize legacy chapter metadata at the edge; reject contradictory or
+     ambiguous ownership. Preserve unambiguous legacy daily defaults.
+   - Route cue consumption, idle activity and relationship effects to Lumos.
+   - Verification: shell/mobile/proactive/runtime request scenarios and pending
+     Lumos-cue preservation across a Stardust conversation.
 2. Extract neutral provider and speech ports.
-   - Retain fallback, bounded retry, language repair, strict output validation,
-     and audio lease behavior. Pass explicit policy and operation identities.
-   - Verification: deterministic provider streaming/fallback, malformed-output,
-     speech repair/cancellation, and ordered segment regressions.
-3. Extract the Stardust RP service, then narrow Lumos.
-   - Move RP preparation, parser, no-tools model calls, scene authority checks,
-     finalization, and persistence behind the RP service. Remove RP dependencies
-     and mode checks from the Lumos service. Keep only a temporary routing
-     adapter at the protocol edge.
-   - Verification: production-service calls for both surfaces, existing prompt
-     and no-tools regressions, and spy-port assertions for forbidden access.
-4. Isolate turn and cancellation lifecycle.
-   - Replace the shared dialogue cancellation flag with an owned turn registry;
-     scope retries, timeout, interruption, speech cancellation and finalization
-     to the validated target. Reject stale callbacks and owner/session mismatch.
-   - Verification: concurrent Lumos/RP turns, two RP sessions, same textual
-     session IDs across owners, timeout/retry, window closure, and lease loss.
-5. Enforce configuration and persistence boundaries.
-   - Give each service only its settings and storage interfaces. Keep daily
-     history browsing read-only and preserve RP branches/cards/traces and
-     Activity restore/replay behavior through restart.
-   - Verification: settings invariance in both directions, durable-write spies,
-     existing-store compatibility, and background restart/replay scenarios.
-6. Close gates and deploy the verified debug artifact.
-   - Remove obsolete facade state and business mode branches. Update maintained
+   - Preserve fallback, bounded retry, language repair, strict output validation
+     and audio lease behavior; pass explicit policy and operation identities.
+   - Verification: deterministic streaming/fallback, malformed output, speech
+     repair/cancellation and ordered segment regressions.
+3. Establish Stardust platform composition and extract conversation execution.
+   - Move existing chapter preparation, parser, director/scene policy,
+     no-tools model calls, finalization and persistence into platform
+     conversation execution. Connect the existing Activity subsystem through
+     its current platform contracts.
+   - Remove chapter/RP dependencies and mode checks from Lumos. Keep legacy
+     adaptation at the protocol boundary only.
+   - Verification: real Lumos/Stardust service execution, existing chapter
+     prompt/no-tools regressions and forbidden-dependency spy assertions.
+4. Isolate owned operation and cancellation lifecycles.
+   - Replace the shared dialogue flag with operation-scoped tokens. Target
+     retries, timeouts, interruptions, speech cancellation and finalization
+     using validated platform/subsystem/session identities.
+   - Verification: concurrent Lumos/Stardust operations, multiple Stardust
+     conversations, Activity effects, reused textual session IDs, stale
+     callbacks, retries, window closure and lease loss.
+5. Enforce configuration, projection and persistence boundaries.
+   - Give each owner/subsystem only its configuration and storage interfaces.
+     Keep daily-history access read-only and preserve existing chapter
+     branches/cards/traces and Activity restart/replay behavior.
+   - Verification: settings invariance, write/read spies, existing-store
+     compatibility, independent settings refresh and restart/recovery.
+6. Close gates and verify the deployed debug artifact.
+   - Remove obsolete facade state and RP-as-owner branches. Update maintained
      dependency/ownership gates with executable behavioral coverage.
-   - Verification: workspace checks, Web gates, production-path fixture scenarios,
-     Windows debug build, repository Startup sync and exact-artifact smoke.
+   - Verification: workspace checks, Web gates, production-path fixtures,
+     Windows debug build, Startup synchronization and exact-artifact smoke.
 
 ### Verification Plan And Acceptance Criteria
 
-Build the affected layer before executable verification. Planned commands,
-from `elaina-rs` unless stated otherwise:
+Build before executable verification. Planned commands, from `elaina-rs`
+unless stated otherwise:
 
 ```text
 cargo build -p elaina-core
@@ -3666,73 +3702,81 @@ npm --prefix Web run check:release-gate
 npm --prefix Web run build
 ```
 
-Add focused executable coverage for the extracted owners at their final module
-paths; select filters after those modules exist. Static import checks are
-supporting evidence, not functional acceptance.
+Add focused executable tests at the final owner/subsystem paths. Existing
+`rp` command/test names are compatibility coverage; they do not determine the
+new platform architecture. Static import checks only support functional tests.
 
 Required observations:
 
-- RP makes zero daily-memory reads/writes, companion resource/relationship
-  updates, Lumos cue consumption, or tool-executor calls; Lumos makes zero RP
-  store reads/writes. Prove this through injected port spies and persisted-state
-  comparisons around real service execution.
-- Imported RP instructions requesting native tools cannot expose schemas or
-  execute tool calls, including through fallback and language-repair paths.
-- Cancelling/timing out one owned turn leaves unrelated turns alive. Starting
-  or retrying another turn cannot clear the first turn's cancellation.
-- A pending Lumos interruption cue survives an RP turn and is consumed once
-  by the appropriate next Lumos turn. Cancelling RP has no intimacy/trust cost.
-- RP settings, card/world-book/branch changes leave the Lumos prompt and state
-  unchanged; Lumos rhythm/state/AgentProfile changes leave the RP chapter and
-  its selected model route unchanged, except explicitly shared presentation
-  and provider settings.
-- Daily history remains readable; RP branch recovery and Activity replay remain
-  correct after restart. Narration failures cannot roll back Activity facts.
-- A failed RP/settings read cannot suppress an independently successful Lumos
-  refresh, and unavailable/failed/loading states remain distinct from disabled
-  or successfully empty state.
+- New requests resolve to Lumos or Stardust. Stardust conversation and Activity
+  share the platform contracts and do not require a separate RP business owner
+  or an RP-versus-normal conversation mode.
+- Stardust conversation execution makes zero daily-memory reads/writes,
+  companion resource/relationship updates, Lumos cue consumption or native
+  tool-executor calls under its preserved no-tools policy. Lumos makes zero
+  platform scene/branch writes. Prove this using injected ports and persisted
+  state around actual service execution.
+- Imported content cannot override conversation execution policy or tool
+  authorization, including fallback/language-repair paths. Platform Activity
+  actions and governed effects retain their current validation and audit.
+- Cancelling/timing out an owned operation leaves unrelated operations alive;
+  starting/retrying another operation cannot clear its cancellation state.
+- A pending Lumos cue survives a Stardust conversation and is consumed once
+  by the next appropriate Lumos turn. Stardust cancellation has no intimacy
+  or trust effect.
+- Stardust content/director/branch changes leave Lumos prompts and state
+  unchanged. Lumos rhythm/state/AgentProfile changes leave Stardust context
+  and selected model route unchanged, apart from explicitly shared settings.
+- Daily-history projections remain readable. Platform conversation branches
+  and Activity replay restore after restart; failed narration cannot roll back
+  Activity facts or cross-write another stream.
+- A failed Stardust/settings read does not suppress an independently successful
+  Lumos refresh. Failed/loading/unavailable state is not disabled/empty state.
 
-Real-run plan: use deterministic local providers and app-native/background
-harnesses to execute the full request -> owner -> model/parser -> persistence
--> event/speech lifecycle path. Cover provider primary/fallback and spoken/
-silent RP variants independently. Record platform, scenario, command, trace,
-exit status, and limitations. No paid model or foreground UI is required for
-boundary acceptance; live wording and perceived audio remain separately
-unverified.
+Real-run plan: deterministic local providers and app-native/background
+harnesses execute request -> platform/owner -> model/parser -> persistence ->
+event/speech lifecycle. Cover primary/fallback and spoken/silent conversation
+variants independently. Record command, platform, scenario, trace, exit status
+and limitations. Live wording, perceived audio and foreground appearance remain
+separately unverified.
 
-Startup sync plan: run the supported Windows
-`scripts/deploy-debug.ps1` pipeline from `elaina-rs`, verify the embedded Web
-bundle and built/deployed SHA-256, then run a scoped background acceptance
-scenario against the exact deployed debug artifact. Repository-root `Startup`
-is the only routine deployment destination. Paths derive from runtime/project
-helpers. Preserve existing OS adapters and supported/degraded/unsupported
-reporting; do not introduce Windows-only domain assumptions.
+Startup sync plan: use the supported Windows `scripts/deploy-debug.ps1`
+pipeline, verify the embedded Web bundle and built/deployed SHA-256, then
+execute scoped background acceptance against the exact debug artifact.
+Repository-root `Startup` is the routine deployment destination. Paths derive
+from project/runtime helpers. Preserve platform adapters and explicit
+supported/degraded/unsupported reporting.
 
 ### Rollback / Follow-Up Risks
 
-- Legacy commands, speech identity, branch formats, and settings consumers must
-  remain compatible while the adapter exists. Remove the adapter only after
-  the current callers and protocol gates have migrated.
-- Shared physical audio may intentionally preempt playback through the lease;
-  that is distinct from cancelling another owner's generation or state.
-- Per-session serialization and new turn ownership must avoid duplicate durable
-  commits on retries and races between cancellation and finalization.
-- Roll back one verified slice at a time while retaining stored records; avoid
-  destructive data rewrites as part of this separation.
+- Preserve legacy `rp_*` commands, speech identity, branch formats and settings
+  while adapting them into the platform. Do not conflate compatibility names
+  with target architecture or require a destructive rename/data migration.
+- Shared audio leases may intentionally preempt playback; this must not cancel
+  another owner's generation or mutate its business state.
+- Per-session ordering must preserve idempotent writes through retry and
+  cancellation/finalization races. Reuse Stardust identity/event contracts
+  rather than introducing disconnected conversation and Activity systems.
+- Roll back verified slices independently while retaining durable records.
 
 ### Planning Result Record
 
-Changed: This backend ownership plan was added to the existing V6 program;
-no source, configuration, runtime state, or persisted user data was changed.
-Verified: Local Markdown links, required planning fields, the existing release
-gate, and `git diff --check` passed. These checks validate the planning update,
-not the proposed implementation.
-Real-run result: Not applicable to this planning-only update. Implementation
-acceptance remains pending.
-Startup sync result: Not applicable to this planning-only update.
-Problems encountered: None during planning; CodeGraph has no indexed caller
-edge for `reply_stream`, so implementation must map composition and command
-adapters explicitly rather than infer an absence of callers.
-Remaining risks/follow-up: All six implementation steps and their executable
-acceptance remain pending.
-Commit: `docs: plan Lumos and Stardust backend decoupling`.
+Changed: Corrected the plan to two business boundaries, Lumos and the Stardust
+platform. Conversation, Activity, participants, history/branches and effects
+are Stardust subsystems/contracts. Removed the separate `StardustRpService`
+and third-owner proposal. No source, configuration, runtime state or user data
+was changed.
+Verified: Local Markdown links, platform ownership/planning fields, the
+existing release gate, and `git diff --check` passed. These validate the
+planning correction; functional implementation acceptance remains pending.
+Real-run result: Not applicable to this planning-only correction. All proposed
+implementation acceptance remains pending.
+Startup sync result: Not applicable to this planning-only correction.
+Problems encountered: No new implementation diagnosis. The earlier CodeGraph
+caller-edge limitation remains a reason to map composition/command adapters
+explicitly during implementation.
+Remaining risks/follow-up: All six implementation steps and executable
+acceptance remain pending. This corrects scope without adding new platform
+features or widening capabilities.
+Initial planning commit: `b6dc504` (`docs: plan Lumos and Stardust backend decoupling`).
+Commit: `docs: clarify Stardust platform ownership in decoupling plan`.
