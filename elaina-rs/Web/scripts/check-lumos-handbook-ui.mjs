@@ -13,9 +13,12 @@ const evidence = process.env.ELAINA_HANDBOOK_EVIDENCE;
 let browser;
 try {
   await build({stdin:{resolveDir:web,loader:'tsx',contents:`
-    import React,{useState} from 'react';
+    import React,{useState,useEffect} from 'react';
     import {createRoot} from 'react-dom/client';
     import LumosHandbook from ${source('UI/LumosHandbook.tsx')};
+    import {SettingsTabLumosHub} from ${source('UI/Settings/SettingsTabLumosHub.tsx')};
+    import {useSettingsPanelBinding} from ${source('Service/useSettingsPanelBinding.ts')};
+    import {listenForMainHandbookRequests} from ${source('Service/lumosHandbook.ts')};
     import {useToolbarRenderSync} from ${source('Renderer/useToolbarRenderSync.ts')};
     const now='2026-09-26T08:20:00Z';
     const entry=(id,kind,title,body,links=[])=>({id,kind,title,body,links,group:'shared',quantity:1,source_ref:null,locked:false,archived:false,created_at:now,updated_at:now});
@@ -27,7 +30,7 @@ try {
           {id:'2026-09-26T08:00:00+00:00',scene:'evening_stop',scene_label:'傍晚歇脚',last_observed_at:'2026-09-25T23:00:00+00:00',resumed_at:'2026-09-26T08:00:00+00:00',premise:'（示例）在河边小镇找了间旅店歇脚。',beats:['（示例）在面包店买了刚出炉的面包。','（示例）夜里在窗边写旅行笔记。'],lingering_thought:'（示例）明天想去看看钟楼。',archived_at:now,read_at:null}]},
         total_changes:0,sources:[{id:'fact:tea',title:'偏好的茶',body:'旅行时喜欢喝温热的红茶。',group:'user',label:'Memora · 用户事实',at:now},
           {id:'milestone:bench',title:'共同经历',body:'在长椅上分享过一块面包。',group:'shared',label:'Memora · 经历',at:now,curated:true}],source_error:null,
-        life:{energy:{level:.8,label:'精神充沛'},emotion:{mood:'平静'},needs:{hint:'想翻开书，看看接下来的故事。'},time:{phase_description:'午后的光'},last_tick_at:now},image_model:'Fixture / image-model'}};
+        life:{energy:{level:.8,label:'Energetic'},emotion:{mood:'Normal'},needs:{hint:'想翻开书，看看接下来的故事。'},time:{phase_description:'午后的光'},last_tick_at:now},image_model:'Fixture / image-model'}};
     f.emit=()=>{for(const [id,{event}] of f.listeners) if(event==='object-event') f.callbacks.get(id)({payload:{source:'runtime.elaina',payload:{event:'handbook_changed'}}});};
     window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>f.listeners.delete(id)};
     window.__TAURI_INTERNALS__={convertFileSrc:()=> 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="#9b90a8"/><text x="180" y="185" fill="white" font-size="24">Illustration fixture</text></svg>'),
@@ -35,6 +38,12 @@ try {
       invoke:async(name,args)=>{
         if(name==='plugin:event|listen'){f.listeners.set(args.handler,args);return args.handler;}
         if(name==='plugin:event|unlisten'){f.listeners.delete(args.eventId);return;}
+        if(name==='plugin:event|emit_to'){
+          if(args.target.label!=='main'||args.event!=='lumos-handbook-request')throw Error('Wrong handbook navigation target');
+          f.navigation=args.payload;
+          for(const [id,{event}] of f.listeners)if(event===args.event)f.callbacks.get(id)({payload:args.payload});
+          return;
+        }
         if(name!=='dispatch_app_command') throw Error(name);
         const p=args.command.payload,doc=f.snapshot.document;
         if(p.hit_regions){f.regions=p.hit_regions;return {ok:true,payload:null};}
@@ -56,7 +65,23 @@ try {
         } else throw Error('unexpected command '+JSON.stringify(p));
         f.snapshot.total_changes=doc.history.length;return {ok:true,payload:structuredClone(f.snapshot)};
       }};
-    function Fixture(){const [open,setOpen]=useState(true);useToolbarRenderSync(false);return <><button id="reopen" onClick={()=>setOpen(true)}>重新打开手记</button><LumosHandbook open={open} onClose={()=>setOpen(false)} anchor={{left:850,right:1180,top:240}}/></>;}
+    function Fixture(){
+      const [open,setOpen]=useState(true),[settingsOpen,setSettingsOpen]=useState(false),[request,setRequest]=useState();
+      useEffect(()=>{let disposed=false,cleanup;
+        void listenForMainHandbookRequests(next=>{setRequest(previous=>({...next,seq:(previous?.seq??0)+1}));setOpen(true);})
+          .then(fn=>{if(disposed)fn();else cleanup=fn;});
+        return()=>{disposed=true;cleanup?.();};
+      },[]);
+      const config={companion:{emotion_decoration_style:'restrained',display_emotion_decoration:false},tts_primary:{}};
+      const binding=useSettingsPanelBinding({onClose:async beforeClose=>{await beforeClose?.();setSettingsOpen(false);},onSetSelectedSkinPath:()=>{},
+        settings:{autoSave:{state:{}},settingsTab:'life'},snapshot:{runtimeConfig:config}});
+      useToolbarRenderSync(false);
+      return <><button id="reopen" onClick={()=>setOpen(true)}>重新打开手记</button>
+        <button id="settings" onClick={()=>{setSettingsOpen(true);setOpen(false);}}>Lumos 设置</button>
+        {settingsOpen&&<div data-lumos-settings><SettingsTabLumosHub runtimeConfig={config} developerMode={false}
+          onOpenHandbook={binding.actions.onOpenLumosHandbook}/></div>}
+        <LumosHandbook open={open&&!settingsOpen} onClose={()=>setOpen(false)} request={request} anchor={{left:850,right:1180,top:240}}/></>;
+    }
     createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
   browser=await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER?{executablePath:process.env.ELAINA_TEST_BROWSER}:process.platform==='win32'?{channel:'msedge'}:{})});
@@ -67,8 +92,10 @@ try {
   await page.addStyleTag({content:readFileSync(join(fixture,'app.css'),'utf8')});
   await page.addScriptTag({content:readFileSync(join(fixture,'app.js'),'utf8')});
   const panel=page.getByRole('dialog',{name:'Lumos 旅途手记'});
-  await panel.getByText('精神充沛',{exact:true}).waitFor();
-  await page.waitForFunction(()=>window.fixture.listeners.size===1);
+  await panel.getByText('精神充沛',{exact:true}).waitFor().catch(async error => {
+    console.error(JSON.stringify({errors,body:await page.locator('body').innerText()})); throw error;
+  });
+  await page.waitForFunction(()=>[...window.fixture.listeners.values()].filter(x=>x.event==='object-event').length===1);
   const sideBounds=await panel.boundingBox();assert.ok(sideBounds.x>=16&&sideBounds.x+sideBounds.width<=850&&sideBounds.y+sideBounds.height<=920);
   const click=async(locator)=>{
     await locator.scrollIntoViewIfNeeded();const box=await locator.boundingBox();assert.ok(box);
@@ -126,7 +153,7 @@ try {
   await panel.getByLabel('发给生图模型的描述').fill('one explicit bookmark illustration');
   await click(panel.getByRole('button',{name:'生成并保存',exact:true}));
   await panel.getByText('正在绘制，可以继续翻阅…',{exact:true}).waitFor();
-  await page.keyboard.press('Escape');await panel.waitFor({state:'detached'});await page.waitForFunction(()=>window.fixture.listeners.size===0&&window.fixture.regions.length===0);
+  await page.keyboard.press('Escape');await panel.waitFor({state:'detached'});await page.waitForFunction(()=>![...window.fixture.listeners.values()].some(x=>x.event==='object-event')&&window.fixture.regions.length===0);
   await page.evaluate(()=>{const job=window.fixture.snapshot.document.drawings[0];job.status='finished';job.drawing={id:'generated',image_path:'fixture.png',record_path:'fixture.md'};window.fixture.snapshot.document.revision++;});
   await page.locator('#reopen').click();await panel.getByRole('img',{name:'此条目的生成插图'}).waitFor();
   assert.equal(await page.evaluate(()=>window.fixture.requests.filter(r=>r.action==='illustrate_handbook').length),1);
@@ -155,6 +182,18 @@ try {
   await panel.getByRole('alert').filter({hasText:'fixture unavailable'}).waitFor();
   await page.evaluate(()=>{window.fixture.readError=false;});await click(panel.getByRole('button',{name:'刷新手记'}));
   await page.waitForFunction(()=>!document.querySelector('.lh-error'));
+  await page.keyboard.press('Escape');await panel.waitFor({state:'detached'});
+  await page.evaluate(()=>{window.fixture.snapshot.document.journeys[1].read_at=null;});
+  const readsBefore=await page.evaluate(()=>window.fixture.requests.filter(r=>r.action==='mark_journey_read').length);
+  await page.locator('#settings').click();
+  await page.getByRole('button',{name:'查看旅行手记',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.fixture.requests.filter(r=>r.action==='mark_journey_read').length),readsBefore,'viewing settings must not consume unread journeys');
+  await page.getByRole('button',{name:'查看旅行手记',exact:true}).click();
+  await page.locator('[data-lumos-settings]').waitFor({state:'detached'});
+  await panel.getByRole('navigation').getByRole('button',{name:'旅途',exact:true}).waitFor();
+  await panel.getByText('（示例）明天想去看看钟楼。',{exact:true}).waitFor();
+  assert.equal(await panel.locator('.lh-timeline button').count(),2,'settings should open the persistent journey archive');
+  assert.deepEqual(await page.evaluate(()=>window.fixture.navigation),{page:'journey'},'navigation must cross the native event bridge to main');
   assert.deepEqual(errors,[]);
   console.log('Lumos handbook UI passed: native hit regions, corner/edge/keyboard resize, header move, remembered geometry and reset, drag region cleanup, journey chapter and mark-read, curated sources hidden, side/expanded/narrow layouts, bidirectional links, locks, quantity edit, manual illustration, close/reopen while running, memory provenance, place creation, archive/restore, read failure/recovery, listener cleanup. Provider and backend are fixture-controlled.');
 } finally {await browser?.close();rmSync(fixture,{recursive:true,force:true});}

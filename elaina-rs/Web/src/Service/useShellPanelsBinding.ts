@@ -16,6 +16,7 @@ interface UseShellPanelsBindingParams {
   launchMode: "prod" | "dev";
   loadingSteps: BootstrapStep[];
   loadingVisible: boolean;
+  startupOpening?: Opening;
   setLoadingVisible: (visible: boolean) => void;
   showPlatform: boolean;
   showWelcomeBubble: (opening: Opening) => void;
@@ -30,6 +31,7 @@ export const useShellPanelsBinding = ({
   launchMode,
   loadingSteps,
   loadingVisible,
+  startupOpening,
   setLoadingVisible,
   showPlatform,
   showWelcomeBubble,
@@ -52,15 +54,16 @@ export const useShellPanelsBinding = ({
     if (!pendingOpening || loadingVisible || !windowReady || !ready || cancelled.current || played.current) return;
     const timer = window.setTimeout(() => {
       played.current = true;
-      welcome.current(pendingOpening);
+      welcome.current(startupOpening ?? pendingOpening);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [pendingOpening, loadingVisible, windowReady, ready, suppressWelcomeBubble]);
+  }, [pendingOpening, loadingVisible, windowReady, ready, suppressWelcomeBubble, startupOpening]);
 
   const loadingModel: LoadingScreenModel = {
     steps: loadingSteps,
     visible: loadingVisible,
     launchMode,
+    opening: startupOpening,
   };
   const loadingActions: LoadingScreenActions = {
     onQuit,

@@ -233,3 +233,139 @@ audible output were not measured. The concurrent migration needs its own
 combined build and deployment after completion.
 
 Commit: `fix(startup): decouple optional readiness and cache openings`.
+
+## Prepared opening audio and Lumos handbook access (2026-10-02)
+
+Scope: choose startup openings from valid, already synthesized audio for the
+current voice route; prepare a small reserve silently after model readiness;
+expose archived travel notes from Settings > Lumos.
+
+Affected surfaces: TTS cache lookup through the existing `speech_synthesize`
+service command, opening selection/bootstrap/loading, companion audio playback,
+Lumos settings navigation, and executable behavior fixtures.
+
+Path/OS compatibility check: use the existing runtime-owned WAV cache and its
+model/language/outfit/delivery identity. No absolute production paths or native
+engine assumptions. Cache lookup must never start a provider. Preserve the text
+fallback when no matching audio exists, voice is disabled, or storage is cleared.
+
+Implementation steps:
+1. Add bounded cache-only candidate lookup to the existing TTS service command;
+   reuse synthesis preflight/cache identity and reject invalid batch payloads.
+2. Select a cached candidate before persona readiness, with a short lookup
+   deadline. Pass the same opening to loading and welcome presentation. Play
+   validated complete WAVs through the existing companion playback intent and
+   completion callbacks, retaining cancellation and audio-surface ownership.
+3. Prepare at most three reserve openings sequentially after voice readiness,
+   without playback/events or delaying the loading barrier.
+4. Add a visible travel-handbook card to Lumos settings. Close settings and use
+   existing handbook navigation to open the journey chapter without consuming
+   unread state prematurely.
+
+Verification: frontend build/gates, cache-selection and welcome ownership tests,
+Rust offline cache-only hit/miss/corruption/model-change/batch validation tests,
+headless loading/settings-handbook browser fixture, workspace check and Debug
+Tauri rebuild. Real-run plan: hidden exact-artifact reliability smoke and silent
+local cache preparation/lookup where executable tooling is available. Record
+provider and audible-output limitations; do not use foreground desktop control.
+
+Startup sync plan: use `scripts/deploy-debug.ps1 -NoRestart` to deploy the verified
+Debug artifact to repository-root Startup and verify its SHA-256.
+
+Rollback/follow-up risks: restore the prior Startup Debug executable and revert
+this update. A clean installation or changed voice identity has no matching cache
+until preparation succeeds; cached audio must never override a newer user
+interaction, selected route, disabled voice, or a different audio surface.
+
+Commit name: `fix(lumos): prepare opening audio and expose travel handbook`.
+
+Implementation clarification: Settings is a separate managed WebView. Handbook
+navigation must use a targeted Tauri event to `main`, received through the
+existing safe-listener adapter. The settings close coordinator must invoke that
+navigation only after successful save/discard confirmation and before destroying
+the settings WebView. Extend browser coverage to assert the native event target,
+close callback ordering, cancelled close, and listener cleanup; rebuild and sync
+the final embedded frontend after this integration correction.
+
+### Results (2026-10-02)
+
+Changed:
+- The existing TTS service synthesis command accepts bounded cache-only candidate
+  discovery (1–30 entries). It validates the payload and WAV files with the same
+  provider/model/language/reference/outfit/delivery key as synthesis. Misses never
+  acquire a provider lease or start inference; discovery does not flood logs.
+- Startup selects an already cached candidate before persona readiness, with a
+  one-second lookup limit. Loading and welcome presentation share that choice.
+  Cached complete WAVs use existing companion playback intents and completion
+  callbacks, bypassing incremental synthesis. New input, a different audio
+  surface and disabled voice suppress playback.
+- After verified model readiness, up to three distinct reserve openings are
+  prepared sequentially without playback or speech events. Empty/new caches
+  retain the existing text/synthesis fallback.
+- Settings > Lumos has a visible travel-handbook card. The managed settings
+  window sends a targeted native event to `main` after save/discard confirmation
+  and before destruction. Main opens the existing journey chapter; cancelled
+  close requests do not navigate and visiting settings does not mark pages read.
+
+Verified:
+- Final isolated frontend build passed TypeScript and every npm build gate,
+  including startup identity, cache selection, cache-lookup timeout, direct-WAV
+  playback ownership, muted/superseded speech and settings close ordering.
+- Headless startup fixture passed three entries/three openings, delayed/failed
+  voice, automatic entry, selected-opening identity, and timer/region cleanup.
+- Headless handbook fixture passed native event targeting to main, settings
+  closure, journey archive access and unchanged unread state while viewing
+  settings, as well as existing editing, geometry and persistence scenarios.
+  Native IPC/backend records were controlled fixtures.
+- Rust cache/lifecycle tests: eight passed, two dedicated fixture entry points
+  intentionally ignored. Cache-only hit/miss, corrupt WAV, changed model, invalid
+  or oversized candidate batches and absence of inference/logging passed.
+- Windows workspace check and final Debug Tauri build passed in the isolated
+  snapshot. Final bundle excludes the concurrent provider-update methods.
+
+Real-run result:
+- A temporary native helper called the actual application TTS service with the
+  installed primary Japanese model and prepared three canonical opening WAVs.
+  All three immediately passed cache-only lookup in 3 ms total. Cache preparation
+  covered the actual Windows launcher root spelling as well as the shell alias.
+  Only helper-owned engine processes were stopped; externally owned services
+  were preserved. No audio was played.
+- The exact final Startup executable passed `--reliability-smoke`, `ok=true`,
+  eight embedded assets, governed settings, 100 disposable database rows and
+  twelve deterministic loopback requests; exit zero in 8.356 seconds. This proves
+  embedded-artifact/orchestration behavior, not full GUI timing or audible output.
+
+Startup sync result: the versioned `scripts/deploy-debug.ps1 -SkipWeb -NoRestart`
+built the final isolated source, refreshed its stale frontend through the Tauri
+build script, and deployed through a native junction to repository-root Startup.
+Previous Debug artifact preserved; no running copy was stopped. Final SHA-256:
+`8dbcd19e7e01e160931191b4af387aa27e3b890db535267e069fac867817219a`.
+
+Problems encountered:
+- Default sandbox process creation failed; approved shell execution was used.
+  Existing bundled Playwright supplied the missing browser dependency without
+  installing packages. The old handbook fixture used localized energy/mood
+  labels instead of current enum values; its data was corrected.
+- A concurrent Stardust global-settings update temporarily failed the shared
+  TypeScript build. Acceptance used `09c86fe` plus only this task's source in
+  `D:/Temp/elaina-opening-handbook-20261002/source`. The project volume does not
+  support native junction creation, so the snapshot used the NTFS temporary
+  volume. Shared command-bus provider hunks were excluded from build and staging.
+  All other task changes were preserved. Initial incomplete-snapshot invocation
+  and helper error conversion were corrected before successful acceptance.
+- Automatic approval rejected a broad HEAD-tail formatting restore. No restore
+  occurred; surrounding rustfmt-only changes were retained without changing
+  behavior or blocking the task.
+- Logs, preparation helper and verification tools remain in the ignored
+  `Data/Runtime/opening-handbook-20261002/` evidence directory.
+- The first commit attempt correctly stopped at the planning guard because the
+  non-login shell lacked Node on PATH. The existing Linux Node runtime was added
+  to that command's PATH; the hook remains enabled.
+
+Remaining risks/follow-up: a clean cache or changed model/language/outfit requires
+new preparation, and the initial uncached synthesis can still wait for cold model
+startup. Only three audio reserves are prepared, while the text pool remains
+bounded at thirty. Audible quality and real desktop window interaction were not
+measured. The concurrent Stardust update needs its own combined build/deployment.
+
+Commit: `fix(lumos): prepare opening audio and expose travel handbook`.

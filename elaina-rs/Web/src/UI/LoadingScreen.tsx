@@ -19,6 +19,7 @@ export interface LoadingScreenModel {
   steps: LoadingStep[];
   visible: boolean;
   launchMode?: "prod" | "dev";
+  opening?: Opening;
 }
 
 export interface LoadingScreenActions {
@@ -36,10 +37,11 @@ export default function LoadingScreen({ actions, model }: Props) {
   const { onAnimationEnd, onQuit = () => { void commandBus.quitApp().catch(() => getCurrentWindow().close()); } } = actions ?? {};
   const [fadingOut, setFadingOut] = useState(false);
   const [hidden, setHidden] = useState(false);
-  const [opening] = useState(() => {
+  const [fallbackOpening] = useState(() => {
     warmupOpeningPool(30);
     return getRandomOpening();
   });
+  const opening = model.opening ?? fallbackOpening;
   const openingLine = opening.zh;
   const [displayedText, setDisplayedText] = useState("");
   const [textDone, setTextDone] = useState(false);

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { commandBus, type OfflineTravelBridgeSnapshot, type RuntimeStatus } from "./commandBus";
 import { selectStartupJourney } from "./offlineJourney";
+import { getRandomOpening } from "./openingGenerator";
+import { prepareOpeningReserve, selectCachedOpening } from "./openingAudio";
 import { normalizeRuntimeConfig, ttsServiceIdForProvider, type RuntimeConfig, type TtsServiceStatus } from "./tts";
 
 export interface BootstrapStep {
@@ -36,6 +38,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
   const [launchMode, setLaunchMode] = useState<"prod" | "dev">("prod");
   const [loadingSteps, setLoadingSteps] = useState<BootstrapStep[]>(initialBootstrapSteps);
   const [offlineJourney, setOfflineJourney] = useState<OfflineTravelBridgeSnapshot | null>(null);
+  const [startupOpening, setStartupOpening] = useState(getRandomOpening);
 
   const updateLoadingStep = (id: string, patch: Partial<BootstrapStep>) => {
     setLoadingSteps((prev) => prev.map((step) => (step.id === id ? { ...step, ...patch } : step)));
@@ -148,6 +151,16 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(err) });
       }
       if (disposed) return;
+      let selectedOpening = getRandomOpening();
+      if (loadedConfig) {
+        try {
+          selectedOpening = await within(selectCachedOpening(loadedConfig.companion.tts_speech_language || "ja"), 1200);
+        } catch (error) {
+          console.warn("Opening audio cache unavailable; using text fallback:", error);
+        }
+      }
+      if (disposed) return;
+      setStartupOpening(selectedOpening);
       safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
 
       safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在启动语音服务，准备模型与试合成..." });
@@ -173,6 +186,8 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         // uncached silent synthesis from this exact primary route has passed.
         await commandBus.prepareTtsService(configuredServiceId, loadedConfig.tts_primary.model);
         safeUpdateLoadingStep("tts", { status: "done", sublabel: `${configuredProvider} 模型已就绪，语音试合成通过` });
+        void prepareOpeningReserve(loadedConfig.companion.tts_speech_language || "ja", selectedOpening, () => disposed)
+          .catch(error => console.warn("Opening audio reserve preparation failed:", error));
       } catch (error) {
         safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音模型尚未就绪：${shortError(error)}` });
       } finally {
@@ -195,6 +210,7 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
     loadingSteps,
     loadingVisible,
     offlineJourney,
+    startupOpening,
     setLoadingVisible,
   };
 };

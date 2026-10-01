@@ -52,6 +52,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
      else throw Error('Unexpected settings scope '+p.scope);break;
     case'render_resource_read':payload='fixture-avatar';break;
     case'speech_service_status':statusPolls++;payload=[{service:'style-bert-vits2-jpextra',label:'Fixture TTS',online:true,model_status:'unknown'}];break;
+    case'speech_synthesize':payload=p.cache_only?{cached:[{index:0,wav_path:'fixture-cached-opening.wav'}]}:{wav_path:'fixture-cached-opening.wav'};break;
     case'speech_service_start':
      if(p.service!=='style-bert-vits2-jpextra'||p.model!=='fixture'||p.verify_ready!==true)throw Error('Readiness route/flag not bound');
      return await new Promise((resolve,reject)=>probes.push({resolve:()=>resolve({ok:true,payload:{}}),reject}));
@@ -85,7 +86,7 @@ const fits=()=>{
 function Fixture(){
  const boot=useRuntimeBootstrap({setCharacterState:noop,setLevelDesc:noop,setMascotMood:noop,setRuntimeConfig:noop,setStatusText:noop,setTtsServices:noop,showSystemNotice:noop});current=boot;
  useToolbarRenderSync(boot.loadingVisible);
- const panels=useShellPanelsBinding({...boot,onQuit:()=>commandBus.quitApp(),closePlatform:noop,showPlatform:false,windowReady:true,showWelcomeBubble:()=>welcomes++,onLoadingComplete:()=>completions++});
+ const panels=useShellPanelsBinding({...boot,onQuit:()=>commandBus.quitApp(),closePlatform:noop,showPlatform:false,windowReady:true,showWelcomeBubble:opening=>{assert(opening===boot.startupOpening,'Welcome must use the selected cached opening');welcomes++;},onLoadingComplete:()=>completions++});
  return <><div data-main-ready={!boot.loadingVisible}>Companion</div><LoadingScreen model={panels.loading.model} actions={panels.loading.actions}/>{!boot.loadingVisible&&<><HeaderBadges isVisible intimacy={10} statusText="ready" micActive={false} buildMark="fixture" isLayoutEditable={false} onToggleLayoutEditable={noop} onResetLayout={noop} preparationSteps={boot.loadingSteps}/><div data-user-bubble><UserSpeechBubble bubbleVisible bubbleText="好吧，晚上好啊"/></div></>}</>;
 
 }

@@ -227,7 +227,7 @@ function MainWindow() {
     userBubbleVisible,
   } = speechBubbles;
 
-  const { launchMode, loadingSteps, loadingVisible, setLoadingVisible } = useRuntimeBootstrap({
+  const { launchMode, loadingSteps, loadingVisible, setLoadingVisible, startupOpening } = useRuntimeBootstrap({
     setCharacterState,
     setLevelDesc,
     setMascotMood,
@@ -549,6 +549,7 @@ function MainWindow() {
       }
     },
     launchMode,
+    startupOpening,
     loadingSteps,
     loadingVisible,
     setLoadingVisible,
@@ -655,7 +656,7 @@ function SettingsWindow() {
   // ── Unified close coordinator ─────────────────────────────────────
   // All close entry points (header ×, footer 合上书本, Escape, native
   // close-request) route through this single function.
-  const closeSettings = React.useCallback(async () => {
+  const closeSettings = React.useCallback(async (beforeClose?: () => Promise<void>) => {
     if (closingRef.current) return;
     closingRef.current = true;
     try {
@@ -673,6 +674,7 @@ function SettingsWindow() {
       }
       // Use destroy() to terminate the window without emitting another
       // close-request (close() would re-trigger onCloseRequested).
+      await beforeClose?.();
       await getCurrentWebviewWindow().destroy();
     } catch (err) {
       closingRef.current = false;

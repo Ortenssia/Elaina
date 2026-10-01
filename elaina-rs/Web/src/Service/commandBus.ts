@@ -2312,6 +2312,14 @@ export const commandBus = {
     onPrepared?: (correlationId: string) => void,
   ) => startSpeechSynthesisDispatch(text, mood, route, voiceLanguage, onPrepared),
 
+  lookupCachedSpeech: (candidates: { text: string; mood: string }[], language: string) =>
+    dispatchProtocolPayload<{ cached: { index: number; wav_path: string }[] }>(
+      "service.tts", "speech_synthesize", { candidates, language, cache_only: true }),
+
+  prepareCachedSpeech: (text: string, mood: string, language: string) =>
+    dispatchProtocolPayload<{ wav_path: string }>(
+      "service.tts", "speech_synthesize", { text, mood, language }),
+
   cancelSpeech: (speechId: string, turnId?: string) =>
     dispatchProtocolCommand("engine.multimodal", "speech_cancel", {
       speech_id: speechId,

@@ -246,7 +246,8 @@ async function checkBootstrapBudget() {
             return Promise.reject(Error(scenario === "terminal" ? "Backend bootstrap failed: fixture database unavailable" : "App not bootstrapped"));
           },
           getLifeState: never,
-          getRuntimeConfig: async () => ({ tts_primary: { provider: "fixture", model: "fixture" } }),
+          getRuntimeConfig: async () => ({ tts_primary: { provider: "fixture", model: "fixture" }, companion: { tts_speech_language: "ja" } }),
+          lookupCachedSpeech: async () => ({ cached: [] }),
           getTtsServiceStatus: async () => [],
           prepareTtsService: never,
         } },
@@ -309,6 +310,7 @@ async function checkWelcomeIdentityAndLifetime() {
       getRandomHoverGreeting: () => ({}),
       getRandomLongHoverGreeting: () => ({}),
     },
+    "./openingAudio": { lookupOpeningAudio: async () => [], openingVoiceText: item => item.ja },
   });
   const selected = opening;
 
@@ -320,7 +322,7 @@ async function checkWelcomeIdentityAndLifetime() {
   let completeSpeech;
   const speechCompletion = new Promise((resolve) => { completeSpeech = resolve; });
   const interactions = useCompanionInteractions({
-    audio: {}, bubbles: { clearBubbleTimer: () => { clearCount++; } },
+    audio: { beginPlaybackIntent: () => 1, isPlaybackIntentCurrent: () => true }, bubbles: { clearBubbleTimer: () => { clearCount++; } },
     dialogueStream: {
       replaceText: (...values) => { shown = values; },
       currentText: () => shown?.[0] ?? "",
@@ -336,6 +338,7 @@ async function checkWelcomeIdentityAndLifetime() {
     showNotice: () => {}, setCaptureSuppressed: () => {}, submitUserPrompt: async () => true,
   });
   interactions.showWelcomeBubble(selected);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
   assert.deepEqual(shown, [opening.zh, opening.ja, opening.en]);
   assert.deepEqual(spoken, { text: opening.ja, mood: opening.mood });
   assert.equal(clearCount, 1);
@@ -347,6 +350,79 @@ async function checkWelcomeIdentityAndLifetime() {
   assert.equal(hideCount, 0, "command dispatch is not playback completion");
 }
 
+async function checkPreparedOpeningAudio() {
+  const clock = fakeClock();
+  globalThis.window = clock;
+  let rows = [];
+  const candidates = [opening, { ...opening, ja: "キャッシュされた開場白です。", zh: "有缓存的开场白。" }];
+  const prepared = [];
+  const load = loadSource({
+    "./commandBus": { commandBus: {
+      lookupCachedSpeech: async (texts, language) => {
+        assert.equal(language, "ja"); assert.deepEqual(texts.map(item => item.text), candidates.map(item => item.ja));
+        return { cached: rows };
+      },
+      prepareCachedSpeech: async (...args) => { prepared.push(args); },
+    } },
+    "./openingGenerator": { getOpeningPool: () => candidates, getRandomOpening: () => opening },
+  });
+  const audio = load("src/Service/openingAudio.ts");
+  assert.equal(await audio.selectCachedOpening("ja"), opening, "empty cache retains text fallback");
+  rows = [{ index: 1, wav_path: "prepared.wav" }, { index: 100, wav_path: "wrong.wav" }];
+  assert.equal(await audio.selectCachedOpening("ja"), candidates[1], "startup must choose only a validated cached candidate");
+  await audio.prepareOpeningReserve("ja", candidates[1], () => false);
+  assert.deepEqual(prepared, [[candidates[1].ja, candidates[1].mood, "ja"]]);
+  await audio.prepareOpeningReserve("ja", opening, () => true);
+  assert.equal(prepared.length, 1, "unmount must stop reserve preparation");
+  const hung = loadSource({ "./commandBus": { commandBus: { lookupCachedSpeech: () => new Promise(() => {}) } } })("src/Service/openingAudio.ts");
+  const deadline = assert.rejects(hung.lookupOpeningAudio([opening], "ja"), /timed out/);
+  clock.advance(1000);
+  await deadline;
+
+  for (const scenario of ["cached", "superseded", "different_surface", "muted"]) {
+    let played = 0, synthesized = 0, finish, status;
+    const hides = [];
+    const { useCompanionInteractions } = loadSource({
+      react: { useRef: value => ({ current: value }), useEffect() {} },
+      "./audioSurfaceLease": { readAudioSurfaceOwner: () => scenario === "different_surface" ? "stardust" : "companion" },
+      "./openingAudio": { lookupOpeningAudio: async () => [{ index: 0, wav_path: "prepared.wav" }], openingVoiceText: item => item.ja },
+      "../dialogues": {},
+    })("src/Service/useCompanionInteractions.ts");
+    const interactions = useCompanionInteractions({
+      audio: { beginPlaybackIntent: () => 7, isPlaybackIntentCurrent: () => scenario !== "superseded",
+        playWav: (path, callbacks) => { assert.equal(path, "prepared.wav"); assert.equal(callbacks.intentEpoch, 7); played++; finish = callbacks.onCompleted; } },
+      bubbles: { clearBubbleTimer() {} }, dialogueStream: { replaceText() {}, currentText: () => opening.zh },
+      runtimeConfig: { companion: { tts_speech_language: "ja" } }, voiceEnabled: scenario !== "muted",
+      scheduleBubbleHide: ms => hides.push(ms), setStatusText: next => { status = next; },
+      speakText: async () => { synthesized++; return true; },
+    });
+    interactions.showWelcomeBubble(opening);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.equal(synthesized, 0, "prepared audio must not enter incremental inference");
+    assert.equal(played, scenario === "cached" ? 1 : 0);
+    if (finish) { assert.equal(status, "speaking"); finish(); assert.equal(status, "ready"); assert.deepEqual(hides, [1500]); }
+    if (scenario === "muted") assert.deepEqual(hides, [12000]);
+  }
+}
+
+async function checkHandbookCloseCoordination() {
+  for (const cancelled of [false, true]) {
+    const steps = [];
+    const { useSettingsPanelBinding } = loadSource({
+      react: { useCallback: fn => fn },
+      "./useSettingsController": { MODEL_PRESETS: {} },
+      "./lumosHandbook": { requestMainHandbook: async request => { assert.deepEqual(request, { page: "journey" }); steps.push("navigate-main"); } },
+    })("src/Service/useSettingsPanelBinding.ts");
+    const binding = useSettingsPanelBinding({
+      onClose: async beforeClose => { steps.push("save"); if (cancelled) return; await beforeClose?.(); steps.push("destroy-settings"); },
+      settings: { autoSave: { state: {} } }, snapshot: {},
+    });
+    binding.actions.onOpenLumosHandbook();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.deepEqual(steps, cancelled ? ["save"] : ["save", "navigate-main", "destroy-settings"]);
+  }
+}
+
 checkReadinessGate();
 checkOpeningCache();
 await checkBootstrapBudget();
@@ -354,4 +430,6 @@ await checkCachedSpeechDispatch();
 checkLoadingCompletion(false);
 checkLoadingCompletion(true);
 await checkWelcomeIdentityAndLifetime();
+await checkPreparedOpeningAudio();
+await checkHandbookCloseCoordination();
 console.log("Startup opening identity and completion checks passed.");

@@ -23,6 +23,7 @@ import { SettingsTabLumos } from "./SettingsTabLumos";
 type LumosView = "mind" | "dialogue" | "identity" | "voice";
 
 interface SettingsTabLumosHubProps {
+  onOpenHandbook: () => void;
   developerMode: boolean;
   runtimeConfig: RuntimeConfig;
   environmentState: EnvironmentStateSnapshot | null;
@@ -67,6 +68,16 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--elaina-gold)]/25 bg-[var(--elaina-gold)]/5 p-4">
+        <div>
+          <h3 className="text-sm font-bold text-[var(--elaina-gold)]">旅行手记</h3>
+          <p className="mt-1 text-xs text-[var(--elaina-text-muted)]">翻阅她的旅途、分别时的经历，以及留下的记忆。</p>
+        </div>
+        <button type="button" onClick={props.onOpenHandbook}
+          className="rounded-xl border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/10 px-4 py-2 text-xs font-bold text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20">
+          查看旅行手记
+        </button>
+      </section>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         {views.map((item) => (
           <button

@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { MODEL_PRESETS } from "./useSettingsController";
+import { requestMainHandbook } from "./lumosHandbook";
 import type { useSettingsController } from "./useSettingsController";
 import type {
   SettingsSections,
@@ -10,7 +11,7 @@ import type {
 type SettingsController = ReturnType<typeof useSettingsController>;
 
 interface UseSettingsPanelBindingParams {
-  onClose: () => void;
+  onClose: (beforeClose?: () => Promise<void>) => void | Promise<void>;
   onSetSelectedSkinPath: (path: string) => void;
   settings: SettingsController;
   snapshot: import("./runtimeSnapshot").RuntimeSnapshot;
@@ -65,6 +66,9 @@ export const useSettingsPanelBinding = ({
   // ── Controller-level orchestration ─────────────────────────────
   const actions: SettingsControllerActions = {
     onClose: handleClose,
+    onOpenLumosHandbook: () => {
+      void onClose(() => requestMainHandbook({ page: "journey" }));
+    },
     onSetSettingsTab: settings.setSettingsTab,
     onSetSelectedSkinPath,
     autoSaveState: settings.autoSave.state,

@@ -9,7 +9,7 @@ import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import LumosHandbook from "./LumosHandbook";
-import { onHandbookRequest } from "../Service/lumosHandbook";
+import { listenForMainHandbookRequests, onHandbookRequest } from "../Service/lumosHandbook";
 import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 import SpeechBubble from "./SpeechBubble";
 import type { CompanionSpeechStopAction } from "./SpeechBubble";
@@ -304,10 +304,20 @@ function DraggableWrapper({
 export default function CompanionStage(props: CompanionStageProps) {
   const [handbookOpen, setHandbookOpen] = useState(false);
   const [handbookRequest, setHandbookRequest] = useState<{ page?: string; journeyId?: string; seq: number } | undefined>();
-  useEffect(() => onHandbookRequest(request => {
-    setHandbookRequest(previous => ({ ...request, seq: (previous?.seq ?? 0) + 1 }));
-    setHandbookOpen(true);
-  }), []);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const navigate = (request: { page?: string; journeyId?: string }) => {
+      if (disposed) return;
+      setHandbookRequest(previous => ({ ...request, seq: (previous?.seq ?? 0) + 1 }));
+      setHandbookOpen(true);
+    };
+    const unsubscribe = onHandbookRequest(navigate);
+    void listenForMainHandbookRequests(navigate).then(cleanup => {
+      if (disposed) cleanup(); else unlisten = cleanup;
+    }).catch(error => console.warn("Handbook navigation listener unavailable:", error));
+    return () => { disposed = true; unsubscribe(); unlisten?.(); };
+  }, []);
   const {
     actions,
     model,

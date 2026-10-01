@@ -277,3 +277,9 @@ export function getRandomOpening(): Opening {
   }
   return pick(cachedPool!);
 }
+
+/** Stable text candidates; WAV validity and route identity belong to TTS. */
+export function getOpeningPool(): Opening[] {
+  warmupOpeningPool();
+  return [...cachedPool!];
+}

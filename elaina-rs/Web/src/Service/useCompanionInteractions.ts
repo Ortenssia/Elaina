@@ -6,6 +6,7 @@ import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { Opening } from "./openingGenerator";
+import { lookupOpeningAudio, openingVoiceText } from "./openingAudio";
 import {
   armProactiveVisionFollowUp,
   captureProactiveDialogueGeneration,
@@ -171,20 +172,24 @@ export const useCompanionInteractions = ({
 
   const showWelcomeBubble = (chosen: Opening) => {
     const voiceLang = runtimeConfig?.companion.tts_speech_language ?? 'ja';
-    const voiceText = voiceLang === 'en' ? chosen.en
-      : voiceLang === 'zh' ? chosen.zh
-      : chosen.ja;
+    const voiceText = openingVoiceText(chosen, voiceLang);
 
     dialogueStream.replaceText(chosen.zh, chosen.ja, chosen.en);
     if (voiceEnabled) {
-      // Cold synthesis can outlast the old 12-second timer. The speech
-      // lifecycle owns hiding once the final segment actually settles.
+      const intentEpoch = audio.beginPlaybackIntent();
       bubbles.clearBubbleTimer();
-      void speakText(voiceText, chosen.mood).then((accepted) => {
-        if (!accepted && dialogueStream.currentText() === chosen.zh) {
-          scheduleBubbleHide(12000);
+      void (async () => {
+        let wavPath: string | undefined;
+        try { wavPath = (await lookupOpeningAudio([chosen], voiceLang))[0]?.wav_path; }
+        catch (error) { console.warn("Opening audio cache lookup failed:", error); }
+        if (!audio.isPlaybackIntentCurrent(intentEpoch) || readAudioSurfaceOwner() !== "companion") return;
+        if (wavPath) {
+          playVoiceFile(wavPath, intentEpoch);
+        } else {
+          const accepted = await speakText(voiceText, chosen.mood);
+          if (!accepted && dialogueStream.currentText() === chosen.zh) scheduleBubbleHide(12000);
         }
-      });
+      })();
     } else {
       scheduleBubbleHide(12000);
     }

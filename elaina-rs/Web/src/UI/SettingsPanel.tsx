@@ -99,6 +99,7 @@ export interface SettingsRuntimeData {
 
 export interface SettingsControllerActions {
   onClose: () => void;
+  onOpenLumosHandbook: () => void;
   onSetSettingsTab: (tab: SettingsTab) => void;
   onSetSelectedSkinPath: (path: string) => void;
   autoSaveState: SettingsSaveState;
@@ -180,6 +181,7 @@ function renderTabContent(
     case "life":
       return runtimeConfig ? (
         <SettingsTabLumosHub
+          onOpenHandbook={controllerActions.onOpenLumosHandbook}
           developerMode={developerMode}
           runtimeConfig={runtimeConfig}
           environmentState={lumos.environmentState}

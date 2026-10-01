@@ -206,18 +206,31 @@ impl TtsService {
                 name: "Speech Synthesis".into(),
                 input_schema: json!({
                     "type": "object",
-                    "required": ["text"],
+                    "anyOf": [
+                        { "required": ["text"] },
+                        { "required": ["candidates", "cache_only"], "properties": { "cache_only": { "const": true } } }
+                    ],
                     "properties": {
                         "text": { "type": "string" },
                         "mood": { "type": "string" },
                         "language": { "type": "string" },
-                        "speed": { "type": "number", "minimum": 0.5, "maximum": 2.0 }
+                        "speed": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
+                        "cache_only": { "type": "boolean" },
+                        "candidates": { "type": "array", "minItems": 1, "maxItems": 30,
+                            "items": { "type": "object", "required": ["text", "mood"], "properties": {
+                                "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+                                "mood": { "type": "string", "minLength": 1, "maxLength": 64 }
+                            } }
+                        }
                     }
                 }),
                 output_schema: json!({
                     "type": "object",
                     "properties": {
-                        "wav_path": { "type": "string" }
+                        "wav_path": { "type": "string" },
+                        "cached": { "type": "array", "items": { "type": "object", "required": ["index", "wav_path"],
+                            "properties": { "index": { "type": "integer", "minimum": 0 }, "wav_path": { "type": "string" } }
+                        } }
                     }
                 }),
                 description: "Synthesize speech audio from text.".into(),
@@ -585,10 +598,15 @@ impl TtsService {
         let cache_hash = fnv1a_64(cache_seed.as_bytes());
         let cache_key = format!("elaina_rs_{:016x}.{ext}", cache_hash);
         let cache_path = self.cache_dir.join(&cache_key);
-        let cache_hit = !readiness_probe && crate::infra::audio::wav::is_valid_cached_wav(&cache_path);
+        let cache_hit =
+            !readiness_probe && crate::infra::audio::wav::is_valid_cached_wav(&cache_path);
+        let cache_only = !readiness_probe
+            && params
+                .as_ref()
+                .is_some_and(|params| params["cache_only"] == true);
 
-        // Always log every synthesis request (before cache check)
-        {
+        // Log synthesis requests; cache-only discovery is read-only.
+        if !cache_only {
             let log_path = self.synthesis_log_dir.join("tts_synthesis.log");
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
@@ -619,6 +637,9 @@ impl TtsService {
         }
         if cache_hit {
             return Ok(cache_path.to_string_lossy().to_string());
+        }
+        if cache_only {
+            return Ok(String::new());
         }
 
         // Cached playback needs no model, lease, or activity refresh. Only a
@@ -1373,11 +1394,14 @@ impl CommandHandler for TtsService {
                         })?;
                     if command.payload["verify_ready"].as_bool().unwrap_or(false) {
                         let model = command.payload["model"].as_str().ok_or_else(|| {
-                            crate::AppError::Parse("Missing expected model for readiness check".into())
+                            crate::AppError::Parse(
+                                "Missing expected model for readiness check".into(),
+                            )
                         })?;
                         let selected = || {
                             let config = self.config.read().unwrap();
-                            normalize_tts_provider(&config.tts_primary.provider).ok() == Some(service)
+                            normalize_tts_provider(&config.tts_primary.provider).ok()
+                                == Some(service)
                                 && config.tts_primary.model == model
                         };
                         if !selected() {
@@ -1512,6 +1536,46 @@ impl Capability for TtsService {
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
+            if let Some(candidates) = input.payload.get("candidates") {
+                let candidates = candidates
+                    .as_array()
+                    .filter(|items| !items.is_empty() && items.len() <= 30)
+                    .ok_or_else(|| {
+                        crate::AppError::Parse("Expected 1 to 30 cached speech candidates".into())
+                    })?;
+                if input.payload["cache_only"] != true
+                    || candidates.iter().any(|item| {
+                        !item["text"]
+                            .as_str()
+                            .is_some_and(|text| !text.is_empty() && text.chars().count() <= 2000)
+                            || !item["mood"]
+                                .as_str()
+                                .is_some_and(|mood| !mood.is_empty() && mood.len() <= 64)
+                    })
+                {
+                    return Err(crate::AppError::Parse(
+                        "Speech candidates require cache_only and valid text/mood".into(),
+                    ));
+                }
+                let mut cached = Vec::new();
+                for (index, candidate) in candidates.iter().enumerate() {
+                    let path = self
+                        .synthesize(
+                            candidate["text"].as_str().unwrap(),
+                            candidate["mood"].as_str().unwrap(),
+                            Some(input.payload.clone()),
+                            None,
+                        )
+                        .await?;
+                    if !path.is_empty() {
+                        cached.push(json!({ "index": index, "wav_path": path }));
+                    }
+                }
+                return Ok(CapabilityOutput {
+                    payload: json!({ "cached": cached }),
+                    artifacts: vec![],
+                });
+            }
             let text = input
                 .payload
                 .get("text")

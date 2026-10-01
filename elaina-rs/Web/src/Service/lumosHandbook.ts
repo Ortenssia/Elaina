@@ -61,6 +61,22 @@ export const onHandbookRequest = (listener: (request: HandbookRequest) => void) 
   return () => { handbookRequests.delete(listener); };
 };
 
+/** Settings lives in a different WebView; module-local subscriptions cannot cross it. */
+export const requestMainHandbook = async (request: HandbookRequest) => {
+  const { emitTo } = await import("@tauri-apps/api/event");
+  await emitTo("main", "lumos-handbook-request", request);
+};
+
+export const listenForMainHandbookRequests = async (listener: (request: HandbookRequest) => void) => {
+  const { safeListen } = await import("./eventBus");
+  return safeListen<HandbookRequest>("lumos-handbook-request", event => {
+    const request = event.payload;
+    if (!request || !["now", "journey", "item", "memory", "setting", "history"].includes(request.page ?? "")
+      || (request.journeyId !== undefined && (typeof request.journeyId !== "string" || request.journeyId.length > 256))) return;
+    listener(request);
+  });
+};
+
 export const entryDraft = (entry: HandbookEntry): HandbookDraft => ({ id: entry.id, kind: entry.kind,
   title: entry.title, body: entry.body, group: entry.group, quantity: entry.quantity,
   links: [...entry.links], source_ref: entry.source_ref });

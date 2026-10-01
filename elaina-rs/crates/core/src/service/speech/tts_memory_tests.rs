@@ -213,6 +213,83 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn opening_cache_lookup_is_bounded_and_never_starts_inference() {
+    let fixture = Fixture::new();
+    let lookup = |payload| {
+        AppCommand::new(
+            "opening-cache",
+            "test",
+            "service.tts",
+            CommandKind::SpeechSynthesize,
+        )
+        .with_payload(payload)
+    };
+    for spec in TTS_SERVICES {
+        let payload = json!({ "candidates": [{ "text": TEXT, "mood": "Normal" }],
+            "cache_only": true, "language": "ja", "provider": spec.id });
+        assert_eq!(
+            fixture
+                .service
+                .handle_command(lookup(payload.clone()))
+                .await
+                .unwrap()
+                .payload["cached"],
+            json!([])
+        );
+        let path = fixture.cached_path(spec.id);
+        std::fs::write(&path, wav()).unwrap();
+        let hit = fixture
+            .service
+            .handle_command(lookup(payload.clone()))
+            .await
+            .unwrap();
+        assert_eq!(hit.payload["cached"][0]["index"], 0);
+        assert_eq!(
+            PathBuf::from(hit.payload["cached"][0]["wav_path"].as_str().unwrap()),
+            path
+        );
+        let mut different = payload.clone();
+        different["model"] = json!("new-model");
+        assert_eq!(
+            fixture
+                .service
+                .handle_command(lookup(different))
+                .await
+                .unwrap()
+                .payload["cached"],
+            json!([])
+        );
+        std::fs::write(&path, b"corrupt").unwrap();
+        assert_eq!(
+            fixture
+                .service
+                .handle_command(lookup(payload))
+                .await
+                .unwrap()
+                .payload["cached"],
+            json!([])
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+    for payload in [
+        json!({"candidates": [], "cache_only": true}),
+        json!({"candidates": vec![json!({"text": TEXT, "mood": "Normal"}); 31], "cache_only": true}),
+        json!({"candidates": [{"text": TEXT, "mood": "Normal"}]}),
+        json!({"candidates": [{"text": 42, "mood": "Normal"}], "cache_only": true}),
+    ] {
+        assert!(matches!(
+            fixture.service.handle_command(lookup(payload)).await,
+            Err(crate::AppError::Parse(_))
+        ));
+    }
+    assert!(fixture.service.supervisor.list_statuses().is_empty());
+    assert!(
+        !fixture.root.join("tts_synthesis.log").exists(),
+        "read-only probes should not flood synthesis logs"
+    );
+}
+
+#[tokio::test]
 async fn speech_command_finishes_with_cached_audio_and_segment_parameters() {
     let fixture = Fixture::new();
     for spec in TTS_SERVICES {
@@ -408,27 +485,62 @@ async fn reaper_stops_only_the_idle_supervised_process() {
     println!("tts_memory_smoke active_pid={a_pid:?} idle_pid={b_pid:?} idle_stopped=true active_preserved=true final_stopped=true");
 }
 
-
 #[tokio::test]
 async fn readiness_probe_cannot_pass_using_a_cached_waveform() {
     let fixture = Fixture::new();
-    let provider = fixture.service.config.read().unwrap().tts_primary.provider.clone();
+    let provider = fixture
+        .service
+        .config
+        .read()
+        .unwrap()
+        .tts_primary
+        .provider
+        .clone();
     let path = fixture.cached_path(&provider);
     std::fs::write(&path, wav()).unwrap();
-    assert_eq!(fixture.service.synthesize(TEXT, "Normal", None, None).await.unwrap(), path.to_string_lossy());
+    assert_eq!(
+        fixture
+            .service
+            .synthesize(TEXT, "Normal", None, None)
+            .await
+            .unwrap(),
+        path.to_string_lossy()
+    );
     // No provider or supervised service is registered. Ordinary cached playback
     // succeeds, but readiness must attempt the primary model and report failure.
-    fixture.service.config.write().unwrap().companion.tts_cross_engine_fallback = true;
-    assert!(fixture.service.synthesize_inner(TEXT, "Normal", None, None, true).await.is_err());
+    fixture
+        .service
+        .config
+        .write()
+        .unwrap()
+        .companion
+        .tts_cross_engine_fallback = true;
+    assert!(fixture
+        .service
+        .synthesize_inner(TEXT, "Normal", None, None, true)
+        .await
+        .is_err());
     assert_eq!(std::fs::read(path).unwrap(), wav());
 }
 
 #[tokio::test]
 async fn readiness_command_rejects_a_different_model_without_starting_it() {
     let fixture = Fixture::new();
-    let provider = fixture.service.config.read().unwrap().tts_primary.provider.clone();
-    let command = AppCommand::new("readiness-route", "test", "service.tts", CommandKind::SpeechServiceStart)
-        .with_payload(json!({"service":provider,"model":"different-model","verify_ready":true}));
+    let provider = fixture
+        .service
+        .config
+        .read()
+        .unwrap()
+        .tts_primary
+        .provider
+        .clone();
+    let command = AppCommand::new(
+        "readiness-route",
+        "test",
+        "service.tts",
+        CommandKind::SpeechServiceStart,
+    )
+    .with_payload(json!({"service":provider,"model":"different-model","verify_ready":true}));
     let error = fixture.service.handle_command(command).await.unwrap_err();
     assert!(error.to_string().contains("Selected voice route changed"));
 }
