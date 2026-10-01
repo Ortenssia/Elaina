@@ -18,6 +18,7 @@ import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows"
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatThread, StardustChatThreadSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
+import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1626,6 +1627,15 @@ export const commandBus = {
     dispatchProtocolPayload<StardustKnowledgeSearch>("runtime.elaina", "settings_read", {
       scope: "stardust_knowledge_search", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, query, limit,
     }),
+
+  getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
+  getStardustDrawingJob: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_read", { scope: "stardust_drawing_job", job_id: jobId }),
+  getStardustDrawingImage: (jobId: string) => dispatchProtocolPayload<StardustDrawingImage>("runtime.elaina", "settings_read", { scope: "stardust_drawing_image", job_id: jobId }),
+  startStardustDrawing: (request: StardustDrawingRequest) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", {
+    action: "stardust_drawing_start", prompt: request.prompt, route: request.route, options: request.options,
+  }),
+  cancelStardustDrawing: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", { action: "stardust_drawing_cancel", job_id: jobId }),
+  deleteStardustDrawing: (jobId: string) => dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", { action: "stardust_drawing_delete", job_id: jobId }),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────
 

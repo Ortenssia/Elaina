@@ -1,6 +1,7 @@
 //! OpenAI-compatible Images API. Provider selection belongs to RuntimeConfig.
 use super::auxiliary_http::{bounded_body, client, http_url};
-use crate::infra::loader::config::{ProviderApiType, RuntimeConfig};
+use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
+use crate::interface::stardust_drawing::{DrawingOptions, DrawingRoute};
 use crate::{AppError, Result};
 use base64::Engine;
 use reqwest::Url;
@@ -37,6 +38,55 @@ pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedI
             "绘图未启用，请在魔力回路中选择图片生成模型。".into(),
         ));
     }
+    // Keep the established character caller's trimmed input and auxiliary
+    // client's historical 10..180-second timeout behavior.
+    let mut snapshot = config.clone();
+    let provider = snapshot
+        .providers
+        .get_mut(&route.provider)
+        .ok_or_else(|| AppError::Config("绘图供应商不存在，请重新选择模型。".into()))?;
+    let timeout = route_timeout(provider, &route.model).clamp(10, 180);
+    provider.timeout_seconds = timeout;
+    if let Some(parameters) = provider.model_parameters.get_mut(&route.model) {
+        parameters.timeout_seconds = Some(timeout);
+    }
+    generate_for_route(
+        &snapshot,
+        &DrawingRoute {
+            provider: route.provider.clone(),
+            model: route.model.clone(),
+        },
+        &DrawingOptions::default(),
+        prompt.trim(),
+    )
+    .await
+}
+
+/// Validate without network or persistence so the owned ledger can reject
+/// malformed/unsupported routes before acknowledging a queued generation.
+pub fn validate_request(
+    config: &RuntimeConfig,
+    route: &DrawingRoute,
+    options: &DrawingOptions,
+    prompt: &str,
+) -> Result<()> {
+    for (value, limit) in [(&route.provider, 128usize), (&route.model, 512usize)] {
+        if value.trim().is_empty()
+            || value.trim() != value
+            || value.len() > limit
+            || value.chars().any(char::is_control)
+        {
+            return Err(AppError::Config(
+                "绘图需要完整的供应商和模型；长度上限分别为128与512字节".into(),
+            ));
+        }
+    }
+    if prompt.trim().is_empty() || prompt.chars().count() > 12000 || prompt.contains('\0') {
+        return Err(AppError::Config(
+            "绘图描述需要1–12000个字符，且不能包含NUL；内容未截断".into(),
+        ));
+    }
+    validate_options(options)?;
     let provider = config
         .providers
         .get(&route.provider)
@@ -49,19 +99,41 @@ pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedI
             "图片生成目前需要 OpenAI 兼容接口。".into(),
         ));
     }
-    let prompt = prompt.trim();
-    if prompt.is_empty() || prompt.chars().count() > 12000 {
-        return Err(AppError::Config("绘图描述需要 1–12000 个字符".into()));
+    endpoint(&provider.base_url)?;
+    if !(1..=900).contains(&route_timeout(provider, &route.model)) {
+        return Err(AppError::Config(
+            "绘图模型有效超时须为1–900秒；请调整共享供应商或模型超时设置".into(),
+        ));
     }
+    Ok(())
+}
+
+/// One explicit Images API request using the admitted configuration snapshot.
+/// Literal prompts/options never inherit image_primary or retry another route.
+pub async fn generate_for_route(
+    config: &RuntimeConfig,
+    route: &DrawingRoute,
+    options: &DrawingOptions,
+    prompt: &str,
+) -> Result<GeneratedImage> {
+    validate_request(config, route, options, prompt)?;
+    let provider = config
+        .providers
+        .get(&route.provider)
+        .expect("validated provider");
     let url = endpoint(&provider.base_url)?;
-    let timeout = provider
-        .model_parameters
-        .get(&route.model)
-        .and_then(|parameters| parameters.timeout_seconds)
-        .unwrap_or(provider.timeout_seconds);
+    let timeout = route_timeout(provider, &route.model);
+    let mut body = json!({"model":route.model,"prompt":prompt,"n":1});
+    if let Some(size) = options.size.as_deref().filter(|value| *value != "auto") {
+        body["size"] = json!(size);
+    }
+    if let Some(quality) = options.quality.as_deref().filter(|value| *value != "auto") {
+        body["quality"] = json!(quality);
+    }
     let mut request = client(timeout.into())?
         .post(url.clone())
-        .json(&json!({"model":route.model,"prompt":prompt,"n":1}));
+        .timeout(Duration::from_secs(timeout.into()))
+        .json(&body);
     if !provider.api_key.trim().is_empty() {
         request = request.bearer_auth(&provider.api_key);
     }
@@ -77,6 +149,9 @@ pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedI
         .and_then(|items| items.first())
         .ok_or_else(|| AppError::Api("图片接口没有返回图片".into()))?;
     let bytes = if let Some(encoded) = item["b64_json"].as_str() {
+        if encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+            return Err(AppError::Api("生成图片超过16 MiB限制".into()));
+        }
         base64::engine::general_purpose::STANDARD
             .decode(encoded)
             .map_err(|_| AppError::Api("图片接口返回了无效的 Base64 图片".into()))?
@@ -92,6 +167,34 @@ pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedI
     }
     let extension = raster_extension(&bytes)?;
     Ok(GeneratedImage { bytes, extension })
+}
+
+fn route_timeout(provider: &ProviderConfig, model: &str) -> u32 {
+    provider
+        .model_parameters
+        .get(model)
+        .and_then(|parameters| parameters.timeout_seconds)
+        .unwrap_or(provider.timeout_seconds)
+}
+
+#[cfg(test)]
+#[path = "image_generation_tests.rs"]
+mod route_tests;
+fn validate_options(options: &DrawingOptions) -> Result<()> {
+    if options.size.as_deref().is_some_and(|value| {
+        !matches!(
+            value,
+            "auto" | "1024x1024" | "1024x1536" | "1536x1024" | "1024x1792" | "1792x1024"
+        )
+    }) || options.quality.as_deref().is_some_and(|value| {
+        !matches!(
+            value,
+            "auto" | "low" | "medium" | "high" | "standard" | "hd"
+        )
+    }) {
+        return Err(AppError::Config("不支持的绘图尺寸或质量选项".into()));
+    }
+    Ok(())
 }
 
 // Cross-host image downloads are unauthenticated, public-only and DNS-pinned.

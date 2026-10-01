@@ -15,6 +15,7 @@ const runtime = load("../src/Service/tts.ts");
 assert.deepEqual(runtime.normalizeStardustConfig({}).workbench, {
   chat: { defaultModels: [], systemPrompt: "", maxContextMessages: 40 },
   translation: { defaultModels: [], sourceLanguage: "auto", targetLanguage: "zh" },
+  drawing: { defaultModel: null },
 }, "Legacy configs must not inherit chapter/Lumos models or prompts");
 const additive = runtime.normalizeStardustConfig({ workbench: { future: "keep", chat: { future: "keep-chat" }, translation: { future: "keep-translation" } } });
 assert.equal(additive.workbench.future, "keep");

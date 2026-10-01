@@ -264,6 +264,18 @@ impl AppRuntime {
                 tracing::error!("Could not attach Stardust resource context: {error}");
             }
         }
+        let drawing_config = runtime.config.clone();
+        runtime.stardust.compose_drawing(
+            crate::service::stardust::drawing::StardustDrawingService::new(
+                project_root,
+                Arc::new(move || {
+                    drawing_config
+                        .read()
+                        .map(|config| config.clone())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+                }),
+            ),
+        );
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }

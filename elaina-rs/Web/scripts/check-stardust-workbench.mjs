@@ -112,7 +112,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  const navRect=document.querySelector('nav[aria-label="Stardust 工作区"]').getBoundingClientRect();
  const workspaceRect=document.querySelector('[data-stardust-workspace]').getBoundingClientRect();
  assert(navRect.width>=176&&navRect.right<=workspaceRect.left+1&&workspaceRect.right<=rect.right,'sidebar workspace sizing');
- assert(document.querySelectorAll('[data-stardust-navigation]').length===10,'unexpected placeholder routes');
+ assert(document.querySelectorAll('[data-stardust-navigation]').length===11,'unexpected placeholder routes');
 
  nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
  assert(initialCatalogRelease,'initial catalog request missing');

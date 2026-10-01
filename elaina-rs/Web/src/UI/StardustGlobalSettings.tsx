@@ -100,7 +100,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
         </section>
 
         {draft && <section className="rounded-2xl border border-white/10 bg-white/[0.025] p-5" data-stardust-workbench-defaults>
-          <h3 className="font-semibold text-zinc-100">聊天与翻译默认设置</h3>
+          <h3 className="font-semibold text-zinc-100">工作区默认设置</h3>
           <p className="mt-2 text-xs leading-6 text-zinc-500">创建新会话时使用这些默认值。已有会话保留自己的设置；聊天与翻译各自选择模型。</p>
           <fieldset disabled={locked} className="mt-5 grid min-w-0 gap-6 lg:grid-cols-2">
             <div className="space-y-4"><h4 className="text-sm font-medium text-violet-100">普通聊天</h4>
@@ -123,6 +123,13 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
                   {STARDUST_LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
                 </select>
               </label>)}
+            </div>
+            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">绘图</h4>
+              <ModelRouteSelect name="stardust-default-drawing-model" route={draft.workbench.drawing.defaultModel ?? { provider: "", model: "" }}
+                groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}
+                optional emptyLabel="每次生成时选择模型" emptyHint="未指定绘图默认模型。" disabled={locked} className={input}
+                onChange={(route) => settings.update({ workbench: { ...draft.workbench, drawing: { ...draft.workbench.drawing, defaultModel: route.provider && route.model ? route : null } } })} />
+              <p className="text-xs leading-6 text-zinc-500">绘图使用独立模型。所选连接须支持 OpenAI 兼容 Images API；模型和尺寸、质量选项是否可用取决于服务商。</p>
             </div>
           </fieldset>
         </section>}

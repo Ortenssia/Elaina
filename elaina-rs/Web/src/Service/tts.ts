@@ -149,9 +149,14 @@ export interface StardustTranslationDefaults {
   targetLanguage: string;
 }
 
+export interface StardustDrawingDefaults {
+  defaultModel: { provider: string; model: string } | null;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
+  drawing: StardustDrawingDefaults;
 }
 
 export interface StardustConfig {
@@ -393,6 +398,10 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
         defaultModels: (config.workbench?.translation?.defaultModels ?? []).map((route) => ({ ...route })),
         sourceLanguage: config.workbench?.translation?.sourceLanguage ?? "auto",
         targetLanguage: config.workbench?.translation?.targetLanguage ?? "zh",
+      },
+      drawing: {
+        ...config.workbench?.drawing,
+        defaultModel: config.workbench?.drawing?.defaultModel ? { ...config.workbench.drawing.defaultModel } : null,
       },
     },
     promptPresets: {

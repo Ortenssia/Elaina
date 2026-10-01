@@ -4868,3 +4868,133 @@ The task-only commit uses the commit name above; the actual commit and push
 outcome is reported with the task.
 Remaining full-goal work: drawing, generic Agent, Agent Code and truly installed
 Pi/DeepSeek harness adapters.
+
+### Stardust drawing workspace — implementation plan
+
+Baseline: 81a95ed is committed/pushed to origin/main; checkout is clean.
+This update completes platform drawing before generic Agent and coding/harness
+implementation.
+
+Scope and surfaces: add an explicit neutral image route/options API while
+preserving the existing Lumos caller; owned Stardust drawing DTOs, bounded
+atomic job/artifact storage, cancellation and recovery service; runtime settings
+commands/composition; independent workbench drawing defaults and a real drawing
+workspace/gallery with actual generated image previews. No character/World
+artifact writes, inherited image_primary route or automatic model fallback.
+
+Implementation:
+
+- Define neutral interface contracts for explicit provider/model, literal
+  prompt, optional supported size/quality, durable job identities/status,
+  immutable artifact MIME/dimensions/hash and readback. Reject invalid bounds,
+  unsupported API types and absent routes before persistence/network admission.
+- Capture current shared provider credentials and model timeout when a job is
+  admitted. Call the actual OpenAI-compatible Images API exactly once, using
+  existing bounded authenticated request and public/DNS-pinned download helpers.
+  Keep the legacy image generator wrapper's existing selection/behavior.
+- Validate generated static PNG/JPEG/WebP by full decode with bounded byte,
+  dimension, pixel and allocation limits before completion. Save only in injected
+  Data/Runtime/Stardust/drawing. Catalog/artifact quotas and failed atomic writes
+  preserve prior data. Display names and job IDs never become arbitrary paths.
+- Persist queued input before starting execution. Exact job cancellation drops
+  HTTP/download work and fences late output; terminal states remain immutable.
+  Reopening marks active jobs interrupted and never repeats a billed generation
+  automatically. Corrupt drawing storage disables this subsystem without
+  resetting it or disabling other platform workspaces.
+- Add optional workbench.drawing.defaultModel provider/model, independently
+  validated and saved through existing Stardust CAS settings. Job submission
+  requires its explicit selected route. Preserve chat/translation/chapter and
+  Lumos defaults and all shared provider connection settings.
+- Add a real drawing navigation entry with prompt/model/options, persisted job
+  gallery, preview/readback, pending/cancel/failure/retry controls. Retry creates
+  a new explicit job; recover read failures without resubmitting a request.
+  Avoid placeholder buttons or exposing provider credentials.
+
+Compatibility and verification: all paths derive from the injected root; native
+atomic replacement stays behind existing OS-specific helpers. No new OS
+autostart integration. Run actual loopback image JSON/URL response, malformed
+image, provider rotation, cancellation/late-result, failure/restart and disk
+rollback tests; full Web gates and real rendered transport; relevant settings
+regression/workspace check; fresh background Startup command acceptance with
+new feature flags plus earlier platform flags. Rebuild/deploy debug through
+scripts/deploy-debug.ps1, require process exit/report/all flags, record exact
+artifact hash and task-only commit/push before the next independent update.
+
+Risks: supported provider API remains OpenAI Images compatible and configured
+models may reject specific options. Local cancellation cannot guarantee that a
+remote server stops processing or billing. Full decode limits are in-process
+limits, not an OS sandbox. No paid/live provider calls in deterministic tests;
+no automatic retry, upstream download credential forwarding or source-driven
+execution. Artifact/history retention remains bounded; deletion must never
+silently destroy another workspace's data.
+
+### Stardust drawing workspace — verification and completion
+
+Commit name: `feat(stardust): add durable image generation workspace`.
+
+Implemented independent drawing defaults, explicit image routes/options,
+literal prompt admission and one actual Images API request per job. Shared
+provider credentials and model timeout are captured at admission; the legacy
+Lumos image route remains its wrapper's selection. No fallback route or
+automatic generation retry is introduced.
+
+Owned queued/running/terminal jobs and immutable image metadata/bytes live in
+Data/Runtime/Stardust/drawing. Full static PNG/JPEG/WebP decode verifies byte,
+container, dimension, pixel and allocation bounds before publication. Atomic
+catalog replacement precedes cache publication; failed catalog writes roll
+back ordinary artifact changes. Cancellation/deletion fences late results;
+restart interrupts unfinished jobs without replay. Shared image hashes survive
+deletion until their last job reference is removed.
+
+The real drawing workspace includes explicit model/options, a persistent job
+gallery, verified image previews, cancellation, deletion, readback recovery and
+explicit new-job retry. Its draft/controller survives workspace navigation.
+Independent workbench drawing defaults use existing Stardust CAS settings.
+Preview hash checks remain internal; product captions show size and format.
+The start acknowledgement explains that the application must remain running.
+
+Verification results:
+
+- Drawing service/store: 14 passed, including real selected-provider transport,
+  late-result fences, failed disk publication, shared-artifact rollback, quotas,
+  corruption isolation and actual abandoned-publication recovery.
+- Image provider transport: 9 passed, including six new explicit-route groups
+  and three existing image configuration/transport groups.
+- Workbench: 17 passed; runtime settings: 17 passed. Workspace check passed.
+- Native Windows symlink recovery test was rerun with captured output and
+  actually exercised both links; no unavailable-privilege path was taken.
+- Full Web build and all protocol/boundary gates passed. Real App acceptance
+  passed 56 groups: 10 frame/settings, 13 chat, 16 resources and 17 drawing.
+  Final entry assets/index-PCRPR61y.js, platform DialoguePlatform-jopVA8eU.js,
+  CSS assets/index-DnYSw-IT.css.
+- The exact rebuilt Startup executable exited 0, reported ok=true and passed
+  all 16 drawing flags, all 16 resources flags, all 13 workbench flags, all 10
+  global settings flags and the native frame checks. `git diff --check` passed.
+
+Problem resolved: cross review found that a crash during atomic image/catalog
+publication could leave owned drawing-save temporary files and disable the
+store on reopening. Startup now prevalidates the complete bounded candidate
+set, discards only exact owned regular temporary files, and preserves committed
+catalog/images, oversized files, unrelated names and symlinks. Seeded crash and
+preservation regressions pass. PNG terminal container validation and the model
+identifier bound were aligned with the admitted request contract.
+
+Scope and remaining risks: supported providers use OpenAI-compatible Images
+APIs; particular models may reject selected options. Local cancellation cannot
+undo accepted provider work/billing. A cancelled blocking decode can run until
+its bounded worker exits, but cannot publish a result. Two decode workers are
+bounded in process rather than OS-sandboxed. The catalog permits 256 jobs;
+artifacts are bounded to 16 MiB each and 256 MiB/256 files overall. Final blobs
+orphaned by a crash after image publication count toward quota; there is no
+automatic garbage collection. Recovery is scoped file publication, not an OS
+multi-file transaction. Live paid-provider quality and other OS packaging remain
+unverified. Corrupt owned storage remains an isolated error rather than reset.
+
+Startup sync: supported scripts/deploy-debug.ps1 -SkipWeb -NoRestart completed;
+built/deployed SHA-256:
+`CA45F638BFFB45D2C939902CEFD0790B5C61298FD7EE81D711DB129537B6CF3E`.
+No running copy was stopped and no OS login Startup folder changed. Logs and
+acceptance reports remain in ignored elaina-rs/target/workbench-checks/.
+The task-only commit uses the name above; actual commit/push is reported with
+the task. Remaining full-goal work: generic Agent, Agent Code and truly
+installed/configurable Pi and DeepSeek Harness adapters.

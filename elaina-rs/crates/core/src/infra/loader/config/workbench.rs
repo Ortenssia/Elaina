@@ -1,6 +1,7 @@
 //! Stardust workbench defaults. New threads capture these independently of
 //! chapter generation and Lumos policy; provider credentials remain shared.
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatThreadSettings};
+use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -10,6 +11,13 @@ use std::collections::HashSet;
 pub struct StardustWorkbenchConfig {
     pub chat: StardustChatDefaults,
     pub translation: StardustTranslationDefaults,
+    pub drawing: StardustDrawingDefaults,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustDrawingDefaults {
+    pub default_model: Option<DrawingRoute>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +75,21 @@ impl StardustWorkbenchConfig {
     pub fn validate(&self) -> Result<()> {
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
+        if let Some(route) = &self.drawing.default_model {
+            if route.provider.is_empty()
+                || route.provider != route.provider.trim()
+                || route.model.is_empty()
+                || route.model != route.model.trim()
+                || route.provider.len() > 128
+                || route.model.len() > 512
+                || route.provider.chars().any(char::is_control)
+                || route.model.chars().any(char::is_control)
+            {
+                return Err(AppError::Config(
+                    "绘图默认模型须指定有效的连接和模型名称".into(),
+                ));
+            }
+        }
         if !(2..=200).contains(&self.chat.max_context_messages) {
             return Err(AppError::Config(
                 "聊天上下文消息上限须在 2～200 之间".into(),
@@ -149,6 +172,7 @@ mod tests {
         let restored: StardustWorkbenchConfig =
             serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
         assert_eq!(restored.chat.default_models[0].model, "chat");
+        assert!(restored.drawing.default_model.is_none());
     }
 
     #[test]
@@ -171,5 +195,16 @@ mod tests {
         config.chat.system_prompt = "  exact prompt\n".into();
         config.validate().unwrap();
         assert_eq!(config.chat.system_prompt, "  exact prompt\n");
+        config.drawing.default_model = Some(DrawingRoute {
+            provider: "fixture".into(),
+            model: "image".into(),
+        });
+        config.validate().unwrap();
+        let restored: StardustWorkbenchConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(restored.drawing.default_model.unwrap().model, "image");
+        assert_eq!(restored.chat.system_prompt, config.chat.system_prompt);
+        config.drawing.default_model.as_mut().unwrap().model = " invalid ".into();
+        assert!(config.validate().is_err());
     }
 }

@@ -80,6 +80,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_resources_write(action, command).await {
             return result;
         }
+        if let Some(result) = self.dispatch_drawing_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_social_account_write(action, command).await {
             return result;
         }

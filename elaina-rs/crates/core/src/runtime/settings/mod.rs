@@ -33,6 +33,7 @@ mod social_account_write;
 mod tasks;
 mod workbench;
 mod resources;
+mod drawing;
 mod write;
 
 impl super::AppRuntime {
