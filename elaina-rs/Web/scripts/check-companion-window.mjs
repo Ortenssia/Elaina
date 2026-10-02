@@ -26,11 +26,12 @@ import{rebaseDesktopScene}from ${source('Service/desktopLayout.ts')};
 import{isCharacterPixel,alphaRuns}from ${source('components/MascotCanvas/AlphaHitTest.ts')};
 window.requestAnimationFrame=callback=>window.setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=id=>window.clearTimeout(id);
 const noop=()=>{};let id=0,drags=0,clicks=0,maximized=false,updates=[],sizes=[],positions=[],unexpected=[],change,remount,shellDesktop=false;
-let native={x:200,y:100,width:innerWidth,height:innerHeight,scale:1},denyDesktop=false;
+let native={x:200,y:100,width:1920,height:1200,scale:1},denyDesktop=false;
 const errors=[];window.addEventListener('error',e=>errors.push(e.message));window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
 // Transparent margins AND a transparent interior hole, unlike the old solid rectangle fixture.
 const sprite='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><path fill="purple" fill-rule="evenodd" d="M70 60H260V440H70Z M140 210H190V290H140Z"/></svg>');
 const resize=()=>{Object.defineProperty(window,'innerWidth',{configurable:true,value:native.width/native.scale});Object.defineProperty(window,'innerHeight',{configurable:true,value:native.height/native.scale});window.dispatchEvent(new Event('resize'));};
+resize();
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:noop};
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>++id,unregisterCallback:noop,convertFileSrc:()=>sprite,
  invoke:async(name,args)=>{
@@ -63,6 +64,7 @@ const wait=async fn=>{for(let i=0;i<300;i++){if(fn())return;await pause(20);}thr
 const pointer=(el,type,x,y,id=1)=>el.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,button:0,buttons:type==='pointerup'?0:1,pointerId:id,screenX:x,screenY:y,clientX:x,clientY:y}));
 const wheel=(el,x,y)=>{const e=new WheelEvent('wheel',{deltaY:-80,clientX:x,clientY:y,bubbles:true,cancelable:true});el.dispatchEvent(e);return e;};
 const mascot=()=>document.querySelector('[data-native-interactive="draggable_wrapper_mascot"]'),surface=()=>document.querySelector('[data-native-interactive="companion_window"]');
+const badges=()=>document.querySelector('[data-native-interactive="draggable_wrapper_badges"]');
 const slider=()=>document.getElementById('mascot-size'),zoom=()=>Number(document.querySelector('[data-companion-zoom]')?.dataset.companionZoom);
 const point=(fx=.3,fy=.4)=>{const c=document.querySelector('canvas'),r=c.getBoundingClientRect();return {c,x:r.left+r.width*fx,y:r.top+r.height*fy};};
 const close=(a,b,m)=>assert(Math.abs(a-b)<1,m+': '+a+' != '+b);
@@ -83,6 +85,7 @@ const layout=()=>document.querySelector('button[title^="微调UI布局"]');
  const root=createRoot(document.getElementById('root'));root.render(<React.StrictMode><Fixture/></React.StrictMode>);
  await wait(()=>document.querySelector('canvas'));await pause(800);
  assert(shellDesktop&&!slider(),'initial window/layout state wrong');
+ close(badges().getBoundingClientRect().top,15,'new layout lost initial top placement');
  const opaque=point(),blank=point(.05,.5),hole=point(.5,.5);
  assert(isCharacterPixel(opaque.c,opaque.x,opaque.y),'opaque fixture not painted');
  for(const p of [blank,hole]){
@@ -99,10 +102,11 @@ const layout=()=>document.querySelector('button[title^="微调UI布局"]');
  wheel(surface(),20,20);await pause(60);assert(zoom()===1&&!slider(),'normal mode zoom changed');
  const before=mascot().getBoundingClientRect();pointer(opaque.c,'pointerdown',opaque.x,opaque.y);pointer(opaque.c,'pointermove',opaque.x-50,opaque.y-30);pointer(opaque.c,'pointerup',opaque.x-50,opaque.y-30);await pause(60);
  close(mascot().getBoundingClientRect().left,before.left-50,'opaque drag did not move scene');assert(clicks===1&&drags===0,'desktop drag became click/native drag');
- const beforeExpand=mascot().getBoundingClientRect(),oldOrigin={x:native.x,y:native.y};
+ const beforeExpand=mascot().getBoundingClientRect(),badgesBeforeExpand=badges().getBoundingClientRect(),oldOrigin={x:native.x,y:native.y};
  layout().click();await wait(()=>slider());await pause(350);
  assert(native.x===-1920&&native.y===-200&&native.width===3840&&native.height===1400,'layout does not cover virtual desktop including taskbar and negative origin');
  close(mascot().getBoundingClientRect().left+native.x,beforeExpand.left+oldOrigin.x,'expansion moved screen x');close(mascot().getBoundingClientRect().top+native.y,beforeExpand.top+oldOrigin.y,'expansion moved screen y');
+ close(badges().getBoundingClientRect().left+native.x,badgesBeforeExpand.left+oldOrigin.x,'expansion moved status bar screen x');close(badges().getBoundingClientRect().top+native.y,badgesBeforeExpand.top+oldOrigin.y,'expansion moved status bar screen y');
  assert(JSON.parse(localStorage.getItem('elaina_window_size')).width===850,'desktop expansion overwrote normal restore size');
  assert(!HitRegionRegistry.getAll().some(r=>['companion_window','draggable_wrapper_mascot'].includes(r.id)),'layout captured transparent desktop');
  const p=point(),b=point(.05,.5),h=point(.5,.5);
@@ -123,9 +127,38 @@ const layout=()=>document.querySelector('button[title^="微调UI布局"]');
  change({});await pause(100);denyDesktop=true;native.width-=100;layout().click();await wait(()=>document.querySelector('[role="status"]')?.textContent.includes('无法扩展'));assert(!slider(),'failed native expansion entered layout');denyDesktop=false;
  root.unmount();await pause(100);assert(HitRegionRegistry.getAll().length===0,'unmount leaked hit regions');
  const next=createRoot(document.getElementById('root'));next.render(<React.StrictMode><Fixture/></React.StrictMode>);await wait(()=>document.querySelector('canvas'));await pause(400);
- assert(native.width===3840&&native.height===1400&&shellDesktop&&!slider(),'StrictMode saved desktop restore failed');next.unmount();await pause(80);
+ assert(native.width===3840&&native.height===1400&&shellDesktop&&!slider(),'StrictMode saved desktop restore failed');
+ // A legacy custom layout on the taller dual-screen desktop must retain the
+ // bar/character separation when the remaining display has a smaller height.
+ localStorage.setItem('elaina_layout_viewport',JSON.stringify({width:3840,height:1400}));
+ localStorage.setItem('elaina_layout_offsets',JSON.stringify({badges:{x:-25,y:480},mascot:{x:-20,y:-10}}));
+ localStorage.setItem('elaina_companion_zoom','0.6');localStorage.setItem('elaina_companion_position',JSON.stringify({x:-30,y:-40}));
+ remount();await pause(600);
+ const separation=()=>{const a=badges().getBoundingClientRect(),b=mascot().getBoundingClientRect();return {x:a.left-b.left,y:a.top-b.top};};
+ const dual=separation(),edited=localStorage.getItem('elaina_layout_offsets');
+ const single=async()=>{Object.assign(native,{width:1920,height:900});resize();await pause(600);};
+ await single();close(separation().x,dual.x,'dual-to-single status bar relative x');close(separation().y,dual.y,'dual-to-single status bar relative y');
+ assert(localStorage.getItem('elaina_layout_offsets')===edited,'display switch rewrote custom offsets');
+ remount();await pause(600);close(separation().y,dual.y,'single-screen reload changed status bar separation');
+ Object.assign(native,{width:3840,height:1400});resize();await pause(600);close(separation().y,dual.y,'single-to-dual status bar separation');
+ await single();close(separation().y,dual.y,'repeated display switch accumulated drift');
+ // Start the application on the smaller screen with only legacy preferences.
+ localStorage.setItem('elaina_layout_viewport',JSON.stringify({width:3840,height:1400}));
+ localStorage.setItem('elaina_layout_offsets',edited);remount();await pause(600);close(separation().y,dual.y,'legacy dual-screen layout loaded on single screen');
+ localStorage.setItem('elaina_layout_viewport',JSON.stringify({width:3840,height:1400,badgesAnchorHeight:-10}));
+ remount();await pause(600);close(separation().y,dual.y,'invalid anchor did not fall back to legacy viewport');
+ localStorage.setItem('elaina_layout_viewport','{invalid');remount();await pause(600);
+ assert(localStorage.getItem('elaina_layout_offsets')===edited&&zoom()===0.6,'invalid viewport metadata discarded custom layout');
+ layout().click();await wait(()=>slider());await pause(350);
+ document.querySelector('[data-native-interactive="companion_layout_controls"] button').click();await pause(80);
+ close(badges().getBoundingClientRect().top,15,'reset did not establish current top placement');
+ assert(JSON.parse(localStorage.getItem('elaina_layout_viewport')).badgesAnchorHeight===innerHeight,'reset did not persist current anchor');
+ window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause(350);
+ const settledResetTop=badges().getBoundingClientRect().top;remount();await pause(600);
+ close(badges().getBoundingClientRect().top,settledResetTop,'reset layout changed on reload');
+ next.unmount();await pause(80);
  assert(!unexpected.length&&!errors.length,'unexpected IPC/runtime errors '+JSON.stringify({unexpected,errors}));
- const evidence={passed:true,clicks,drags,alphaRegions:regions.length,checks:['transparent margins and interior holes reject click/drag/wheel','native mask excludes transparent pixels','normal mode wheel lock','opaque click and scene drag','virtual desktop union with negative origins and full monitor height','screen position and restore-size preservation','layout-only character zoom','character-only independent layout movement','bubble placement beyond old window','cancel and Escape cleanup','saved layout and capture suppression','mixed-DPI coordinate rebasing','native rejection stays usable'],limits:['Native APIs mocked; OS compositor and physical multi-monitor behavior unverified']};
+ const evidence={passed:true,clicks,drags,alphaRegions:regions.length,checks:['transparent margins and interior holes reject click/drag/wheel','native mask excludes transparent pixels','normal mode wheel lock','opaque click and scene drag','virtual desktop union with negative origins and full monitor height','screen position and restore-size preservation including status bar','layout-only character zoom','character-only independent layout movement','bubble placement beyond old window','cancel and Escape cleanup','saved layout and capture suppression','mixed-DPI coordinate rebasing','native rejection stays usable','dual-to-single and repeated display switches preserve status bar separation','legacy custom layouts and reload retain status bar anchor'],limits:['Native APIs mocked; OS compositor and physical multi-monitor behavior unverified']};
  document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
 })().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,drags,clicks,native,sizes,positions,unexpected,errors});document.body.append(pre);});
 `);
@@ -145,7 +178,9 @@ try {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   let output = '', errors = '';
   await new Promise((done, fail) => {
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=1920,1200', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // The actual browser viewport must contain the simulated desktop, otherwise
+    // IntersectionObserver correctly suspends the off-screen character canvas.
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=3840,1600', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
     const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
     child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });

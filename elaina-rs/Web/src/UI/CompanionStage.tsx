@@ -107,8 +107,10 @@ interface LayoutRect {
   height: number;
 }
 
-const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeight: number) => LayoutRect> = {
-  badges: (vw) => ({ left: vw - 40 - 420, top: 15, width: 420, height: 48 }),
+const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeight: number, badgesAnchorHeight: number) => LayoutRect> = {
+  // Keep the initial top placement, then share the scene's bottom origin so
+  // display-height changes and desktop rebasing preserve character separation.
+  badges: (vw, vh, anchorHeight) => ({ left: vw - 40 - 420, top: vh - anchorHeight + 15, width: 420, height: 48 }),
   bubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 285 - 150, width: 330, height: 150 }),
   userBubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 125 - 120, width: 330, height: 120 }),
   mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 65 - 500, width: 330, height: 500 }),
@@ -164,6 +166,14 @@ const saveLayoutOffsets = (offsets: LayoutOffsets) => {
 // Zoom is scene state. Legacy mascot zoom also translated its wrapper; undo that
 // translation once when moving to a shared scene transform.
 const loadSceneLayout = () => {
+  const currentHeight = Math.max(window.innerHeight || 0, 1);
+  let badgesAnchorHeight = currentHeight;
+  try {
+    const savedViewport = JSON.parse(localStorage.getItem("elaina_layout_viewport") ?? "null");
+    const anchorHeight = [savedViewport?.badgesAnchorHeight, savedViewport?.height]
+      .find(height => Number.isFinite(height) && height > 0);
+    badgesAnchorHeight = anchorHeight ?? currentHeight;
+  } catch { /* Invalid viewport metadata must not discard independently saved offsets. */ }
   try {
     const offsets = sanitizeLayoutOffsets(JSON.parse(localStorage.getItem("elaina_layout_offsets") ?? "{}"));
     const savedZoom = JSON.parse(localStorage.getItem("elaina_companion_zoom") ?? "null");
@@ -178,9 +188,9 @@ const loadSceneLayout = () => {
     }
     const savedPosition = JSON.parse(localStorage.getItem("elaina_companion_position") ?? "null");
     const position = isOffsetFinite(savedPosition) ? { x: savedPosition.x, y: savedPosition.y } : { x: 0, y: 0 };
-    return { offsets, zoom: hasSceneZoom ? clampLayoutScale(savedZoom) : legacyScale, position };
+    return { offsets, zoom: hasSceneZoom ? clampLayoutScale(savedZoom) : legacyScale, position, badgesAnchorHeight };
   } catch {
-    return { offsets: {} as LayoutOffsets, zoom: 1, position: { x: 0, y: 0 } };
+    return { offsets: {} as LayoutOffsets, zoom: 1, position: { x: 0, y: 0 }, badgesAnchorHeight };
   }
 };
 
@@ -467,10 +477,18 @@ export default function CompanionStage(props: CompanionStageProps) {
   const baseRects = useMemo(() => {
     const rects: Record<string, LayoutRect> = {};
     Object.entries(DEFAULT_LAYOUT_RECTS).forEach(([id, getRect]) => {
-      rects[id] = getRect(viewportSize.width, viewportSize.height);
+      rects[id] = getRect(viewportSize.width, viewportSize.height, sceneLayout.badgesAnchorHeight);
     });
     return rects;
-  }, [viewportSize.height, viewportSize.width]);
+  }, [viewportSize.height, viewportSize.width, sceneLayout.badgesAnchorHeight]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("elaina_layout_viewport", JSON.stringify({
+        ...viewportSize, badgesAnchorHeight: sceneLayout.badgesAnchorHeight,
+      }));
+    } catch { /* Optional preference. */ }
+  }, [viewportSize, sceneLayout.badgesAnchorHeight]);
 
   const visibleOffsets = layoutOffsets;
   const clampPosition = (position: number, available: number, extent: number) => {
@@ -522,7 +540,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     if (isLayoutEditable || layoutPreparing || desktopGeometryChanging()) return;
     const timer = window.setTimeout(() => {
       if (desktopGeometryChanging()) return;
-      try { localStorage.setItem("elaina_layout_viewport", JSON.stringify(viewportSize)); } catch { /* Optional preference. */ }
       setSceneLayout(prev => {
         const areas = layoutVisibleAreas(viewportSize.width, viewportSize.height);
         const anyVisible = Object.entries(baseRects).some(([id, rect]) => {
@@ -546,7 +563,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       });
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [viewportSize.width, viewportSize.height, isLayoutEditable, layoutPreparing]);
+  }, [viewportSize.width, viewportSize.height, sceneLayout.badgesAnchorHeight, isLayoutEditable, layoutPreparing]);
 
   const handleOffsetChange = (id: string, offset: LayoutOffset) => {
     setSceneLayout(prev => ({
@@ -619,7 +636,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   const handleResetLayout = () => {
     if (!isLayoutEditable) return;
-    setSceneLayout({ offsets: {}, zoom: 1, position: { x: 0, y: 0 } });
+    setSceneLayout({ offsets: {}, zoom: 1, position: { x: 0, y: 0 }, badgesAnchorHeight: viewportSize.height });
   };
 
   const controlArea = layoutVisibleAreas(viewportSize.width, viewportSize.height)

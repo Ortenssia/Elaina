@@ -10,7 +10,7 @@ import CompanionStage from ${source('UI/CompanionStage.tsx')};
 import{useWindowShell}from ${source('Service/useWindowShell.ts')};
 import{commandBus}from ${source('Service/commandBus.ts')};
 const CLOSED_MOUTH_SIGNAL={read:()=>0};
-import{getCurrentWindow,Window,availableMonitors}from'@tauri-apps/api/window';
+import{getCurrentWindow,Window,availableMonitors,LogicalSize}from'@tauri-apps/api/window';
 const original=window.__TAURI_INTERNALS__.invoke.bind(window.__TAURI_INTERNALS__);
 const emit=(event,payload)=>original('plugin:event|emit',{event,payload});
 const step=(name,extra={})=>emit('layout-smoke-step',{name,time:performance.now(),dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],...extra});
@@ -62,7 +62,22 @@ let remount,enterCompanion,startupReady=false;function Fixture(){
  }
  if(JSON.parse(localStorage.getItem('elaina_companion_position')).x!==0)throw Error('lost whole scene was not restored as a group');
  const saved=localStorage.getItem('elaina_layout_offsets');remount();await pause(600);if(localStorage.getItem('elaina_layout_offsets')!==saved)throw Error('repaired layout not stable on remount');
+ // Exercise actual native/WebView height changes on the private desktop. The
+ // geometry contract is shared with monitor removal, without altering displays.
+ const nativeWindow=getCurrentWindow();await nativeWindow.setSize(new LogicalSize(1000,1000));
+ await wait(()=>Math.abs(innerHeight-1000)<=1,'larger native viewport');await pause(400);
+ localStorage.setItem('elaina_layout_viewport',JSON.stringify({width:innerWidth,height:innerHeight}));
+ localStorage.setItem('elaina_layout_offsets',JSON.stringify({badges:{x:-25,y:innerHeight-965},mascot:{x:-20,y:-10}}));
+ localStorage.setItem('elaina_companion_zoom','0.6');localStorage.setItem('elaina_companion_position',JSON.stringify({x:0,y:0}));
+ remount();await pause(600);
+ const separation=()=>{const a=host.querySelector('[data-native-interactive="draggable_wrapper_badges"]').getBoundingClientRect(),b=host.querySelector('[data-native-interactive="draggable_wrapper_mascot"]').getBoundingClientRect();return{x:a.left-b.left,y:a.top-b.top};};
+ const largerSeparation=separation(),custom=localStorage.getItem('elaina_layout_offsets');
+ const sameSeparation=label=>{const actual=separation();if(Math.abs(actual.x-largerSeparation.x)>1||Math.abs(actual.y-largerSeparation.y)>1)throw Error(label+': '+JSON.stringify({largerSeparation,actual}));};
+ await nativeWindow.setSize(new LogicalSize(1000,800));await wait(()=>Math.abs(innerHeight-800)<=1,'smaller native viewport');await pause(600);sameSeparation('native height shrink changed status bar separation');
+ if(localStorage.getItem('elaina_layout_offsets')!==custom)throw Error('native resize rewrote edited layout');
+ remount();await pause(600);sameSeparation('native smaller viewport remount');
+ await nativeWindow.setSize(new LogicalSize(1000,1000));await wait(()=>Math.abs(innerHeight-1000)<=1,'restored native viewport');await pause(600);sameSeparation('native height restore accumulated drift');
  if(errors.length)throw Error(errors.join(';'));
- await emit('layout-smoke-result',{passed:true,loadingStayedWindowed:true,desktopRestoreDeferred:true,recoveredOnRemount:true,method:'private_desktop_real_tauri',beats,before,after,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],nativeSize:await getCurrentWindow().innerSize()});root.unmount();clearInterval(clock);
+ await emit('layout-smoke-result',{passed:true,loadingStayedWindowed:true,desktopRestoreDeferred:true,recoveredOnRemount:true,statusBarSeparationPreserved:true,largerSeparation,method:'private_desktop_real_tauri',beats,before,after,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],nativeSize:await getCurrentWindow().innerSize()});root.unmount();clearInterval(clock);
 })().catch(async error=>{clearInterval(clock);await emit('layout-smoke-result',{passed:false,error:String(error),errors,beats,dpr:devicePixelRatio,viewport:[innerWidth,innerHeight],status:document.body.textContent.slice(-900)});});
 `},bundle:true,format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"development"'},outfile:process.argv[2]});
