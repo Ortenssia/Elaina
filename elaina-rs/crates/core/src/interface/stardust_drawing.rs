@@ -51,6 +51,8 @@ pub struct DrawingArtifact {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DrawingJob {
     pub id: String,
+    #[serde(default = "default_workspace_id")]
+    pub workspace_id: String,
     pub prompt: String,
     pub route: DrawingRoute,
     pub options: DrawingOptions,
@@ -67,4 +69,8 @@ pub struct DrawingJob {
 pub struct DrawingImage {
     pub job: DrawingJob,
     pub original_base64: String,
+}
+
+fn default_workspace_id() -> String {
+    "default".into()
 }

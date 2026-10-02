@@ -8,14 +8,66 @@ use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StardustWorkbenchConfig {
     pub chat: StardustChatDefaults,
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
     pub agent: StardustAgentDefaults,
     pub code: StardustCodeDefaults,
+    pub chat_workspaces: super::ChatWorkspaceCatalog,
+    pub drawing_workspaces: super::DrawingWorkspaceCatalog,
+}
+
+impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+        struct Wire {
+            chat: StardustChatDefaults,
+            translation: StardustTranslationDefaults,
+            drawing: StardustDrawingDefaults,
+            agent: StardustAgentDefaults,
+            code: StardustCodeDefaults,
+            #[serde(default, deserialize_with = "present_catalog")]
+            chat_workspaces: Option<super::ChatWorkspaceCatalog>,
+            #[serde(default, deserialize_with = "present_catalog")]
+            drawing_workspaces: Option<super::DrawingWorkspaceCatalog>,
+        }
+        fn present_catalog<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let chat_workspaces = wire.chat_workspaces.unwrap_or_else(|| {
+            let mut catalog = super::ChatWorkspaceCatalog::default();
+            catalog.workspaces[0].settings = ChatThreadSettings {
+                models: wire.chat.default_models.clone(),
+                system_prompt: wire.chat.system_prompt.clone(),
+                max_context_messages: wire.chat.max_context_messages,
+                ..Default::default()
+            };
+            catalog
+        });
+        let drawing_workspaces = wire.drawing_workspaces.unwrap_or_else(|| {
+            let mut catalog = super::DrawingWorkspaceCatalog::default();
+            catalog.workspaces[0].default_model = wire.drawing.default_model.clone();
+            catalog
+        });
+        Ok(Self {
+            chat: wire.chat,
+            translation: wire.translation,
+            drawing: wire.drawing,
+            agent: wire.agent,
+            code: wire.code,
+            chat_workspaces,
+            drawing_workspaces,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -73,6 +125,14 @@ impl Default for StardustTranslationDefaults {
 }
 
 impl StardustWorkbenchConfig {
+    /// Absent legacy catalogs are seeded during deserialization. Once present,
+    /// an intentional empty model selection remains empty.
+    pub fn chat_workspace_catalog(&self) -> super::ChatWorkspaceCatalog {
+        self.chat_workspaces.clone()
+    }
+    pub fn drawing_workspace_catalog(&self) -> super::DrawingWorkspaceCatalog {
+        self.drawing_workspaces.clone()
+    }
     pub fn thread_settings(&self, purpose: ChatPurpose) -> ChatThreadSettings {
         match purpose {
             ChatPurpose::Chat => ChatThreadSettings {
@@ -91,6 +151,8 @@ impl StardustWorkbenchConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.chat_workspaces.validate()?;
+        self.drawing_workspaces.validate()?;
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
         if let Some(route) = &self.agent.default_model {
@@ -163,7 +225,7 @@ impl StardustWorkbenchConfig {
     }
 }
 
-fn validate_models(models: &[ChatModelRoute]) -> Result<()> {
+pub(super) fn validate_models(models: &[ChatModelRoute]) -> Result<()> {
     if models.len() > 4 {
         return Err(AppError::Config("最多配置四个并发模型".into()));
     }

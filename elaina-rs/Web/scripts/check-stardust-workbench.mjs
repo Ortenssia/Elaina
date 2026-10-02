@@ -16,9 +16,10 @@ const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", 
 const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
   ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
 const assets = join(web, "dist/assets");
-const cssName = readdirSync(assets).find((name) => name.endsWith(".css"));
+const cssName = readFileSync(join(web, "dist/index.html"), "utf8").match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
 if (!cssName) throw new Error("Build the production Web CSS before running the rendered workbench test");
-const css = readFileSync(join(assets, cssName));
+const cssNames = [cssName, ...readdirSync(assets).filter((name) => name.endsWith(".css") && name !== cssName).sort()];
+const css = cssNames.map((name) => readFileSync(join(assets, name), "utf8")).join("\n");
 writeFileSync(join(fixture, "index.html"), `<html><head><meta charset="utf-8"><link rel="stylesheet" href="/production.css"><script>
 window.__ELAINA_WINDOW_ID__='platform';
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'platform'},currentWebview:{label:'platform'}},invoke:async()=>{throw Error('unexpected early native call')},transformCallback:()=>1,unregisterCallback:()=>{}};
@@ -40,7 +41,7 @@ let saved={providers:{Alpha:copy(originalProvider),Other:{...originalProvider,ba
  promptPresets:{enabled:true,selectedPresetId:'retained',preferCharacterPrompts:true,presets:[{id:'retained',name:'Retained',mainPrompt:'keep exact',postHistoryInstructions:'keep post'}]},
  futureWorkspace:{retained:'unknown additive setting'}},traveler:{name:'unchanged'}};
 const ownedUnchanged=copy({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other});
-const prompts=copy(saved.stardust.promptPresets);let writes=[],closeCalls=0,destroyCalls=0,lastTurn;
+const prompts=copy(saved.stardust.promptPresets);let writes=[],closeCalls=0,destroyCalls=0,lastTurn,historyReads=0,minimizeCalls=0,maximizeCalls=0,maximized=false,failMinimize=false,failClose=false,ignoreMaximize=false,holdMaximumRead=false,maximumReadRelease;
 let failProvider=false,providerRelease,initialCatalogRelease,refreshRelease,holdRefresh=false;
 const callbacks=new Map(),listeners=new Map();let nextId=0;
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url.replace(/\\/+$/,''),source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
@@ -51,7 +52,10 @@ window.__TAURI_INTERNALS__.unregisterCallback=id=>callbacks.delete(id);
 window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(name==='plugin:event|listen'){const id=++nextId;listeners.set(id,args);return id}
  if(name==='plugin:event|unlisten'){listeners.delete(args.eventId);return}
- if(name==='plugin:window|close'){closeCalls++;return}
+ if(name==='plugin:window|is_maximized'){const result=maximized;if(holdMaximumRead){holdMaximumRead=false;return await new Promise(resolve=>maximumReadRelease=()=>resolve(result))}return result}
+ if(name==='plugin:window|minimize'){if(failMinimize){failMinimize=false;throw Error('fixture minimize failure')}minimizeCalls++;return}
+ if(name==='plugin:window|toggle_maximize'){maximizeCalls++;if(ignoreMaximize){ignoreMaximize=false;return}maximized=!maximized;return}
+ if(name==='plugin:window|close'){if(failClose){failClose=false;throw Error('fixture close failure')}closeCalls++;return}
  if(name==='plugin:window|destroy'){destroyCalls++;return}
  assert(name==='dispatch_app_command','unexpected native call '+name);
  const c=args.command,p=c.payload;assert(c.source==='ui.frontend','wrong source');
@@ -62,7 +66,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   return await new Promise(resolve=>initialCatalogRelease=()=>resolve(ok(snapshot)));
  }
  if(p.scope==='conversation_session')return ok(session());
- if(p.scope==='dialogue_history')return ok([]);
+ if(p.scope==='dialogue_history'){historyReads++;return fail('Lumos history must not be read by Stardust')}
  if(p.action==='upsert_provider_config'){
   assert(c.target==='runtime.elaina'&&c.kind==='settings_write','provider ownership');
   assert(Object.prototype.hasOwnProperty.call(p,'expected_provider'),'missing expected provider');
@@ -92,7 +96,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
 const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(args.event===event)await callbacks.get(args.handler)?.({event,id,payload})};
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
-const nav=id=>document.querySelector('[data-stardust-navigation="'+id+'"]');
+const nav=id=>{const element=document.querySelector('[data-stardust-navigation="'+id+'"]');const menu=element?.closest('[data-stardust-tool-menu]');if(menu)menu.open=true;return element};
 const close=()=>document.querySelector('[data-conversation-navigation="close"]');
 const field=label=>document.querySelector('[aria-label="'+label+'"]');
 const btn=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
@@ -109,10 +113,14 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  const ancestors=[document.documentElement,document.body,document.getElementById('root'),frame.parentElement];
  for(const e of ancestors){const s=getComputedStyle(e);assert(s.borderTopWidth==='0px'&&s.borderRadius==='0px'&&s.boxShadow==='none','extra host frame');}
  assert(Math.abs(rect.width-window.innerWidth)<1&&Math.abs(rect.height-window.innerHeight)<1,'frame does not fit host');
- const navRect=document.querySelector('nav[aria-label="Stardust 工作区"]').getBoundingClientRect();
  const workspaceRect=document.querySelector('[data-stardust-workspace]').getBoundingClientRect();
- assert(navRect.width>=176&&navRect.right<=workspaceRect.left+1&&workspaceRect.right<=rect.right,'sidebar workspace sizing');
- assert(document.querySelectorAll('[data-stardust-navigation]').length===13,'unexpected placeholder routes');
+ assert(!document.querySelector('nav[aria-label="Stardust 工作区"]')&&Math.abs(workspaceRect.width-rect.width)<3,'permanent product sidebar remains');
+ assert(document.querySelectorAll('[data-stardust-area-card]').length===2&&Array.from(document.querySelectorAll('[data-stardust-area-card] h4')).map(e=>e.textContent).join('|')==='魔女工坊|时空乱流','requested centered areas missing');
+ assert(!nav('history')&&!document.querySelector('[data-stardust-navigation="memories"]')&&historyReads===0,'Lumos daily-history route/read remains');
+ const areaCards=Array.from(document.querySelectorAll('[data-stardust-area-card]')).map(e=>e.getBoundingClientRect());assert(Math.abs((areaCards[0].left+areaCards[1].right)/2-(rect.left+rect.right)/2)<2,'area cards are not centered');
+ nav('workshop').click();await wait(()=>document.querySelector('[data-stardust-area-grid="workshop"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===9,'workshop real tool cards missing');
+ const areaSelect=field('Stardust 分区');areaSelect.value='turbulence';areaSelect.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>document.querySelector('[data-stardust-area-grid="turbulence"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===2&&document.querySelector('[data-stardust-tool-card="activities"]').textContent.includes('游戏'),'roleplay/game cards missing');nav('home').click();await wait(()=>document.querySelector('[data-stardust-area-card]'));
+ const maximum=()=>document.querySelector('[data-window-maximized]'),minimum=()=>field('最小化窗口');await wait(()=>maximum()?.dataset.windowMaximized==='false');failMinimize=true;minimum().click();await wait(()=>document.querySelector('[data-window-control-error]')?.textContent.includes('fixture minimize failure'));assert(minimizeCalls===0,'failed minimize claimed success');minimum().click();await wait(()=>minimizeCalls===1&&!minimum().disabled);assert(!document.querySelector('[data-window-control-error]'),'minimize retry retained old error');ignoreMaximize=true;maximum().click();await wait(()=>maximizeCalls===1&&!maximum().disabled);assert(maximum().dataset.windowMaximized==='false','maximize ACK invented observed state');maximum().click();await wait(()=>maximum().dataset.windowMaximized==='true'&&!maximum().disabled);assert(maximum().getAttribute('aria-label')==='还原窗口','actual maximized state not reflected');holdMaximumRead=true;maximized=false;await emit('tauri://resize',{});await wait(()=>maximumReadRelease);maximized=true;await emit('tauri://resize',{});await pause();maximumReadRelease();maximumReadRelease=null;await pause();assert(maximum().dataset.windowMaximized==='true','late read reset observed maximized state');maximized=false;await emit('tauri://resize',{});await wait(()=>maximum().getAttribute('aria-label')==='最大化窗口');
 
  nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
  assert(initialCatalogRelease,'initial catalog request missing');
@@ -125,7 +133,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  failProvider=true;providerRelease=true;btn('保存连接').click();close().click();await wait(()=>typeof providerRelease==='function');
  assert(close().disabled,'close enabled during save');const escaped=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escaped);assert(escaped.defaultPrevented,'Escape escaped pending save');
  await emit('tauri://close-requested',null);assert(closeCalls===0&&destroyCalls===0,'pending native close not blocked');
- nav('memories').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='memories');nav('settings').click();
+ nav('home').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');nav('settings').click();
  providerRelease();providerRelease=null;await wait(()=>document.body.textContent.includes('fixture provider failure'));
  assert(!close().disabled&&field('接口地址').value==='https://c.invalid/v1','failed save lost draft/lock');
  btn('保存连接').click();await wait(()=>saved.providers.Alpha.base_url==='https://c.invalid/v1'&&!close().disabled);
@@ -149,17 +157,17 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(JSON.stringify(ownedUnchanged)===JSON.stringify({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other}),'unrelated owners changed');
  assert(writes.every(p=>['upsert_provider_config','save_stardust_config'].includes(p.action)),'full-runtime or profile write');
 
- close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='memories');
+ failClose=true;close().click();await wait(()=>document.querySelector('[data-stardust-close-error]')?.textContent.includes('fixture close failure'));assert(closeCalls===0,'failed close claimed success');close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');
  nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert(field('已保存的连接').querySelector('option[value="Added"]'),'provider missing after remount');
  nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-workspace="conversation"] textarea:not(:disabled)'));
  const text=document.querySelector('[data-stardust-workspace="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
  await wait(()=>document.querySelector('[data-stardust-frame]').dataset.conversationNavigationLocked==='true');
- assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled),'busy sidebar/close bypass');
+ assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled)&&field('Stardust 分区').disabled,'busy menu/area/close bypass');
  await emit('tauri://close-requested',null);assert(destroyCalls===0,'busy chapter native close bypass');
  const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escape);assert(escape.defaultPrevented,'busy chapter Escape bypass');
  await emit('object-event',{id:'terminal',source:'engine.stardust.conversation',status:'finished',correlation_id:lastTurn,payload:{owner:'stardust',subsystem:'conversation',surface_mode:'stardust',session_id:'stardust.default'}});
  await wait(()=>!nav('settings').disabled);nav('settings').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='settings');
- const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,checks:['real App router and host CSS','single clipped frame and persistent sidebar','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock','real chapter busy navigation and terminal release']});document.body.append(evidence);
+ assert(historyReads===0,'Stardust accessed Lumos daily history');const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,window:{minimizeCalls,maximizeCalls,historyReads},checks:['real App router and host CSS','single clipped full-width frame without permanent product sidebar','centered two-area home and actual tool/game cards','compact genuine header menu with no Lumos history read/route','native minimize failure/retry and observed maximize/resize state fences','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock and retained draft through home navigation','managed close failure/retry preserves actual caller lifetime','real chapter busy menu/area/back/close navigation and terminal release']});document.body.append(evidence);
 })().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),status:document.querySelector('[data-stardust-global-settings] [role="status"]')?.textContent});document.body.append(evidence)});
 `);
 let server;
@@ -188,7 +196,7 @@ try {
   const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
   if (!match) throw new Error("No rendered workbench evidence: " + errors.slice(-1200));
   const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
-  console.log(JSON.stringify({ ...result, productionCss: cssName }, null, 2));
+  console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
   if (!result.passed) throw new Error(result.error);
 } finally {
   if (server) await new Promise((done) => server.close(done));

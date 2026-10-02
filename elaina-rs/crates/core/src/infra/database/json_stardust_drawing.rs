@@ -124,6 +124,7 @@ impl JsonStardustDrawingStore {
         let previous = job.clone();
         change(job)?;
         if job.id != previous.id
+            || job.workspace_id != previous.workspace_id
             || job.prompt != previous.prompt
             || job.route != previous.route
             || job.options != previous.options
@@ -193,7 +194,7 @@ impl JsonStardustDrawingStore {
         Ok(result)
     }
     pub fn read_image(&self, id: &str) -> Result<DrawingImage> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
+        use base64::{engine::general_purpose::STANDARD, Engine};
         let guard = self.catalog.lock().map_err(poisoned)?;
         let job = guard.jobs.get(id).ok_or_else(|| missing(id))?;
         if job.status != DrawingStatus::Completed {
@@ -326,6 +327,7 @@ fn validate(catalog: &Catalog) -> Result<()> {
         return Err(invalid("Unsupported drawing catalog"));
     }
     for (id, job) in &catalog.jobs {
+        crate::infra::loader::config::validate_workspace_id(&job.workspace_id)?;
         if id != &job.id
             || id.is_empty()
             || id.len() > 128

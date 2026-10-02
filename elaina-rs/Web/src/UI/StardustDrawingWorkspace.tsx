@@ -10,9 +10,49 @@ const labels: Record<StardustDrawingStatus, string> = { queued: "已排队", run
 export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
   const drawing = useStardustDrawing(onBusyChange);
   const [deleteId, setDeleteId] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [removeWorkspaceId, setRemoveWorkspaceId] = useState("");
   const { selected } = drawing;
   const descriptionLength = Array.from(drawing.prompt).length;
   return <section data-stardust-drawing className="flex h-full min-h-0 flex-col overflow-hidden text-sm text-zinc-300">
+    <div className="shrink-0 space-y-3 border-b border-white/10 p-4">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="min-w-48 flex-1 space-y-1"><span className="text-xs text-zinc-400">绘图工作区</span>
+          <select aria-label="绘图工作区" data-drawing-workspace value={drawing.workspaceCatalog?.selectedId ?? ""} disabled={drawing.busy || drawing.workspaceLoading || !drawing.workspaceCatalog}
+            className={input} onChange={(event) => { setDeleteId(""); setRemoveWorkspaceId(""); void drawing.changeWorkspace(event.target.value); }}>
+            {!drawing.workspaceCatalog && <option value="">正在读取工作区…</option>}
+            {drawing.workspaceCatalog?.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+          </select>
+        </label>
+        <button type="button" className={button} disabled={drawing.busy || !drawing.workspaceCatalog} onClick={() => setSettingsOpen((open) => !open)}>工作区设置</button>
+        <button type="button" className={button} disabled={drawing.busy || !drawing.workspaceCatalog || drawing.workspaceCatalog.workspaces.length >= 32}
+          onClick={() => { drawing.beginWorkspace(); setSettingsOpen(true); setRemoveWorkspaceId(""); }}>新建工作区</button>
+        <button type="button" className={button} disabled={drawing.busy} onClick={() => void drawing.loadWorkspaces()}>重新读取工作区</button>
+      </div>
+      {settingsOpen && <fieldset disabled={drawing.busy || drawing.workspaceLoading} data-drawing-workspace-settings className="grid gap-3 rounded-xl border border-white/10 bg-black/10 p-4 sm:grid-cols-2">
+        <label className="space-y-1"><span className="text-xs">工作区名称</span><input aria-label="绘图工作区名称" value={drawing.workspaceName} onChange={(event) => drawing.setWorkspaceName(event.target.value)} className={input} maxLength={160} /></label>
+        <ModelRouteSelect name="stardust-drawing-workspace-model" route={drawing.workspaceModel} groups={drawing.groups} className={input} optional emptyLabel="不设置默认模型" emptyHint="每次绘图时明确选择模型。" onChange={drawing.setWorkspaceModel} />
+        <label className="space-y-1"><span className="text-xs">默认图片尺寸</span><select aria-label="工作区图片尺寸" value={drawing.workspaceSize} onChange={(event) => drawing.setWorkspaceSize(event.target.value)} className={input}>
+          <option value="">自动（服务商默认）</option>{STARDUST_DRAWING_SIZES.map((size) => <option key={size} value={size}>{size.replace("x", " × ")}</option>)}
+        </select></label>
+        <label className="space-y-1"><span className="text-xs">默认图片质量</span><select aria-label="工作区图片质量" value={drawing.workspaceQuality} onChange={(event) => drawing.setWorkspaceQuality(event.target.value)} className={input}>
+          <option value="">自动（服务商默认）</option>{STARDUST_DRAWING_QUALITIES.map((quality) => <option key={quality} value={quality}>{quality}</option>)}
+        </select></label>
+        <label className="space-y-1 sm:col-span-2"><span className="text-xs">默认输出目录</span><div className="flex gap-2"><input aria-label="绘图输出目录" value={drawing.outputDirectory} onChange={(event) => drawing.setOutputDirectory(event.target.value)} placeholder="留空则保存时选择位置" className={input} />
+          <button type="button" className={`${button} shrink-0`} onClick={() => void drawing.pickDirectory()}>选择目录</button></div>
+          <span className="block text-xs leading-5 text-zinc-500">目录用于图片保存窗口的初始位置。图片完成后点击“保存图片”选择文件；不会自动写入。浏览器下载位置由浏览器决定。</span>
+        </label>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button type="button" className={`${button} border-violet-300/30 bg-violet-500/10`} onClick={() => void drawing.saveWorkspace()}>{drawing.creatingWorkspace ? "创建工作区" : "保存工作区设置"}</button>
+          {drawing.creatingWorkspace && <button type="button" className={button} onClick={drawing.cancelWorkspaceDraft}>取消新建</button>}
+          {!drawing.creatingWorkspace && drawing.workspace?.id !== "default" && <button type="button" className={`${button} text-rose-300`} onClick={() => setRemoveWorkspaceId(drawing.workspace!.id)}>移除工作区配置</button>}
+        </div>
+        {removeWorkspaceId === drawing.workspace?.id && <div role="alert" className="flex flex-wrap items-center gap-2 text-xs sm:col-span-2"><span>移除此工作区配置？图片和任务将保留在默认工作区。</span>
+          <button type="button" className={`${button} text-rose-300`} onClick={() => { setRemoveWorkspaceId(""); void drawing.removeWorkspace(); }}>确认移除工作区</button>
+          <button type="button" className={button} onClick={() => setRemoveWorkspaceId("")}>保留工作区</button>
+        </div>}
+      </fieldset>}
+    </div>
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <aside className="flex max-h-52 shrink-0 flex-col border-b border-white/10 bg-white/[0.015] lg:max-h-none lg:w-64 lg:border-b-0 lg:border-r">
         <div className="flex items-center justify-between gap-2 p-4"><h2 className="font-medium text-zinc-100">绘图记录</h2>
@@ -32,7 +72,7 @@ export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChang
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
         <div className="mx-auto max-w-4xl space-y-5">
           <form className="rounded-xl border border-white/10 bg-white/[0.025] p-4" onSubmit={(event) => { event.preventDefault(); void drawing.start(); }}>
-            <fieldset disabled={drawing.busy} className="space-y-4">
+            <fieldset disabled={drawing.busy || drawing.workspaceLoading || !drawing.workspace} className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-medium text-zinc-100">新图片</h3>
                 <button type="button" className={button} onClick={() => void drawing.loadOptions()}>读取绘图模型</button>
               </div>
@@ -57,6 +97,7 @@ export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChang
             <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-medium text-zinc-100">{labels[selected.status]}</h3>
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={drawing.busy} onClick={() => void drawing.readJob()} className={button}>读取任务状态</button>
+                {selected.status === "completed" && selected.artifact && <button type="button" data-drawing-save={selected.id} disabled={drawing.busy} onClick={() => void drawing.saveImage()} className={`${button} border-violet-300/30 bg-violet-500/10`}>保存图片</button>}
                 {isStardustDrawingActive(selected) && <button type="button" disabled={drawing.busy} onClick={() => void drawing.cancel()} className={button}>停止生成</button>}
                 {!isStardustDrawingActive(selected) && <button type="button" disabled={drawing.busy} onClick={drawing.retry} className={button}>使用此描述再绘制</button>}
                 {!isStardustDrawingActive(selected) && <button type="button" disabled={drawing.busy} onClick={() => setDeleteId(selected.id)} className={`${button} text-rose-300`}>删除绘图</button>}

@@ -115,10 +115,26 @@ impl WorkbenchChatService {
         title: &str,
         settings: ChatThreadSettings,
     ) -> Result<ChatThread> {
+        self.create_thread_in_workspace(
+            purpose,
+            title,
+            settings,
+            crate::infra::loader::config::DEFAULT_WORKSPACE_ID,
+        )
+    }
+    pub fn create_thread_in_workspace(
+        &self,
+        purpose: ChatPurpose,
+        title: &str,
+        settings: ChatThreadSettings,
+        workspace_id: &str,
+    ) -> Result<ChatThread> {
+        crate::infra::loader::config::validate_workspace_id(workspace_id)?;
         validate_settings(&settings)?;
         let now = chrono::Utc::now().to_rfc3339();
         self.store.create(ChatThread {
             id: new_protocol_id("chat"),
+            workspace_id: workspace_id.into(),
             purpose,
             title: valid_title(title)?,
             settings,

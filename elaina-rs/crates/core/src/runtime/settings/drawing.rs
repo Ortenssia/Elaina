@@ -20,9 +20,14 @@ enum Write {
     #[serde(rename = "stardust_drawing_start")]
     Start {
         prompt: String,
-        route: DrawingRoute,
         #[serde(default)]
-        options: DrawingOptions,
+        route: Option<DrawingRoute>,
+        #[serde(default)]
+        options: Option<DrawingOptions>,
+        #[serde(default)]
+        workspace_id: Option<String>,
+        #[serde(default)]
+        workspace_revision: Option<u64>,
     },
     #[serde(rename = "stardust_drawing_cancel")]
     Cancel { job_id: String },
@@ -78,15 +83,42 @@ impl super::super::AppRuntime {
                         prompt,
                         route,
                         options,
-                    } => value(
-                        service
-                            .start(&DrawingRequest {
-                                prompt,
-                                route,
-                                options,
-                            })
-                            .await?,
-                    ),
+                        workspace_id,
+                        workspace_revision,
+                    } => {
+                        let catalog = self
+                            .current_runtime_config()
+                            .stardust
+                            .workbench
+                            .drawing_workspace_catalog();
+                        catalog.validate()?;
+                        let workspace_id = workspace_id.as_deref().unwrap_or(&catalog.selected_id);
+                        let workspace = catalog.find(workspace_id)?;
+                        if workspace_revision.is_some_and(|revision| revision != workspace.revision)
+                        {
+                            return Err(AppError::Config(
+                                "绘图工作区设置已更新，请重新加载后再绘图。".into(),
+                            ));
+                        }
+                        let route = route
+                            .or_else(|| workspace.default_model.clone())
+                            .ok_or_else(|| {
+                                AppError::Config("请选择绘图模型或配置工作区默认模型。".into())
+                            })?;
+                        let options = options.unwrap_or_else(|| workspace.options.clone());
+                        value(
+                            service
+                                .start_in_workspace(
+                                    &DrawingRequest {
+                                        prompt,
+                                        route,
+                                        options,
+                                    },
+                                    workspace_id,
+                                )
+                                .await?,
+                        )
+                    }
                     Write::Cancel { job_id } => value(service.cancel(&job_id)?),
                     Write::Delete { job_id } => {
                         Ok(serde_json::json!({"success":true,"deleted":service.delete(&job_id)?}))

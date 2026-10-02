@@ -34,8 +34,10 @@ mod drawing;
 mod resources;
 mod social_account_read;
 mod social_account_write;
+mod stardust_export;
 mod tasks;
 mod workbench;
+mod workspaces;
 mod write;
 
 impl super::AppRuntime {

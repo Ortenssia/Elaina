@@ -1,10 +1,11 @@
 export interface StardustDrawingRoute { provider: string; model: string }
 export interface StardustDrawingOptions { size?: string | null; quality?: string | null }
-export interface StardustDrawingRequest { prompt: string; route: StardustDrawingRoute; options: StardustDrawingOptions }
+export interface StardustDrawingRequest { workspaceId?: string; workspaceRevision?: number; prompt: string; route: StardustDrawingRoute; options: StardustDrawingOptions }
 export type StardustDrawingStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 export interface StardustDrawingArtifact { mimeType: string; width: number; height: number; contentHash: string; byteLen: number }
 export interface StardustDrawingJob {
   id: string;
+  workspaceId: string;
   prompt: string;
   route: StardustDrawingRoute;
   options: StardustDrawingOptions;

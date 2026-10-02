@@ -16,6 +16,10 @@ struct CreatePayload {
     purpose: ChatPurpose,
     title: String,
     settings: Option<ChatThreadSettings>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    workspace_revision: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,16 +99,38 @@ impl super::super::AppRuntime {
                 match action {
                     "stardust_chat_create" => {
                         let payload: CreatePayload = parse_payload(command)?;
+                        let config = self.current_runtime_config();
+                        let catalog = config.stardust.workbench.chat_workspace_catalog();
+                        catalog.validate()?;
+                        let fallback_id = if payload.purpose == ChatPurpose::Translation {
+                            crate::infra::loader::config::DEFAULT_WORKSPACE_ID
+                        } else {
+                            catalog.selected_id.as_str()
+                        };
+                        let workspace_id = payload.workspace_id.as_deref().unwrap_or(fallback_id);
+                        let workspace = catalog.find(workspace_id)?;
+                        if payload
+                            .workspace_revision
+                            .is_some_and(|revision| revision != workspace.revision)
+                        {
+                            return Err(AppError::Config(
+                                "聊天工作区设置已更新，请重新加载后再创建。".into(),
+                            ));
+                        }
                         let settings = payload.settings.unwrap_or_else(|| {
-                            self.current_runtime_config()
-                                .stardust
-                                .workbench
-                                .thread_settings(payload.purpose)
+                            if payload.purpose == ChatPurpose::Chat
+                                && payload.workspace_id.is_some()
+                            {
+                                workspace.settings.clone()
+                            } else {
+                                config.stardust.workbench.thread_settings(payload.purpose)
+                            }
                         });
-                        serde_json::to_value(service.create_thread(
+                        serde_json::to_value(service.create_thread_in_workspace(
                             payload.purpose,
                             &payload.title,
                             settings,
+                            workspace_id,
                         )?)
                         .map_err(AppError::from)
                     }

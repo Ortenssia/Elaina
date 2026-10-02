@@ -819,7 +819,7 @@ function SettingsWindow() {
 
 function PlatformWindow() {
   const handleClose = () => {
-    import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
+    return import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
   };
 
   return (

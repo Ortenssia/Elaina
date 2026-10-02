@@ -1,0 +1,10 @@
+{
+  "identifier": "platform-window-controls",
+  "description": "Stardust workspace minimize and observed maximize controls",
+  "windows": ["platform"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized"
+  ]
+}

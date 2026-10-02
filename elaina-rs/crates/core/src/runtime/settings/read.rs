@@ -13,6 +13,9 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         let scope = payload_str(command, "scope")?;
+        if let Some(result) = self.dispatch_workspace_read(scope) {
+            return result;
+        }
         if scope == "lumos_handbook" {
             return self.handbook_snapshot(command);
         }

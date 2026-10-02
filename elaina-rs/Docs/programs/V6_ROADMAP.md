@@ -5532,3 +5532,153 @@ The final embedded Web assets remain index-DPmGtwEV.css, index-D3KWFABg.js and
 DialoguePlatform-SekM5B_M.js. The previous executable was retained; no running
 copy was stopped and no OS login Startup entry was changed.
 Commit name: feat(stardust): add managed coding harness workspace.
+
+## Stardust workspace usability correction (2026-10-02)
+
+Scope: remove the Lumos daily-memory route from Stardust. Restore the established
+central card/section navigation instead of a permanent left product sidebar,
+with Witch Workshop (魔女工坊) for AI utilities and Space-Time Turbulence
+(时空乱流) for roleplay and games. Add usable native minimize/maximize/close
+controls. Product labels must describe the user's task rather than implementation.
+Complete durable named chat/drawing workspace configuration, drawing image saving,
+chat Markdown/code/math presentation, font/layout settings and conversation export.
+
+Affected surfaces: DialoguePlatform and existing window compatibility controls;
+StardustChatWorkspace/DrawingWorkspace and owning typed controllers; independent
+workbench settings/runtime validation; selected-output export adapter and command
+bus; existing Markdown renderer or well-maintained parser integration as needed.
+Workspace settings remain owned by Stardust and preserve Lumos and unrelated
+settings. Existing conversations/images must remain readable after the additive
+settings migration. Avoid introducing frontend-only durable business state.
+
+Implementation: inspect the attached actual UI and prior central arrangement;
+remove Stardust's daily-history reads/rendering without deleting Lumos history;
+group cards into the two requested product areas and preserve guarded pending
+writes across navigation. Reuse actual native window operations with truthful
+state/errors. Persist named chat/drawing workspaces and their default models,
+presentation or output preferences with revision-safe settings writes. Expose
+workspace selection/configuration in both tools. Render Markdown, fenced code
+with copy/wrap controls and supported mathematical expressions; add text size,
+line spacing/content width and rendering preferences. Export the selected durable
+conversation in useful Markdown/JSON/HTML forms and save original image bytes
+through a user-selected destination, with honest cancellation/error/success.
+
+Path/OS compatibility: use the existing native save/directory chooser or an
+explicit compatibility adapter; never hardcode machine directories. Export only
+explicit user-selected content and original owned image bytes. Escape HTML and
+disable raw model HTML/unsafe URLs in rendered messages and exports. Browser
+fallback must report its actual download/selection behavior. Do not inject
+model content into filesystem paths, commands or native shell arguments.
+
+Verification: affected typed settings and export contract regressions; real
+rendered shell/navigation/window button dispatch, durable workspace reread,
+chat code/math/font changes and export payloads, original-image save/cancel
+behavior. Update existing functional/protocol gates where the old layout was
+explicitly encoded; do not replace functional proof with string-only assertions.
+Run native Web build, relevant rendered checks, affected native tests and
+workspace check. Root serializes all native Cargo/check/build/smoke operations.
+
+Real-run/Startup plan: build current debug app using scripts/deploy-debug.ps1,
+verify embedded assets and repository Startup hash, and run exact hidden
+artifact smoke with owned deterministic fixtures plus native export payload
+checks. Preserve source/settings/data; avoid foreground desktop automation.
+
+Rollback/follow-up risks: additive workspace configuration may leave historical
+items in the default workspace; native chooser cancellation must produce no
+write. Settings writes must not erase newer preferences or providers. Export
+must use authoritative selected conversation data and original image encoding,
+not current unfinished previews or re-encoded screenshots. Record final scope,
+verified behavior, known limits and Startup/commit results here before commit.
+
+Final review amendment before the affected export fix: removing drawing workspace
+preferences places the retained job in the default gallery, but the save request
+still carries its immutable original workspace ID. The export validator currently
+accepts only the effective default workspace ID and rejects this legitimate
+historical owner. Accept the immutable job owner or its effective fallback only;
+continue rejecting every unrelated workspace. Extend the exact native fixture to
+remove drawing preferences, retain the original job/image, and save identical
+encoded bytes using both legitimate owner identities and the original revision.
+Repeat affected export checks, rebuild/sync and exact-artifact acceptance.
+
+Completion results (2026-10-02): Stardust no longer reads or displays Lumos daily
+history. The home restores centered cards for 魔女工坊 and 时空乱流, with a
+compact header tool chooser. Native minimize, observed maximize/restore and
+guarded close controls show actual failures and preserve pending write guards.
+Chat/translation controllers stay mounted across navigation and retain drafts.
+
+Durable named chat and drawing workspaces now own their default models, prompts,
+context/presentation or image options and output-directory preferences. Catalog
+and item revisions use independent CAS under the shared configuration write lock;
+global settings cannot overwrite either catalog. Missing legacy fields capture
+old defaults once; explicit empty preferences remain empty and explicit null is
+rejected. Existing journal records remain readable without a read-time rewrite.
+Removing preferences preserves immutable historical owners, conversations and
+images, which appear in the default workspace and remain exportable.
+
+Chat presentation supports Markdown/GFM, code highlighting/copy/wrap/line numbers,
+inline/block mathematics, font family/size, line spacing and content width. Raw
+model HTML and unsafe URLs are disabled. Conversation export uses authoritative
+stored snapshots in Markdown, JSON or escaped standalone HTML. Drawing exports
+retain original encoded image bytes. Windows uses a native selected destination,
+STA folder/save dialogs and atomic publication; cancellation writes nothing and
+failed replacement retains the old destination. An unsupported platform reports
+an explicit browser download fallback rather than claiming a native save.
+
+Verification on native Windows: npm Web build and all static/protocol gates
+passed. Actual App/browser suites passed 152 groups: workbench14, chat30,
+resources16, drawing29, Agent22, Code30 and message11, loading the final compiled
+CSS. Native Cargo regression filters passed 62 Core cases (workspace settings7,
+export4, global-settings merge2, drawing service15, workbench service15 and loader
+configuration19), plus all8 Windows destination/export tests; no failures or
+ignored cases. The final cargo check --workspace and supported debug deployment
+passed. Task-specific native wrappers enforce a positive count, serialize Cargo
+operations and preserve independent logs. A frozen-source hash manifest confirms
+that all60 task source/config/script files match the tested build inputs.
+
+Resolved problems: CodeGraph's existing index reported a malformed database, so
+known owning files supplied the structural context. Shared Cargo artifact/log
+interference produced mismatched or zero-count evidence; those attempts were
+excluded and the final runs invalidated owned inputs and used separate logs.
+Two exact-smoke fixture mistakes (direct expected-error propagation and comparing
+different JSON serializers) were corrected without weakening rejection or content
+checks. Final review found and fixed the actual historical drawing owner/fallback
+export rejection, with original/default owner byte identity and unrelated-owner
+rejection proof. The native build adapter now supplies the correct PATH/PATHEXT
+for a stale frontend rebuild. Failed intermediate logs remain diagnostic evidence.
+
+Remaining verification limits: rendered window command dispatch/state and dialog
+outcomes were exercised through the actual frontend and deterministic native
+transport; real Windows file publication/overwrite/cancellation semantics were
+covered separately by native tests. Interactive OS dialog appearance and perceived
+window ergonomics were not manually exercised. The retained headless home capture
+shows the restored card layout at one viewport. Paid-provider connectivity and
+other OS implementations were not covered. Existing unrelated compiler warnings
+remain; the previously documented DSH/exFAT hard-link limitation is unchanged.
+
+Exact-artifact result: the final repository Startup executable completed hidden
+--reliability-smoke with actual exit0/report.ok=true. All13 Stardust workspace
+flags passed, including removing drawing preferences and exporting the identical
+original PNG with its immutable owner or default gallery; unrelated current
+workspace requests still reject. All existing global settings/chat/resources/
+drawing/Agent/Code/native-frame assertions passed. The real pinned Pi/DSH/custom
+harness reuse matrix also passed without a new installation; this task reused
+the already-proven owned fixed-package root rather than repeating the unrelated
+fresh installer scenario.
+
+Startup sync: scripts/deploy-debug.ps1 rebuilt and SHA-256 verified the current
+repository Startup/elaina-tauri-debug.exe against target/debug/elaina-tauri.exe:
+69B615BD0D7F71B6853B013F68595D6D28EB22D9EA97299E32D837B71CC3B915.
+Final embedded assets and actual rendered evidence match index-DoyNwWhM.js,
+DialoguePlatform-F0VmxI4M.js, index-BM_Lt26v.css and DialoguePlatform-mmtoDxJm.css.
+The final frontend rebuild includes the separate already-committed Lumos paragraph
+repair; only the Stardust task files are included in this change. No running
+copy was stopped or restarted and no OS login Startup entry was changed.
+
+Evidence: ignored target/workbench-checks/stardust-usability-artifact.*,
+stardust-usability-final-artifact.json, stardust-usability-frozen-source.json,
+stardust-usability-workspace-check-final.*, usability-*.stdout/stderr logs,
+stardust-shell-rendered-final.json and stardust-workspace-rendered-final.json
+retain the exact report, executable/source/asset hashes, native test
+counts and actual rendered groups. stardust-home-final.png retains the headless
+card layout capture. Intermediate failed proofs are excluded from passing counts.
+Commit name: fix(stardust): restore workspace layout and complete chat and image saving.

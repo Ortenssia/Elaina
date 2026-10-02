@@ -1,0 +1,61 @@
+use super::*;
+use crate::domain::stardust::workbench::*;
+use serde_json::json;
+fn thread() -> ChatThread {
+    serde_json::from_value(json!({
+        "id":"owned-thread","workspaceId":"export-workspace","purpose":"chat","title":"<script>alert(1)</script>","settings":{},"revision":4,"createdAt":"now","updatedAt":"now",
+        "exchanges":[{"id":"exchange","input":" literal user \n<script src=evil></script>","responses":[{"id":"answer","route":{"provider":"explicit","model":"fixture"},"status":"completed","text":"```rust\nlet x = 1;\n```\n数学 $x^2$ <img src=x onerror=alert(1)>","seq":2}],"selectedResponseId":"answer","createdAt":"now"}]
+    })).unwrap()
+}
+#[test]
+fn export_roundtrips_json_and_keeps_literal_markdown_and_comparison_identity() {
+    let thread = thread();
+    let (bytes, mime, extension) = chat_bytes(&thread, ChatExportFormat::Json).unwrap();
+    assert_eq!(mime, "application/json");
+    assert_eq!(extension, "json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::to_value(&thread).unwrap()
+    );
+    let (bytes, _, _) = chat_bytes(&thread, ChatExportFormat::Markdown).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains(&thread.exchanges[0].input));
+    assert!(text.contains(&thread.exchanges[0].responses[0].text));
+    assert!(text.contains("explicit / fixture · completed · 已选回复"));
+}
+#[test]
+fn html_export_escapes_untrusted_text_and_has_no_active_source_markup_or_links() {
+    let (bytes, mime, extension) = chat_bytes(&thread(), ChatExportFormat::Html).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(extension, "html");
+    assert_eq!(mime, "text/html;charset=utf-8");
+    assert!(!text.contains("<script"));
+    assert!(!text.contains("<img"));
+    assert!(!text.contains("href="));
+    assert!(text.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(text.contains("&lt;img src=x onerror=alert(1)&gt;"));
+    assert!(text.contains("default-src 'none'"));
+}
+#[test]
+fn export_is_bounded_before_expansion_and_filename_is_a_leaf() {
+    let mut buffer = Buffer(vec![0; MAX_STARDUST_EXPORT_BYTES - 4]);
+    assert!(buffer.html("<&").is_err());
+    assert!(buffer.0.len() <= MAX_STARDUST_EXPORT_BYTES);
+    for title in ["../../escape", "CON", "nul", "a\\b:c", "\0\n", ""] {
+        let name = filename(title, "md");
+        assert!(name.starts_with("Stardust-"));
+        assert!(!name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')));
+        assert!(name.ends_with(".md"));
+    }
+}
+#[test]
+fn export_requests_accept_native_save_flag_and_reject_client_supplied_bytes_or_path() {
+    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","thread_id":"one","format":"html","save_as":true,"expected_revision":4})).is_ok());
+    assert!(serde_json::from_value::<Request>(
+        json!({"action":"stardust_drawing_export_original","job_id":"one","base64":"forged"})
+    )
+    .is_err());
+    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","thread_id":"one","format":"json","path":"arbitrary"})).is_err());
+}

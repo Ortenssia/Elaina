@@ -12,7 +12,7 @@
     "check:speech-lifecycle": "node scripts/check-speech-playback-lifecycle.mjs && node scripts/check-companion-speech-ownership.mjs && node scripts/check-startup-opening.mjs",
     "check:stardust-platform": "node scripts/check-stardust-platform.mjs && node scripts/check-stardust-requests.mjs && node scripts/check-stardust-retirement.mjs && node scripts/check-stardust-prompt-settings.mjs && node scripts/check-stardust-chat-protocol.mjs && node scripts/check-stardust-resources-protocol.mjs && node scripts/check-stardust-drawing-protocol.mjs && node scripts/check-stardust-agent-protocol.mjs && node scripts/check-stardust-code-protocol.mjs",
     "check:stardust-workbench": "node scripts/check-stardust-workbench.mjs",
-    "check:stardust-chat": "node scripts/check-stardust-chat.mjs",
+    "check:stardust-chat": "node scripts/check-stardust-chat.mjs && node scripts/check-stardust-message.mjs",
     "check:stardust-resources": "node scripts/check-stardust-resources.mjs",
     "check:stardust-drawing": "node scripts/check-stardust-drawing.mjs",
     "check:stardust-agent": "node scripts/check-stardust-agent.mjs",
@@ -38,8 +38,14 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "katex": "0.19.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "7.0.2",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.0",

@@ -57,6 +57,7 @@ impl JsonWorkbenchStore {
         }
         let mut recovered = false;
         for (id, thread) in &mut catalog.threads {
+            crate::infra::loader::config::validate_workspace_id(&thread.workspace_id)?;
             if id != &thread.id {
                 return Err(AppError::Config(
                     "Workbench thread identity mismatch".into(),
@@ -112,6 +113,7 @@ impl JsonWorkbenchStore {
         Ok(summaries)
     }
     pub fn create(&self, thread: ChatThread) -> Result<ChatThread> {
+        crate::infra::loader::config::validate_workspace_id(&thread.workspace_id)?;
         self.transact(|catalog| {
             if catalog.threads.len() >= MAX_THREADS {
                 return Err(AppError::Config(
@@ -134,7 +136,11 @@ impl JsonWorkbenchStore {
     {
         self.transact(|catalog| {
             let thread = catalog.threads.get_mut(id).ok_or_else(|| not_found(id))?;
+            let workspace_id = thread.workspace_id.clone();
             update(thread)?;
+            if thread.workspace_id != workspace_id {
+                return Err(AppError::Config("聊天历史的工作区归属不可修改".into()));
+            }
             thread.revision = thread
                 .revision
                 .checked_add(1)

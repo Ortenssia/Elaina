@@ -21,6 +21,12 @@ const mainControlsCapability = JSON.parse(
     "utf8",
   ),
 );
+const platformControlsCapability = JSON.parse(
+  readFileSync(
+    join(webRoot, "..", "crates", "tauri", "capabilities", "platform-window-controls.json"),
+    "utf8",
+  ),
+);
 
 const files = {
   app: src("App.tsx"),
@@ -222,7 +228,11 @@ if (/<WindowControls/.test(files.app)
 
 if (!/appWindow\.minimize\(\)/.test(files.windowControls)
   || !/appWindow\.toggleMaximize\(\)/.test(files.windowControls)
-  || !/onClick=\{onQuit\}/.test(files.windowControls)) {
+  || !/appWindow\.isMaximized\(\)/.test(files.windowControls)
+  || !/appWindow\.onResized\(/.test(files.windowControls)
+  || !/disabled=\{closeDisabled\s*\|\|\s*busy\}/.test(files.windowControls)
+  || !/if\s*\(!closeDisabled\)\s*void operate\("关闭窗口",\s*onQuit\)/.test(files.windowControls)
+  || /appWindow\.(?:close|destroy)\(/.test(files.windowControls)) {
   violations.push("main window minimize, maximize/restore, and quit buttons must be wired");
 }
 
@@ -230,6 +240,11 @@ if (JSON.stringify(mainControlsCapability.windows) !== JSON.stringify(["main"])
   || !["core:window:allow-minimize", "core:window:allow-maximize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
     .every((permission) => mainControlsCapability.permissions.includes(permission))) {
   violations.push("main window controls require scoped Tauri minimize/maximize permissions");
+}
+if (JSON.stringify(platformControlsCapability.windows) !== JSON.stringify(["platform"])
+  || !["core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
+    .every((permission) => platformControlsCapability.permissions.includes(permission))) {
+  violations.push("Stardust native controls require their own narrowly scoped platform permissions");
 }
 
 if (

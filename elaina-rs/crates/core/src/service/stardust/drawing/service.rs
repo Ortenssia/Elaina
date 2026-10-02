@@ -1,5 +1,5 @@
 use crate::infra::{
-    database::json_stardust_drawing::{JsonStardustDrawingStore, hash},
+    database::json_stardust_drawing::{hash, JsonStardustDrawingStore},
     loader::config::RuntimeConfig,
     providers::image_generation::{generate_for_route, validate_request},
 };
@@ -11,8 +11,8 @@ use std::{
     io::Cursor,
     path::Path,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
     },
 };
 use tokio::sync::{Notify, Semaphore};
@@ -85,6 +85,15 @@ impl StardustDrawingService {
         }
     }
     pub async fn start(self: &Arc<Self>, request: &DrawingRequest) -> Result<DrawingJob> {
+        self.start_in_workspace(request, crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
+            .await
+    }
+    pub async fn start_in_workspace(
+        self: &Arc<Self>,
+        request: &DrawingRequest,
+        workspace_id: &str,
+    ) -> Result<DrawingJob> {
+        crate::infra::loader::config::validate_workspace_id(workspace_id)?;
         let config = (self.config)();
         validate_request(&config, &request.route, &request.options, &request.prompt)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
@@ -101,6 +110,7 @@ impl StardustDrawingService {
         let now = chrono::Utc::now().to_rfc3339();
         let job = self.store.create(DrawingJob {
             id: new_protocol_id("drawing"),
+            workspace_id: workspace_id.into(),
             prompt: request.prompt.clone(),
             route: request.route.clone(),
             options: request.options.clone(),

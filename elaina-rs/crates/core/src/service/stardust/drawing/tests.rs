@@ -1,15 +1,15 @@
 use super::service::*;
-use crate::infra::database::json_stardust_drawing::{JsonStardustDrawingStore, hash};
+use crate::infra::database::json_stardust_drawing::{hash, JsonStardustDrawingStore};
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
 use crate::interface::{new_protocol_id, stardust_drawing::*};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
-use serde_json::{Value, json};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
+use serde_json::{json, Value};
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -203,12 +203,10 @@ async fn real_selected_route_literal_prompt_artifact_and_next_provider_snapshot(
     assert_eq!(captured.body["n"], 1);
     assert_eq!(captured.body["size"], "1024x1024");
     assert_eq!(captured.body["quality"], "standard");
-    assert!(
-        captured
-            .headers
-            .to_ascii_lowercase()
-            .contains("authorization: bearer fixture-key")
-    );
+    assert!(captured
+        .headers
+        .to_ascii_lowercase()
+        .contains("authorization: bearer fixture-key"));
     assert!(!captured.body.to_string().contains("LumosOnly"));
     fixture
         .config
@@ -233,12 +231,10 @@ async fn real_selected_route_literal_prompt_artifact_and_next_provider_snapshot(
     let second_job = fixture.service.start(&next_request).await.unwrap();
     let captured = second.next().await;
     assert_eq!(captured.body["model"], next_request.route.model);
-    assert!(
-        captured
-            .headers
-            .to_ascii_lowercase()
-            .contains("authorization: bearer rotated-key")
-    );
+    assert!(captured
+        .headers
+        .to_ascii_lowercase()
+        .contains("authorization: bearer rotated-key"));
     answer(captured, &bytes);
     assert_eq!(
         fixture.terminal(&second_job.id).await.status,
@@ -308,13 +304,11 @@ async fn invalid_routes_options_and_prompt_never_admit_or_call_provider() {
         .get_mut("Fixture")
         .unwrap()
         .api_type = ProviderApiType::Anthropic;
-    assert!(
-        fixture
-            .service
-            .start(&request("unsupported"))
-            .await
-            .is_err()
-    );
+    assert!(fixture
+        .service
+        .start(&request("unsupported"))
+        .await
+        .is_err());
     assert!(fixture.service.list_jobs().unwrap().is_empty());
     assert!(!fixture.jobs_path().exists());
     assert_eq!(http.count.load(Ordering::SeqCst), 0);
@@ -370,13 +364,11 @@ async fn malformed_output_and_upstream_error_fail_once_with_explicit_retry_job()
     let failed = fixture.terminal(&first.id).await;
     assert_eq!(failed.status, DrawingStatus::Failed);
     assert!(failed.artifact.is_none());
-    assert!(
-        failed
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("drawing_image_invalid")
-    );
+    assert!(failed
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("drawing_image_invalid"));
     assert!(fixture.service.read_image(&first.id).is_err());
     let second = fixture
         .service
@@ -441,8 +433,8 @@ async fn active_limit_and_restart_interruption_never_replay_generation() {
 }
 
 #[tokio::test]
-async fn disk_failure_orphan_recovers_after_restore_without_replay_and_failed_create_preserves_bytes()
- {
+async fn disk_failure_orphan_recovers_after_restore_without_replay_and_failed_create_preserves_bytes(
+) {
     let mut http = HttpFixture::new().await;
     let fixture = Fixture::new(&http.url);
     let job = fixture
@@ -458,32 +450,28 @@ async fn disk_failure_orphan_recovers_after_restore_without_replay_and_failed_cr
     answer(captured, &png());
     fixture.idle().await;
     assert!(fixture.service.read_job(&job.id).is_err());
-    assert!(
-        fixture
-            .service
-            .start(&request("blocked create"))
-            .await
-            .is_err()
-    );
+    assert!(fixture
+        .service
+        .start(&request("blocked create"))
+        .await
+        .is_err());
     assert!(path.is_dir());
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, &before).unwrap();
     let recovered = fixture.service.read_job(&job.id).unwrap();
     assert_eq!(recovered.status, DrawingStatus::Interrupted);
     assert_eq!(http.count.load(Ordering::SeqCst), 1);
-    assert!(
-        !fixture
-            .root
-            .path
-            .join("Data/Runtime/Stardust/drawing/artifacts")
-            .read_dir()
+    assert!(!fixture
+        .root
+        .path
+        .join("Data/Runtime/Stardust/drawing/artifacts")
+        .read_dir()
+        .unwrap()
+        .any(|entry| entry
             .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .path()
-                .extension()
-                .is_some_and(|e| e == "blob"))
-    );
+            .path()
+            .extension()
+            .is_some_and(|e| e == "blob")));
     let stable = std::fs::read(&path).unwrap();
     assert_eq!(fixture.service.read_job(&job.id).unwrap(), recovered);
     assert_eq!(std::fs::read(&path).unwrap(), stable);
@@ -532,13 +520,11 @@ async fn shared_artifact_delete_and_failed_catalog_replace_preserve_other_job() 
     let before = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
-    assert!(
-        fixture
-            .service
-            .start(&request("failed durable create"))
-            .await
-            .is_err()
-    );
+    assert!(fixture
+        .service
+        .start(&request("failed durable create"))
+        .await
+        .is_err());
     assert_eq!(fixture.service.list_jobs().unwrap().len(), 1);
     assert_eq!(http.count.load(Ordering::SeqCst), 2);
     assert!(fixture.service.delete(&jobs[1].id).is_err());
@@ -590,6 +576,7 @@ fn seed_job() -> DrawingJob {
     let now = chrono::Utc::now().to_rfc3339();
     DrawingJob {
         id: new_protocol_id("drawing"),
+        workspace_id: "default".into(),
         prompt: "seed fixture".into(),
         route: request("seed").route,
         options: DrawingOptions::default(),
@@ -601,6 +588,27 @@ fn seed_job() -> DrawingJob {
         created_at: now.clone(),
         updated_at: now,
     }
+}
+
+#[test]
+fn workspace_ownership_is_immutable_and_legacy_images_resolve_to_default() {
+    let root = LocalRoot::new();
+    let store =
+        JsonStardustDrawingStore::open(root.path.join("Data/Runtime/Stardust/drawing")).unwrap();
+    let mut job = seed_job();
+    job.workspace_id = "named-gallery".into();
+    store.create(job.clone()).unwrap();
+    assert!(store
+        .update(&job.id, |job| {
+            job.workspace_id = "different-gallery".into();
+            Ok(())
+        })
+        .is_err());
+    assert_eq!(store.get(&job.id).unwrap(), job);
+    let mut legacy = serde_json::to_value(&job).unwrap();
+    legacy.as_object_mut().unwrap().remove("workspaceId");
+    let legacy: DrawingJob = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy.workspace_id, "default");
 }
 
 #[test]
@@ -655,21 +663,17 @@ fn artifact_quota_rejects_completion_without_publishing_or_altering_job_bytes() 
     }
     let bytes = png();
     let artifact = super::service::decode(&bytes).unwrap();
-    assert!(
-        store
-            .complete(&job.id, &bytes, artifact.clone())
-            .unwrap_err()
-            .to_string()
-            .contains("quota")
-    );
+    assert!(store
+        .complete(&job.id, &bytes, artifact.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("quota"));
     assert_eq!(store.get(&job.id).unwrap(), job);
     assert_eq!(std::fs::read(directory.join("jobs.json")).unwrap(), before);
-    assert!(
-        !directory
-            .join("artifacts")
-            .join(format!("{}.blob", artifact.content_hash))
-            .exists()
-    );
+    assert!(!directory
+        .join("artifacts")
+        .join(format!("{}.blob", artifact.content_hash))
+        .exists());
 }
 
 #[test]
@@ -689,12 +693,10 @@ fn static_images_fully_decode_and_reject_animation_truncation_crc_and_dimensions
 
     let mut missing_end = original.clone();
     missing_end.truncate(missing_end.len() - 12);
-    assert!(
-        decode(&missing_end)
-            .unwrap_err()
-            .to_string()
-            .contains("IEND")
-    );
+    assert!(decode(&missing_end)
+        .unwrap_err()
+        .to_string()
+        .contains("IEND"));
     let mut crc = original.clone();
     crc[32] ^= 1;
     assert!(decode(&crc).unwrap_err().to_string().contains("CRC"));
@@ -705,12 +707,10 @@ fn static_images_fully_decode_and_reject_animation_truncation_crc_and_dimensions
     animation_chunk.extend_from_slice(&0u32.to_be_bytes());
     animation_chunk.extend_from_slice(&crc32fast::hash(&animation_chunk[4..]).to_be_bytes());
     animated.splice(33..33, animation_chunk);
-    assert!(
-        decode(&animated)
-            .unwrap_err()
-            .to_string()
-            .contains("Animated")
-    );
+    assert!(decode(&animated)
+        .unwrap_err()
+        .to_string()
+        .contains("Animated"));
     for (width, height) in [(8193u32, 1u32), (8192, 4096)] {
         let mut huge = original.clone();
         huge[16..20].copy_from_slice(&width.to_be_bytes());
@@ -839,12 +839,10 @@ fn startup_rejects_publication_symlinks_without_deleting_them_or_their_target() 
         return;
     }
     assert!(JsonStardustDrawingStore::open(&directory).is_err());
-    assert!(
-        std::fs::symlink_metadata(&temporary)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(std::fs::symlink_metadata(&temporary)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(
         std::fs::read(&original).unwrap(),
         b"original outside drawing"
@@ -859,12 +857,10 @@ fn startup_rejects_publication_symlinks_without_deleting_them_or_their_target() 
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(&original, &temporary).unwrap();
     assert!(JsonStardustDrawingStore::open(&directory).is_err());
-    assert!(
-        std::fs::symlink_metadata(&temporary)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
+    assert!(std::fs::symlink_metadata(&temporary)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(
         std::fs::read(original).unwrap(),
         b"original outside drawing"

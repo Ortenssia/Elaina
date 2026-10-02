@@ -66,12 +66,20 @@ pub async fn dispatch_app_command(
         return Ok(result);
     }
 
+    if let Some(result) =
+        crate::commands::stardust_files::dispatch_directory_command(&app, &command).await
+    {
+        return Ok(result);
+    }
+
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
     let result = match runtime
         .dispatch_authorized(command.clone(), security_decision)
         .await
     {
-        Ok(result) => Ok(result),
+        Ok(result) => {
+            Ok(crate::commands::stardust_files::complete_export(&app, &command, result).await)
+        }
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
 

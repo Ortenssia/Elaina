@@ -126,6 +126,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     #[cfg(not(debug_assertions))]
     let stardust_workbench = Value::Null;
     #[cfg(debug_assertions)]
+    let mut stardust_workspaces = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_workspaces = Value::Null;
+    #[cfg(debug_assertions)]
     let mut stardust_resources = Value::Null;
     #[cfg(not(debug_assertions))]
     let stardust_resources = Value::Null;
@@ -202,6 +206,8 @@ pub async fn run(quick: bool) -> Result<Value> {
                 stardust_resources =
                     crate::ops::stardust_resources::run(&runtime, &_root.path).await?;
                 stardust_drawing = crate::ops::stardust_drawing::run(&runtime, &_root.path).await?;
+                stardust_workspaces =
+                    crate::ops::stardust_workspaces::run(&runtime, &_root.path).await?;
                 stardust_agent = crate::ops::stardust_agent::run(&runtime, &_root.path).await?;
                 stardust_code = crate::ops::stardust_code::run(&runtime, &_root.path).await?;
             }
@@ -278,7 +284,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent":stardust_agent,"stardust_code":stardust_code,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent":stardust_agent,"stardust_code":stardust_code,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
     )
 }
 

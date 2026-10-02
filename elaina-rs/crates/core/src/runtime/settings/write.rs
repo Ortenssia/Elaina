@@ -20,6 +20,12 @@ impl super::super::AppRuntime {
         if command.source.starts_with("mobile.") || command.source.starts_with("social.") {
             validate_mobile_settings_write_action(action)?;
         }
+        if let Some(result) = self.dispatch_workspace_write(action, command).await {
+            return result;
+        }
+        if let Some(result) = self.dispatch_stardust_export_write(action, command) {
+            return result;
+        }
 
         if matches!(action, "start_tts_export" | "cancel_tts_export") {
             return self.dispatch_tts_export(action, command);

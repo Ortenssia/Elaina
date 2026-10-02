@@ -99,6 +99,8 @@ pub struct ChatExchange {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChatThread {
     pub id: String,
+    #[serde(default = "default_workspace_id")]
+    pub workspace_id: String,
     pub purpose: ChatPurpose,
     pub title: String,
     pub settings: ChatThreadSettings,
@@ -111,6 +113,8 @@ pub struct ChatThread {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChatThreadSummary {
     pub id: String,
+    #[serde(default = "default_workspace_id")]
+    pub workspace_id: String,
     pub purpose: ChatPurpose,
     pub title: String,
     pub revision: u64,
@@ -123,6 +127,7 @@ impl From<&ChatThread> for ChatThreadSummary {
     fn from(thread: &ChatThread) -> Self {
         Self {
             id: thread.id.clone(),
+            workspace_id: thread.workspace_id.clone(),
             purpose: thread.purpose,
             title: thread.title.clone(),
             revision: thread.revision,
@@ -137,6 +142,9 @@ impl From<&ChatThread> for ChatThreadSummary {
                 .count(),
         }
     }
+}
+fn default_workspace_id() -> String {
+    "default".into()
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

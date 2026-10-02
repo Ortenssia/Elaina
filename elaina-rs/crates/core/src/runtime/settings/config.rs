@@ -798,8 +798,12 @@ fn merge_main_settings_for_write(
 
 fn merge_stardust_settings_for_write(
     mut current: RuntimeConfig,
-    stardust: StardustConfig,
+    mut stardust: StardustConfig,
 ) -> RuntimeConfig {
+    // Named workspace editors use their own catalog CAS commands. A global
+    // settings draft cannot erase independently saved workspace preferences.
+    stardust.workbench.chat_workspaces = current.stardust.workbench.chat_workspaces.clone();
+    stardust.workbench.drawing_workspaces = current.stardust.workbench.drawing_workspaces.clone();
     current.stardust = stardust;
     normalize_runtime_config_for_write(current)
 }
@@ -811,6 +815,31 @@ mod config_write_tests {
         normalize_runtime_config_for_write,
     };
     use crate::infra::loader::config::{RuntimeConfig, StardustConfig};
+
+    #[test]
+    fn global_stardust_editor_preserves_independent_workspace_catalogs() {
+        let mut current = RuntimeConfig::default();
+        current.stardust.workbench.chat_workspaces.revision = 8;
+        current.stardust.workbench.chat_workspaces.workspaces[0]
+            .display
+            .font_size = 22;
+        current.stardust.workbench.drawing_workspaces.revision = 5;
+        current.stardust.workbench.drawing_workspaces.workspaces[0]
+            .options
+            .quality = Some("high".into());
+        let expected = serde_json::to_value(&current.stardust.workbench).unwrap();
+        let changed = merge_stardust_settings_for_write(
+            current,
+            StardustConfig {
+                voice_enabled: false,
+                ..Default::default()
+            },
+        );
+        assert!(!changed.stardust.voice_enabled);
+        let after = serde_json::to_value(changed.stardust.workbench).unwrap();
+        assert_eq!(after["chatWorkspaces"], expected["chatWorkspaces"]);
+        assert_eq!(after["drawingWorkspaces"], expected["drawingWorkspaces"]);
+    }
 
     #[test]
     fn stardust_settings_preserve_every_other_runtime_domain() {

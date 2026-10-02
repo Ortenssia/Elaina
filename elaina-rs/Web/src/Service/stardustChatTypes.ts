@@ -36,6 +36,7 @@ export interface StardustChatExchange {
 }
 export interface StardustChatThread {
   id: string;
+  workspaceId?: string;
   purpose: StardustChatPurpose;
   title: string;
   settings: StardustChatSettings;
@@ -46,6 +47,7 @@ export interface StardustChatThread {
 }
 export interface StardustChatThreadSummary {
   id: string;
+  workspaceId?: string;
   purpose: StardustChatPurpose;
   title: string;
   revision: number;

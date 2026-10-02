@@ -32,6 +32,7 @@ const files = {
   tts: src("Service", "tts.ts"),
   voice: src("Service", "useCompanionVoice.ts"),
   windowShell: src("Service", "useWindowShell.ts"),
+  windowControls: src("UI", "WindowControls.tsx"),
 };
 
 const violations = [];
@@ -358,14 +359,15 @@ const lockedNavigationButtons = files.platform.match(/disabled=\{stardustNavigat
 if (
   !/const \[stardustBusy, setStardustBusy\] = useState\(false\)/.test(files.platform)
   || !/const stardustNavigationLocked = view === "conversation" && stardustBusy/.test(files.platform)
-  || !/if \(stardustNavigationLocked \|\| stardustBusyRef\.current \|\| settingsBusyRef\.current \|\| resourcesBusyRef\.current \|\| drawingBusyRef\.current \|\| agentBusyRef\.current \|\| codeBusyRef\.current\)[\s\S]*event\.preventDefault\(\)[\s\S]*return/.test(escapeHandlerSource)
+  || !/if \(stardustNavigationLocked \|\| stardustBusyRef\.current \|\| settingsBusyRef\.current \|\| resourcesBusyRef\.current \|\| drawingBusyRef\.current \|\| agentBusyRef\.current \|\| codeBusyRef\.current \|\| chatBusyRef\.current \|\| translationBusyRef\.current\)[\s\S]*event\.preventDefault\(\)[\s\S]*return/.test(escapeHandlerSource)
   || !/if \(stardustNavigationLocked\) return/.test(files.platform)
   || lockedNavigationButtons.length < 2
-  || !/disabled=\{stardustNavigationLocked \|\| settingsBusy \|\| resourcesBusy \|\| drawingBusy \|\| agentBusy \|\| codeBusy\}/.test(files.platform)
-  || !/data-stardust-navigation=\{target\}/.test(files.platform)
+  || !/const closeLocked = stardustNavigationLocked \|\| stardustBusy \|\| settingsBusy \|\| resourcesBusy \|\| drawingBusy \|\| agentBusy \|\| codeBusy \|\| chatBusy \|\| translationBusy/.test(files.platform)
+  || !/closeDisabled=\{closeLocked\}/.test(files.platform)
+  || !/data-stardust-navigation=\{tool\.id\}/.test(files.platform)
   || !/stardustNavigationLocked \|\| stardustBusyRef\.current/.test(files.platform)
 ) {
-  violations.push("an active Stardust turn must block sidebar, back, close, and Escape navigation so the listener cannot unmount mid-turn");
+  violations.push("an active Stardust turn must block area/menu, back, close, and Escape navigation so the listener cannot unmount mid-turn");
 }
 
 const nativeCloseGuardStart = files.platform.indexOf("getCurrentWebviewWindow().onCloseRequested");
@@ -376,7 +378,7 @@ const nativeCloseGuardSource = nativeCloseGuardStart >= 0
 if (
   !/const stardustBusyRef = useRef\(false\)/.test(files.platform)
   || !/stardustBusyRef\.current = busy/.test(files.platform)
-  || !/if \(!stardustBusyRef\.current && !settingsBusyRef\.current && !resourcesBusyRef\.current && !drawingBusyRef\.current && !agentBusyRef\.current && !codeBusyRef\.current\) return/.test(nativeCloseGuardSource)
+  || !/if \(!stardustBusyRef\.current && !settingsBusyRef\.current && !resourcesBusyRef\.current && !drawingBusyRef\.current && !agentBusyRef\.current && !codeBusyRef\.current && !chatBusyRef\.current && !translationBusyRef\.current\) return/.test(nativeCloseGuardSource)
   || !/event\.preventDefault\(\)/.test(nativeCloseGuardSource)
 ) {
   violations.push("native WebView close must be prevented during Stardust chapter execution or an owned settings/resource write");
@@ -386,10 +388,26 @@ const navigationAllowed = (view, busy) => !(view === "conversation" && busy);
 if (
   navigationAllowed("conversation", true)
   || !navigationAllowed("conversation", false)
-  || !navigationAllowed("memories", true)
+  || !navigationAllowed("home", true)
   || !/setSending\(false\)[\s\S]*setCancelling\(false\)/.test(files.stardust)
 ) {
   violations.push("Stardust navigation policy must unlock after the matching terminal settlement clears busy state");
+}
+
+if (/getDialogueHistory|normalizeHistory|日常回忆|view === "history"/.test(files.platform)
+  || !/data-stardust-area-card/.test(files.platform) || !/魔女工坊/.test(files.platform) || !/时空乱流/.test(files.platform)
+  || /aria-label="Stardust 工作区"/.test(files.platform) || !/data-stardust-tool-menu/.test(files.platform)) {
+  violations.push("Stardust must own centered two-area cards and compact tool switching, without reading or exposing Lumos daily history or a permanent product sidebar");
+}
+if (!/chatVisited &&/.test(files.platform) || !/translationVisited &&/.test(files.platform)
+  || !/purpose="chat" onBusyChange=\{handleChatBusyChange\}/.test(files.platform) || !/purpose="translation" onBusyChange=\{handleTranslationBusyChange\}/.test(files.platform)) {
+  violations.push("ordinary chat/translation controllers and pending write guards must survive navigation between product areas");
+}
+if (!/appWindow\.minimize\(\)/.test(files.windowControls) || !/appWindow\.toggleMaximize\(\)/.test(files.windowControls)
+  || !/appWindow\.isMaximized\(\)/.test(files.windowControls) || !/appWindow\.onResized/.test(files.windowControls)
+  || !/data-window-control-error/.test(files.windowControls) || !/closeDisabled \|\| busy/.test(files.windowControls)
+  || !/closeNavigation="close"/.test(files.platform)) {
+  violations.push("reusable native window controls must observe maximize state, show failures, and preserve managed-window close guards");
 }
 
 const mobileSceneCopies = files.stardust.match(/<SceneDetails/g) ?? [];

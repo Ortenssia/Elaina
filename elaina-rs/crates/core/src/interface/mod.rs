@@ -28,6 +28,7 @@ pub mod speech_stream;
 pub mod stardust_agent;
 pub mod stardust_code;
 pub mod stardust_drawing;
+pub mod stardust_export;
 pub mod stardust_resources;
 pub mod vision;
 

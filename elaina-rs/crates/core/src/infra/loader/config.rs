@@ -18,6 +18,11 @@ mod stardust_prompts;
 pub use stardust_prompts::{StardustPromptPreset, StardustPromptPresets};
 mod workbench;
 pub use workbench::{StardustChatDefaults, StardustTranslationDefaults, StardustWorkbenchConfig};
+mod workspaces;
+pub use workspaces::{
+    default_workspace_id, validate_workspace_id, ChatDisplayPreferences, ChatWorkspace,
+    ChatWorkspaceCatalog, DrawingWorkspace, DrawingWorkspaceCatalog, DEFAULT_WORKSPACE_ID,
+};
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
 

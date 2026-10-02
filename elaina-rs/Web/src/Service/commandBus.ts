@@ -19,6 +19,7 @@ import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, Runt
 import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatThread, StardustChatThreadSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
+import type { StardustChatWorkspaceCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
 import type { StardustAgentAssistant, StardustAgentAssistantDraft, StardustAgentStartRequest, StardustAgentTask, StardustAgentToolInfo } from "./stardustAgentTypes";
 import type { StardustCodeCatalogEntry, StardustCodeCustomRegisterRequest, StardustCodeHistoryPage, StardustCodeInstallRequest, StardustCodePermissionAnswer, StardustCodePlugin, StardustCodePluginSaveRequest, StardustCodeRuntimeDiscovery, StardustCodeRuntimeSelection, StardustCodeSendRequest, StardustCodeSession, StardustCodeSessionSummary, StardustCodeStartRequest, StardustCodeWorkspace, StardustCodeWorkspaceRequest } from "./stardustCodeTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
@@ -1451,6 +1452,21 @@ const startSpeechSynthesisDispatch = (
 const dispatchDialogueText = (text: string, options: DialogueTextOptions) =>
   startDialogueTextDispatch(text, options).completion;
 
+const completeStardustSave = (result: StardustSaveResult | { status: "unsupported"; data: StardustExportData }, sourceId: string, expectedRevision?: number): StardustSaveResult => {
+  if ((result.status === "saved" && result.path) || result.status === "cancelled" || result.status === "downloaded") return result as StardustSaveResult;
+  if (result.status !== "unsupported" || !result.data) throw new Error("导出适配器未返回有效的保存结果。");
+  const data = result.data;
+  if (data.sourceId !== sourceId || (expectedRevision !== undefined && data.sourceRevision !== expectedRevision)) throw new Error("导出来源或版本不匹配，请重新读取记录。");
+  if (!data.filename || /[\\/\u0000-\u001f]/.test(data.filename) || data.base64.length > 48 * 1024 * 1024) throw new Error("导出文件数据无效或超过大小限制。");
+  const raw = atob(data.base64), bytes = Uint8Array.from(raw, (value) => value.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: data.mimeType }));
+  const link = document.createElement("a");
+  link.href = url; link.download = data.filename;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return { status: "downloaded", filename: data.filename };
+};
+
 export const commandBus = {
   quitApp: () =>
     dispatchProtocolCommand("window.main", "window_quit", {}).then(() => undefined),
@@ -1548,10 +1564,25 @@ export const commandBus = {
       scope: "stardust_chat_thread", thread_id: threadId,
     }),
 
-  createStardustChatThread: (purpose: StardustChatPurpose, title: string, settings?: StardustChatSettings) =>
+  getStardustChatWorkspaces: () => dispatchProtocolPayload<StardustChatWorkspaceCatalog>("runtime.elaina", "settings_read", { scope: "stardust_chat_workspaces" }),
+  saveStardustChatWorkspaces: (catalog: StardustChatWorkspaceCatalog, expectedRevision: number) => dispatchProtocolPayload<StardustChatWorkspaceCatalog>("runtime.elaina", "settings_write", { action: "stardust_chat_workspaces_save", catalog, expected_revision: expectedRevision }),
+  getStardustDrawingWorkspaces: () => dispatchProtocolPayload<StardustDrawingWorkspaceCatalog>("runtime.elaina", "settings_read", { scope: "stardust_drawing_workspaces" }),
+  saveStardustDrawingWorkspaces: (catalog: StardustDrawingWorkspaceCatalog, expectedRevision: number) => dispatchProtocolPayload<StardustDrawingWorkspaceCatalog>("runtime.elaina", "settings_write", { action: "stardust_drawing_workspaces_save", catalog, expected_revision: expectedRevision }),
+  pickStardustOutputDirectory: async (initialDirectory?: string) => {
+    const result = await dispatchProtocolPayload<{ status: "selected" | "cancelled" | "unsupported"; path?: string }>("runtime.elaina", "settings_write", { action: "stardust_choose_output_directory", ...(initialDirectory ? { initial_directory: initialDirectory } : {}) });
+    if (result.status === "cancelled") return null;
+    if (result.status !== "selected" || !result.path) throw new Error("当前环境无法选择文件夹；请手动输入保存目录，或使用浏览器下载位置。");
+    return result.path;
+  },
+  exportStardustChatThread: (threadId: string, format: StardustChatExportFormat, expectedRevision?: number) => dispatchProtocolPayload<StardustSaveResult | { status: "unsupported"; data: StardustExportData }>("runtime.elaina", "settings_write", { action: "stardust_chat_export", thread_id: threadId, format, save_as: true, ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }).then((result) => completeStardustSave(result, threadId, expectedRevision)),
+  exportStardustDrawingImage: (jobId: string, workspaceId?: string, expectedRevision?: number) => dispatchProtocolPayload<StardustSaveResult | { status: "unsupported"; data: StardustExportData }>("runtime.elaina", "settings_write", { action: "stardust_drawing_export_original", job_id: jobId, save_as: true, ...(workspaceId === undefined ? {} : { workspace_id: workspaceId }), ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }).then((result) => completeStardustSave(result, jobId, expectedRevision)),
+
+  createStardustChatThread: (purpose: StardustChatPurpose, title: string, settings?: StardustChatSettings, workspaceId?: string, workspaceRevision?: number) =>
     dispatchProtocolPayload<StardustChatThread>("runtime.elaina", "settings_write", {
       action: "stardust_chat_create", purpose, title,
       ...(settings === undefined ? {} : { settings }),
+      ...(workspaceId === undefined ? {} : { workspace_id: workspaceId }),
+      ...(workspaceRevision === undefined ? {} : { workspace_revision: workspaceRevision }),
     }),
 
   renameStardustChatThread: (threadId: string, title: string) =>
@@ -1667,6 +1698,8 @@ export const commandBus = {
   getStardustDrawingImage: (jobId: string) => dispatchProtocolPayload<StardustDrawingImage>("runtime.elaina", "settings_read", { scope: "stardust_drawing_image", job_id: jobId }),
   startStardustDrawing: (request: StardustDrawingRequest) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", {
     action: "stardust_drawing_start", prompt: request.prompt, route: request.route, options: request.options,
+    ...(request.workspaceId === undefined ? {} : { workspace_id: request.workspaceId }),
+    ...(request.workspaceRevision === undefined ? {} : { workspace_revision: request.workspaceRevision }),
   }),
   cancelStardustDrawing: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", { action: "stardust_drawing_cancel", job_id: jobId }),
   deleteStardustDrawing: (jobId: string) => dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", { action: "stardust_drawing_delete", job_id: jobId }),

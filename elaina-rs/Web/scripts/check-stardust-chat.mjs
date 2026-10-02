@@ -15,9 +15,10 @@ const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", 
 const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
   ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
 const assets = join(web, "dist/assets");
-const cssName = readdirSync(assets).find((name) => name.endsWith(".css"));
+const cssName = readFileSync(join(web, "dist/index.html"), "utf8").match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
 if (!cssName) throw new Error("Build the production Web CSS before running the rendered chat test");
-const css = readFileSync(join(assets, cssName));
+const cssNames = [cssName, ...readdirSync(assets).filter((name) => name.endsWith(".css") && name !== cssName).sort()];
+const css = cssNames.map((name) => readFileSync(join(assets, name), "utf8")).join("\n");
 writeFileSync(join(fixture, "index.html"), `<html><head><meta charset="utf-8"><link rel="stylesheet" href="/production.css"><script>
 window.__ELAINA_WINDOW_ID__='platform';
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'platform'},currentWebview:{label:'platform'}},invoke:async()=>{throw Error('unexpected early native call')},transformCallback:()=>1,unregisterCallback:()=>{}};
@@ -38,11 +39,18 @@ let saved={providers:{Alpha:connection('https://a.invalid/v1'),Beta:connection('
  promptPresets:{enabled:true,selectedPresetId:'chapter',preferCharacterPrompts:true,presets:[{id:'chapter',name:'chapter',mainPrompt:'chapter main',postHistoryInstructions:'chapter post'}]},
  workbench:{future:'preserved',chat:{defaultModels:[{provider:'Alpha',model:'a',thinking_mode:'disabled',streaming_tools:true},{provider:'Beta',model:'b'}],systemPrompt:'ordinary chat prompt',maxContextMessages:40,future:'chat additive'},translation:{defaultModels:[{provider:'Beta',model:'translate'}],sourceLanguage:'auto',targetLanguage:'zh',future:'translation additive'}}}};
 const unrelated=copy({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}});
-const records=new Map(),commands=[],callbacks=new Map(),listeners=new Map();let serial=0,nextId=0,clock=0,closeCalls=0;
-let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false;
+const records=new Map(),commands=[],callbacks=new Map(),listeners=new Map(),exports=[],downloads=[];
+let exportMode='saved',exportRelease,holdExport=false,workspaceRelease,holdWorkspace=false,directoryMode='selected';
+const exportBytes=thread=>new TextEncoder().encode('authoritative original\\n'+JSON.stringify(thread));
+const base64=bytes=>btoa(String.fromCharCode(...bytes));
+const blobs=new Map();let blobSerial=0;URL.createObjectURL=blob=>{const id='blob:fixture-chat-'+(++blobSerial);blobs.set(id,blob);return id};URL.revokeObjectURL=url=>blobs.delete(url);
+const anchorClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads.push({filename:this.download,blob:blobs.get(this.href)});return}return anchorClick.call(this)};
+const display={renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false};
+const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',workspaces:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
+let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const active=r=>r.status==='queued'||r.status==='running';
-const summary=t=>({id:t.id,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
+const summary=t=>({id:t.id,workspaceId:t.workspaceId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
 const latest=t=>t.exchanges[t.exchanges.length-1];
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url,source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
@@ -51,6 +59,7 @@ window.__TAURI_INTERNALS__.unregisterCallback=id=>callbacks.delete(id);
 window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(name==='plugin:event|listen'){const id=++nextId;listeners.set(id,args);return id}
  if(name==='plugin:event|unlisten'){listeners.delete(args.eventId);return}
+ if(name==='plugin:window|is_maximized')return false;
  if(name==='plugin:window|close'||name==='plugin:window|destroy'){closeCalls++;return}
  assert(name==='dispatch_app_command','unexpected native call '+name);
  const c=args.command,p=c.payload,ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
@@ -59,6 +68,20 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.scope==='stardust_resources'||p.scope==='stardust_knowledgebases')return ok([]);
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:await entry(saved.providers.Alpha,['a','c']),Beta:await entry(saved.providers.Beta,['b','translate','d']),Chapter:await entry(saved.providers.Chapter,['chapter','lumos'])}});
  if(p.scope==='dialogue_history')return ok([]);
+ if(p.scope==='stardust_chat_workspaces')return ok(copy(chatCatalog()));
+ if(p.action==='stardust_chat_workspaces_save'){
+  const previous=chatCatalog();assert(p.expected_revision===previous.revision&&p.catalog.revision===previous.revision,'stale chat workspace revision');
+  const next=copy(p.catalog);assert(next.workspaces.some(w=>w.id==='default')&&next.workspaces.some(w=>w.id===next.selectedId),'selected/default workspace missing');
+  next.revision=previous.revision+1;for(const w of next.workspaces){const old=previous.workspaces.find(v=>v.id===w.id);assert(w.revision===(old?.revision??1),'stale chat workspace record');const shape=({revision,...value})=>canonical(value);w.revision=old?old.revision+(shape(old)===shape(w)?0:1):1;}
+  saved.stardust.workbench.chatWorkspaces=copy(next);if(holdWorkspace){holdWorkspace=false;return await new Promise(resolve=>workspaceRelease=()=>resolve(ok(copy(next))))}return ok(copy(next));
+ }
+ if(p.action==='stardust_choose_output_directory')return ok(directoryMode==='cancelled'?{status:'cancelled',path:null}:{status:'selected',path:'/fixture/chat-exports'});
+ if(p.action==='stardust_chat_export'){
+  const thread=records.get(p.thread_id);assert(thread&&thread.revision===p.expected_revision&&p.save_as===true,'chat export source/revision mismatch');assert(!('text'in p)&&!('base64'in p),'frontend supplied chat export content');
+  if(exportMode==='error')return fail('native conversation export failed');const filename=thread.id+'.'+({markdown:'md',json:'json',html:'html'}[p.format]);
+  exports.push({threadId:thread.id,revision:thread.revision,format:p.format,source:copy(thread)});if(['unsupported','wrong-source','wrong-revision'].includes(exportMode))return ok({status:'unsupported',data:{filename,mimeType:'text/plain',base64:base64(exportBytes(thread)),sourceId:exportMode==='wrong-source'?'foreign-thread':thread.id,sourceRevision:exportMode==='wrong-revision'?thread.revision+1:thread.revision,outputDirectory:'/fixture/chat-exports'}});let result={status:exportMode==='cancelled'?'cancelled':'saved',filename,...(exportMode==='cancelled'?{}:{path:'/fixture/chat-exports/'+filename})};
+  if(holdExport){holdExport=false;return await new Promise(resolve=>exportRelease=()=>resolve(ok(copy(result))))}return ok(result);
+ }
  if(p.scope==='stardust_chat_threads'){
   const snapshot=Array.from(records.values()).filter(t=>!p.purpose||t.purpose===p.purpose).map(summary).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   if(holdList){holdList=false;return await new Promise(resolve=>heldList=()=>resolve(fail('obsolete list failure')))}return ok(copy(snapshot));
@@ -71,8 +94,9 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   assert(canonical(p.expected_stardust)===canonical(saved.stardust),'missing Stardust CAS');saved.stardust=copy(p.stardust);return ok({success:true,stardust:copy(saved.stardust)});
  }
  if(p.action==='stardust_chat_create'){
-  assert(!Object.hasOwn(p,'settings'),'new UI thread should capture fresh server defaults');const defaults=saved.stardust.workbench;
-  const id='thread.'+(++serial),time=stamp(),t={id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,exchanges:[]};
+  assert(!Object.hasOwn(p,'settings'),'new UI thread should capture fresh server defaults');const defaults=saved.stardust.workbench;const workspace=chatCatalog().workspaces.find(w=>w.id===(p.workspace_id??'default'));assert(workspace&&(!p.workspace_revision||p.workspace_revision===workspace.revision),'new chat workspace invalid/stale');
+  const id='thread.'+(++serial),time=stamp(),t={id,workspaceId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,exchanges:[]};
+  if(p.purpose==='chat'&&p.workspace_id)t.settings=copy(workspace.settings);
   records.set(id,t);return ok(copy(t));
  }
  const t=records.get(p.thread_id);
@@ -91,6 +115,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   t.exchanges.push(e);t.revision++;t.updatedAt=stamp();
   const accepted={threadId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,thread:copy(t)};
   if(malformedAccepted){malformedAccepted=false;accepted.responseIds.push(accepted.responseIds[0])}
+  if(wrongWorkspaceAccepted){wrongWorkspaceAccepted=false;accepted.thread.workspaceId='foreign_workspace'}
   if(holdAccepted){holdAccepted=false;return await new Promise(resolve=>acceptedRelease=()=>resolve(ok(accepted)))}return ok(accepted);
  }
  if(p.action==='stardust_chat_select_response'){
@@ -106,9 +131,10 @@ const envelope=(t,e,r,status,text,seq,revision)=>({id:'event.'+(++serial),source
 const advance=async(t,e,r,status,text,seq=r.seq+1,revision=t.revision+1)=>{r.status=status;r.text=text;r.seq=seq;t.revision=Math.max(t.revision,revision);t.updatedAt=stamp();if(status==='failed')r.error='partial provider failure';if(status==='completed'&&e.responses.length===1)e.selectedResponseId=r.id;const event=envelope(t,e,r,status,text,seq,revision);if(r.error)event.payload.error=r.error;await emit('object-event',event)};
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
-const nav=id=>document.querySelector('[data-stardust-navigation="'+id+'"]'),close=()=>document.querySelector('[data-conversation-navigation="close"]');
-const field=label=>document.querySelector('[aria-label="'+label+'"]');
-const btn=(text,root=document)=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
+const nav=id=>{const node=document.querySelector('[data-stardust-navigation="'+id+'"]');const menu=node?.closest('details');if(menu)menu.open=true;return node},close=()=>document.querySelector('[data-conversation-navigation="close"]');
+const uiRoot=()=>{const name=document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace;return ['chat','translation'].includes(name)?document.querySelector('[data-stardust-chat-workspace="'+name+'"]')??document:document};
+const field=label=>uiRoot().querySelector('[aria-label="'+label+'"]');
+const btn=(text,root=uiRoot())=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
 const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label);const type=e.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;Object.getOwnPropertyDescriptor(type.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));await pause()};
 const choose=async(name,value)=>{const e=document.querySelector('select[name="'+name+'"]');assert(e,'missing model '+name);e.value=JSON.stringify(value);e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
 const chooseLanguage=async(label,value)=>{const e=field(label);assert(e,'missing language '+label);e.value=value;e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
@@ -130,7 +156,7 @@ const checks=[];let layout;
  const frame=document.querySelector('[data-stardust-frame]').getBoundingClientRect(),left=card(a.id).getBoundingClientRect(),right=card(b.id).getBoundingClientRect(),composer=field('聊天消息').getBoundingClientRect();
  layout={frameWidth:frame.width,answerWidth:left.width,columns:Math.abs(left.top-right.top)<1&&left.right<=right.left,composerBottom:composer.bottom};
  assert(layout.columns&&left.left>=frame.left&&right.right<=frame.right&&composer.bottom<=frame.bottom,'comparison or composer exceeds rendered workspace');
- assert(getComputedStyle(card(a.id).querySelector('.whitespace-pre-wrap')).whiteSpace==='pre-wrap','answer text loses line breaks');
+ assert(card(a.id).querySelector('[data-stardust-message-format]')||card(a.id).querySelector('.whitespace-pre-wrap'),'answer message renderer missing');
  assert(sendCalls()[0].payload.models[0].thinking_mode==='disabled'&&!Object.hasOwn(sendCalls()[0].payload.models[0],'streaming_tools'),'tools or thinking route drift');
  await advance(first,firstExchange,b,'running','B newer revision',1,10);await advance(first,firstExchange,a,'running','A independently later seq',2,9);
  await wait(()=>card(a.id).textContent.includes('A independently later seq')&&card(b.id).textContent.includes('B newer revision'),'cross-model revision suppressed text');
@@ -158,8 +184,8 @@ const checks=[];let layout;
  // The server keeps jobs across workspace and window lifetimes; old UI replies
  // must not clear a newly mounted composer or cancel a background request.
  await input('聊天消息','background job');holdAccepted=true;btn('发送').click();await wait(()=>acceptedRelease);const background=latest(first);
- const cancelsBefore=cancelCalls().length,sendsBeforeReopen=sendCalls().length;nav('translation').click();await wait(()=>document.querySelector('[data-stardust-chat-workspace="translation"]'));
- nav('chat').click();await wait(()=>field('聊天消息')&&!field('聊天消息').disabled);await input('聊天消息','new mount draft');
+ const cancelsBefore=cancelCalls().length,sendsBeforeReopen=sendCalls().length;assert(close().disabled,'pending send did not protect native close');nav('translation').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]'),'pending send navigated away');
+ window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>field('聊天消息')&&!field('聊天消息').disabled);await input('聊天消息','new mount draft');
  acceptedRelease();acceptedRelease=null;await pause();await pause();assert(field('聊天消息').value==='new mount draft','old accepted reply cleared new mount draft');
  close().click();await wait(()=>closeCalls===1);assert(cancelCalls().length===cancelsBefore,'close cancelled durable chat job');
  window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>card(background.responses[0].id));
@@ -188,7 +214,7 @@ const checks=[];let layout;
  assert(canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'chapter/Lumos owner changed');
  nav('chat').click();await wait(()=>field('聊天消息'));assert(first.settings.systemPrompt==='ordinary chat prompt','global save mutated existing captured defaults');
  btn('新对话').click();await wait(()=>records.size===2);const fresh=Array.from(records.values()).find(t=>t.id!==first.id);await wait(()=>threadButton(fresh.id)?.getAttribute('aria-current')==='page');
- assert(fresh.settings.systemPrompt==='new independent chat prompt'&&fresh.settings.maxContextMessages===12,'new thread did not capture saved defaults');
+ assert(fresh.settings.systemPrompt==='ordinary chat prompt'&&fresh.settings.maxContextMessages===40,'global defaults overwrote migrated workspace defaults');
  document.querySelector('[data-stardust-request-options]').open=true;
  const picker=document.querySelector('[data-stardust-model-set="stardust-chat-model"]');btn('添加模型',picker).click();await pause();btn('添加模型',picker).click();await pause();assert(btn('添加模型',picker).disabled,'more than four choices permitted');
  await choose('stardust-chat-model-2',['Alpha','c']);await choose('stardust-chat-model-3',['Beta','d']);
@@ -196,9 +222,10 @@ const checks=[];let layout;
  // Empty choices stay empty rather than silently using the chapter route.
  for(let i=0;i<4;i++){picker.querySelector('[aria-label="移除模型 1"]').click();await pause()}
  await input('聊天消息','no implicit route');const sendsBefore=sendCalls().length;btn('发送').click();await wait(()=>document.body.textContent.includes('请选择 1–4 个模型'));assert(sendCalls().length===sendsBefore&&field('聊天消息').value==='no implicit route','empty choices used hidden fallback or discarded draft');
- btn('添加模型',picker).click();await pause();await choose('stardust-chat-model-0',['Alpha','a']);failSend=true;btn('发送').click();await wait(()=>document.body.textContent.includes('provider dispatch failed'));assert(field('聊天消息').value==='no implicit route','send failure lost draft');
- malformedAccepted=true;btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配'));assert(field('聊天消息').value==='no implicit route','malformed ack cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
- checks.push('independent defaults CAS, captured new/existing settings and owner preservation','four-model controls and empty-choice rejection','failed send and malformed acknowledgement preserve draft');
+ btn('添加模型',picker).click();await pause();await choose('stardust-chat-model-0',['Alpha','a']);failSend=true;btn('发送').click();await wait(()=>document.body.textContent.includes('provider dispatch failed')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='no implicit route','send failure lost draft');
+ malformedAccepted=true;btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='no implicit route','malformed ack cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
+ wrongWorkspaceAccepted=true;await input('聊天消息','retain wrong owner draft');btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='retain wrong owner draft','wrong workspace acknowledgement cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
+ checks.push('wrong workspace acknowledgement rejected without clearing draft','global defaults CAS preserves migrated workspace and existing thread settings','four-model controls and empty-choice rejection','failed send and malformed acknowledgement preserve draft');
 
  nav('translation').click();await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
  const translation=Array.from(records.values()).find(t=>t.purpose==='translation');assert(translation.settings.models.length===1&&translation.settings.models[0].model==='translate'&&translation.settings.systemPrompt==='','translation inherited chat/chapter prompt or model');
@@ -208,10 +235,47 @@ const checks=[];let layout;
  await advance(translation,translated,translated.responses[0],'completed','こんにちは\\n世界');await wait(()=>card(translated.responses[0].id)?.textContent.includes('こんにちは'));
  assert(document.querySelector('[data-stardust-exchange-id="'+translated.id+'"]').textContent.includes('英语 → 日语'),'translation exchange language record missing');
  window.remountWorkbench();await wait(()=>nav('translation'));nav('translation').click();await wait(()=>card(translated.responses[0].id)?.dataset.responseStatus==='completed');assert(field('目标语言').value==='ja'&&field('源语言').value==='en','translation language readback lost');
- assert(commands.every(c=>!c.payload.action||c.payload.action.startsWith('stardust_chat_')||c.payload.action==='save_stardust_config'),'unrelated owner mutation');
+ assert(commands.every(c=>!c.payload.action||c.payload.action.startsWith('stardust_chat_')||c.payload.action==='save_stardust_config'||c.payload.action==='stardust_choose_output_directory'),'unrelated owner mutation');
  checks.push('translation raw text, independent model/prompt, languages and persisted result');
+
+ // Export commands identify authoritative durable records, never rendered UI text.
+ nav('chat').click();await wait(()=>threadButton(first.id));threadButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);
+ for(const format of ['markdown','json','html']){await chooseLanguage('对话导出格式',format);const before=exports.length;btn('导出对话').click();await wait(()=>exports.length===before+1&&document.body.textContent.includes('已保存：'));assert(exports.at(-1).threadId===first.id&&exports.at(-1).revision===first.revision&&exports.at(-1).format===format,'authoritative export source lost');}
+ assert(downloads.length===0,'native save also downloaded');
+ exportMode='cancelled';btn('导出对话').click();await wait(()=>document.body.textContent.includes('已取消导出。'));assert(downloads.length===0,'native cancel triggered download');
+ exportMode='error';btn('导出对话').click();await wait(()=>document.body.textContent.includes('native conversation export failed')&&!btn('导出对话').disabled);assert(downloads.length===0,'native failure triggered fallback');
+ exportMode='saved';holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);assert(close().disabled,'export did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]'),'pending export navigated away');exportRelease();exportRelease=null;await wait(()=>!close().disabled&&btn('导出对话')&&!btn('导出对话').disabled);
+ holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);const oldExportRelease=exportRelease;exportRelease=null;window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>threadButton(first.id));threadButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);const freshExportRelease=exportRelease;exportRelease=null;oldExportRelease();await pause();await pause();assert(close().disabled,'old export finally cleared new close guard');freshExportRelease();await wait(()=>!close().disabled&&btn('导出对话')&&!btn('导出对话').disabled);
+ for(const format of ['markdown','json','html']){await chooseLanguage('对话导出格式',format);exportMode='unsupported';const before=downloads.length;btn('导出对话').click();await wait(()=>downloads.length===before+1&&document.body.textContent.includes('已发起浏览器下载：'));assert(canonical(Array.from(new Uint8Array(await downloads.at(-1).blob.arrayBuffer())))===canonical(Array.from(exportBytes(first))),'browser export bytes came from preview');assert(downloads.at(-1).filename.endsWith('.'+({markdown:'md',json:'json',html:'html'}[format])),'export format filename wrong');}
+ for(const mode of ['wrong-source','wrong-revision']){exportMode=mode;const before=downloads.length;btn('导出对话').click();await wait(()=>document.body.textContent.includes('导出来源或版本不匹配')&&!btn('导出对话').disabled);assert(downloads.length===before,'mismatched export created download');}
+ exportMode='saved';checks.push('three native export formats bind authoritative source revision','native export cancel/error never starts browser fallback','pending export protects close/navigation','old export completion cannot clear new mount operation guard','browser fallback downloads exact authoritative bytes in all formats','wrong source/revision rejected before browser download');
+
+ // Named workspace settings are durable metadata. Existing conversations retain
+ // their original settings and memberships across preference edits/removal.
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','研究与摘录');await input('聊天区系统提示词','  workspace prompt <literal>  ');await input('聊天上下文消息上限','18');
+ const defaultsPicker=document.querySelector('[data-stardust-model-set="stardust-workspace-default-model"]');defaultsPicker.querySelector('[aria-label="移除模型 2"]').click();await pause();await choose('stardust-workspace-default-model-0',['Beta','b']);
+ await chooseLanguage('聊天内容格式','plain');await input('聊天字体大小','20');await chooseLanguage('聊天字体','mono');await input('聊天行距','1.9');await chooseLanguage('聊天内容宽度','full');
+ for(const label of ['数学公式','代码高亮','代码自动换行','代码行号']){const element=field(label);const enabled=['代码自动换行','代码行号'].includes(label);if(element.checked!==enabled)element.click();await pause()}
+ btn('选择文件夹').click();await wait(()=>field('聊天导出目录').value==='/fixture/chat-exports');btn('新建聊天区').click();await wait(()=>chatCatalog().workspaces.length===2&&field('聊天区').value===chatCatalog().selectedId&&!close().disabled);
+ const named=chatCatalog().workspaces.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');assert(!threadButton(first.id)&&!threadButton(fresh.id),'other workspace conversations visible');
+ btn('新对话').click();await wait(()=>Array.from(records.values()).some(t=>t.workspaceId===named.id)&&field('聊天消息')&&!field('聊天消息').disabled);const namedThread=Array.from(records.values()).find(t=>t.workspaceId===named.id);
+ assert(canonical(namedThread.settings)===canonical(named.settings)&&namedThread.workspaceId===named.id,'new conversation did not capture workspace defaults');const createCommand=commands.filter(c=>c.payload.action==='stardust_chat_create').at(-1).payload;assert(createCommand.workspace_id===named.id&&createCommand.workspace_revision===named.revision&&!Object.hasOwn(createCommand,'settings'),'workspace create payload not bound');
+ await input('聊天消息','**exact raw** <tag>');btn('发送').click();await wait(()=>namedThread.exchanges.length===1&&!field('聊天消息').disabled);const namedExchange=latest(namedThread);assert(namedExchange.responses.length===1&&namedExchange.responses[0].route.provider==='Beta','workspace default route lost');
+ await advance(namedThread,namedExchange,namedExchange.responses[0],'completed','**literal reply** <tag>');await wait(()=>card(namedExchange.responses[0].id)?.dataset.responseStatus==='completed');const rendered=card(namedExchange.responses[0].id).querySelector('[data-stardust-message-format]');assert(rendered.dataset.stardustMessageFormat==='plain'&&rendered.textContent==='**literal reply** <tag>'&&!rendered.querySelector('strong'),'workspace render mode not applied');assert(getComputedStyle(rendered).fontSize==='20px'&&getComputedStyle(rendered).lineHeight==='38px'&&document.querySelector('[data-stardust-chat-width]').dataset.stardustChatWidth==='full','workspace display styles not applied');
+ window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>field('聊天区')?.value===named.id&&card(namedExchange.responses[0].id));assert(field('聊天内容格式').value==='plain'&&field('聊天字体大小').value==='20'&&field('聊天字体').value==='mono'&&field('聊天导出目录').value==='/fixture/chat-exports','workspace preferences not retained after remount');
+ checks.push('named workspace model/prompt/context/display/output directory persist','new thread captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
+
+ await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','研究区已保存');holdWorkspace=true;btn('保存聊天区设置').click();await wait(()=>workspaceRelease);assert(close().disabled,'pending preference CAS did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]')&&field('聊天区').disabled,'pending preferences allowed navigation/switch');workspaceRelease();workspaceRelease=null;await wait(()=>!close().disabled&&field('聊天区名称').value==='研究区已保存');assert(canonical(namedBackground)===canonical(backgroundBefore)&&cancelCalls().length===cancelBaseline&&canonical(first.settings)===canonical(oldSettings),'preferences mutated active or existing journal');
+ await chooseLanguage('聊天区','default');await wait(()=>threadButton(first.id)&&!threadButton(namedThread.id));assert(active(namedBackground.responses[0])&&cancelCalls().length===cancelBaseline,'workspace switch cancelled hidden background answer');await advance(namedThread,namedBackground,namedBackground.responses[0],'completed','completed while hidden');await pause();assert(!card(namedBackground.responses[0].id),'hidden workspace event rendered in default');await chooseLanguage('聊天区',named.id);await wait(()=>card(namedBackground.responses[0].id)?.dataset.responseStatus==='completed');
+ checks.push('preference CAS protects close/navigation and leaves active journals untouched','workspace switch preserves background answer and identity filtering');
+
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','keep failed draft');saved.stardust.workbench.chatWorkspaces.revision++;btn('保存聊天区设置').click();await wait(()=>document.body.textContent.includes('stale chat workspace revision')&&!close().disabled);assert(field('聊天区名称').value==='keep failed draft','CAS failure discarded preference draft');btn('重新读取').click();await wait(()=>!field('聊天区').disabled);directoryMode='cancelled';btn('选择文件夹').click();await wait(()=>document.body.textContent.includes('已取消选择文件夹。'));assert(field('聊天导出目录').value==='/fixture/chat-exports','directory cancel erased setting');directoryMode='selected';
+ btn('移除聊天区').click();await wait(()=>btn('确认移除聊天区'));btn('确认移除聊天区').click();await wait(()=>chatCatalog().workspaces.length===1&&field('聊天区').value==='default'&&threadButton(namedThread.id));assert(records.has(namedThread.id)&&namedThread.workspaceId===named.id&&namedBackground.responses[0].status==='completed','removing preferences deleted or changed journal');
+ assert(saved.stardust.workbench.chat.systemPrompt==='new independent chat prompt'&&saved.stardust.workbench.translation.targetLanguage==='ja'&&canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'workspace mutation leaked into global defaults or owners');
+ checks.push('stale CAS preserves editable draft','directory cancel preserves persisted output hint','removing preferences retains orphan histories under default','workspace edits preserve independent defaults and other owners');
  const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,threadCount:records.size,sends:sendCalls().length,cancels:cancelCalls().length,layout,checks});document.body.append(evidence);
-})().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:document.querySelector('[data-stardust-chat-workspace] [role="status"]')?.textContent,checks});document.body.append(evidence)});
+})().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:document.querySelector('[data-stardust-chat-workspace] [role="status"]')?.textContent,lastSend:sendCalls().at(-1)?.payload,malformedAccepted,translationRecords:Array.from(records.values()).filter(t=>t.purpose==='translation'),checks});document.body.append(evidence)});
 `);
 let server;
 try {
@@ -239,7 +303,7 @@ try {
   const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
   if (!match) throw new Error("No rendered chat evidence: " + errors.slice(-1200));
   const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
-  console.log(JSON.stringify({ ...result, productionCss: cssName }, null, 2));
+  console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
   if (!result.passed) throw new Error(result.error);
 } finally {
   if (server) await new Promise((done) => server.close(done));
