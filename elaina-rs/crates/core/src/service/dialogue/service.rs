@@ -341,7 +341,8 @@ impl LumosDialogueService {
             reply_plan.max_beats(),
             &config.companion.tts_speech_language,
         )
-        .with_life_state(prompt.life_state.clone());
+        .with_life_state(prompt.life_state.clone())
+        .with_emotion_style(config.companion.effective_emotion_decoration_style());
         parser.push(&raw)?;
         let output = parser.finish()?;
         let actual_zh_chars = output.spoken_zh().chars().count();
@@ -997,7 +998,8 @@ impl LumosDialogueService {
                     companion_reply_plan.max_beats(),
                     &config.companion.tts_speech_language,
                 )
-                .with_life_state(prompt.life_state.clone()),
+                .with_life_state(prompt.life_state.clone())
+                .with_emotion_style(config.companion.effective_emotion_decoration_style()),
             );
             let mut stream_emitter = DialogueTurnStreamEmitter::new(
                 event_bus.clone(),
@@ -2127,6 +2129,31 @@ mod tests {
         assert!(wire.get("spokenZh").is_some());
         assert!(wire.get("narrationZh").is_none());
         assert!(wire.get("mode").is_none());
+    }
+
+    #[test]
+    fn companion_decoration_reaches_live_events_without_entering_speech() {
+        for style in ["natural", "lively", "restrained"] {
+            let display = if style == "natural" { "欢迎回来 😊 (≧▽≦)" } else { "欢迎回来。" };
+            let raw = serde_json::json!({
+                "type":"companion_beat", "schemaId": crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID,
+                "sequence":1,"spokenZh":display,"speech":"お帰りなさい。","speechLanguage":"ja",
+                "emotion":"Happy","motion":"none","pauseAfterMs":0,"finalBeat":true,
+            }).to_string();
+            let mut parser = CompanionBeatStreamParser::new(2, "ja").with_emotion_style(style);
+            let beats = parser.push(&raw).unwrap();
+            let (event_bus, mut rx) = EventBus::new(8);
+            let mut emitter = DialogueTurnStreamEmitter::new(event_bus, None, "default".into(), "turn-decoration".into(), "ja".into(), 2, std::time::Instant::now());
+            emitter.publish(&DialogueBeatBatch::Companion(beats)).unwrap();
+            let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap() else { panic!("expected live beat") };
+            let output = parser.finish().unwrap();
+            let mut reply = companion_output_to_reply(&output, "ja", "Happy", crate::interface::reply::TurnOrigin::Direct, false);
+            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_style(style).process(&mut reply).unwrap();
+            assert_eq!(beat.spoken_zh, reply.display_zh);
+            assert_eq!(beat.speech, "お帰りなさい。");
+            assert_eq!(reply.voice_text, "お帰りなさい。");
+            assert_eq!(crate::service::dialogue::reply_pipeline::emotion_decoration::has_decorations(&beat.spoken_zh), style != "restrained");
+        }
     }
 
     #[test]

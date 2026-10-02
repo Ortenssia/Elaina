@@ -82,7 +82,7 @@ impl LumosPromptContract {
 
 硬约束：
 1. sequence 从 1 严格递增；本轮最多 {max_beats} 个 beat；只有最后一个 beat 的 finalBeat=true，之后不得输出任何内容。
-2. spokenZh 只写角色真正说出口的简体中文台词，不得含旁白、环境描写、动作说明、舞台指令、导演说明或日语主导文本。
+2. spokenZh 是气泡显示字段，以角色真正说出口的简体中文台词为主体，可按当前情绪风格保留 Emoji 或颜文字；这些显示装饰不是旁白或动作说明。不得含旁白、环境描写、动作说明、舞台指令、导演说明或日语主导文本。
 3. 中文显示字段可遵循情绪风格使用 Emoji 或颜文字；这些装饰只属于显示，绝不能复制进 speech。speechLanguage 必须固定为 "{voice_language}"；speech 必须是与 spokenZh 语义一致、纯净可朗读的{voice_name}，不得含 Markdown、emoji、括号旁白或动作。
 4. emotion 只能是 Normal, Happy, Teasing, Sulking, Angry, Proud；motion 只能是安全的小写英文角色动作 ID。
 5. pauseAfterMs 为 0..1500。先输出首个完整的 spoken beat；如果已经答完，它可以是唯一的 beat。需要继续时再逐段输出，不要把长回答塞进一个超长 beat。语义连贯的一句或相邻短句应保持在同一个 beat，不要按逗号或排版换行拆开。speech 使用自然口语和正常标点，由语音模型表达句内停顿；不要靠反复省略号、破折号或换行安排节奏。pauseAfterMs 表示音频结束后额外等待的时间，连续说话和最后一个 beat 应为 0；只有明确的段落转折、思考或戏剧性停顿才填写非零值，不要给每句固定追加静音。

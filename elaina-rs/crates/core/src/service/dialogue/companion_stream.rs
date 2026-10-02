@@ -10,6 +10,7 @@ use crate::domain::life::presentation::CompanionStateSnapshot;
 
 use crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID;
 use crate::service::dialogue::language_guard::looks_like_japanese;
+use crate::service::dialogue::reply_pipeline::emotion_decoration::{has_decorations, EmotionDecoration};
 use crate::service::ndjson::{
     complete_json_object_len, contains_han, normalize_voice_language, reject_unknown_fields,
     require_fields, valid_motion,
@@ -73,6 +74,8 @@ pub struct CompanionBeatStreamParser {
     needs_separator: bool,
     life_state: Option<CompanionStateSnapshot>,
     motions_used: u8,
+    decoration: EmotionDecoration,
+    decoration_seen: bool,
 }
 
 impl CompanionBeatStreamParser {
@@ -90,11 +93,18 @@ impl CompanionBeatStreamParser {
             needs_separator: false,
             life_state: None,
             motions_used: 0,
+            decoration: EmotionDecoration::new("natural"),
+            decoration_seen: false,
         }
     }
 
     pub fn with_life_state(mut self, state: Option<CompanionStateSnapshot>) -> Self {
         self.life_state = state;
+        self
+    }
+
+    pub fn with_emotion_style(mut self, style: &str) -> Self {
+        self.decoration = EmotionDecoration::new(style);
         self
     }
 
@@ -223,6 +233,15 @@ impl CompanionBeatStreamParser {
             beat.speech_language = language.into();
         }
         self.validate(&mut beat)?;
+        // Apply display preferences before both the live event and final output
+        // receive this beat. Only the last beat fills a missing lively decoration
+        // so earlier model-authored decorations are neither duplicated nor lost.
+        beat.spoken_zh = self.decoration.display_text(
+            &beat.spoken_zh,
+            &beat.emotion,
+            beat.final_beat && !self.decoration_seen,
+        );
+        self.decoration_seen |= has_decorations(&beat.spoken_zh);
         self.next_sequence = self.next_sequence.saturating_add(1);
         self.terminal_seen = beat.final_beat;
         self.output.beats.push(beat.clone());
@@ -290,6 +309,48 @@ impl CompanionBeatStreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lively_decoration_is_part_of_emitted_and_stored_final_beat() {
+        let mut parser = CompanionBeatStreamParser::new(3, "ja").with_emotion_style("lively");
+        let first = parser.push(&(line(1, false) + "\n")).unwrap();
+        assert!(!has_decorations(&first[0].spoken_zh));
+        let wire = line(2, true);
+        let split = wire.find("spokenZh").unwrap();
+        assert!(parser.push(&wire[..split]).unwrap().is_empty());
+        let last = parser.push(&wire[split..]).unwrap();
+        assert!(has_decorations(&last[0].spoken_zh));
+        assert_eq!(last[0].speech, "もちろん、あなたのことは覚えていますよ。");
+        let output = parser.finish().unwrap();
+        assert_eq!(output.beats, [first, last].concat());
+        let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply { display_zh: output.spoken_zh(), mood: "Happy".into(), ..Default::default() };
+        use crate::service::dialogue::reply_pipeline::ReplyProcessor;
+        EmotionDecoration::new("lively").process(&mut reply).unwrap();
+        assert_eq!(reply.display_zh, output.spoken_zh());
+    }
+
+    #[test]
+    fn earlier_model_decoration_suppresses_lively_fallback_on_later_beats() {
+        for decoration in ["😊", "(≧▽≦)"] {
+            let mut parser = CompanionBeatStreamParser::new(2, "ja").with_emotion_style("lively");
+            let mut value: Value = serde_json::from_str(&line(1, false)).unwrap();
+            value["spokenZh"] = format!("欢迎回来 {decoration}").into();
+            assert!(has_decorations(&parser.push(&(value.to_string() + "\n")).unwrap()[0].spoken_zh));
+            assert_eq!(parser.push(&line(2, true)).unwrap()[0].spoken_zh, "我当然记得你。");
+            assert_eq!(parser.finish().unwrap().beats.len(), 2);
+        }
+    }
+
+    #[test]
+    fn restrained_stream_removes_only_display_decoration_before_emission() {
+        let mut value: Value = serde_json::from_str(&line(1, true)).unwrap();
+        value["spokenZh"] = "我记得（上周）的事情。👩🏽‍💻 (≧▽≦)".into();
+        let mut parser = CompanionBeatStreamParser::new(2, "ja").with_emotion_style("restrained");
+        let emitted = parser.push(&value.to_string()).unwrap();
+        assert_eq!(emitted[0].spoken_zh, "我记得（上周）的事情。");
+        assert_eq!(emitted[0].speech, "もちろん、あなたのことは覚えていますよ。");
+        assert_eq!(parser.finish().unwrap().beats, emitted);
+    }
 
     #[test]
     fn tired_stream_keeps_happy_emotion_and_limits_motion_across_beats() {
