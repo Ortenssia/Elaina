@@ -66,24 +66,32 @@ pub fn run() -> i32 {
     }
     drop(index);
     let asset_count = names.len();
+    let outcome = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1));
+    let reported_outcome = outcome.clone();
     let application = tauri::Builder::default().setup(move |app| {
         let native_frame = elaina_tauri::window_manager::verify_stardust_frame(app.handle())
             .map_err(std::io::Error::other)?;
         let handle = app.handle().clone();
+        let reported_outcome = reported_outcome.clone();
         tauri::async_runtime::spawn(async move {
-            let result = tokio::time::timeout(std::time::Duration::from_secs(60), elaina_core::ops::reliability::run(true)).await;
+            let seconds = if std::env::var_os("ELAINA_CODE_HARNESS_FIXTURE_ROOT").is_some() { 600 } else { 60 };
+            let result = tokio::time::timeout(std::time::Duration::from_secs(seconds), elaina_core::ops::reliability::run(true)).await;
             let (code, report) = match result {
                 Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"native_stardust_frame":native_frame,"core":core})),
                 Ok(Err(error)) => (1, serde_json::json!({"ok":false,"error":error.to_string()})),
                 Err(_) => (1, serde_json::json!({"ok":false,"error":"Native fixture timed out"})),
             };
             println!("{}", report);
+            reported_outcome.store(code, std::sync::atomic::Ordering::Release);
             handle.exit(code);
         });
         Ok(())
     }).build(context);
     match application {
-        Ok(app) => app.run_return(|_, _| {}),
+        Ok(app) => {
+            app.run_return(|_, _| {});
+            outcome.load(std::sync::atomic::Ordering::Acquire)
+        }
         Err(error) => {
             eprintln!("Reliability smoke failed to build native app: {error}");
             1

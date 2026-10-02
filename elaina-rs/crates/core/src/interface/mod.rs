@@ -26,6 +26,7 @@ pub mod semantic_events;
 pub mod social_account;
 pub mod speech_stream;
 pub mod stardust_agent;
+pub mod stardust_code;
 pub mod stardust_drawing;
 pub mod stardust_resources;
 pub mod vision;

@@ -17,6 +17,7 @@ assert.deepEqual(runtime.normalizeStardustConfig({}).workbench, {
   translation: { defaultModels: [], sourceLanguage: "auto", targetLanguage: "zh" },
   drawing: { defaultModel: null },
   agent: { defaultModel: null },
+  code: { defaultPluginId: "", defaultModel: null, defaultReasoning: null },
 }, "Legacy configs must not inherit chapter/Lumos models or prompts");
 const additive = runtime.normalizeStardustConfig({ workbench: { future: "keep", chat: { future: "keep-chat" }, translation: { future: "keep-translation" } } });
 assert.equal(additive.workbench.future, "keep");

@@ -20,6 +20,7 @@ import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAgentAssistant, StardustAgentAssistantDraft, StardustAgentStartRequest, StardustAgentTask, StardustAgentToolInfo } from "./stardustAgentTypes";
+import type { StardustCodeCatalogEntry, StardustCodeCustomRegisterRequest, StardustCodeHistoryPage, StardustCodeInstallRequest, StardustCodePermissionAnswer, StardustCodePlugin, StardustCodePluginSaveRequest, StardustCodeRuntimeDiscovery, StardustCodeRuntimeSelection, StardustCodeSendRequest, StardustCodeSession, StardustCodeSessionSummary, StardustCodeStartRequest, StardustCodeWorkspace, StardustCodeWorkspaceRequest } from "./stardustCodeTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1630,6 +1631,27 @@ export const commandBus = {
     }),
 
   getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
+  getStardustCodeCatalog: () => dispatchProtocolPayload<StardustCodeCatalogEntry[]>("runtime.elaina", "settings_read", { scope: "stardust_code_catalog" }),
+  getStardustCodePlugins: () => dispatchProtocolPayload<StardustCodePlugin[]>("runtime.elaina", "settings_read", { scope: "stardust_code_plugins" }),
+  getStardustCodeWorkspaces: () => dispatchProtocolPayload<StardustCodeWorkspace[]>("runtime.elaina", "settings_read", { scope: "stardust_code_workspaces" }),
+  getStardustCodeSessions: () => dispatchProtocolPayload<StardustCodeSessionSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_code_sessions" }),
+  getStardustCodeSession: (sessionId: string) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_read", { scope: "stardust_code_session", session_id: sessionId }),
+  getStardustCodeHistory: (sessionId: string, afterSeq = 0, limit = 64) => dispatchProtocolPayload<StardustCodeHistoryPage>("runtime.elaina", "settings_read", { scope: "stardust_code_history", session_id: sessionId, after_seq: afterSeq, limit }),
+  discoverStardustCodeRuntime: (runtime: StardustCodeRuntimeSelection) => dispatchProtocolPayload<StardustCodeRuntimeDiscovery>("runtime.elaina", "settings_write", { action: "stardust_code_runtime_discover", runtime }),
+  installStardustCodePlugin: (request: StardustCodeInstallRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_install", request }),
+  registerStardustCodeCustom: (request: StardustCodeCustomRegisterRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_custom_register", request }),
+  saveStardustCodePlugin: (request: StardustCodePluginSaveRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_save", request }),
+  probeStardustCodePlugin: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_probe", plugin_id: pluginId, expected_revision: expectedRevision }),
+  removeStardustCodePlugin: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean; removed: boolean }>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_remove", plugin_id: pluginId, expected_revision: expectedRevision }),
+  prepareStardustCodeWorkspace: (request: StardustCodeWorkspaceRequest) => dispatchProtocolPayload<StardustCodeWorkspace>("runtime.elaina", "settings_write", { action: "stardust_code_workspace_prepare", request }),
+  startStardustCodeSession: (request: StardustCodeStartRequest) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_start", request }),
+  sendStardustCodePrompt: (request: StardustCodeSendRequest) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_send", request }),
+  answerStardustCodePermission: (request: StardustCodePermissionAnswer) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_permission_answer", request }),
+  cancelStardustCodeTurn: (sessionId: string, turnId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_cancel", session_id: sessionId, turn_id: turnId, expected_revision: expectedRevision }),
+  closeStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_close", session_id: sessionId, expected_revision: expectedRevision }),
+  resumeStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_resume", session_id: sessionId, expected_revision: expectedRevision }),
+  deleteStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean; removed: boolean }>("runtime.elaina", "settings_write", { action: "stardust_code_session_delete", session_id: sessionId, expected_revision: expectedRevision }),
+
   getStardustAgentAssistants: () => dispatchProtocolPayload<StardustAgentAssistant[]>("runtime.elaina", "settings_read", { scope: "stardust_agent_assistants" }),
   getStardustAgentAssistant: (assistantId: string) => dispatchProtocolPayload<StardustAgentAssistant>("runtime.elaina", "settings_read", { scope: "stardust_agent_assistant", assistant_id: assistantId }),
   getStardustAgentTools: () => dispatchProtocolPayload<StardustAgentToolInfo[]>("runtime.elaina", "settings_read", { scope: "stardust_agent_tools" }),

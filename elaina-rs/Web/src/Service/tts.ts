@@ -157,11 +157,18 @@ export interface StardustAgentDefaults {
   defaultModel: { provider: string; model: string; thinkingMode?: string | null } | null;
 }
 
+export interface StardustCodeDefaults {
+  defaultPluginId: string;
+  defaultModel: { provider: string; model: string } | null;
+  defaultReasoning: string | null;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
   agent: StardustAgentDefaults;
+  code: StardustCodeDefaults;
 }
 
 export interface StardustConfig {
@@ -411,6 +418,12 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
       agent: {
         ...config.workbench?.agent,
         defaultModel: config.workbench?.agent?.defaultModel ? { ...config.workbench.agent.defaultModel } : null,
+      },
+      code: {
+        ...config.workbench?.code,
+        defaultPluginId: config.workbench?.code?.defaultPluginId ?? "",
+        defaultModel: config.workbench?.code?.defaultModel ? { ...config.workbench.code.defaultModel } : null,
+        defaultReasoning: config.workbench?.code?.defaultReasoning ?? null,
       },
     },
     promptPresets: {

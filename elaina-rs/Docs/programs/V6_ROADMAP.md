@@ -5191,3 +5191,344 @@ unknown effects must be reviewed before explicit retry. Live paid-model quality,
 other OS packaging and long-duration soak remain unverified. The remaining
 full-goal update is Agent Code and genuinely installed/configurable Pi and
 DeepSeek Harness plugins. This completed update must commit/push before it starts.
+
+### Stardust Agent Code and managed harness plugins — implementation plan
+
+Scope: finish the platform's independent coding workspace with real managed
+Pi RPC and official DeepSeek Harness ACP plugins. Install pinned releases,
+probe their actual runtime/protocol, persist plugin configuration, prepare a
+reviewable isolated Git workspace, start and continue coding sessions, display
+ordered model/tool history and real permission requests, cancel a turn and stop
+a session, retain changes/history, and resume explicitly without replaying a
+prompt. No companion task/profile, character, RP owner or World dependency.
+Preserve the master plan's custom launch configuration requirement through a
+user-registered existing ACP executable/argument array with a real keyless
+initialize probe, the same advertised automation protocol and explicit trust.
+Do not generalize this to unverified arbitrary harness protocols. Plugin removal
+removes only owned installation/registration and retains history/workspaces.
+
+Affected surfaces: neutral interface DTO/ports, independent Stardust code
+service and JSON journal, managed install/process/protocol infrastructure,
+runtime command/composition/authorization entries, dedicated Code workspace
+controller/UI, executable rendered and native acceptance suites. Reuse common
+provider settings and authorization/audit mechanisms, not the legacy global
+coding-session controller or one-shot/log-inferred process adapter.
+
+Path/OS compatibility: derive storage and Plugins/StardustCoding paths from
+the runtime root; choose/discover Node/npm executables without workstation
+constants. Require Node >=22.19. Installed package entrypoints and dependency
+closure are validated. Hide tree termination/platform behavior behind explicit
+Windows/Unix helpers and report unsupported/degraded cases. Child environments
+are cleared and rebuilt from OS essentials plus explicitly selected live
+credentials. Launch DSH in an owned empty control directory to avoid implicit
+project .env loading; isolate both native home/session directories. A worktree
+and application permission gate do not constitute an OS sandbox.
+
+Implementation: freeze strict typed DTOs and command contracts before parallel
+implementation. Own state under Data/Runtime/Stardust/code, pinned Pi
+@earendil-works/pi-coding-agent@1.0.0 and DSH
+@deepseek-ai/dsh@0.2.0-rc.2 under Plugins/StardustCoding. Stage install with
+scripts disabled, retained optional platform packages, version/bin/protocol
+checks and atomic ready publication; installation failure is visible and
+cannot create an enabled fake adapter. Persist canonical workspace roots and
+check every Git result; never fall back to the source checkout when worktree
+creation fails. Preserve modified workspaces and explicit cleanup only.
+
+Use retained child handles and continuous bounded JSONL RPC/ACP pipes with
+request correlation, separate stderr, exact native turn settlement and actual
+exit status. Pi acceptance is not completion: wait for agent_settled and clear
+queues before abort. Use explicit model/reasoning configuration and isolated,
+key-reference-only native configuration. DeepSeek ACP prompt responses settle
+turns, and advertised model options are authoritative. Resume uses actual
+native session identifiers, never automatic prompt replay. Every new turn
+captures current settings; changed credentials/endpoint require a safely
+restarted idle native session, while in-flight connection input stays frozen.
+
+Journal proposals, attempts, bounded output, permission tickets and receipts
+before the next effect/ack boundary. Permissions bind the exact process,
+session, turn, call, request/options and record revision; consume before reply,
+deny on persistence failure/cancel/timeout, ignore late answers. Pi's managed
+extension gates write/edit/shell and denies unknown tools. DSH's native
+required-operation policy is reported accurately unless an explicit managed
+all-mutation gate is installed and verified. No editable approval IDs or
+claims that every stock DSH workspace write requires approval. Register/audit
+coding effects through the canonical governance path. Restart interrupts active
+records and seals unresolved tools unknown; no PID reattachment or replay.
+
+Verification: owned storage/CAS/recovery/failure tests; real Git worktree
+creation and failure preservation; installer validation and keyless probes;
+actual installed pinned RPC/ACP processes with local deterministic model
+transport to verify accepted/running/settled distinction, tool output,
+permission allow/reject/late-answer binding, multi-turn continuity, environment
+isolation, cancellation/exit/stop, explicit resume and credential-free journals.
+Adversarial protocol fragmentation, stale callbacks, bounded frames/output,
+disk failure and process crash must fail truthfully. Full relevant shared/core
+regressions, cargo check --workspace, full Web gates/build and rendered actual
+App Code workflow. Root serializes all Cargo/native deploy work and freezes
+Rust sources while it runs.
+
+Real-run/Startup plan: rebuild current Windows debug app via supported
+scripts/deploy-debug.ps1, sync repository Startup, run hidden exact-artifact
+runtime commands and require exit0, ok=true, all new Code flags and prior
+platform flags. Prove Lumos/global state and unrelated bytes are unchanged;
+retain installation, process/protocol and audit evidence. Record exact hashes,
+results/problems/limits and task-only commit/push.
+
+Rollback/follow-up risks: installation needs reachable npm and a compatible
+local Node runtime; unsupported routes must reject before effect. Installed
+harnesses run with OS user permissions and external providers may continue
+charged work after local cancellation. Preserve working changes and failed
+journals instead of destructive reset. Live paid-model quality, other OS
+packaging and long-duration soak are outside deterministic acceptance evidence.
+
+Native compatibility amendment before the UI/acceptance change: the pinned
+DSH new-file write implementation publishes with fs.link(temp, target). The
+actual repository volume is exFAT, which does not support this hard-link step;
+the original schema and path were valid. Preserve upstream atomic/no-replace
+semantics rather than silently patching the package. Verify real file creation
+through its advertised stock pwsh/bash tool with native required-operation
+allow/reject and actual bytes/receipts. Show the built-in write filesystem limit
+in the DSH plugin UI without a workstation path or an automatic fallback claim.
+Record this remaining upstream compatibility limit separately from successful
+managed native execution and permission evidence.
+
+Acceptance-runner amendment before its timeout change: a fresh production
+installation of two pinned npm dependency closures cannot reliably fit the
+existing sixty-second hidden smoke budget. Keep that default for ordinary
+fixtures; when the explicitly supplied ELAINA_CODE_HARNESS_FIXTURE_ROOT selects
+the managed harness proof, use a bounded six-hundred-second debug smoke budget.
+This changes only the debug artifact acceptance runner, not application model,
+tool, installation or user-session timeouts. Retain actual process exit and all
+required flags; extend no success criteria and do not infer completion from time.
+
+### Stardust Agent Code and managed harness plugins — verification checkpoint
+
+Commit name: `feat(stardust): add managed coding harness workspace`.
+
+Implemented independent Code catalog, workspaces, session/turn journals and
+ordered paged history under Data/Runtime/Stardust/code. Managed plugins use
+Plugins/StardustCoding; pinned Pi RPC, DeepSeek ACP and explicitly registered
+existing ACP launchers share typed owner ports, not the legacy global coding
+controller. The UI provides installation, discovery/probe, CAS configuration,
+enable/remove, independent defaults, actual Git worktree preparation, explicit
+model/reasoning, native permissions, multi-turn continuation, turn cancellation,
+session close and native resume. Removal retains history and working changes.
+
+The service journals frozen per-turn plugin/workspace provenance, captures
+current connections at each new admission, and safely restarts an idle native
+session after credential/endpoint changes. Permissions bind actual native IDs,
+options, generations and durable tickets; consumption precedes the reply.
+One-use host scopes use the canonical authorization/audit path. Pending tools
+are sealed on cancellation/recovery without prompt replay or PID reattachment.
+Native exits update idle session status rather than preserving a fake ready
+state. Child environments and native homes are owned; native configuration
+contains environment references rather than literal selected credentials.
+Known credentials are masked across text batch boundaries and in receipts;
+credential-bearing native identities/arguments are rejected before publication.
+
+Problems found and resolved so far: early native compilation exposed provenance
+borrow conflicts, missing request/turn initializer fields and serialization of
+a deliberately nonserializable event wrapper. Workspace compilation then found
+an acceptance MutexGuard extending across an await; a lexical scope corrected
+the Send contract. No failed test was excluded. A real rendered controller
+remount reproduced an old finally callback clearing a newer parent write guard;
+the callback now checks the captured generation and has an executable regression.
+The actual DSH ACP profile emits committed assistant updates; its cancellation
+fixture now waits for the real held HTTP request rather than inventing a token
+preview. Pi cancellation still waits for its actual native streamed prefix.
+
+Windows native verification passed 13 owned lifecycle/storage tests,14 adapter
+tests including retained Node ACP processes and fragmented credential output,
+1 one-use host scope test,14 existing Agent regressions,17 workbench regressions
+and17 settings regressions:76 passing cases. Storage corruption/symlink/atomic
+publication recovery is covered in the owned service suite; the separate
+database-module filter selected zero standalone tests and is not counted as
+coverage. The repaired final cargo check --workspace passed exit0. One existing
+ExplicitAgentOutcome dead-code warning remains in the ordinary core build.
+
+Final full Web build and all production gates passed. The final actual App Code
+suite passed30 groups; five previously passed suites on the identical final CSS
+contribute10 settings/frame,13 chat,16 resources,17 drawing and22 Agent groups,
+for108 rendered groups. Embedded bundle inputs are index-DPmGtwEV.css,
+index-D3KWFABg.js and DialoguePlatform-SekM5B_M.js. This checkpoint does not yet
+claim Startup sync or exact-artifact managed installation/acceptance; those
+results must be appended after the retained native build and real smoke exit.
+
+Exact-artifact failure amendment before the runner correction: the first smoke
+reported a failed Code runtime prerequisite while the native process returned0.
+The wrapper correctly rejected the contradictory result. Persist the computed
+fixture outcome independently of Tauri run_return and return that outcome from
+the debug runner. Include the discovery diagnostic in the owned acceptance
+failure instead of discarding it. Correct only the ignored WSL-to-Windows test
+launcher's native tool PATH/PATHEXT; keep production discovery configurable and
+free of this workstation's executable paths. Repeat the real artifact proof.
+
+Native-path repair amendment before infrastructure edits: with the corrected
+launcher and Node24.11.0, the real production npm-version subprocess rejects
+the canonical Windows verbatim script path with EISDIR/lstat at the drive root.
+Reproduce normal versus verbatim CLI paths outside Rust. Retain canonical paths
+for ownership checks; convert only managed generated external-tool/config/env
+paths through a Windows compatibility boundary (and identity on other systems).
+Reuse an existing suitable path helper if available. Cover real Node npm CLI
+execution and all managed entry/extension/patch/session path construction; do
+not rewrite arbitrary user custom argv, hardcode a drive, patch vendor packages
+or loosen journal/worktree ownership. Run affected native adapter tests, rebuild
+the debug artifact and repeat the actual fresh-install proof.
+
+Git ownership compatibility amendment before infrastructure edits: the fresh
+production install reaches real managed worktree preparation, but native Git
+rejects the generated repository on exFAT because the filesystem cannot record
+ownership. Keep owned empty global/system Git configuration. Supply a protected
+per-invocation safe.directory for only the exact canonical explicitly selected
+source or exact owned worktree. Native harness child environments receive only
+the exact verified prepared worktree through GIT_CONFIG_COUNT/KEY_0/VALUE_0.
+Never mutate global trust or allow wildcards, parent trust or inherited Git
+settings. Reserve custom GIT_ credential/endpoint variable names so they cannot
+overwrite the owned scope. Add real Git prepare/verify and environment isolation
+regressions, reproduce against the failed owned directory, then run affected
+native tests, workspace check, supported deploy and a new fresh-install matrix.
+
+Native environment proof amendment before the next acceptance repair: the
+rebuilt artifact passes real Git preparation and Pi read/write allow/reject,
+but CHECK_ENV's actual bash tool receipt is an error127 (`node` not found),
+not a successful receipt or a JSON parsing ambiguity. Inspect the pinned
+shell selection and PATH handling, then make the real probe use the discovered
+selected runtime with portable native quoting. If production omitted the
+selected toolchain from its owned shell environment, repair only that omission.
+Do not inherit shell profiles/credentials, fabricate a receipt, weaken the
+expected home/workspace/environment values or change native permissions.
+Require a successful correlated actual receipt and keep bounded kind/status
+diagnostics on failure. Add the directly relevant shell/probe regression before
+workspace check, supported rebuild and a new complete fresh-install matrix.
+
+Windows native shell amendment before the next infrastructure change: the
+strict real receipt now identifies a failed Pi bash call unable to execute the
+selected D:/... native Node path. The same pinned operation succeeds with Git
+Bash, so confirm the actual stock shell selection and bind a suitable existing
+native shell using the upstream supported shellPath setting on Windows.
+Discover its installation dynamically from the real Git executable/exec-path
+or registered installation, canonicalize and verify the existing native Bash;
+keep the binding private unless an explicit runtime selection is necessary.
+Do not hardcode a drive, mutate global PATH/settings, patch vendor packages,
+use WSL as an interchangeable native shell, or fabricate the environment proof.
+Preserve owned home/worktree, selected Node, permission and receipt checks.
+Add directly relevant native discovery/binding regressions, then run affected
+tests, workspace check, supported deploy and a new full fresh-install proof.
+
+Native cancellation proof amendment before the next acceptance repair: the
+strict managed run now reaches Pi's held-operation cancellation and times out
+after65 seconds. Determine whether native abort was sent, or whether the proof
+waited indefinitely for a small observer text batch that the real adapter can
+legitimately buffer. Use actual HTTP operation admission/flush as the trigger
+for both native kinds if confirmed; preserve real native cancellation and
+terminal Cancelled status, bounded settlement, explicit close/resume and no
+prompt replay. Do not fabricate a preview, manufacture completion, extend the
+deadline to conceal an unissued abort or loosen credential-output protection.
+Add a directly relevant held-operation proof regression and repeat affected
+tests, workspace check, supported build and complete native fresh installation.
+
+DeepSeek protocol waiter amendment before diagnostic infrastructure changes:
+both fixed packages now install, but the production DSH probe reports an
+unlabelled protocol timeout. A direct real pinned process using the generated
+patch and owned environment completes initialize, session/new and model config
+in under6 seconds, with both legal ID forms. Preserve the current correct ID
+contract and deadlines. Add bounded request-stage/ID diagnostics without
+payloads or credentials, distinguishing missing native response from a pending
+pre-response observer barrier. Trace the real notification/response ordering
+and repair only a demonstrated production waiter/barrier deadlock, with an
+actual retained-process ordering regression. Keep durable observer receipts
+before terminal completion. Then repeat affected tests, workspace check,
+supported build and the complete native installation/continuation proof.
+
+Managed history proof amendment before the next acceptance-only repair: the
+diagnostic Startup artifact completes DSH probe/open and three real turns, then
+rejects first-answer continuity. The decoded actual native journal retains
+HELLO_ONE and HELLO_TWO, but the first assistant received fixture-tool-settled:
+DSH adds user-role runtime context and a skill catalog after the first input,
+and the local fixture incorrectly treats the last such context as the admitted
+instruction. Select the latest exact owned fixture marker among actual user
+messages, preserving the strict requirement that the second native request
+contains both the original first input and its expected first assistant reply.
+Add a real HTTP responder regression with trailing DSH context. Do not loosen
+native history, mask ordering, adapter deadlines or production model routing.
+Repeat affected native tests/check/build, then the exact reused and new empty
+production installation proofs. The earlier unlabelled handshake timeout is
+not established as fixed; keep the stage diagnostics and require the fresh run.
+
+Native subprocess credential proof amendment before the next acceptance-only
+change: DSH now preserves first-answer history and passes actual read/write
+allow/reject. Its actual successful shell receipt has the correct owned
+HOME/USERPROFILE/worktree and no ambient OpenAI/Anthropic credentials, while
+the selected key is null. The pinned dsh-subprocess scrubbedParentEnv removes
+KEY/PASSWORD/SECRET/TOKEN variables before tool execution. Respect that stronger
+upstream isolation: require an absent/null key for DSH tools, while Pi's actual
+key echo must still be redacted. Separately require the real local model request
+to authenticate with the exact selected fixture key and emit that known key in
+a deterministic first-response marker; require its real observer text to retain
+the marker but only the redacted value. Add real HTTP authentication/output
+regressions, retaining strict success/turn/tool receipt correlation and all
+owned path/ambient environment checks. Do not pass credentials into DSH tools,
+alter vendor scrubbing, skip redaction verification or loosen production scope.
+Then repeat affected tests/check/build and exact reused/fresh acceptance.
+
+Code workspace completion results (2026-10-02): the independent typed runtime
+owner, atomic bounded journal, one-use governed host, global defaults, plugin
+catalog/installation and actual retained Pi/DSH/custom ACP sessions are complete.
+The actual rendered Code interface exposes explicit installation, readiness,
+Git preparation, frozen task admission, native permissions, durable history,
+cancel/stop/resume and plugin removal while preserving task files and history.
+
+Verification: 91 distinct native Rust regressions passed with no failures or
+ignored cases (owned service14, infrastructure28, runtime host1, Agent14,
+workbench17, settings17). Native Windows Node build/protocol gates and108 actual
+rendered groups passed (settings/frame10, chat13, resources16, drawing17,
+Agent22, Code30). The final native workspace check and supported debug deploy
+passed. Existing unrelated dead-code/build warnings remain unchanged.
+
+The exact repository Startup executable passed both validated fixed-package
+reuse and a new empty owned installation matrix: actual process exit0,
+report.ok=true and every required global/chat/resource/drawing/Agent/Code and
+native-frame flag true. Fresh installation actually executed npm for Pi1.0.0
+and DSH0.2.0-rc.2 (npm_install_executed_in_smoke=true and
+production_installer_existing_pinned_reused=false); the separate reuse proof
+reported the opposite installation flags. Each used22 real model requests to
+an owned local endpoint with exact selected-key authentication. Both native
+harnesses proved first-answer continuity, actual reads/writes, permission
+allow/reject, active-key output redaction, isolated environments, native cancel
+and explicit close/resume without replay. Custom ACP and runtime commands also
+proved durable admissions, live process-exit status, one-use permissions,
+history pagination, removal retention, manual-scope rejection and unchanged
+Lumos/other workbench state. The final missing-runtime proof produced actual
+exit1/report.ok=false with discovery failure, as required.
+
+Evidence is retained under ignored target/workbench-checks as code-final-reused-
+smoke.*, code-final-fresh-smoke.*, code-final-missing-runtime.*, code-final-
+deploy.*, code-native-credential-tests.* and code-native-credential-workspace-
+check.*. Fresh proof root is code-harness-fresh-0c0c628e707d49a593b79f5b0a9b44f8;
+Node24.11.0 was actually used. Failed intermediate proofs remain diagnostic
+evidence and are not counted as passing coverage.
+
+Problems resolved: Windows verbatim external paths, exact exFAT Git trust,
+selected native Node availability, Windows Pi native Git Bash binding, truthful
+Tauri failure exit codes, HTTP-admission cancellation triggering, DSH trailing
+context handling in the local fixture and stock DSH subprocess credential
+scrubbing in the proof. The earlier unlabelled DSH handshake timeout did not
+recur in the final reused or cold installation runs; bounded stage/ID diagnostics
+remain, with no speculative protocol or deadline change.
+
+Remaining limits: pinned DSH builtin atomic write requires hard links and is
+incompatible with exFAT; its visible notice recommends an explicitly approved
+native shell operation or a compatible filesystem. The actual approved shell
+publication route passed, without vendor patches or an automatic fallback.
+Native execution retains the OS user's permissions rather than promising a
+full OS sandbox. Actual paid-provider connectivity, other operating systems
+and release-installer packaging were not covered by these deterministic native
+proofs. Package/network/tool availability remains a runtime prerequisite.
+
+Startup sync: scripts/deploy-debug.ps1 synchronized and SHA-256 verified the
+repository Startup/elaina-tauri-debug.exe against target/debug/elaina-tauri.exe:
+FC748F651D6EA138817478810A086F4CD6EF41866C37D1084A42AB7F8BB30F07.
+The final embedded Web assets remain index-DPmGtwEV.css, index-D3KWFABg.js and
+DialoguePlatform-SekM5B_M.js. The previous executable was retained; no running
+copy was stopped and no OS login Startup entry was changed.
+Commit name: feat(stardust): add managed coding harness workspace.

@@ -10,6 +10,7 @@ mod scheduler_bridge;
 pub(crate) mod settings;
 pub mod stardust;
 mod stardust_agent_tools;
+mod stardust_code_host;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
@@ -290,6 +291,18 @@ impl AppRuntime {
                 }),
                 None,
             ));
+        let code_config = runtime.config.clone();
+        runtime.stardust.compose_code(
+            crate::infra::stardust_code::StardustCodeHarness::new(
+                project_root,
+                Arc::new(move || {
+                    code_config.read().map(|config| config.clone())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+                }),
+            ).and_then(|harness| crate::service::stardust::code::StardustCodeService::new(
+                project_root, Arc::new(harness), None,
+            )),
+        );
         runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }

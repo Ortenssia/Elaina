@@ -2,6 +2,7 @@
 //! chapter generation and Lumos policy; provider credentials remain shared.
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatThreadSettings};
 use crate::interface::stardust_agent::AgentModelRoute;
+use crate::interface::stardust_code::CodeModelRoute;
 use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,15 @@ pub struct StardustWorkbenchConfig {
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
     pub agent: StardustAgentDefaults,
+    pub code: StardustCodeDefaults,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustCodeDefaults {
+    pub default_plugin_id: String,
+    pub default_model: Option<CodeModelRoute>,
+    pub default_reasoning: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -89,6 +99,31 @@ impl StardustWorkbenchConfig {
                 model: route.model.clone(),
                 thinking_mode: route.thinking_mode.clone(),
             }])?;
+        }
+        if !self.code.default_plugin_id.is_empty()
+            && (self.code.default_plugin_id.len() > 128
+                || !self
+                    .code
+                    .default_plugin_id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')))
+        {
+            return Err(AppError::Config("无效的编程插件默认标识".into()));
+        }
+        if let Some(route) = &self.code.default_model {
+            validate_models(&[ChatModelRoute {
+                provider: route.provider.clone(),
+                model: route.model.clone(),
+                thinking_mode: None,
+            }])?;
+        }
+        if self.code.default_reasoning.as_deref().is_some_and(|value| {
+            value.is_empty()
+                || value.len() > 64
+                || value != value.trim()
+                || value.chars().any(char::is_control)
+        }) {
+            return Err(AppError::Config("无效的编程默认推理选项".into()));
         }
         if let Some(route) = &self.drawing.default_model {
             if route.provider.is_empty()
@@ -189,6 +224,9 @@ mod tests {
         assert_eq!(restored.chat.default_models[0].model, "chat");
         assert!(restored.drawing.default_model.is_none());
         assert!(restored.agent.default_model.is_none());
+        assert!(restored.code.default_model.is_none());
+        assert!(restored.code.default_plugin_id.is_empty());
+        assert!(restored.code.default_reasoning.is_none());
     }
 
     #[test]
@@ -230,6 +268,24 @@ mod tests {
         config.agent.default_model.as_mut().unwrap().thinking_mode = Some("unknown".into());
         assert!(config.validate().is_err());
         config.agent.default_model.as_mut().unwrap().thinking_mode = None;
+        config.code.default_model = Some(CodeModelRoute {
+            provider: "fixture".into(),
+            model: "code".into(),
+        });
+        config.code.default_plugin_id = "pi".into();
+        config.code.default_reasoning = Some("high".into());
+        config.validate().unwrap();
+        let code_snapshot: StardustWorkbenchConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(code_snapshot.code.default_model.unwrap().model, "code");
+        assert_eq!(
+            code_snapshot.code.default_reasoning.as_deref(),
+            Some("high")
+        );
+        assert_eq!(code_snapshot.chat.system_prompt, "  exact prompt\n");
+        config.code.default_plugin_id = "../plugin".into();
+        assert!(config.validate().is_err());
+        config.code.default_plugin_id = "pi".into();
         config.drawing.default_model.as_mut().unwrap().model = " invalid ".into();
         assert!(config.validate().is_err());
     }

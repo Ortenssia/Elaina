@@ -29,6 +29,7 @@ mod scheduler;
 mod tts_export;
 
 mod agent;
+mod code;
 mod drawing;
 mod resources;
 mod social_account_read;

@@ -5,6 +5,7 @@ import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
 import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
+import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
 
 const input = "w-full min-w-0 rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-violet-300/50 disabled:opacity-50";
 const button = "rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-200 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
@@ -136,6 +137,17 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
                 groups={settings.groups} optional emptyLabel="创建助手时选择模型" emptyHint="未指定 Agent 助手默认模型。" disabled={locked} className={input}
                 onChange={(route) => settings.update({ workbench: { ...draft.workbench, agent: { ...draft.workbench.agent, defaultModel: route.provider && route.model ? { ...draft.workbench.agent.defaultModel, ...route } : null } } })} />
               <p className="text-xs leading-6 text-zinc-500">仅用于创建新的 Stardust 助手。已有助手保留自己的模型、提示词和工具选择；Lumos 的活跃 Agent 不会改变。</p>
+            </div>
+            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">Agent Code</h4>
+              <StardustCodeDefaultPlugin value={draft.workbench.code.defaultPluginId} disabled={locked} className={input}
+                onChange={(defaultPluginId) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultPluginId } } })} />
+              <ModelRouteSelect name="stardust-default-code-model" route={draft.workbench.code.defaultModel ?? { provider: "", model: "" }}
+                groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}
+                optional emptyLabel="准备编码会话时选择模型" emptyHint="未指定编码默认模型。" disabled={locked} className={input}
+                onChange={(route) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultModel: route.provider && route.model ? route : null } } })} />
+              <label className="block space-y-1"><span className="text-xs">默认编码推理选项</span><input aria-label="默认编码推理选项" value={draft.workbench.code.defaultReasoning ?? ""} className={input}
+                onChange={(event) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultReasoning: event.target.value || null } } })} /></label>
+              <p className="text-xs leading-6 text-zinc-500">仅填入新编码会话的表单。留空采用插件默认推理选项，可用选项以插件实际返回为准；不会启动或安装插件。</p>
             </div>
           </fieldset>
         </section>}

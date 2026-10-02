@@ -14,7 +14,7 @@ use crate::{AppError, Result};
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
 
-fn world_snapshot(root: &Path) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+pub(crate) fn world_snapshot(root: &Path) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
     fn visit(
         base: &Path,
         path: &Path,

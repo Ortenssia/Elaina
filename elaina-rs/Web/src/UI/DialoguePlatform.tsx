@@ -13,6 +13,7 @@ import StardustChatWorkspace from "./StardustChatWorkspace";
 import StardustResourceWorkspace, { type StardustResourceWorkspaceMode } from "./StardustResourceWorkspace";
 import StardustDrawingWorkspace from "./StardustDrawingWorkspace";
 import StardustAgentWorkspace from "./StardustAgentWorkspace";
+import StardustCodeWorkspace from "./StardustCodeWorkspace";
 
 export interface DialoguePlatformModel {
   show: boolean;
@@ -35,7 +36,7 @@ interface DialogueHistoryMessage {
   timestamp: string;
 }
 
-type PlatformView = "memories" | "history" | "conversation" | "activities" | "stardust" | "settings" | "chat" | "translation" | "drawing" | "agent" | StardustResourceWorkspaceMode;
+type PlatformView = "memories" | "history" | "conversation" | "activities" | "stardust" | "settings" | "chat" | "translation" | "drawing" | "agent" | "code" | StardustResourceWorkspaceMode;
 
 const PLATFORM_NAVIGATION: [PlatformView, string, string][] = [
   ["memories", "工作台", "✦"],
@@ -43,6 +44,7 @@ const PLATFORM_NAVIGATION: [PlatformView, string, string][] = [
   ["translation", "翻译", "文"],
   ["drawing", "绘图", "▧"],
   ["agent", "Agent 助手", "◇"],
+  ["code", "Agent Code", "⌘"],
   ["files", "文件", "▤"],
   ["knowledge", "知识库", "⌕"],
   ["notes", "笔记", "✎"],
@@ -84,6 +86,7 @@ const viewHeading = (view: PlatformView) => {
     case "translation": return ["翻译", "保存原文、语言与各模型译文"];
     case "drawing": return ["绘图", "生成图片，读取保存的任务与作品"];
     case "agent": return ["Agent 助手", "保存助手，选择工具并查看任务执行记录"];
+    case "code": return ["Agent Code", "安装编码插件，在独立 Git 工作区执行并保留历史"];
     case "files": return ["文件", "导入文档与图片，查看提取内容和版本"];
     case "knowledge": return ["知识库", "管理版本固定的成员，检索来源片段"];
     case "notes": return ["笔记", "编辑、保存并查看历史版本"];
@@ -102,6 +105,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const [resourcesVisited, setResourcesVisited] = useState(false);
   const [drawingVisited, setDrawingVisited] = useState(false);
   const [agentVisited, setAgentVisited] = useState(false);
+  const [codeVisited, setCodeVisited] = useState(false);
   const [resourceView, setResourceView] = useState<StardustResourceWorkspaceMode>("files");
   const [historyMessages, setHistoryMessages] = useState<DialogueHistoryMessage[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -119,6 +123,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const drawingBusyRef = useRef(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const agentBusyRef = useRef(false);
+  const [codeBusy, setCodeBusy] = useState(false);
+  const codeBusyRef = useRef(false);
   const stardustNavigationLocked = view === "conversation" && stardustBusy;
   const handleStardustBusyChange = useCallback((busy: boolean) => {
     stardustBusyRef.current = busy;
@@ -131,12 +137,13 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const handleResourcesBusyChange = useCallback((busy: boolean) => { resourcesBusyRef.current = busy; setResourcesBusy(busy); }, []);
   const handleDrawingBusyChange = useCallback((busy: boolean) => { drawingBusyRef.current = busy; setDrawingBusy(busy); }, []);
   const handleAgentBusyChange = useCallback((busy: boolean) => { agentBusyRef.current = busy; setAgentBusy(busy); }, []);
+  const handleCodeBusyChange = useCallback((busy: boolean) => { codeBusyRef.current = busy; setCodeBusy(busy); }, []);
 
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebviewWindow().onCloseRequested((event) => {
-      if (!stardustBusyRef.current && !settingsBusyRef.current && !resourcesBusyRef.current && !drawingBusyRef.current && !agentBusyRef.current) return;
+      if (!stardustBusyRef.current && !settingsBusyRef.current && !resourcesBusyRef.current && !drawingBusyRef.current && !agentBusyRef.current && !codeBusyRef.current) return;
       event.preventDefault();
     }).then((cleanup) => {
       if (disposed) cleanup();
@@ -155,7 +162,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!isDismissKey(event)) return;
       event.preventDefault();
-      if (stardustNavigationLocked || stardustBusyRef.current || settingsBusyRef.current || resourcesBusyRef.current || drawingBusyRef.current || agentBusyRef.current) {
+      if (stardustNavigationLocked || stardustBusyRef.current || settingsBusyRef.current || resourcesBusyRef.current || drawingBusyRef.current || agentBusyRef.current || codeBusyRef.current) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
@@ -217,7 +224,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
   };
   const closePlatform = () => {
     if (stardustNavigationLocked) return;
-    if (stardustBusyRef.current || settingsBusyRef.current || resourcesBusyRef.current || drawingBusyRef.current || agentBusyRef.current) return;
+    if (stardustBusyRef.current || settingsBusyRef.current || resourcesBusyRef.current || drawingBusyRef.current || agentBusyRef.current || codeBusyRef.current) return;
     actions.onClose();
   };
   const navigate = (next: PlatformView) => {
@@ -225,6 +232,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
     if (next === "settings") setSettingsVisited(true);
     if (next === "drawing") setDrawingVisited(true);
     if (next === "agent") setAgentVisited(true);
+    if (next === "code") setCodeVisited(true);
     if (next === "files" || next === "notes" || next === "knowledge") { setResourcesVisited(true); setResourceView(next); }
     setView(next);
   };
@@ -256,10 +264,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
           <button
             type="button"
             data-conversation-navigation="close"
-            disabled={stardustNavigationLocked || settingsBusy || resourcesBusy || drawingBusy || agentBusy}
+            disabled={stardustNavigationLocked || settingsBusy || resourcesBusy || drawingBusy || agentBusy || codeBusy}
             onClick={closePlatform}
-            aria-label={stardustNavigationLocked || settingsBusy || resourcesBusy || drawingBusy || agentBusy ? "当前操作完成后可关闭 Stardust" : "关闭 Stardust"}
-            title={agentBusy ? "正在提交 Agent 操作，请稍候" : drawingBusy ? "正在提交绘图操作，请稍候" : resourcesBusy ? "正在保存来源，请稍候" : settingsBusy ? "正在保存设置，请稍候" : stardustNavigationLocked ? "请等待当前演绎回合结束" : undefined}
+            aria-label={stardustNavigationLocked || settingsBusy || resourcesBusy || drawingBusy || agentBusy || codeBusy ? "当前操作完成后可关闭 Stardust" : "关闭 Stardust"}
+            title={codeBusy ? "正在提交编码操作，请稍候" : agentBusy ? "正在提交 Agent 操作，请稍候" : drawingBusy ? "正在提交绘图操作，请稍候" : resourcesBusy ? "正在保存来源，请稍候" : settingsBusy ? "正在保存设置，请稍候" : stardustNavigationLocked ? "请等待当前演绎回合结束" : undefined}
             className="px-2 text-2xl leading-none text-zinc-500 transition-colors hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-35"
           >
             ×
@@ -423,6 +431,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
       {resourcesVisited && <div hidden={view !== "files" && view !== "notes" && view !== "knowledge"} className="min-h-0 flex-1 overflow-hidden"><StardustResourceWorkspace mode={resourceView} onBusyChange={handleResourcesBusyChange} /></div>}
       {drawingVisited && <div hidden={view !== "drawing"} className="min-h-0 flex-1 overflow-hidden"><StardustDrawingWorkspace onBusyChange={handleDrawingBusyChange} /></div>}
       {agentVisited && <div hidden={view !== "agent"} className="min-h-0 flex-1 overflow-hidden"><StardustAgentWorkspace onBusyChange={handleAgentBusyChange} /></div>}
+      {codeVisited && <div hidden={view !== "code"} className="min-h-0 flex-1 overflow-hidden"><StardustCodeWorkspace onBusyChange={handleCodeBusyChange} /></div>}
       {(view === "chat" || view === "translation") && <StardustChatWorkspace key={view} purpose={view} />}
         </div>
       </div>

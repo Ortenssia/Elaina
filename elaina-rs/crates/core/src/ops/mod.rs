@@ -36,5 +36,8 @@ pub mod stardust_drawing;
 #[cfg(debug_assertions)]
 pub mod stardust_agent;
 
+#[cfg(debug_assertions)]
+pub mod stardust_code;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

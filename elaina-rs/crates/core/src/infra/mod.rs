@@ -7,5 +7,6 @@ pub mod loader;
 pub mod providers;
 pub mod public_page;
 pub mod scheduler;
+pub mod stardust_code;
 pub mod supervisor;
 pub mod vfs;

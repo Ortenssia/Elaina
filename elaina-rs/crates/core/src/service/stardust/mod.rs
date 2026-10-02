@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod code;
 pub mod conversation;
 pub mod drawing;
 pub mod resources;
