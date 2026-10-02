@@ -19,6 +19,7 @@ import {
 import { replyDisplaySnapshotForTurn } from "./dialogueDisplayLanguage";
 import { acceptsVoiceTextOutcome, voiceTextOutcomeNotice } from "./voiceTextOutcome";
 import type { TtsServiceStatus } from "./tts";
+import type { CompanionBeat } from "./companionBeatEvents";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { AudioStopReason } from "./audio";
 import type { WaitingSpeechControl } from "./waitingSpeech";
@@ -35,6 +36,7 @@ import {
 } from "./audioSurfaceLease";
 
 interface CompanionDialogueStreamController {
+  appendBeat: (beat: CompanionBeat) => void;
   appendJa: (text: string) => void;
   appendZh: (text: string) => void;
   appendEn: (text: string) => void;
@@ -599,21 +601,28 @@ export const useCompanionEventBridge = ({
       if (voiceEnabledRef.current) waitingSpeechRef.current?.textArrived();
       else waitingSpeechRef.current?.answerReady();
     }
-    if (effect.zhText) {
+    if (effect.companionBeat) {
+      streamOpenRef.current = true;
+      dialogueStream.appendBeat(effect.companionBeat.beat);
+      if (speechOwnedTurnRef.current !== dialogueStream.getCurrentTurnId()) {
+        scheduleDialogueIdleFinishRef.current(8000, true);
+      }
+    }
+    if (effect.zhText && !effect.companionBeat) {
       streamOpenRef.current = true;
       dialogueStream.appendZh(effect.zhText);
       if (speechOwnedTurnRef.current !== dialogueStream.getCurrentTurnId()) {
         scheduleDialogueIdleFinishRef.current(8000, true);
       }
     }
-    if (effect.jaText) {
+    if (effect.jaText && !effect.companionBeat) {
       streamOpenRef.current = true;
       dialogueStream.appendJa(effect.jaText);
       if (speechOwnedTurnRef.current !== dialogueStream.getCurrentTurnId()) {
         scheduleDialogueIdleFinishRef.current(8000, true);
       }
     }
-    if (effect.enText) {
+    if (effect.enText && !effect.companionBeat) {
       streamOpenRef.current = true;
       dialogueStream.appendEn(effect.enText);
       if (speechOwnedTurnRef.current !== dialogueStream.getCurrentTurnId()) {

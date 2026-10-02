@@ -4,6 +4,7 @@ import { hasVisibleDialogueText } from "./dialogueDisplayLanguage";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
 import { splitVoiceSyncSegments, voiceSyncRevealCounts } from "./voiceSyncReveal";
 import type { EmotionDecorationStyle } from "./tts";
+import type { CompanionBeat } from "./companionBeatEvents";
 
 interface CompanionDialogueBubbles {
   resetBubble: () => void;
@@ -63,6 +64,7 @@ export const useCompanionDialogueStream = ({
   const zhRef = useRef("");
   const jaRef = useRef("");
   const enRef = useRef("");
+  const beatSpeechRef = useRef<{ zh: string; ja: string; en: string } | null>(null);
   const moodRef = useRef("Normal");
   const actionRef = useRef("none");
   const currentTurnIdRef = useRef<string | null>(null);
@@ -140,6 +142,7 @@ export const useCompanionDialogueStream = ({
       zhRef.current = "";
       jaRef.current = "";
       enRef.current = "";
+      beatSpeechRef.current = null;
       moodRef.current = mood;
       actionRef.current = "none";
       currentTurnIdRef.current = operationId || null;
@@ -171,6 +174,20 @@ export const useCompanionDialogueStream = ({
     bubbles.setBubbleSubtitleText(subtitle || "");
     bubbles.setBubbleVisible(hasVisibleDialogueText(text, subtitle));
   }, [bubbles]);
+
+  const appendBeat = useCallback((beat: CompanionBeat) => {
+    const paragraph = (previous: string, next: string) => {
+      const text = next.replace(/\r\n?/g, "\n").trim();
+      if (!text) return previous;
+      return previous ? `${previous}\n${text}` : text;
+    };
+    zhRef.current = paragraph(zhRef.current, beat.spokenZh);
+    if (beat.speechLanguage === "ja") jaRef.current = paragraph(jaRef.current, beat.speech);
+    if (beat.speechLanguage === "en") enRef.current = paragraph(enRef.current, beat.speech);
+    const speech = beatSpeechRef.current ??= { zh: "", ja: "", en: "" };
+    speech[beat.speechLanguage] = [speech[beat.speechLanguage], beat.speech.trim()].filter(Boolean).join(" ");
+    renderCurrentBubble();
+  }, [renderCurrentBubble]);
 
   const appendZh = useCallback(
     (text: string) => {
@@ -247,11 +264,12 @@ export const useCompanionDialogueStream = ({
         turnOptionsRef.current.displaySubtitleLanguage,
         turnOptionsRef.current.emotionDecorationStyle,
       );
+      const speechSources = beatSpeechRef.current ?? { zh: zhRef.current, ja: jaRef.current, en: enRef.current };
       const speech = currentSpeechText(
         turnOptionsRef.current.ttsSpeechLanguage,
-        zhRef.current,
-        jaRef.current,
-        enRef.current,
+        speechSources.zh,
+        speechSources.ja,
+        speechSources.en,
         turnOptionsRef.current.ttsProvider,
       );
       const hasVoice = Boolean(speak && speech && turnOptionsRef.current.voiceEnabled);
@@ -393,6 +411,7 @@ export const useCompanionDialogueStream = ({
   }, []);
 
   return {
+    appendBeat,
     appendJa,
     appendZh,
     appendEn,

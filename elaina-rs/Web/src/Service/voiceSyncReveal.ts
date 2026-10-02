@@ -1,7 +1,18 @@
 export const splitVoiceSyncSegments = (text: string): string[] => {
-  const matches = text.match(/[^。！？!?\n\r]+[。！？!?\n\r]*/g);
-  if (!matches) return text ? [text] : [];
-  return matches.map((segment) => segment.trim()).filter(Boolean);
+  const pieces = text.match(/[^。！？!?\n\r]+[。！？!?\n\r]*|[。！？!?\n\r]+/g) || [];
+  const segments: string[] = [];
+  let leadingWhitespace = "";
+  for (const piece of pieces) {
+    if (piece.trim()) {
+      segments.push(leadingWhitespace + piece);
+      leadingWhitespace = "";
+    } else if (segments.length) {
+      segments[segments.length - 1] += piece;
+    } else {
+      leadingWhitespace += piece;
+    }
+  }
+  return segments;
 };
 
 export const voiceSyncRevealCount = (

@@ -12,10 +12,20 @@ impl ReplyProcessor for NormalizeChinese {
 }
 
 fn normalize_zh_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .split('\n')
+        .map(normalize_zh_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn normalize_zh_line(text: &str) -> String {
     // Basic whitespace cleanup and trimming
     let normalized = text.trim().to_string();
 
-    // Replace multiple spaces/newlines inside Chinese sentences with single space or clean them up
+    // Clean horizontal whitespace within a line; preserve paragraph boundaries outside it.
     // Specifically, between Chinese characters we don't need spaces.
     let mut cleaned = String::with_capacity(normalized.len());
     let mut chars = normalized.chars().peekable();
@@ -48,4 +58,45 @@ fn normalize_zh_text(text: &str) -> String {
 fn is_cjk_char(c: char) -> bool {
     // Checks if a character is in the CJK Unified Ideographs block
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_display_paragraphs_and_normalizes_line_endings() {
+        for text in [
+            "第一段。\n\n第二段 😊\n第三段 (≧▽≦)",
+            "第一段。\r\n\r\n第二段 😊\r\n第三段 (≧▽≦)",
+            "第一段。\r\r第二段 😊\r第三段 (≧▽≦)",
+        ] {
+            assert_eq!(
+                normalize_zh_text(text),
+                "第一段。\n\n第二段 😊\n第三段 (≧▽≦)"
+            );
+        }
+    }
+
+    #[test]
+    fn horizontal_cleanup_cannot_merge_paragraphs() {
+        assert_eq!(
+            normalize_zh_text("  中  文。 \n \t \n  API   key 和\t选项。 "),
+            "中 文。\n\nAPI key 和选项。"
+        );
+        assert_eq!(normalize_zh_text("中 文。\n下一段。"), "中文。\n下一段。");
+        assert_eq!(normalize_zh_text(" \t\r\n "), "");
+    }
+
+    #[test]
+    fn paragraph_normalization_changes_display_only() {
+        let mut reply = ParsedReply {
+            display_zh: "第一段。\n\n第二段。".into(),
+            voice_text: "最初です。 次です。".into(),
+            ..Default::default()
+        };
+        NormalizeChinese.process(&mut reply).unwrap();
+        assert_eq!(reply.display_zh, "第一段。\n\n第二段。");
+        assert_eq!(reply.voice_text, "最初です。 次です。");
+    }
 }

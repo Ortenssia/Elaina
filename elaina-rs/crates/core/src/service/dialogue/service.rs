@@ -1436,7 +1436,7 @@ fn companion_output_to_reply(
     origin: crate::interface::reply::TurnOrigin,
     tool_executed: bool,
 ) -> crate::service::dialogue::reply_pipeline::ParsedReply {
-    finalized_spoken_reply(
+    let mut reply = finalized_spoken_reply(
         output.spoken_zh(),
         output.speech_text(),
         output
@@ -1450,7 +1450,17 @@ fn companion_output_to_reply(
         fallback_mood,
         origin,
         tool_executed,
-    )
+    );
+    let display_speech = output.beats.iter()
+        .map(|beat| beat.speech.trim())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>().join("\n");
+    match voice_language {
+        "ja" => { reply.display_ja = display_speech; reply.ja_text = reply.display_ja.clone(); }
+        "en" => reply.display_en = display_speech,
+        _ => {},
+    }
+    reply
 }
 
 fn finalized_spoken_reply(
@@ -2129,6 +2139,25 @@ mod tests {
         assert!(wire.get("spokenZh").is_some());
         assert!(wire.get("narrationZh").is_none());
         assert!(wire.get("mode").is_none());
+    }
+
+    #[test]
+    fn companion_final_pipeline_keeps_paragraphs_and_plain_speech() {
+        for (language, speech) in [("ja", ["最初です。", "次です。"]), ("en", ["First paragraph.", "Next paragraph."]), ("zh", ["第一段。", "下一段。"])] {
+            let mut parser = CompanionBeatStreamParser::new(2, language).with_emotion_style("natural");
+            for (index, display) in ["第一段 😊\n\n补充一句。", "第二段 (≧▽≦)"].into_iter().enumerate() {
+                let raw = serde_json::json!({"type":"companion_beat","schemaId":crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID,"sequence":index + 1,"spokenZh":display,"speech":speech[index],"speechLanguage":language,"emotion":"Happy","motion":"none","pauseAfterMs":0,"finalBeat":index == 1}).to_string();
+                parser.push(&(raw + "\n")).unwrap();
+            }
+            let output = parser.finish().unwrap();
+            let mut reply = companion_output_to_reply(&output, language, "Happy", crate::interface::reply::TurnOrigin::Direct, false);
+            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_style("natural").process(&mut reply).unwrap();
+            assert_eq!(reply.display_zh, "第一段 😊\n\n补充一句。\n第二段 (≧▽≦)");
+            assert_eq!(reply.zh_text, reply.display_zh);
+            assert_eq!(reply.voice_text, speech.join(" "));
+            if language == "ja" { assert_eq!(reply.display_ja, speech.join("\n")); assert_eq!(reply.ja_text, reply.display_ja); }
+            if language == "en" { assert_eq!(reply.display_en, speech.join("\n")); }
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ const stripEmotion = (text: string) => {
     .replace(/\*.*?\*/g, "") // remove asterisks actions
     .replace(/\(.*?\)/g, "") // remove parenthesis actions
     .replace(/（.*?）/g, "")
-    .replace(/[^\p{L}\p{N}\p{P}\p{Z}]/gu, "") // strip emojis
+    .replace(/[^\p{L}\p{N}\p{P}\p{Z}\r\n]/gu, "") // strip emojis
     .trim();
 };
 
