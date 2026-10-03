@@ -54,32 +54,33 @@ interface StardustBeatGroupProps {
 }
 
 const StardustBeatGroup = ({ beats, characterName, live = false }: StardustBeatGroupProps) => (
-  <div className="space-y-3" aria-live={live ? "polite" : undefined}>
+  <div className="space-y-4" aria-live={live ? "polite" : undefined}>
     {beats.map((beat) => {
       const narration = beat.narrationZh.trim();
       const speech = beat.speechZh.trim();
       const motion = localizedMotionLabel(beat.motion);
       const emotion = localizedEmotion(beat.emotion);
       return (
-        <section key={beat.sequence} className="space-y-2" data-conversation-beat-sequence={beat.sequence}>
+        <section key={beat.sequence} className="space-y-3" data-conversation-beat-sequence={beat.sequence}>
           {narration && (
             <div
               data-conversation-channel="narration"
-              className="mx-auto max-w-[88%] border-y border-violet-200/10 bg-violet-950/15 px-5 py-3 text-center font-serif text-[13px] italic leading-7 text-violet-100/65"
+              className="relative mx-auto my-3 max-w-[92%] rounded-2xl border border-violet-300/15 bg-gradient-to-r from-violet-950/25 via-violet-900/20 to-violet-950/25 px-6 py-3.5 text-center font-serif text-[13px] italic leading-7 text-violet-100/75 shadow-[inset_0_1px_2px_rgba(255,255,255,0.04)] backdrop-blur-sm"
             >
+              <div className="mb-1 select-none text-[10px] tracking-[0.25em] text-violet-300/40">✦ 场景记述 ✦</div>
               {narration}
             </div>
           )}
           {speech && (
-            <div className="flex items-start gap-3" data-conversation-channel="speech">
-              <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-violet-300/20 bg-violet-500/10 text-sm text-violet-100">
+            <div className="flex items-start gap-3.5 my-3" data-conversation-channel="speech">
+              <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-2xl border border-violet-300/30 bg-gradient-to-br from-violet-600/30 to-fuchsia-600/20 text-xs font-bold text-violet-100 shadow-[0_0_12px_rgba(168,85,247,0.3)] select-none">
                 ✦
               </div>
-              <div className="min-w-0 max-w-[82%]">
-                <div className="mb-1 text-[10px] font-semibold tracking-[0.14em] text-violet-300/60">
+              <div className="min-w-0 max-w-[85%]">
+                <div className="mb-1 text-[10px] font-semibold tracking-[0.14em] text-violet-300/70">
                   {characterName}
                 </div>
-                <div className="rounded-2xl rounded-tl-sm border border-violet-300/15 bg-violet-950/35 px-4 py-3 font-serif text-sm leading-7 text-zinc-100 shadow-[0_8px_24px_rgba(0,0,0,0.18)]">
+                <div className="rounded-2xl rounded-tl-sm border border-violet-300/20 bg-gradient-to-br from-violet-950/45 via-[#180f2b]/80 to-[#120a22]/90 px-4 py-3 font-serif text-sm leading-7 text-zinc-100 shadow-[0_8px_24px_rgba(0,0,0,0.25),0_0_12px_rgba(124,58,237,0.1)]">
                   {speech}
                 </div>
               </div>
@@ -88,13 +89,13 @@ const StardustBeatGroup = ({ beats, characterName, live = false }: StardustBeatG
           {(motion || emotion) && (
             <div className="flex flex-wrap gap-2 pl-11" data-conversation-channel="performance">
               {motion && (
-                <span className="rounded-full border border-amber-300/15 bg-amber-300/5 px-2.5 py-1 text-[10px] text-amber-100/65">
-                  动作 · {motion}
+                <span className="flex items-center gap-1 rounded-full border border-amber-300/20 bg-amber-400/10 px-3 py-1 text-[10px] font-medium text-amber-200/80 shadow-[0_0_8px_rgba(248,216,122,0.12)]">
+                  <span>✦</span> 动作 · {motion}
                 </span>
               )}
               {emotion && (
-                <span className="rounded-full border border-rose-300/10 bg-rose-300/5 px-2.5 py-1 text-[10px] text-rose-100/55">
-                  情绪 · {emotion}
+                <span className="flex items-center gap-1 rounded-full border border-rose-300/20 bg-rose-400/10 px-3 py-1 text-[10px] font-medium text-rose-200/80 shadow-[0_0_8px_rgba(244,63,94,0.12)]">
+                  <span>♥</span> 情绪 · {emotion}
                 </span>
               )}
             </div>
@@ -108,12 +109,12 @@ const StardustBeatGroup = ({ beats, characterName, live = false }: StardustBeatG
 const TravelerInputCard = ({ text }: { text: string }) => (
   <section
     data-conversation-channel="traveler-input"
-    className="rounded-xl border border-white/8 border-l-2 border-l-zinc-400/35 bg-white/[0.025] px-4 py-3"
+    className="relative rounded-2xl border border-violet-300/15 border-l-4 border-l-amber-300/60 bg-gradient-to-r from-white/[0.04] via-white/[0.02] to-transparent px-5 py-3.5 shadow-sm backdrop-blur-sm"
   >
-    <div className="mb-1.5 text-[10px] font-semibold tracking-[0.12em] text-zinc-500">
-      旅行者输入
+    <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.14em] text-amber-200/70">
+      <span>🧭</span> 旅行者输入
     </div>
-    <div className="whitespace-pre-wrap break-words text-sm leading-7 text-zinc-200">
+    <div className="whitespace-pre-wrap break-words font-serif text-sm leading-7 text-zinc-100">
       {text}
     </div>
   </section>
@@ -569,15 +570,33 @@ export default function StardustConversation({
   return (
     <div className="grid h-full min-h-0 grid-cols-1 overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(124,58,237,0.13),transparent_36%),#08050f] lg:grid-cols-[minmax(0,1fr)_260px]">
       <section className="flex min-h-0 min-w-0 flex-col border-r border-white/5">
-        <div className="flex items-center justify-between gap-4 border-b border-white/5 bg-black/20 px-5 py-3">
-          <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-violet-100">{characterName} · 演绎篇章</div>
-            <div className="mt-0.5 text-[10px] tracking-[0.12em] text-violet-300/45">
-              旁白、台词与动作保持独立 · {voiceEnabled ? "语音开启" : "语音已关闭"}
+        <div className="flex items-center justify-between gap-4 border-b border-violet-300/15 bg-gradient-to-r from-[#120824]/90 via-[#180d2e]/80 to-[#120824]/90 px-5 py-3 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-violet-300/25 bg-violet-600/25 text-xs text-violet-200 shadow-[0_0_8px_rgba(124,58,237,0.3)]">
+              ☽
+            </div>
+            <div className="min-w-0">
+              <div className="truncate font-serif text-sm font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">
+                {characterName} · 演绎篇章
+              </div>
+              <div className="mt-0.5 text-[10px] tracking-[0.12em] text-violet-300/50">
+                旁白、台词与动作保持独立 · {voiceEnabled ? "语音已开启 ✦" : "语音已关闭"}
+              </div>
             </div>
           </div>
           <div className="flex shrink-0 gap-2">
-            <button type="button" disabled={sending} onClick={() => setSettingsOpen((open) => !open)} className="rounded-lg border border-violet-300/15 px-3 py-1.5 text-[11px] text-violet-200 transition-colors hover:bg-white/5 disabled:opacity-40">篇章设置</button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => setSettingsOpen((open) => !open)}
+              className={`rounded-xl border px-3 py-1.5 text-[11px] font-medium transition-all ${
+                settingsOpen
+                  ? "border-violet-300/40 bg-violet-600/30 text-white shadow-[0_0_10px_rgba(168,85,247,0.3)]"
+                  : "border-violet-300/20 bg-violet-950/40 text-violet-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:shadow-[0_0_8px_rgba(196,168,245,0.2)]"
+              } disabled:opacity-40`}
+            >
+              ⚙ 篇章设置
+            </button>
             <button
               type="button"
               disabled={loading || sending}
@@ -587,9 +606,9 @@ export default function StardustConversation({
                   .catch((reason) => setError(`刷新失败：${String(reason)}`))
                   .finally(() => setLoading(false));
               }}
-              className="rounded-lg border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition-colors hover:bg-white/5 disabled:opacity-40"
+              className="rounded-xl border border-white/10 bg-black/20 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition-all hover:bg-white/10 hover:text-white disabled:opacity-40"
             >
-              刷新篇章
+              ↻ 刷新篇章
             </button>
           </div>
         </div>
@@ -716,9 +735,9 @@ export default function StardustConversation({
 }
 
 const SceneRow = ({ label, value }: { label: string; value: string }) => (
-  <div className="flex items-start justify-between gap-3 border-b border-white/5 pb-2 last:border-0 last:pb-0">
-    <span className="shrink-0 text-zinc-600">{label}</span>
-    <span className="text-right leading-5 text-zinc-300">{value}</span>
+  <div className="flex items-start justify-between gap-3 border-b border-violet-300/10 py-2 first:pt-0 last:border-0 last:pb-0">
+    <span className="shrink-0 font-medium text-zinc-500">{label}</span>
+    <span className="text-right font-serif leading-5 text-zinc-200">{value}</span>
   </div>
 );
 
@@ -741,30 +760,34 @@ const SceneDetails = ({
   selectedTurnCount,
   alternativeCount,
 }: SceneDetailsProps) => (
-  <div data-conversation-scene-details>
-    <div className="mt-3 space-y-2 rounded-2xl border border-white/8 bg-white/[0.025] p-4 text-xs">
+  <div data-conversation-scene-details className="space-y-4">
+    <div className="space-y-1 rounded-2xl border border-violet-300/15 bg-gradient-to-br from-violet-950/30 to-black/30 p-4 text-xs shadow-sm backdrop-blur-sm">
       <SceneRow label="地点" value={location || "尚未确定"} />
       <SceneRow label="时间" value={timeLabel || "现在"} />
       <SceneRow label="张力" value={tension === null ? "—" : `${Math.max(0, Math.min(100, tension))} / 100`} />
     </div>
 
-    <div className="mt-6 text-[11px] font-bold tracking-[0.16em] text-violet-200/70">未完线索</div>
-    <div className="mt-3 space-y-2">
-      {openThreads.length > 0 ? openThreads.map((thread, index) => (
-        <div key={`${thread}-${index}`} className="rounded-xl border border-white/6 bg-white/[0.02] px-3 py-2 text-[11px] leading-5 text-zinc-400">
-          {thread}
-        </div>
-      )) : (
-        <div className="rounded-xl border border-dashed border-white/8 px-3 py-5 text-center text-[11px] text-zinc-600">
-          暂无悬而未决的线索
-        </div>
-      )}
+    <div>
+      <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-[0.16em] text-violet-200/80">
+        <span>✦</span> 未完线索
+      </div>
+      <div className="mt-2.5 space-y-2">
+        {openThreads.length > 0 ? openThreads.map((thread, index) => (
+          <div key={`${thread}-${index}`} className="rounded-xl border border-violet-300/10 bg-violet-950/20 px-3.5 py-2.5 font-serif text-[11px] leading-relaxed text-zinc-300 shadow-sm">
+            {thread}
+          </div>
+        )) : (
+          <div className="rounded-xl border border-dashed border-violet-300/15 bg-violet-950/10 px-3 py-4 text-center text-[11px] text-zinc-500">
+            暂无悬而未决的线索
+          </div>
+        )}
+      </div>
     </div>
 
-    <div className="mt-6 rounded-2xl border border-violet-300/10 bg-violet-950/10 p-4 text-[10px] leading-5 text-violet-100/45">
-      <div>当前分支 · {activeBranchId || "main"}</div>
-      <div className="mt-1">已选回合 · {selectedTurnCount}</div>
-      <div className="mt-1">候选记录 · {alternativeCount}</div>
+    <div className="rounded-2xl border border-violet-300/15 bg-gradient-to-br from-violet-950/35 to-black/25 p-3.5 text-[11px] leading-5 text-violet-200/60 shadow-sm">
+      <div className="flex justify-between"><span>当前分支</span><span className="font-medium text-violet-100">{activeBranchId || "main"}</span></div>
+      <div className="mt-1 flex justify-between"><span>已选回合</span><span className="font-medium text-violet-100">{selectedTurnCount}</span></div>
+      <div className="mt-1 flex justify-between"><span>候选记录</span><span className="font-medium text-violet-100">{alternativeCount}</span></div>
     </div>
   </div>
 );

@@ -7,9 +7,9 @@ import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
 
-const input = "w-full min-w-0 rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-violet-300/50 disabled:opacity-50";
-const button = "rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-200 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40";
-const primary = `${button} border-violet-400/25 bg-violet-600/70 text-white hover:bg-violet-500/70`;
+const input = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
+const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
+const primary = "rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-violet-600 px-5 py-2 text-xs font-bold text-white shadow-[0_4px_16px_rgba(124,58,237,0.3)] hover:brightness-110 active:scale-98 transition-all disabled:opacity-40";
 const integer = (event: ChangeEvent<HTMLInputElement>) => event.target.value === "" ? NaN : Number(event.target.value);
 
 export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
@@ -19,24 +19,24 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
   const locked = settings.loading || settings.saving;
   const providerSaved = Object.prototype.hasOwnProperty.call(settings.providers, settings.providerId);
   const providerNumber = (key: "max_tokens" | "timeout_seconds" | "temperature", label: string, min: number, max: number, step = 1) => (
-    <label className="space-y-1" key={key}>
-      <span>{label}</span>
+    <label className="space-y-1.5" key={key}>
+      <span className="text-xs text-zinc-300">{label}</span>
       <input aria-label={label} name={`stardust-provider-${key}`} type="number" min={min} max={max} step={step}
         value={Number.isFinite(providerDraft?.[key]) ? providerDraft![key] : ""} disabled={locked}
         onChange={(event) => settings.updateProvider({ [key]: integer(event) })} className={input} />
     </label>
   );
   const defaultNumber = (key: "maxBeats" | "speechLookahead" | "worldBookMaxEntries" | "worldBookMaxChars" | "styleExampleMax", label: string, min: number, max: number) => (
-    <label className="space-y-1" key={key}>
-      <span>{label}</span>
+    <label className="space-y-1.5" key={key}>
+      <span className="text-xs text-zinc-300">{label}</span>
       <input aria-label={label} name={`stardust-default-${key}`} type="number" min={min} max={max}
         value={Number.isFinite(draft?.[key]) ? draft![key] : ""} disabled={locked}
         onChange={(event) => settings.update({ [key]: integer(event) })} className={input} />
     </label>
   );
   const directorSelect = <K extends keyof Pick<ConversationDirectorSettings, "initiative" | "pace" | "narration" | "perspective">>(key: K, label: string, options: [ConversationDirectorSettings[K], string][]) => (
-    <label className="space-y-1" key={key}>
-      <span>{label}</span>
+    <label className="space-y-1.5" key={key}>
+      <span className="text-xs text-zinc-300">{label}</span>
       <select aria-label={label} name={`stardust-default-${key}`} value={draft?.director[key]} disabled={locked}
         onChange={(event) => settings.updateDirector({ [key]: event.target.value } as Partial<ConversationDirectorSettings>)} className={input}>
         {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
@@ -49,16 +49,22 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
       <div className="mx-auto max-w-5xl space-y-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-xl font-semibold text-zinc-100">全局设置</h2>
-            <p className="mt-2 text-xs leading-6 text-zinc-500">共享连接供各工作区选择；篇章的模型与演绎偏好单独保存。</p>
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-300/20 bg-violet-950/40 px-3 py-0.5 text-[10px] text-violet-200/80 mb-1.5">
+              <span>⚙</span> 全局枢纽
+            </div>
+            <h2 className="font-serif text-2xl font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">全局设置</h2>
+            <p className="mt-1 text-xs leading-6 text-zinc-400">共享连接供各工作区选择；篇章的模型与演绎偏好单独保存。</p>
           </div>
           <button type="button" disabled={settings.loading || settings.saving} onClick={() => void settings.reload()} className={button}>重新读取配置</button>
         </div>
         <p role="status" aria-live="polite" className="min-h-5 text-xs leading-6 text-violet-200">{settings.message || (settings.loading ? "正在读取平台设置…" : "编辑后请保存对应部分。")}</p>
 
-        <section className="rounded-2xl border border-white/10 bg-white/[0.025] p-5">
-          <h3 className="font-semibold text-zinc-100">连接与模型目录</h3>
-          <p className="mt-2 text-xs leading-6 text-zinc-500">连接凭据和请求参数属于共享服务。修改已有连接会影响所有选择该连接的工作区，包括 Lumos。</p>
+        <section className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-violet-300 font-bold">✦</span>
+            <h3 className="font-serif text-base font-semibold text-zinc-100">连接与模型目录</h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-6 text-zinc-400">连接凭据和请求参数属于共享服务。修改已有连接会影响所有选择该连接的工作区，包括 Lumos。</p>
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <label className="min-w-48 flex-1 space-y-1"><span className="text-xs">已保存的连接</span>
               <select aria-label="已保存的连接" value={providerSaved ? settings.providerId : ""}
@@ -100,23 +106,28 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
           </div>}
         </section>
 
-        {draft && <section className="rounded-2xl border border-white/10 bg-white/[0.025] p-5" data-stardust-workbench-defaults>
-          <h3 className="font-semibold text-zinc-100">工作区默认设置</h3>
-          <p className="mt-2 text-xs leading-6 text-zinc-500">创建新会话时使用这些默认值。已有会话保留自己的设置；聊天与翻译各自选择模型。</p>
+        {draft && <section className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm" data-stardust-workbench-defaults>
+          <div className="flex items-center gap-2">
+            <span className="text-violet-300 font-bold">✦</span>
+            <h3 className="font-serif text-base font-semibold text-zinc-100">工作区默认设置</h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-6 text-zinc-400">创建新会话时使用这些默认值。已有会话保留自己的设置；聊天与翻译各自选择模型。</p>
           <fieldset disabled={locked} className="mt-5 grid min-w-0 gap-6 lg:grid-cols-2">
-            <div className="space-y-4"><h4 className="text-sm font-medium text-violet-100">普通聊天</h4>
+            <div className="space-y-4 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>◌</span> 普通聊天</h4>
               <StardustModelSetPicker name="stardust-default-chat-model" models={draft.workbench.chat.defaultModels} groups={settings.groups} disabled={locked}
                 onChange={(defaultModels) => settings.update({ workbench: { ...draft.workbench, chat: { ...draft.workbench.chat, defaultModels } } })} />
-              <label className="block space-y-1"><span className="text-xs">聊天系统提示词</span><textarea aria-label="聊天系统提示词" value={draft.workbench.chat.systemPrompt} rows={4} className={input}
+              <label className="block space-y-1.5"><span className="text-xs text-zinc-300">聊天系统提示词</span><textarea aria-label="聊天系统提示词" value={draft.workbench.chat.systemPrompt} rows={4} className={input}
                 onChange={(event) => settings.update({ workbench: { ...draft.workbench, chat: { ...draft.workbench.chat, systemPrompt: event.target.value } } })} /></label>
-              <label className="block space-y-1"><span className="text-xs">上下文消息数</span><input aria-label="上下文消息数" type="number" min={2} max={200} value={Number.isFinite(draft.workbench.chat.maxContextMessages) ? draft.workbench.chat.maxContextMessages : ""} className={input}
+              <label className="block space-y-1.5"><span className="text-xs text-zinc-300">上下文消息数</span><input aria-label="上下文消息数" type="number" min={2} max={200} value={Number.isFinite(draft.workbench.chat.maxContextMessages) ? draft.workbench.chat.maxContextMessages : ""} className={input}
                 onChange={(event) => settings.update({ workbench: { ...draft.workbench, chat: { ...draft.workbench.chat, maxContextMessages: integer(event) } } })} /></label>
               <p className="text-xs leading-6 text-zinc-500">只使用当前会话中选定的完整问答。角色卡、篇章提示词和 Lumos 记忆不会加入普通聊天。</p>
             </div>
-            <div className="space-y-4"><h4 className="text-sm font-medium text-violet-100">翻译</h4>
+            <div className="space-y-4 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>文</span> 翻译</h4>
               <StardustModelSetPicker name="stardust-default-translation-model" models={draft.workbench.translation.defaultModels} groups={settings.groups} disabled={locked}
                 onChange={(defaultModels) => settings.update({ workbench: { ...draft.workbench, translation: { ...draft.workbench.translation, defaultModels } } })} />
-              {(["sourceLanguage", "targetLanguage"] as const).map((key) => <label key={key} className="block space-y-1"><span className="text-xs">{key === "sourceLanguage" ? "默认源语言" : "默认目标语言"}</span>
+              {(["sourceLanguage", "targetLanguage"] as const).map((key) => <label key={key} className="block space-y-1.5"><span className="text-xs text-zinc-300">{key === "sourceLanguage" ? "默认源语言" : "默认目标语言"}</span>
                 <select aria-label={key === "sourceLanguage" ? "默认源语言" : "默认目标语言"} value={draft.workbench.translation[key]} className={input}
                   onChange={(event) => settings.update({ workbench: { ...draft.workbench, translation: { ...draft.workbench.translation, [key]: event.target.value } } })}>
                   {key === "sourceLanguage" && <option value="auto">自动识别</option>}
@@ -125,46 +136,52 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
                 </select>
               </label>)}
             </div>
-            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">绘图</h4>
+            <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>▧</span> 绘图</h4>
               <ModelRouteSelect name="stardust-default-drawing-model" route={draft.workbench.drawing.defaultModel ?? { provider: "", model: "" }}
                 groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}
                 optional emptyLabel="每次生成时选择模型" emptyHint="未指定绘图默认模型。" disabled={locked} className={input}
                 onChange={(route) => settings.update({ workbench: { ...draft.workbench, drawing: { ...draft.workbench.drawing, defaultModel: route.provider && route.model ? route : null } } })} />
               <p className="text-xs leading-6 text-zinc-500">绘图使用独立模型。所选连接须支持 OpenAI 兼容 Images API；模型和尺寸、质量选项是否可用取决于服务商。</p>
             </div>
-            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">Agent 助手</h4>
+            <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>◇</span> Agent 助手</h4>
               <ModelRouteSelect name="stardust-default-agent-model" route={draft.workbench.agent.defaultModel ?? { provider: "", model: "" }}
                 groups={settings.groups} optional emptyLabel="创建助手时选择模型" emptyHint="未指定 Agent 助手默认模型。" disabled={locked} className={input}
                 onChange={(route) => settings.update({ workbench: { ...draft.workbench, agent: { ...draft.workbench.agent, defaultModel: route.provider && route.model ? { ...draft.workbench.agent.defaultModel, ...route } : null } } })} />
               <p className="text-xs leading-6 text-zinc-500">仅用于创建新的 Stardust 助手。已有助手保留自己的模型、提示词和工具选择；Lumos 的活跃 Agent 不会改变。</p>
             </div>
-            <div className="space-y-4 lg:col-span-2"><h4 className="text-sm font-medium text-violet-100">Agent Code</h4>
+            <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>⌘</span> Agent Code</h4>
               <StardustCodeDefaultPlugin value={draft.workbench.code.defaultPluginId} disabled={locked} className={input}
                 onChange={(defaultPluginId) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultPluginId } } })} />
               <ModelRouteSelect name="stardust-default-code-model" route={draft.workbench.code.defaultModel ?? { provider: "", model: "" }}
                 groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}
                 optional emptyLabel="准备编码会话时选择模型" emptyHint="未指定编码默认模型。" disabled={locked} className={input}
                 onChange={(route) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultModel: route.provider && route.model ? route : null } } })} />
-              <label className="block space-y-1"><span className="text-xs">默认编码推理选项</span><input aria-label="默认编码推理选项" value={draft.workbench.code.defaultReasoning ?? ""} className={input}
+              <label className="block space-y-1.5"><span className="text-xs text-zinc-300">默认编码推理选项</span><input aria-label="默认编码推理选项" value={draft.workbench.code.defaultReasoning ?? ""} className={input}
                 onChange={(event) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultReasoning: event.target.value || null } } })} /></label>
               <p className="text-xs leading-6 text-zinc-500">仅填入新编码会话的表单。留空采用插件默认推理选项，可用选项以插件实际返回为准；不会启动或安装插件。</p>
             </div>
           </fieldset>
         </section>}
 
-        {draft && <section className="rounded-2xl border border-white/10 bg-white/[0.025] p-5">
-          <h3 className="font-semibold text-zinc-100">篇章默认模型</h3>
-          <p className="mt-2 text-xs leading-6 text-zinc-500">用于演绎篇章。Lumos 的模型路由在自己的设置中管理；其他工作区使用各自的模型设置。</p>
-          <fieldset disabled={locked} className="mt-4 grid min-w-0 gap-4 md:grid-cols-2">
-            <div><span className="mb-2 block text-xs">篇章主模型</span><ModelRouteSelect name="stardust-model-primary" route={draft.modelPrimary} groups={settings.groups} className={input}
+        {draft && <section className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm">
+          <div className="flex items-center gap-2">
+            <span className="text-violet-300 font-bold">✦</span>
+            <h3 className="font-serif text-base font-semibold text-zinc-100">篇章默认模型</h3>
+          </div>
+          <p className="mt-1.5 text-xs leading-6 text-zinc-400">用于演绎篇章。Lumos 的模型路由在自己的设置中管理；其他工作区使用各自的模型设置。</p>
+          <fieldset disabled={locked} className="mt-5 grid min-w-0 gap-4 md:grid-cols-2">
+            <div className="rounded-2xl border border-violet-300/10 bg-black/25 p-4"><span className="mb-2 block text-xs font-medium text-zinc-300">篇章主模型</span><ModelRouteSelect name="stardust-model-primary" route={draft.modelPrimary} groups={settings.groups} className={input}
               onChange={(route) => settings.update({ modelPrimary: { ...draft.modelPrimary, ...route } })} /></div>
-            <div><span className="mb-2 block text-xs">篇章备用模型</span><ModelRouteSelect name="stardust-model-backup" route={draft.modelBackup ?? { provider: "", model: "" }} groups={settings.groups} optional className={input}
+            <div className="rounded-2xl border border-violet-300/10 bg-black/25 p-4"><span className="mb-2 block text-xs font-medium text-zinc-300">篇章备用模型</span><ModelRouteSelect name="stardust-model-backup" route={draft.modelBackup ?? { provider: "", model: "" }} groups={settings.groups} optional className={input}
               onChange={(route) => settings.update({ modelBackup: route.provider ? { ...draft.modelBackup, ...route } : null })} /></div>
           </fieldset>
-          <details className="mt-5 border-t border-white/10 pt-4">
-            <summary className="cursor-pointer text-sm font-medium text-zinc-200">篇章默认偏好</summary>
+          <details className="mt-5 rounded-2xl border border-violet-300/10 bg-black/20 p-4">
+            <summary className="cursor-pointer font-serif text-sm font-semibold text-violet-200/90 hover:text-white transition-colors">篇章默认偏好</summary>
             <fieldset disabled={locked} className="mt-4 grid min-w-0 gap-4 md:grid-cols-2 lg:grid-cols-3">
-              <label className="space-y-1 md:col-span-2 lg:col-span-3"><span>默认角色设定</span><textarea aria-label="默认角色设定" name="stardust-default-persona" value={draft.persona} onChange={(event) => settings.update({ persona: event.target.value })} rows={4} className={input} /></label>
+              <label className="space-y-1.5 md:col-span-2 lg:col-span-3"><span className="text-xs text-zinc-300">默认角色设定</span><textarea aria-label="默认角色设定" name="stardust-default-persona" value={draft.persona} onChange={(event) => settings.update({ persona: event.target.value })} rows={4} className={input} /></label>
               {directorSelect("initiative", "角色主动性", [["restrained", "克制"], ["natural", "自然"], ["active", "主动推进"]])}
               {directorSelect("pace", "篇章节奏", [["slow", "慢节奏"], ["natural", "自然"], ["fast", "快速推进"]])}
               {directorSelect("narration", "叙述密度", [["dialogue_only", "只保留台词"], ["light", "轻叙述"], ["novel", "小说感"]])}
@@ -174,8 +191,8 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               {defaultNumber("worldBookMaxEntries", "世界书条目上限", 0, 16)}
               {defaultNumber("worldBookMaxChars", "世界书字符上限", 0, 6000)}
               {defaultNumber("styleExampleMax", "风格示例上限", 0, 4)}
-              <label className="flex items-center gap-2"><input aria-label="篇章语音" type="checkbox" checked={draft.voiceEnabled} onChange={(event) => settings.update({ voiceEnabled: event.target.checked })} />篇章语音</label>
-              <label className="flex items-center gap-2"><input aria-label="允许补全低风险用户动作" type="checkbox" checked={draft.director.allowUserActions} onChange={(event) => settings.updateDirector({ allowUserActions: event.target.checked })} />允许补全低风险用户动作</label>
+              <label className="flex items-center gap-2 text-xs text-zinc-200"><input aria-label="篇章语音" type="checkbox" checked={draft.voiceEnabled} onChange={(event) => settings.update({ voiceEnabled: event.target.checked })} className="h-4 w-4 rounded accent-violet-500" />篇章语音</label>
+              <label className="flex items-center gap-2 text-xs text-zinc-200"><input aria-label="允许补全低风险用户动作" type="checkbox" checked={draft.director.allowUserActions} onChange={(event) => settings.updateDirector({ allowUserActions: event.target.checked })} className="h-4 w-4 rounded accent-violet-500" />允许补全低风险用户动作</label>
             </fieldset>
             <p className="mt-3 text-xs leading-6 text-zinc-500">角色卡、世界书和高级提示词在篇章设置中检查与确认。全局保存会保留其配置。</p>
           </details>

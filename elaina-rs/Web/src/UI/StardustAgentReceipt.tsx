@@ -36,12 +36,13 @@ function Result({ value, depth = 0 }: { value: unknown; depth?: number }) {
 export default function StardustAgentReceipt({ record, name }: { record: StardustAgentToolRecord; name?: string }) {
   let output: unknown = record.output;
   try { output = JSON.parse(record.output); } catch { /* Plain executor text is also source data. */ }
-  return <div data-agent-tool-record={record.callId} data-agent-tool-status={record.status} className="rounded-lg border border-white/10 p-3">
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-3"><span className="text-xs font-medium text-zinc-200">{record.sequence}. {stardustAgentToolName(record.tool, name)}</span>
-      <span className={`text-[10px] ${record.status === "failed" ? "text-rose-300" : record.status === "unknown_outcome" ? "text-amber-200" : "text-violet-300"}`}>{labels[record.status]}</span>
+  return <div data-agent-tool-record={record.callId} data-agent-tool-status={record.status} className="rounded-xl border border-white/10 bg-black/30 p-3.5 shadow-inner backdrop-blur-sm">
+    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-white/5 pb-2">
+      <span className="text-xs font-semibold text-zinc-200">{record.sequence}. {stardustAgentToolName(record.tool, name)}</span>
+      <span className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-medium border ${record.status === "failed" ? "border-rose-400/30 bg-rose-500/10 text-rose-300" : record.status === "unknown_outcome" ? "border-amber-400/30 bg-amber-500/10 text-amber-200" : "border-purple-400/30 bg-purple-500/10 text-purple-200"}`}>{labels[record.status]}</span>
     </div>
     {record.output && <Result value={output} />}
-    {record.status === "unknown_outcome" && <p className="mt-2 text-xs leading-6 text-amber-200">未能确认这次调用的结果。记录会保留，不会自动重放工具。</p>}
-    {record.status === "pending_approval" && <p className="mt-2 text-xs leading-6 text-zinc-500">此记录没有可操作的授权票据，请检查工具返回的说明。</p>}
+    {record.status === "unknown_outcome" && <p className="mt-2.5 rounded-lg border border-amber-500/30 bg-amber-950/20 p-2 text-xs leading-6 text-amber-200">未能确认这次调用的结果。记录会保留，不会自动重放工具。</p>}
+    {record.status === "pending_approval" && <p className="mt-2 text-xs leading-6 text-zinc-400">此记录没有可操作的授权票据，请检查工具返回的说明。</p>}
   </div>;
 }
