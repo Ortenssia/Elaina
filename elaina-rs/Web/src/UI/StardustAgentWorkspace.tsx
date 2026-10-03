@@ -3,6 +3,7 @@ import { useStardustAgent } from "../Service/useStardustAgent";
 import { isStardustAgentActive, type StardustAgentModelRoute, type StardustAgentTaskStatus } from "../Service/stardustAgentTypes";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
 import StardustAgentReceipt, { stardustAgentToolName } from "./StardustAgentReceipt";
+import StardustSelect from "./StardustSelect";
 
 const input = "w-full min-w-0 rounded-xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-purple-400/50 focus:bg-black/60 focus:ring-1 focus:ring-purple-400/30 disabled:opacity-40";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -31,11 +32,23 @@ export default function StardustAgentWorkspace({ onBusyChange }: { onBusyChange?
   const [deleteKind, setDeleteKind] = useState<"assistant" | "task" | null>(null);
   const { assistant, draft, selectedTask: task } = agent;
   const locked = agent.busy || agent.assistantLoading;
-  const thinking = (label: string, route: StardustAgentModelRoute, change: (route: StardustAgentModelRoute) => void) => <label className="block space-y-1"><span className="text-xs font-medium text-zinc-300">{label}</span>
-    <select aria-label={label} value={route.thinkingMode ?? ""} onChange={(event) => change({ ...route, thinkingMode: event.target.value || null })} className={input}>
-      <option value="">服务商默认</option><option value="enabled">开启</option><option value="disabled">关闭</option>
-    </select>
-  </label>;
+  const thinking = (label: string, route: StardustAgentModelRoute, change: (route: StardustAgentModelRoute) => void) => (
+    <label className="block space-y-1">
+      <span className="text-xs font-medium text-zinc-300">{label}</span>
+      <StardustSelect
+        aria-label={label}
+        value={route.thinkingMode ?? ""}
+        onChange={(val) => change({ ...route, thinkingMode: val || null })}
+        buttonClassName={input}
+        options={[
+          { value: "", label: "服务商默认" },
+          { value: "enabled", label: "开启" },
+          { value: "disabled", label: "关闭" },
+        ]}
+      />
+    </label>
+  );
+
 
   return <section data-stardust-agent className="flex h-full min-h-0 flex-col overflow-hidden text-sm text-zinc-300 bg-gradient-to-b from-purple-950/10 via-black/20 to-black/40">
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">

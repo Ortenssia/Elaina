@@ -73,11 +73,18 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
           <p className="mt-1.5 text-xs leading-6 text-zinc-400">连接凭据和请求参数属于共享服务。修改已有连接会影响所有选择该连接的工作区，包括 Lumos。</p>
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <label className="min-w-48 flex-1 space-y-1"><span className="text-xs">已保存的连接</span>
-              <select aria-label="已保存的连接" value={providerSaved ? settings.providerId : ""}
-                disabled={settings.loading || settings.saving} onChange={(event) => settings.selectProvider(event.target.value)} className={input}>
-                <option value="" disabled>选择连接</option>
-                {Object.keys(settings.providers).map((id) => <option key={id} value={id}>{id}</option>)}
-              </select>
+              <StardustSelect
+                aria-label="已保存的连接"
+                value={providerSaved ? settings.providerId : ""}
+                disabled={settings.loading || settings.saving}
+                onChange={(val) => settings.selectProvider(val)}
+                buttonClassName={input}
+                placeholder="选择连接"
+                options={[
+                  { value: "", label: "选择连接", disabled: true },
+                  ...Object.keys(settings.providers).map((id) => ({ value: id, label: id })),
+                ]}
+              />
             </label>
             <label className="min-w-48 flex-1 space-y-1"><span className="text-xs">新连接标识</span>
               <input aria-label="新连接标识" value={settings.newProviderId} disabled={settings.loading || settings.saving}

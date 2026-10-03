@@ -104,7 +104,38 @@ Governed by:
     8. `npm --prefix elaina-rs/Web run build`: 13 项前端 release gates 全绿，8.71s 成功生成 `Web/dist`。
     9. `cargo check -p elaina-tauri`: 后端 Rust 校验顺利通过（exit code 0）。
     10. `deploy-debug.ps1 -SkipWeb`: SHA-256 校验通过并同步部署至 `Startup/elaina-tauri-debug.exe`。
-  - **Planned Commit**:
-    - `fix(stardust): replace native select popups with glassmorphic dropdowns and handle contextmenu`
+  - **Commit**:
+    - `728c86c`: `fix(stardust): replace native select popups with glassmorphic dropdowns and handle contextmenu`
+- **Update 4 (2026-10-04)**: 全局与工作区消除 Windows 原生控件专项治理：
+  - **范围与目标**：
+    1. **全局右键拦截加固**：在 `Web/src/main.tsx` 注册全局 contextmenu 事件，对非输入区域彻底禁止 Chromium 默认的“前进/后退/重新加载/检查”系统菜单泄漏；
+    2. **核心模型路由下拉（`ModelRouteSelect.tsx`）琉璃化**：底层保留完整 `<select>`、`<optgroup>` 与事件转发契约以兼容 `check-model-catalog` 和工作台测试，上层渲染紫金暗晶悬浮菜单与高亮标识，彻底消除模型选择时的系统灰色菜单；
+    3. **星屑各工作区剩余原生 `<select>` 替换为 `StardustSelect`**：
+       - `StardustCodeWorkspace.tsx`（本次编码插件、本次 Git 工作区、本轮编码推理选项）；
+       - `StardustCodePluginSettings.tsx`（编码插件选择器）；
+       - `StardustCodeDefaultPlugin.tsx`（默认编码插件）；
+       - `StardustAgentWorkspace.tsx`（thinkingMode 思考模式）；
+       - `StardustGlobalSettings.tsx`（已保存的连接）；
+    4. **全局滚动条与滑动条（`input[type="range"]`）深度琉璃化**：
+       - 在 `Web/src/index.css` 完善 `::-webkit-slider-runnable-track` 与 `::-webkit-slider-thumb` 紫金晶体滑块；
+       - 加固全量 `*::-webkit-scrollbar` 与标准 Firefox 滚动条属性，杜绝白底粗方角滚动条；
+    5. **全局复选框（`input[type="checkbox"]`）与单选框魔导美化**：
+       - 利用现代 CSS `appearance: none` 定制暗晶玻璃复选框与金星勾选动效，底层保留 `<input type="checkbox">` 与 `checked` / `click()` 属性事件契约，同时升级视觉观感。
+  - **Verification Results**:
+    1. `npm --prefix elaina-rs/Web run check:model-catalog`: 通过。提取 `ModelRouteSelectMenu` 避免纯函数调用时触发 React Hook 报错，保留全部底层 `<select>` 与 `<optgroup>` 契约。
+    2. `npm --prefix elaina-rs/Web run check:stardust-platform`: 9/9 平台级与各子工作区协议门禁全数通过。
+    3. `npm --prefix elaina-rs/Web run check:stardust-workbench`: 真实无头 Edge 浏览器端到端测试 14 项检查全绿。
+    4. `npm --prefix elaina-rs/Web run check:stardust-chat`: 聊天工作区切换、Markdown 格式、双语翻译与导出全数通过。
+    5. `npm --prefix elaina-rs/Web run check:stardust-drawing`: 绘图工作区任务与画廊测试通过。
+    6. `npm --prefix elaina-rs/Web run check:stardust-resources`: 知识库与魔导笔记版本与检索全数通过。
+    7. `npm --prefix elaina-rs/Web run check:stardust-agent`: Agent 助手端到端真实渲染全数通过。
+    8. `npm --prefix elaina-rs/Web run check:stardust-code`: 30 项严苛真实渲染与插件/工作区断言全数通过。
+    9. `npm --prefix elaina-rs/Web run build`: 13 项前端 release gates 全绿，TypeScript 类型检查无错误，7.28s 顺利打包 `Web/dist`。
+    10. `cargo check -p elaina-tauri`: 后端 Rust 校验无误（exit code 0）。
+    11. `powershell -File scripts/deploy-debug.ps1 -SkipWeb`: 成功编译并将 `elaina-tauri.exe` (SHA-256: `0FD360A58FC7342E6B6C0549CFAB630B7A394B378493A66E56A2F2C8D8EA759D`) 同步至 `Startup/elaina-tauri-debug.exe`。
+  - **Commit**:
+    - `fix(stardust): eliminate remaining native selects, checkboxes, sliders and right-click leakage`
+
+
 
 

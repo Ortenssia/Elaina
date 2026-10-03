@@ -3,6 +3,7 @@ import type { useStardustCode } from "../Service/useStardustCode";
 import { blankStardustCodeConfig } from "../Service/useStardustCode";
 import type { StardustCodeCustomRegisterRequest } from "../Service/stardustCodeTypes";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
+import StardustSelect from "./StardustSelect";
 
 export const codeInput = "w-full min-w-0 rounded-xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-purple-400/50 focus:bg-black/60 focus:ring-1 focus:ring-purple-400/30 disabled:opacity-40";
 export const codeButton = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -38,11 +39,7 @@ export default function StardustCodePluginSettings({ code }: { code: StardustCod
         <span className="text-purple-400">✦</span> 安装、检查与启用
       </h3>
       <fieldset disabled={code.busy} className="mt-4.5 space-y-4.5">
-        <label className="block space-y-1.5"><span className="text-xs font-medium text-zinc-300">编码插件</span><select aria-label="编码插件" value={code.pluginId} onChange={(event) => { code.selectPlugin(event.target.value); setRemoveConfirm(false); }} className={codeInput}><option value="">请选择插件</option>
-          {code.catalog.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.version}</option>)}
-          {code.plugins.filter((item) => !code.catalog.some((row) => row.id === item.id)).map((item) => <option key={item.id} value={item.id}>{item.name} · 自定义 ACP</option>)}
-          {code.pluginId && !code.catalog.some((item) => item.id === code.pluginId) && !plugin && <option value={code.pluginId} disabled>已保存的插件暂不可用</option>}
-        </select></label>
+        <label className="block space-y-1.5"><span className="text-xs font-medium text-zinc-300">编码插件</span><StardustSelect aria-label="编码插件" value={code.pluginId} onChange={(val) => { code.selectPlugin(val); setRemoveConfirm(false); }} buttonClassName={codeInput} options={[{ value: "", label: "请选择插件" }, ...code.catalog.map((item) => ({ value: item.id, label: `${item.name} · ${item.version}` })), ...code.plugins.filter((item) => !code.catalog.some((row) => row.id === item.id)).map((item) => ({ value: item.id, label: `${item.name} · 自定义 ACP` })), ...(code.pluginId && !code.catalog.some((item) => item.id === code.pluginId) && !plugin ? [{ value: code.pluginId, label: "已保存的插件暂不可用", disabled: true }] : [])]} /></label>
         {entry && <p className="text-xs leading-6 text-zinc-400">安装固定版本 {entry.package}@{entry.version}，禁用包安装脚本，并检查实际入口与协议。</p>}
         {(entry?.kind === "deepseek_acp" || plugin?.kind === "deepseek_acp") && <p data-code-dsh-filesystem-notice className="rounded-xl border border-amber-500/20 bg-amber-950/20 p-3 text-xs leading-6 text-amber-200">DeepSeek Harness 0.2.0-rc.2 的内置 write 新建文件需要支持硬链接的文件系统。exFAT 工作区可显式使用原生 pwsh/bash 工具写入，或改用支持硬链接的工作区。</p>}
         {plugin ? <div data-code-plugin-state={plugin.id} className="space-y-2 rounded-xl border border-white/5 bg-black/20 p-3.5 text-xs"><p className={plugin.installationStatus === "failed" ? "font-semibold text-rose-300" : "font-semibold text-purple-200"}>{installationLabels[plugin.installationStatus]} · v{plugin.revision}{plugin.enabled ? " · 已启用" : " · 未启用"}</p>
