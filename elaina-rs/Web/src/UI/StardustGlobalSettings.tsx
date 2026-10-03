@@ -6,6 +6,7 @@ import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
+import StardustSelect from "./StardustSelect";
 
 const input = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
 const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
@@ -35,13 +36,18 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
     </label>
   );
   const directorSelect = <K extends keyof Pick<ConversationDirectorSettings, "initiative" | "pace" | "narration" | "perspective">>(key: K, label: string, options: [ConversationDirectorSettings[K], string][]) => (
-    <label className="space-y-1.5" key={key}>
+    <div className="space-y-1.5" key={key}>
       <span className="text-xs text-zinc-300">{label}</span>
-      <select aria-label={label} name={`stardust-default-${key}`} value={draft?.director[key]} disabled={locked}
-        onChange={(event) => settings.updateDirector({ [key]: event.target.value } as Partial<ConversationDirectorSettings>)} className={input}>
-        {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-      </select>
-    </label>
+      <StardustSelect
+        aria-label={label}
+        name={`stardust-default-${key}`}
+        value={draft?.director[key] ?? ""}
+        disabled={locked}
+        onChange={(val) => settings.updateDirector({ [key]: val } as Partial<ConversationDirectorSettings>)}
+        className="w-full"
+        options={options.map(([value, text]) => ({ value: String(value), label: text }))}
+      />
+    </div>
   );
 
   return (
@@ -127,14 +133,28 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>文</span> 翻译</h4>
               <StardustModelSetPicker name="stardust-default-translation-model" models={draft.workbench.translation.defaultModels} groups={settings.groups} disabled={locked}
                 onChange={(defaultModels) => settings.update({ workbench: { ...draft.workbench, translation: { ...draft.workbench.translation, defaultModels } } })} />
-              {(["sourceLanguage", "targetLanguage"] as const).map((key) => <label key={key} className="block space-y-1.5"><span className="text-xs text-zinc-300">{key === "sourceLanguage" ? "默认源语言" : "默认目标语言"}</span>
-                <select aria-label={key === "sourceLanguage" ? "默认源语言" : "默认目标语言"} value={draft.workbench.translation[key]} className={input}
-                  onChange={(event) => settings.update({ workbench: { ...draft.workbench, translation: { ...draft.workbench.translation, [key]: event.target.value } } })}>
-                  {key === "sourceLanguage" && <option value="auto">自动识别</option>}
-                  {draft.workbench.translation[key] && !STARDUST_LANGUAGES.some(([code]) => code === draft.workbench.translation[key]) && draft.workbench.translation[key] !== "auto" && <option value={draft.workbench.translation[key]}>{draft.workbench.translation[key]}</option>}
-                  {STARDUST_LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
-                </select>
-              </label>)}
+              {(["sourceLanguage", "targetLanguage"] as const).map((key) => {
+                const label = key === "sourceLanguage" ? "默认源语言" : "默认目标语言";
+                const current = draft.workbench.translation[key];
+                const opts = [
+                  ...(key === "sourceLanguage" ? [{ value: "auto", label: "自动识别" }] : []),
+                  ...(current && current !== "auto" && !STARDUST_LANGUAGES.some(([code]) => code === current) ? [{ value: current, label: current }] : []),
+                  ...STARDUST_LANGUAGES.map(([code, l]) => ({ value: code, label: l })),
+                ];
+                return (
+                  <div key={key} className="block space-y-1.5">
+                    <span className="text-xs text-zinc-300">{label}</span>
+                    <StardustSelect
+                      aria-label={label}
+                      value={current}
+                      disabled={locked}
+                      onChange={(val) => settings.update({ workbench: { ...draft.workbench, translation: { ...draft.workbench.translation, [key]: val } } })}
+                      className="w-full"
+                      options={opts}
+                    />
+                  </div>
+                );
+              })}
             </div>
             <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
               <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>▧</span> 绘图</h4>

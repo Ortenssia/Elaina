@@ -10,6 +10,7 @@ import { commandBus } from "../Service/commandBus";
 import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "../Service/stardustWorkspaceTypes";
 import StardustChatWorkspaceSettings from "./StardustChatWorkspaceSettings";
 import StardustMessage from "./StardustMessage";
+import StardustSelect from "./StardustSelect";
 
 const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
 const inputClass = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
@@ -49,10 +50,22 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [threadMenu, setThreadMenu] = useState<{ x: number; y: number; threadId: string } | null>(null);
   const timeline = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { setRenaming(false); setConfirmDelete(false); }, [chat.thread?.id]);
+  useEffect(() => { setRenaming(false); setConfirmDelete(false); setThreadMenu(null); }, [chat.thread?.id]);
   useEffect(() => { setExportMessage(""); }, [chat.thread?.id]);
   useEffect(() => { if (!renaming) setTitleDraft(chat.thread?.title ?? ""); }, [chat.thread?.title, renaming]);
+  useEffect(() => {
+    if (!threadMenu) return;
+    const close = () => setThreadMenu(null);
+    const handleKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [threadMenu]);
   useEffect(() => {
     const pane = timeline.current;
     if (pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160) pane.scrollTop = pane.scrollHeight;
@@ -60,22 +73,41 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
 
   const language = (source: boolean) => {
     const value = source ? chat.sourceLanguage : chat.targetLanguage;
-    return <label className="min-w-0 space-y-1"><span className="text-[10px] text-zinc-400">{source ? "源语言" : "目标语言"}</span>
-      <select aria-label={source ? "源语言" : "目标语言"} value={value} disabled={busy || !spaces.catalog} onChange={(event) => source ? chat.setSourceLanguage(event.target.value) : chat.setTargetLanguage(event.target.value)} className={inputClass}>
-        {source && <option value="auto">自动识别</option>}
-        {value && value !== "auto" && !STARDUST_LANGUAGES.some(([code]) => code === value) && <option value={value}>{value}</option>}
-        {STARDUST_LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-      </select>
-    </label>;
+    const opts = [
+      ...(source ? [{ value: "auto", label: "自动识别" }] : []),
+      ...(value && value !== "auto" && !STARDUST_LANGUAGES.some(([code]) => code === value) ? [{ value, label: value }] : []),
+      ...STARDUST_LANGUAGES.map(([code, name]) => ({ value: code, label: name })),
+    ];
+    return <div className="min-w-0 space-y-1">
+      <span className="text-[10px] text-zinc-400">{source ? "源语言" : "目标语言"}</span>
+      <StardustSelect aria-label={source ? "源语言" : "目标语言"} value={value} disabled={busy || !spaces.catalog} onChange={(val) => source ? chat.setSourceLanguage(val) : chat.setTargetLanguage(val)} options={opts} className="w-full" />
+    </div>;
   };
 
   return <div data-stardust-chat-workspace={purpose} className="flex h-full min-h-0 min-w-0 font-sans">
     <aside aria-label={translation ? "翻译记录" : "聊天记录"} className="flex w-52 shrink-0 flex-col border-r border-violet-300/15 bg-gradient-to-b from-[#140b24]/90 to-[#0e071c]/95 p-3.5 xl:w-60 backdrop-blur-md">
-      <label className="mb-3 space-y-1 text-xs text-zinc-400">聊天区<select aria-label="聊天区" value={spaces.catalog?.selectedId ?? ""} disabled={busy || !spaces.catalog} onChange={(event) => { if (!busyReasons.current.size) void spaces.select(event.target.value); }} className={inputClass}>{!spaces.catalog && <option value="">正在读取…</option>}{spaces.catalog?.workspaces.map((space) => <option key={space.id} value={space.id}>{space.name}</option>)}</select></label>
+      <div className="mb-3 space-y-1">
+        <span className="text-xs text-zinc-400">聊天区</span>
+        <StardustSelect
+          aria-label="聊天区"
+          value={spaces.catalog?.selectedId ?? ""}
+          disabled={busy || !spaces.catalog}
+          onChange={(val) => { if (!busyReasons.current.size) void spaces.select(val); }}
+          placeholder="正在读取…"
+          className="w-full"
+          options={spaces.catalog ? spaces.catalog.workspaces.map((space) => ({ value: space.id, label: space.name })) : []}
+        />
+      </div>
       <button type="button" disabled={busy || !spaces.catalog} onClick={() => void chat.create()} className={`${button} bg-gradient-to-r from-violet-600/80 to-fuchsia-600/80 border-violet-400/30 text-white font-semibold hover:brightness-110 shadow-[0_4px_16px_rgba(124,58,237,0.25)]`}>{translation ? "新翻译" : "新对话"}</button>
       <div className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {chat.threads.map((thread) => <button type="button" key={thread.id} data-stardust-thread-id={thread.id}
           disabled={busy || !spaces.catalog} aria-current={chat.thread?.id === thread.id ? "page" : undefined} onClick={() => chat.selectThread(thread.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            chat.selectThread(thread.id);
+            setThreadMenu({ x: e.clientX, y: e.clientY, threadId: thread.id });
+          }}
           className={`block w-full rounded-xl px-3.5 py-3 text-left text-xs transition-all ${chat.thread?.id === thread.id ? "bg-violet-600/25 border border-violet-400/30 text-white font-medium shadow-[0_0_10px_rgba(168,85,247,0.2)]" : "border border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`}>
           <span className="block truncate">{thread.title}</span>
           <span className="mt-1 block text-[10px] text-zinc-500">{thread.exchangeCount} 条记录{thread.activeResponses > 0 ? ` · ${thread.activeResponses} 个回答进行中` : ""}</span>
@@ -84,6 +116,47 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
       </div>
       <button type="button" disabled={busy} onClick={() => { chat.reload(); void spaces.reread(); }} className={`${button} mt-3`}>重新读取</button>
     </aside>
+
+    {threadMenu && (
+      <div
+        style={{ top: threadMenu.y, left: threadMenu.x }}
+        className="fixed z-50 min-w-36 rounded-2xl border border-violet-300/25 bg-[#140b24]/95 p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.85),0_0_20px_rgba(124,58,237,0.25)] backdrop-blur-2xl text-xs space-y-1"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setRenaming(true);
+            setThreadMenu(null);
+          }}
+          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-zinc-300 transition hover:bg-white/10 hover:text-white"
+        >
+          <span>✏</span> 重命名会话
+        </button>
+        <button
+          type="button"
+          disabled={busy || chat.activeResponses.length > 0}
+          onClick={() => {
+            setThreadMenu(null);
+            void exportThread();
+          }}
+          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+        >
+          <span>📤</span> 导出对话
+        </button>
+        <div className="h-[1px] bg-violet-300/15 my-1" />
+        <button
+          type="button"
+          disabled={busy || chat.activeResponses.length > 0}
+          onClick={() => {
+            setConfirmDelete(true);
+            setThreadMenu(null);
+          }}
+          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-rose-300 transition hover:bg-rose-600/20 hover:text-rose-200 disabled:opacity-40"
+        >
+          <span>🗑</span> 删除会话
+        </button>
+      </div>
+    )}
 
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-violet-300/15 bg-black/20 px-5 py-3.5 backdrop-blur-sm">
@@ -96,8 +169,8 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
               <button type="button" disabled={busy || !spaces.catalog} onClick={() => setRenaming(false)} className={button}>取消</button>
             </form> : <h2 className="truncate font-serif text-base font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">{chat.thread?.title ?? (translation ? "翻译" : spaces.selected?.name ?? "聊天")}</h2>}
           </div>
-          {chat.thread && !renaming && <div className="flex shrink-0 gap-2">
-            <select aria-label="对话导出格式" value={exportFormat} disabled={busy} onChange={(event) => setExportFormat(event.target.value as StardustChatExportFormat)} className="rounded-xl border border-violet-300/20 bg-[#130e1c] px-3 py-1.5 text-xs text-zinc-300 outline-none"><option value="markdown">Markdown</option><option value="json">JSON</option><option value="html">HTML</option></select>
+          {chat.thread && !renaming && <div className="flex shrink-0 items-center gap-2">
+            <StardustSelect aria-label="对话导出格式" value={exportFormat} disabled={busy} onChange={(val) => setExportFormat(val as StardustChatExportFormat)} className="w-28" options={[{ value: "markdown", label: "Markdown" }, { value: "json", label: "JSON" }, { value: "html", label: "HTML" }]} />
             <button type="button" disabled={busy || chat.activeResponses.length > 0} onClick={() => void exportThread()} className={button}>{exportBusy ? "正在导出…" : "导出对话"}</button>
             <button type="button" disabled={busy || !spaces.catalog} onClick={() => setRenaming(true)} className={button}>重命名</button>
             <button type="button" disabled={busy || chat.activeResponses.length > 0} title={chat.activeResponses.length ? "请先停止当前回答" : undefined} onClick={() => setConfirmDelete(true)} className={`${button} hover:border-rose-400/40 hover:text-rose-200`}>删除会话</button>

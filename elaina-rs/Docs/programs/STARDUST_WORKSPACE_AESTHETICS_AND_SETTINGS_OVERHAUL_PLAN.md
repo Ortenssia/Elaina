@@ -83,7 +83,28 @@ Governed by:
   8. `npm --prefix elaina-rs/Web run build`: TypeScript 类型检查与 13 项前端 release-gate 自动化套件全绿，顺利生成 `Web/dist`。
   9. `cargo check -p elaina-tauri`: 后端 Rust 校验顺利通过（exit code 0）。
 - **Startup Sync Status**:
-  - `Web/dist` 编译新鲜，Tauri 检查无差错，待通过 deploy 脚本与 commit 闭环。
-- **Planned Commit**:
-  - `feat(stardust): overhaul workspace aesthetics, crystal controls and settings system`
+  - `Startup/elaina-tauri-debug.exe` (SHA-256 verified) 已同步部署并由 commit `c53c46b` 固化。
+- **Commit**:
+  - `c53c46b`: `feat(stardust): overhaul workspace aesthetics, crystal controls and settings system`
+- **Update 3 (2026-10-04)**: 专项攻坚下拉菜单系统质感与右键交互重塑：
+  - **实施落地**：
+    1. 新建 `Web/src/UI/StardustSelect.tsx`：魔导琉璃下拉组件，底层保留完整的 HTML `<select>` 属性与事件转发以满足无障碍与自动化断言契约，上层提供暗晶毛玻璃悬浮菜单（`#140b24/95`，紫金微光边框，选中态金星 `✦` 标识）；
+    2. 全局右键拦截：在 `DialoguePlatform.tsx` 根容器拦截非可编辑文本区域的 `contextmenu` 事件，彻底屏蔽 Chromium 原生浏览器菜单（前进/后退/重新加载/打印/另存为/检查）；
+    3. 会话右键菜单：在 `StardustChatWorkspace.tsx` 侧边栏为会话列表注入魔女琉璃右键菜单（`✏ 重命名会话`、`📤 导出对话`、`🗑 删除会话`）；
+    4. 下拉全量替换：将工作区分区、聊天工作区选择、对话导出格式、绘图工作区/尺寸/质量、全局设置导演与翻译语言、笔记/文件版本等所有高频 `<select>` 全面替换为 `StardustSelect`；
+    5. 顶栏导航流线化：整理顶栏右侧导航，使返回、分区选择与工具箱视觉层级分明且无系统级灰色弹窗打扰。
+  - **Verification Results**:
+    1. `npm --prefix elaina-rs/Web run check:stardust-platform`: 9/9 平台契约全绿通过。
+    2. `npm --prefix elaina-rs/Web run check:stardust-workbench`: 真实无头 Edge 浏览器渲染测试（居中卡片、16px 圆角、无侧边栏、Stardust 分区选择器切换）通过。
+    3. `npm --prefix elaina-rs/Web run check:stardust-chat`: 聊天工作区切换、Markdown/KaTeX 渲染、双语翻译全部通过。
+    4. `npm --prefix elaina-rs/Web run check:stardust-drawing`: 绘图工作区切换、参数调整、历史画廊全部通过。
+    5. `npm --prefix elaina-rs/Web run check:stardust-resources`: 知识库与笔记版本切换真实渲染测试通过。
+    6. `npm --prefix elaina-rs/Web run check:stardust-agent`: Agent 助手真实渲染测试通过。
+    7. `npm --prefix elaina-rs/Web run check:stardust-code`: 30 项真实渲染测试全部通过。
+    8. `npm --prefix elaina-rs/Web run build`: 13 项前端 release gates 全绿，8.71s 成功生成 `Web/dist`。
+    9. `cargo check -p elaina-tauri`: 后端 Rust 校验顺利通过（exit code 0）。
+    10. `deploy-debug.ps1 -SkipWeb`: SHA-256 校验通过并同步部署至 `Startup/elaina-tauri-debug.exe`。
+  - **Planned Commit**:
+    - `fix(stardust): replace native select popups with glassmorphic dropdowns and handle contextmenu`
+
 

@@ -13,6 +13,7 @@ import StardustResourceWorkspace, { type StardustResourceWorkspaceMode } from ".
 import StardustDrawingWorkspace from "./StardustDrawingWorkspace";
 import StardustAgentWorkspace from "./StardustAgentWorkspace";
 import StardustCodeWorkspace from "./StardustCodeWorkspace";
+import StardustSelect from "./StardustSelect";
 import WindowControls from "./WindowControls";
 
 export interface DialoguePlatformModel { show: boolean; }
@@ -121,7 +122,14 @@ export default function DialoguePlatform({ actions, model }: Props) {
   const [title, subtitle] = headingForView(view), area = areaForView(view);
   const closeLocked = stardustNavigationLocked || stardustBusy || settingsBusy || resourcesBusy || drawingBusy || agentBusy || codeBusy || chatBusy || translationBusy;
   const stardustRenderer = stardustCartridgeId?.startsWith("stardust.werewolf") ? WerewolfActivityRenderer : stardustCartridgeId === "stardust.trpg.thorn_ruins" ? ThornRuinsActivityRenderer : undefined;
-  return <div data-stardust-frame data-conversation-navigation-locked={stardustNavigationLocked ? "true" : undefined} className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--elaina-border-glass)] bg-[#08050f] font-sans text-[var(--elaina-text-main)] pointer-events-auto">
+  const handleContextMenu = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    const isEditable = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    if (!isEditable) {
+      e.preventDefault();
+    }
+  };
+  return <div data-stardust-frame data-conversation-navigation-locked={stardustNavigationLocked ? "true" : undefined} onContextMenu={handleContextMenu} className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--elaina-border-glass)] bg-[#08050f] font-sans text-[var(--elaina-text-main)] pointer-events-auto">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-violet-300/15 bg-gradient-to-r from-[#120824] via-[#160a2b] to-[#120824] px-4 py-3 select-none backdrop-blur-xl sm:px-6" data-tauri-drag-region>
       <div className="flex items-center gap-2.5 min-w-0" data-tauri-drag-region>
         <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-violet-300/25 bg-violet-600/20 text-sm font-bold text-violet-200 shadow-[0_0_12px_rgba(124,58,237,0.3)] select-none">✦</div>
@@ -132,7 +140,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
       </div>
       <div className="flex shrink-0 items-center gap-2" data-no-drag>
         {view !== "home" && <button type="button" data-conversation-navigation="back" disabled={stardustNavigationLocked} onClick={() => navigate(view === "stardust" ? "activities" : view === "workshop" || view === "turbulence" ? "home" : area ?? "home")} className="rounded-xl border border-violet-300/20 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-200 transition-all hover:bg-violet-800/30 hover:border-violet-300/40 hover:shadow-[0_0_10px_rgba(196,168,245,0.25)] disabled:opacity-35">↩ {view === "stardust" ? "返回游戏" : view === "workshop" || view === "turbulence" ? "返回首页" : area === "turbulence" ? "返回时空乱流" : "返回魔女工坊"}</button>}
-        <select aria-label="Stardust 分区" value={area ?? "home"} disabled={stardustNavigationLocked} onChange={(event) => navigate(event.target.value as "home" | PlatformArea)} className="max-w-36 rounded-xl border border-violet-300/20 bg-[#160b2b] px-2.5 py-1.5 text-xs font-medium text-violet-200 shadow-inner outline-none transition-all hover:border-violet-300/40 focus:border-violet-400 focus:ring-1 focus:ring-violet-400 disabled:opacity-35"><option value="home">Stardust 首页</option>{AREAS.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+        <StardustSelect aria-label="Stardust 分区" value={area ?? "home"} disabled={stardustNavigationLocked} onChange={(nextVal) => navigate(nextVal as "home" | PlatformArea)} className="max-w-36" options={[{ value: "home", label: "Stardust 首页" }, ...AREAS.map((item) => ({ value: item.id, label: item.name }))]} />
         <details ref={toolMenu} data-stardust-tool-menu className="relative">
           <summary className="cursor-pointer list-none rounded-xl border border-violet-300/20 bg-violet-950/40 px-3 py-1.5 text-xs font-medium text-violet-200 transition-all hover:bg-violet-800/30 hover:border-violet-300/40 hover:shadow-[0_0_10px_rgba(196,168,245,0.2)]">切换工具</summary>
           <nav aria-label="Stardust 工具菜单" className="absolute right-0 top-full z-30 mt-3 max-h-[70vh] w-72 space-y-4 overflow-y-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[#140b24]/95 p-4 shadow-[0_20px_50px_rgba(0,0,0,0.8),0_0_24px_rgba(124,58,237,0.25)] backdrop-blur-2xl">

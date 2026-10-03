@@ -3,6 +3,7 @@ import { useStardustResources } from "../Service/useStardustResources";
 import { stardustResourceKindLabel, stardustResourceSizeLabel } from "../Service/stardustResourceTypes";
 import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
+import StardustSelect from "./StardustSelect";
 
 export type StardustResourceWorkspaceMode = "files" | "notes" | "knowledge";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -62,10 +63,18 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           </h2>
           {data.noteContent && <button type="button" disabled={data.busy} onClick={() => void data.selectNote(data.noteContent!.resource.id)} className={button}>重新读取笔记</button>}
         </div>
-        {data.noteContent && <label className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">笔记版本
-          <select aria-label="笔记版本" disabled={data.busy} value={data.noteContent.revision.revision} onChange={(event) => void data.selectNote(data.noteContent!.resource.id, Number(event.target.value))} className={`${input} w-auto`}>
-            {data.noteContent.resource.revisions.map((revision) => <option key={revision.revision} value={revision.revision}>v{revision.revision} · {revision.displayName}</option>)}
-          </select>{historicalNote && <span className="text-amber-300">历史版本只读，重新读取最新版本后可编辑。</span>}</label>}
+        {data.noteContent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <span>笔记版本</span>
+          <StardustSelect
+            aria-label="笔记版本"
+            disabled={data.busy}
+            value={String(data.noteContent.revision.revision)}
+            onChange={(val) => void data.selectNote(data.noteContent!.resource.id, Number(val))}
+            className="w-auto"
+            options={data.noteContent.resource.revisions.map((revision) => ({ value: String(revision.revision), label: `v${revision.revision} · ${revision.displayName}` }))}
+          />
+          {historicalNote && <span className="text-amber-300">历史版本只读，重新读取最新版本后可编辑。</span>}
+        </div>}
         <fieldset disabled={locked || historicalNote} className="space-y-3.5">
           <input aria-label="笔记标题" maxLength={200} value={data.noteTitle} onChange={(event) => data.setNoteTitle(event.target.value)} placeholder="笔记标题" className={input} />
           <textarea aria-label="笔记正文" rows={18} value={data.noteText} onChange={(event) => data.setNoteText(event.target.value)} placeholder="写下需要保存的内容" className={`${input} resize-y leading-7`} />
@@ -108,9 +117,17 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
 
       {!notes && !knowledge && data.reading.file && <p className="text-xs text-zinc-400 animate-pulse">正在读取内容…</p>}
       {!notes && !knowledge && data.fileContent && <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-3"><select aria-label="文件版本" value={data.fileContent.revision.revision} disabled={data.busy} onChange={(event) => void data.selectFile(data.fileContent!.resource.id, Number(event.target.value))} className={`${input} w-auto`}>
-          {data.fileContent.resource.revisions.map((revision) => <option key={revision.revision} value={revision.revision}>v{revision.revision} · {revision.displayName}</option>)}
-        </select><button type="button" disabled={data.busy} onClick={() => void data.selectFile(data.fileContent!.resource.id)} className={button}>重新读取文件</button></div>
+        <div className="flex flex-wrap items-center gap-3">
+          <StardustSelect
+            aria-label="文件版本"
+            value={String(data.fileContent.revision.revision)}
+            disabled={data.busy}
+            onChange={(val) => void data.selectFile(data.fileContent!.resource.id, Number(val))}
+            className="w-auto"
+            options={data.fileContent.resource.revisions.map((revision) => ({ value: String(revision.revision), label: `v${revision.revision} · ${revision.displayName}` }))}
+          />
+          <button type="button" disabled={data.busy} onClick={() => void data.selectFile(data.fileContent!.resource.id)} className={button}>重新读取文件</button>
+        </div>
         <StardustResourcePreview content={data.fileContent} />
       </div>}
       {(knowledge ? !!data.knowledge : !!selectedContent) && <div className="mt-8 border-t border-white/10 pt-4.5">
