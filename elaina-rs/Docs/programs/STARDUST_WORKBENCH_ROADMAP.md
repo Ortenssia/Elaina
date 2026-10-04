@@ -639,6 +639,60 @@ Result (2026-10-05):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): store the chat workspace catalog in PostgreSQL`.
 
+### 0.3 Step 3: Chat And Translation Cutover
+
+Status: in progress (2026-10-05).
+
+Scope: `WorkbenchChatService` stores topics through
+`PostgresWorkbenchRepository`, and `infra/database/json_workbench.rs` is
+deleted. Frontend commands and events are unchanged (same payloads, including
+the full text on each delta).
+
+Design:
+
+- Composition: attaching the workbench store (bootstrap and the reliability
+  runtime) also imports `Data/Runtime/Stardust/workbench.json`, recovers
+  responses a previous run left active, and composes the chat service with its
+  resource context. `AppRuntime::new_with_root` no longer composes chat.
+- Importer (`postgres_workbench/import.rs`): parses the v1 JSON catalog, marks
+  active responses interrupted (as the JSON store did on open), creates an
+  archived assistant for any workspace id the catalog no longer holds, inserts
+  each topic not already stored, then renames the file to
+  `workbench.json.imported`. A re-run after a partial failure skips stored
+  topics; an unreadable file is left in place and reported.
+- Service: row-level repository calls replace whole-thread closures; response
+  events are built from the returned response; a stale send returns the
+  repository's revision conflict with the same message. Streaming batches
+  flush at most every 100 ms or 1 KiB (was 50 ms); the 1 MiB response bound
+  is tracked in the stream. The 128-thread and 256-exchange caps are removed.
+- Tests run on isolated schemas; "a rejected operation changed nothing"
+  compares a full serialized snapshot of stored topics instead of file bytes.
+
+Affected surfaces: `service/stardust/workbench/{chat,tests,resource_tests}.rs`;
+`infra/database/postgres_workbench/{mod,import}.rs`; deleted
+`infra/database/json_workbench.rs`; `runtime/{mod,stardust}.rs`;
+`infra/loader/bootstrap.rs`; `ops/{reliability,stardust_workbench,stardust_resources}.rs`;
+`runtime/settings/workspaces/tests.rs`.
+
+Path/OS compatibility check: the importer reads one file below the runtime
+root and renames it in the same directory; no new platform behavior.
+
+Verification: importer tests (normal, active-response recovery, missing
+workspace, re-run, malformed file left untouched); reworked service and
+resource tests; `cargo check --workspace --tests`; Web build; the bootstrap
+test against the live database, which performs the real import (one empty
+translation topic); deploy and the reliability smoke, whose workbench
+acceptance covers create, send, stream, cancel, select, reopen and delete.
+
+Startup sync plan: deploy right after the live import, because an older
+executable would find no `workbench.json`.
+
+Rollback/follow-up risks: the original file stays as
+`workbench.json.imported`; rolling back means renaming it back. Streaming
+writes share the two-connection production pool.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
