@@ -1,0 +1,101 @@
+# Status
+
+Current release truth: version, module state, active programs, paused work,
+backlog and known risks. Keep this page short; history belongs in `archive/`.
+
+## Version
+
+- The product version is defined once, in `elaina-rs/Cargo.toml`
+  (`[workspace.package] version`). Both crates inherit it, the Tauri app reads
+  it from the crate, and `Web/package.json` must match (release gate).
+- Release notes: `CHANGELOG.md` at the repository root (from 0.2.0). Each
+  release is tagged `vX.Y.Z`.
+- Until 1.0.0, a milestone bumps the minor version and a fix bumps the patch
+  version. 1.0.0 is defined in the
+  [Workbench roadmap](./programs/STARDUST_WORKBENCH_ROADMAP.md).
+- The former `object-architecture-vX` marker and V3-V7 route numbers are
+  retired; they remain in archived records and in older reference text.
+
+## Modules
+
+| Module | State | Owning route or reference |
+|---|---|---|
+| Stardust Workbench (魔女工坊) | Active main line | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) |
+| Lumos (desktop companion: life simulation, dialogue, memory, speech) | Maintenance | [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md) |
+| Agent Runtime (shared tool loop) | Maintenance | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
+| Stardust Activities (Werewolf, Thorn Ruins, roleplay chapters) | Paused | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
+
+Platform: Windows is the verified desktop runtime. Linux compatibility rules
+remain in force ([LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md));
+packaging and packaged launch on Linux and macOS are paused.
+
+## Active Programs
+
+This table is the authoritative list. A plan not listed here is historical.
+
+| Program | Purpose |
+|---|---|
+| [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
+| [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
+| [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
+| [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing; input to Workbench 0.5. |
+| [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
+
+## Now And Next
+
+- **Now**: 0.2.0 documentation and version cleanup.
+- **Next**: Workbench 0.3.0 foundation (PostgreSQL storage, module registry,
+  design system, detaching coding from the companion).
+
+## Paused
+
+Archived plans with remaining work. Resume by moving the plan back to
+`programs/` with a new planning record.
+
+- [V6_ROADMAP.md](./archive/V6_ROADMAP.md): Stardust Activities: TRPG natural-language actions and dynamic content, rooms, SillyTavern import (former V6.2-V6.5).
+- [V61_LLM_PARTICIPANT_QUALITY_PLAN.md](./archive/V61_LLM_PARTICIPANT_QUALITY_PLAN.md): Werewolf LLM participant quality.
+- [V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md): Agent Runtime: process execution registration pending process-tree containment evidence; planning and delegation follow-ups.
+- [PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md](./archive/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md): Lumos proactive perception: product steps after backend steps 1-3.
+- [MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md): Pairing, event transport and a mobile client.
+- [SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md): External QQ/social credential smoke and productization.
+- [GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md](./archive/GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md): Remaining multilingual GPT-SoVITS phases.
+- [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./archive/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md): End-to-end TTS acceptance matrix.
+- [ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md): Real microphone acceptance.
+- [AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md](./archive/AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md): Runtime event-shape and visual acceptance for capability hints.
+- [AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md](./archive/AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md): Capability execution and dialogue/TTS runtime acceptance.
+- [ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md](./archive/ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md): Configuration protection, typed tool outcomes, persistence recovery, delivery verification follow-ups.
+- [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./archive/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md): Default resident footprint and measured resource/cost controls.
+- [MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md](./archive/MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md): Relocate intimacy and mood UI to the companion tab.
+- [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md): Companion settings information architecture and polish.
+
+## Backlog
+
+Open items from archived plans that are not on the current route.
+
+- [DIARY_ARTIFACT_FORMAT_REPAIR_PLAN.md](./archive/DIARY_ARTIFACT_FORMAT_REPAIR_PLAN.md): The planned diary artifact format repair was never implemented.
+- [LUMOS_MODEL_ROLES_PLAN.md](./archive/LUMOS_MODEL_ROLES_PLAN.md): Steps 2-3: live-first queue for background roles; per-role latency and failure metrics.
+- [LUMOS_STATUS_BAR_REFRESH_PLAN.md](./archive/LUMOS_STATUS_BAR_REFRESH_PLAN.md): Visual acceptance by the user.
+- [HOT_PATH_COMPLEXITY_REDUCTION_PLAN.md](./archive/HOT_PATH_COMPLEXITY_REDUCTION_PLAN.md): Windows real-run acceptance.
+- [WEB_DEAD_CODE_CLEANUP_PLAN.md](./archive/WEB_DEAD_CODE_CLEANUP_PLAN.md): Wire `check:knip` into the build gate.
+- [POSTGRESQL_PERSISTENCE_AND_CHARACTER_LAYOUT_PLAN.md](./archive/POSTGRESQL_PERSISTENCE_AND_CHARACTER_LAYOUT_PLAN.md): Final repository audit.
+- [LOCAL_E5_RAG_BASELINE_PLAN.md](./archive/LOCAL_E5_RAG_BASELINE_PLAN.md): Embedding-model selection UI (Workbench 0.7).
+
+## Known Risks
+
+- Visual layout, animation quality, audible output and live-provider quality
+  are judged by the user; background verification does not prove them.
+- The main frontend JavaScript chunk is about 778 KB (Workbench 0.3 step 7
+  introduces lazy-loaded modules).
+- Legacy release-evidence modules (`ops/v3_release.rs`, `ops/v4_release.rs`,
+  `ops/lumos_release.rs`, `ops/release_gate.rs`) and their readiness checks
+  remain until Workbench 0.3 step 9.
+- Windows incremental compilation falls back from hard links to copies on the
+  repository volume.
+
+## History
+
+- [archive/README.md](./archive/README.md) indexes archived plans and release
+  evidence.
+- [archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md](./archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md)
+  preserves the previous long-form status pages, including the last
+  pre-0.2.0 verification baselines.

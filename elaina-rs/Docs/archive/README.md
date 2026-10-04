@@ -5,7 +5,7 @@ completed one-off repair records. These files explain past decisions but are
 not current implementation requirements.
 
 Use [Docs/README.md](../README.md) for engineering entry points and
-[OBJECT_ARCHITECTURE_STATUS.md](../OBJECT_ARCHITECTURE_STATUS.md) for current
+[STATUS.md](../STATUS.md) for current
 release truth.
 
 ## Architecture And Governance History

@@ -122,17 +122,18 @@ requirement to read this guide and update the plan before implementation.
 | Backend command payloads, settings scopes, protocol shape | [reference/BACKEND_PROTOCOL.md](./reference/BACKEND_PROTOCOL.md) |
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
 | Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
-| Stardust, focused conversation, rooms, message revision/branching, participant identity, mini-games | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
+| Stardust Workbench: chat, assistants, materials, drawing, tools, Coding Hub, Workbench storage | [programs/STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) |
+| Stardust Activities (paused): rooms, branching, participant identity, game cartridges | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |
-| Voice input, ASR transcript parsing, and speech-recognition UI flow | [archive/ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) |
+| Voice input, ASR transcript parsing, and speech-recognition UI flow (paused plan) | [archive/ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) |
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |
-| Settings productization and section-model architecture | [archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
-| Coding-agent orchestration, worktrees, approvals, MCP bridge | [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
-| Unified agent runtime loop, task planning, agent memory, command/code execution capabilities | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
-| Mobile control plane, pairing, event transport | [archive/MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
-| Social connector or QQ/message-channel integration | [archive/SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
+| Companion settings productization and section-model architecture (paused plan) | [archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
+| Coding agents, worktrees and approvals (the Coding Hub) | [programs/STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md#coding-hub); former design: [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
+| Agent runtime loop, task planning, agent memory, command/code execution capabilities (maintenance) | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
+| Mobile control plane, pairing, event transport (paused) | [archive/MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
+| Social connector or QQ/message-channel integration (paused) | [archive/SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
 | Documentation structure or engineering-guide policy | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) |
-| Release readiness, version evidence, public status | [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md), [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
+| Release readiness, version, module status | [STATUS.md](./STATUS.md), [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 
 If a change fits more than one row, read only the rows whose contracts you
 actually touch.
@@ -151,7 +152,9 @@ actually touch.
   as cross-boundary work.
 - **Do not split by size alone**: split files when responsibilities are mixed,
   local reasoning is blocked, tests become brittle, or unrelated changes keep
-  landing in the same module.
+  landing in the same module. Files over 800 lines require investigation, not
+  automatic splitting; preserve cohesive orchestration when extraction would
+  create a more fragile cross-module contract.
 - **Do not hide unsupported platform behavior**: platform features must report
   `supported`, `degraded`, `unsupported`, or `unknown` with actionable status.
 - **Keep OS behavior behind compatibility entries**: platform-specific code
@@ -236,10 +239,24 @@ correct working-directory/root configuration, and explicit user acceptance.
 | Protocol/settings/capability/release marker | `npm --prefix Web run check:release-gate` |
 | Tauri shell/window/platform behavior | `cargo check --workspace` plus the relevant background lifecycle or app-native smoke path |
 | Functional behavior | Automated gate plus real app rebuild, Startup sync where applicable, and local run verification |
-| Documentation only | Maintained Markdown link check and any affected release gate |
+| Documentation only | `npm --prefix Web run check:docs` and any affected release gate |
 | Release preparation | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 
-Current release marker: `object-architecture-v5.8.0`.
+## Versioning
+
+- The product version is defined once, in `elaina-rs/Cargo.toml`
+  (`[workspace.package] version`). Both crates use `version.workspace = true`,
+  `tauri.conf.json` sets no version, and `Web/package.json` plus the
+  `package-lock.json` root entries must match. The release gate enforces this.
+- Runtime surfaces report `env!("CARGO_PKG_VERSION")`; never hard-code a
+  version string.
+- Until 1.0.0, a milestone bumps the minor version and a fix bumps the patch
+  version. Each release gets a `CHANGELOG.md` entry and an annotated `vX.Y.Z`
+  tag; see [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md).
+- New text names modules, not phases: Lumos, Stardust Workbench, Stardust
+  Activities, Agent Runtime. Retired `object-architecture-vX` and V-numbered
+  route names remain in archived records and in existing reference text until
+  that text is next edited.
 
 ## Planning Records
 
@@ -255,7 +272,7 @@ accessibility for all contributors.
 |---|---|
 | Existing active program | The relevant file under `programs/`. |
 | Protocol, capability, boundary, platform, or subsystem contract | The relevant file under `reference/`. |
-| Release work | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) and [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md). |
+| Release work | [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) and [STATUS.md](./STATUS.md). |
 | Cross-cutting documentation governance | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md). |
 | Truly new product/platform route | A new file under `programs/`, never the top-level `Docs/` directory. |
 
@@ -272,7 +289,9 @@ Startup sync plan:
 Rollback/follow-up risks:
 ```
 
-Minimum result record:
+Minimum result record (at most 25 lines; record commands and pass/fail, not
+hash lists, asset names or per-test counts beyond totals; keep detailed logs in
+ignored `target/` paths; record Startup sync as `deployed` or `not applicable`):
 
 ```text
 Changed:
@@ -296,7 +315,12 @@ Documentation should reduce the number of files a maintainer must read.
 - Put temporary execution routes in `programs/`.
 - Every update must have a planning record before implementation and a
   result record after verification.
-- Move completed or obsolete plans to `archive/`.
+- Move completed or obsolete plans to `archive/`. The planning hook does not
+  accept records under `archive/`, so a completed one-off record stays in
+  `programs/` until the next release sweep moves it.
+- Keep an update record under about 80 lines and a `programs/` file under 800
+  lines; when a file exceeds the cap, move its completed records to
+  `archive/<NAME>_HISTORY.md`.
 - Delete duplicated notes after their content is merged into a durable document.
 - Do not add a new top-level document unless it is an entry point, status file,
   or release checklist.

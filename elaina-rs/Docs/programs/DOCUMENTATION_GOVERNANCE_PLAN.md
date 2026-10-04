@@ -17,7 +17,7 @@ Keep the engineering documentation usable as a daily work guide:
 
 ## Update Record: 0.2.0 Documentation Restructure And Version Unification
 
-Status: in progress; steps 1-3 complete (2026-10-05). Route context:
+Status: in progress; steps 1-4 complete (2026-10-05). Route context:
 [STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md).
 
 Scope:
@@ -411,6 +411,28 @@ Step 3 result: archive moves (2026-10-05)
 - Real-run result: not applicable (documents and comments only).
 - Startup sync result: not applicable.
 - Commit: `docs: archive completed and paused programs`.
+
+Step 4 result: entry documents and policy (2026-10-05)
+
+- Changed: `OBJECT_ARCHITECTURE_STATUS.md` became a short `STATUS.md`
+  (version source, modules, active programs, now/next, paused, backlog, known
+  risks); the old page is appended verbatim to
+  `archive/OBJECT_ARCHITECTURE_STATUS_HISTORY.md`. `Docs/README.md` and
+  `PRERELEASE_CHECKLIST.md` were rewritten for the single version and tag
+  flow. The guide gained a Versioning section, result-record and size limits,
+  the release-sweep rule for one-off records, updated reading rows (Workbench,
+  Coding Hub, paused areas) and the 800-line split note. Both READMEs now show
+  modules instead of V-numbered tracks; `LIFE_OS_TECHNICAL.md` no longer
+  claims a hard-coded readiness version. The planning hook accepts
+  `Docs/STATUS.md`.
+- Left as is: historical V5.8 and V7 wording inside reference documents
+  (renamed when next edited) and the root README's coding-agent section, which
+  changes with the module in Workbench 0.3 step 6.
+- Verified: `check:docs` (150 links in 28 files); `check:release-gate`; the
+  planning hook script against the staged set; `git diff --check`.
+- Real-run result: not applicable (documents and hook pattern only).
+- Startup sync result: not applicable.
+- Commit: `docs: introduce STATUS and slim the engineering guide`.
 
 Changed: Pending implementation.
 Verified: Pending implementation.

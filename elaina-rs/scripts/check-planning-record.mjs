@@ -11,7 +11,7 @@ const isPlanningRecord = (file) => {
     /^elaina-rs\/Docs\/programs\/[^/]+\.md$/,
     /^elaina-rs\/Docs\/reference\/[^/]+\.md$/,
     /^elaina-rs\/Docs\/PRERELEASE_CHECKLIST\.md$/,
-    /^elaina-rs\/Docs\/OBJECT_ARCHITECTURE_STATUS\.md$/,
+    /^elaina-rs\/Docs\/STATUS\.md$/,
   ].some((pattern) => pattern.test(normalized));
 };
 
@@ -57,7 +57,7 @@ Then stage a planning/result record in one of:
   - elaina-rs/Docs/programs/*.md
   - elaina-rs/Docs/reference/*.md
   - elaina-rs/Docs/PRERELEASE_CHECKLIST.md
-  - elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md
+  - elaina-rs/Docs/STATUS.md
 
 No plan, no code change.
 `);

@@ -11,7 +11,8 @@ Target ownership under [CORE_INTERNAL_BOUNDARY_STANDARD.md](./CORE_INTERNAL_BOUN
 - `infra`: LifeState persistence and external resource adapters.
 - `runtime`: permission/proactive policy and conversion of allowed intents into executable work.
 
-Current release gate: `object-architecture-v5.8.0`.
+Readiness reports the product version (`CARGO_PKG_VERSION`); see
+[STATUS.md](../STATUS.md#version).
 
 ## Module Map
 
@@ -422,7 +423,7 @@ alone is not sufficient authorization.
 
 ## Readiness And Validation
 
-Readiness must report `object-architecture-v5.8.0` and include checks for:
+Readiness must report the product version (`CARGO_PKG_VERSION`) and include checks for:
 
 - life state snapshot
 - internal monologue snapshot

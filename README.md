@@ -32,7 +32,7 @@ A personal desktop AI companion built with Rust, Tauri v2, and React. Elaina com
 | **记忆系统** | 情景、语义、偏好、程序、关系和经审核世界书六层记忆，由本机 PostgreSQL 持久化。 |
 | **OS 控制台** | 运维面板：就绪检查、调度器、任务队列、记忆查看、TTS 服务、安全审计。 |
 
-### Life OS v5 — 生命模拟
+### Lumos Life Simulation — 生命模拟
 
 Elaina has a **mind and life**, not just tools. The Life Simulation Runtime ticks every 60 seconds alongside the scheduler, maintaining:
 
@@ -43,26 +43,24 @@ Elaina has a **mind and life**, not just tools. The Life Simulation Runtime tick
 - **Time Awareness** — daily rhythm profiles, seasonal sense, absence detection
 - **Relationship Evolution** — five-phase model (stranger → acquaintance → companion → close friend → intimate)
 - **Autonomous Intentions** — LifeIntent generation with TTL, priority competition, and proactive-mode gating
-- **Diary & Self-Reflection** — first-person daily diary entries and growth markers (v5.6+)
-- **Environmental Awareness** — user presence tracking and activity pattern learning (v5.7+)
+- **Diary & Self-Reflection** — first-person daily diary entries and growth markers
+- **Environmental Awareness** — user presence tracking and activity pattern learning
 
 伊蕾娜拥有**心灵与生命**，而不仅仅是工具。生命模拟运行时每 60 秒与调度器一起 tick，维护需求、情感、能量、内部独白、时间感知、关系进化、自主意图和日记/反思。
 
-### Current Tracks / 当前进展
+### Current Status / 当前状态
 
-| Track / 路线 | Status / 状态 |
+| Module / 模块 | Status / 状态 |
 |---|---|
-| **Lumos V5** | Completed life-simulation baseline / 已完成的生命模拟基线；见 [V5 release record](elaina-rs/Docs/archive/V5_ROADMAP.md)。 |
-| **Stardust V6** | Active product route: Activity runtime and authoritative Werewolf are complete; TRPG/content runtime is next / 活动运行时与狼人杀已完成，下一阶段为 TRPG 与内容运行时；见 [V6 roadmap](elaina-rs/Docs/archive/V6_ROADMAP.md)。 |
-| **Agent Runtime V7** | Shared agent loop, task planning, governed actions and agent memory, with follow-on work tracked separately / 共享代理循环、任务规划、受管控动作与代理记忆；见 [V7 program](elaina-rs/Docs/archive/V7_AGENT_RUNTIME_PLAN.md)。 |
-| **Settings & Speech** | Provider/model configuration, autosave, local voice weights and runtime modes / 提供商与模型配置、自动保存、本地语音权重和运行模式。 |
+| **Stardust Workbench** | Main line: daily AI client (chat, materials, drawing, tools) and the Coding Hub for external coding agents / 主线：日常 AI 工作台与编码中枢；见 [roadmap](elaina-rs/Docs/programs/STARDUST_WORKBENCH_ROADMAP.md)。 |
+| **Lumos** | Desktop companion life simulation, dialogue, memory and speech; maintenance / 桌面伴侣的生命模拟、对话、记忆与语音；维护中。 |
+| **Agent Runtime** | Shared governed tool loop; maintenance / 共享的受管控工具循环；维护中。 |
+| **Stardust Activities** | Werewolf, Thorn Ruins and roleplay chapters; paused / 狼人杀、荆棘遗迹与演绎篇章；已暂停。 |
 
-The architecture release marker remains `object-architecture-v5.8.0`. Roadmap
-numbers describe parallel product tracks; they do not imply every planned feature
-has shipped. See the [current status and verification records](elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md).
+The product version is defined once in `elaina-rs/Cargo.toml`. Module state,
+paused work and known risks are on the [status page](elaina-rs/Docs/STATUS.md).
 
-架构发布标记仍为 `object-architecture-v5.8.0`。路线图编号不代表全部规划功能均已交付；
-已验证范围及剩余工作以[当前状态](elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md)为准。
+产品版本号只在 `elaina-rs/Cargo.toml` 中定义；模块状态、暂停事项与已知风险见[状态页](elaina-rs/Docs/STATUS.md)。
 
 ### Coding Agent Orchestration / 编程代理编排
 
@@ -264,8 +262,8 @@ npm --prefix Web run build
 ```
 
 Database-backed tests require `ELAINA_DATABASE_URL` configured for a disposable
-test database. Dated results and known limitations live in the
-[verification records](elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md#verification-records).
+test database. Verification results live in each change's planning record; the
+[status page](elaina-rs/Docs/STATUS.md) lists known limitations.
 
 数据库相关测试需要将 `ELAINA_DATABASE_URL` 指向可丢弃的测试数据库。
 测试记录代表对应提交与环境的验证范围，不作为当前全部测试通过的声明。
@@ -277,15 +275,14 @@ Key docs / 核心文档：
 | [Rust workspace](elaina-rs/README.md) | 工作区职责、架构与开发门禁 |
 | [Documentation index](elaina-rs/Docs/README.md) | 活跃文档入口 |
 | [Engineering guide](elaina-rs/Docs/ENGINEERING_GUIDE.md) | 日常工程规范与专题阅读矩阵 |
-| [Architecture status](elaina-rs/Docs/OBJECT_ARCHITECTURE_STATUS.md) | 当前版本、验证证据与活跃计划 |
+| [Status](elaina-rs/Docs/STATUS.md) | 版本来源、模块状态、活跃计划与已知风险 |
 | [Core boundaries](elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | 核心模块边界规范 |
 | [Backend protocol](elaina-rs/Docs/reference/BACKEND_PROTOCOL.md) | 后端协议格式 |
-| [Lumos V5 record](elaina-rs/Docs/archive/V5_ROADMAP.md) | 已完成的生命模拟路线与证据 |
-| [Stardust V6 roadmap](elaina-rs/Docs/archive/V6_ROADMAP.md) | 活动、游戏与会话产品路线 |
-| [Agent Runtime V7](elaina-rs/Docs/archive/V7_AGENT_RUNTIME_PLAN.md) | 共享代理运行时与后续工作 |
-| [Coding-agent orchestration](elaina-rs/Docs/archive/CODING_AGENT_ORCHESTRATION_PLAN.md) | 编程代理编排技术方案 |
+| [Workbench roadmap](elaina-rs/Docs/programs/STARDUST_WORKBENCH_ROADMAP.md) | 工作台与编码中枢到 1.0 的路线 |
+| [Lumos reference](elaina-rs/Docs/reference/LIFE_OS_TECHNICAL.md) | 生命模拟运行时行为 |
+| [Archive index](elaina-rs/Docs/archive/README.md) | 历史计划与发布证据（含原 V5/V6/V7 路线） |
 | [Linux compatibility](elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux 兼容路线与验收记录 |
-| [Prerelease checklist](elaina-rs/Docs/PRERELEASE_CHECKLIST.md) | 发布准备与剩余验收项 |
+| [Release checklist](elaina-rs/Docs/PRERELEASE_CHECKLIST.md) | 发布步骤 |
 
 ---
 
