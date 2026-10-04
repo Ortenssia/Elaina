@@ -250,11 +250,13 @@ impl Drop for ActivityControllerTurn<'_> {
 }
 
 impl super::AppRuntime {
-    /// Attaches PostgreSQL Workbench storage. When no chat workspace catalog is
-    /// stored yet, the one from configuration is imported first.
+    /// Attaches PostgreSQL Workbench storage and composes chat over it. A chat
+    /// workspace catalog and a `workbench.json` history found under
+    /// `project_root` are imported first when not yet stored.
     pub fn attach_stardust_workbench_store(
         &self,
         store: Arc<PostgresWorkbenchRepository>,
+        project_root: &std::path::Path,
     ) -> crate::Result<()> {
         let legacy = self
             .current_runtime_config()
@@ -263,6 +265,43 @@ impl super::AppRuntime {
             .legacy_chat_workspace_catalog();
         if store.import_chat_catalog(&legacy)? {
             tracing::info!("Imported the chat workspace catalog into PostgreSQL");
+        }
+        let history = project_root
+            .join("Data")
+            .join("Runtime")
+            .join("Stardust")
+            .join("workbench.json");
+        match store.import_legacy_chat_file(&history) {
+            Ok(report) if report.renamed_to.is_some() => tracing::info!(
+                imported = report.imported,
+                skipped = report.skipped,
+                archived_owners = report.archived_owners,
+                "Imported workbench.json chat history into PostgreSQL"
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::error!(
+                "Chat history in {} was not imported: {error}",
+                history.display()
+            ),
+        }
+        let config = self.config.clone();
+        self.stardust
+            .compose_workbench_chat(WorkbenchChatService::new(
+                store.clone(),
+                Arc::new(move || {
+                    config
+                        .read()
+                        .map(|config| config.clone())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+                }),
+                self.event_bus.clone(),
+            ));
+        if let (Ok(chat), Ok(resources)) =
+            (self.stardust.workbench_chat(), self.stardust.resources())
+        {
+            if let Err(error) = chat.attach_resource_context(resources) {
+                tracing::error!("Could not attach Stardust resource context: {error}");
+            }
         }
         self.stardust.attach_workbench_store(store)
     }

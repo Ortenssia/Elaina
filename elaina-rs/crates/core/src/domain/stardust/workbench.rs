@@ -52,6 +52,10 @@ pub struct TranslationLanguages {
     pub target_language: String,
 }
 
+/// Error text for a response that a restart interrupted.
+pub const RESTART_INTERRUPTED_MESSAGE: &str =
+    "The application stopped before this response completed.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatResponseStatus {

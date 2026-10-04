@@ -1,7 +1,6 @@
 //! Hidden executable acceptance through the production Settings command path.
 //! Uses only the reliability harness's disposable root and loopback providers.
 use crate::domain::stardust::workbench::{ChatSendAccepted, ChatThread};
-use crate::infra::database::json_workbench::JsonWorkbenchStore;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::runtime::AppRuntime;
@@ -233,6 +232,39 @@ pub(super) async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) 
     )
 }
 
+/// Every stored chat topic, for "a rejected command changed nothing" checks.
+pub(super) fn stored_chat(runtime: &AppRuntime) -> Result<Value> {
+    let store = runtime.stardust.workbench_store()?;
+    let topics = store
+        .list_topics()?
+        .iter()
+        .map(|summary| serde_json::to_value(store.get_topic(&summary.id)?).map_err(AppError::from))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Value::Array(topics))
+}
+pub(super) async fn rejected_chat(runtime: &AppRuntime, payload: Value) -> Result<()> {
+    let before = stored_chat(runtime)?;
+    let result = runtime
+        .dispatch(
+            AppCommand::new(
+                crate::interface::new_protocol_id("chat-reject"),
+                "ui.frontend",
+                "runtime.elaina",
+                CommandKind::SettingsWrite,
+            )
+            .with_payload(payload),
+        )
+        .await;
+    require(
+        result.map(|r| !r.ok).unwrap_or(true),
+        "invalid send succeeded",
+    )?;
+    require(
+        stored_chat(runtime)? == before,
+        "rejected send mutated stored history",
+    )
+}
+
 pub(super) fn memory_domain_snapshot(mut snapshot: Value) -> Value {
     // Diagnostics includes the shared authorization ledger. Executed commands
     // must add audit rows; retain all business-memory fields and grants.
@@ -247,7 +279,7 @@ pub(super) fn memory_domain_snapshot(mut snapshot: Value) -> Value {
     snapshot
 }
 
-async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) -> Result<Value> {
+async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Value> {
     let mut server = Server::new().await?;
     let memory_before = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
     let character_before = serde_json::to_value(runtime.repo.get_all_character_states()?)?;
@@ -269,11 +301,9 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
         chat.settings.models.len() == 2 && chat.settings.system_prompt == "OWNED_CHAT_SYSTEM",
         "new thread did not capture chat defaults",
     )?;
-    let store_path = root.join("Data/Runtime/Stardust/workbench.json");
-    rejected(runtime,&store_path,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":models,"attachment_refs":[{"id":"unknown","revision":1}]})).await?;
-    rejected(
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":models,"attachment_refs":[{"id":"unknown","revision":1}]})).await?;
+    rejected_chat(
         runtime,
-        &store_path,
         json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":[]}),
     )
     .await?;
@@ -324,7 +354,7 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
             }),
         "comparison answers lost identity",
     )?;
-    rejected(runtime,&store_path,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"unselected","models":[models[0].clone()]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"unselected","models":[models[0].clone()]})).await?;
     let selected = exchange
         .responses
         .iter()
@@ -411,9 +441,9 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
     )?;
     let renamed:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_rename","thread_id":chat.id,"title":"Renamed durable chat"})).await?)?;
     require(renamed.title == "Renamed durable chat", "rename failed")?;
-    let reopened = JsonWorkbenchStore::open(&store_path)?;
+    let reopened = runtime.stardust.workbench_store()?.get_topic(&chat.id)?;
     require(
-        serde_json::to_value(reopened.get(&chat.id)?)? == serde_json::to_value(&renamed)?,
+        serde_json::to_value(reopened)? == serde_json::to_value(&renamed)?,
         "reopened history differs",
     )?;
     let summaries = command(
@@ -479,7 +509,7 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
 }
 pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
     let baseline = load_runtime_config(&root.join("Config"))?;
-    let result = run_inner(runtime, root, &baseline).await;
+    let result = run_inner(runtime, &baseline).await;
     let restored = async {
         for thread in runtime.stardust.workbench_chat()?.list_threads()? {
             runtime

@@ -163,10 +163,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     assert!(next.body.to_string().contains("old title"));
     fixture.settled(&thread.id).await;
     fixture.idle().await;
-    let reopened = crate::infra::database::json_workbench::JsonWorkbenchStore::open(fixture.path())
-        .unwrap()
-        .get(&thread.id)
-        .unwrap();
+    let reopened = fixture.store.get_topic(&thread.id).unwrap();
     assert_eq!(
         serde_json::to_value(&reopened.exchanges[0].context_snapshot).unwrap(),
         serde_json::to_value(snapshot).unwrap()
@@ -200,7 +197,7 @@ async fn stale_deleted_or_oversized_context_rejects_before_history_and_network()
         .service
         .create_thread(ChatPurpose::Chat, "rejections", settings(&["unused"]))
         .unwrap();
-    let baseline = std::fs::read(fixture.path()).unwrap();
+    let baseline = fixture.snapshot();
     let mut stale = request("stale note", &["unused"]);
     stale.note_refs = vec![reference(&note)];
     assert!(fixture
@@ -233,7 +230,7 @@ async fn stale_deleted_or_oversized_context_rejects_before_history_and_network()
         .send(&thread.id, &deleted, "deleted")
         .await
         .is_err());
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), baseline);
+    assert_eq!(fixture.snapshot(), baseline);
     assert!(fixture
         .service
         .read_thread(&thread.id)
@@ -330,7 +327,7 @@ async fn unavailable_corrupt_resource_store_leaves_plain_chat_usable() {
     assert_eq!(captured.body["messages"][1]["content"], "ordinary input");
     fixture.settled(&thread.id).await;
     fixture.idle().await;
-    let saved = std::fs::read(fixture.path()).unwrap();
+    let saved = fixture.snapshot();
     let mut explicit = request("cannot fabricate sources", &["plain"]);
     explicit.note_refs = vec![ResourceRef {
         id: "unavailable".into(),
@@ -341,7 +338,7 @@ async fn unavailable_corrupt_resource_store_leaves_plain_chat_usable() {
         .send(&thread.id, &explicit, "reject-missing-port")
         .await
         .is_err());
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), saved);
+    assert_eq!(fixture.snapshot(), saved);
     assert_eq!(
         std::fs::read(resource_root.join("catalog.json")).unwrap(),
         corrupt
@@ -369,29 +366,30 @@ fn seed_selected_image(
     thread: &ChatThread,
     snapshot: ResourceContextSnapshot,
 ) {
+    let revision = fixture.store.get_topic(&thread.id).unwrap().revision;
     fixture
-        .service
         .store
-        .update_thread(&thread.id, |thread| {
-            thread.exchanges.push(ChatExchange {
-                id: "seed-exchange".into(),
+        .append_exchange(
+            &thread.id,
+            revision,
+            &ChatExchange {
+                id: format!("{}-seed-exchange", thread.id),
                 input: "old image prompt".into(),
                 parent_response_id: None,
                 context_snapshot: snapshot,
                 languages: None,
                 responses: vec![ChatResponse {
-                    id: "seed-response".into(),
+                    id: format!("{}-seed-response", thread.id),
                     route: thread.settings.models[0].clone(),
                     status: ChatResponseStatus::Completed,
                     text: "old image answer".into(),
                     error: None,
                     seq: 2,
                 }],
-                selected_response_id: Some("seed-response".into()),
+                selected_response_id: Some(format!("{}-seed-response", thread.id)),
                 created_at: chrono::Utc::now().to_rfc3339(),
-            });
-            Ok(())
-        })
+            },
+        )
         .unwrap();
 }
 #[tokio::test]
@@ -429,7 +427,7 @@ async fn aggregate_image_budget_rejects_and_history_pairs_are_trimmed_before_blo
         .create_thread(ChatPurpose::Chat, "aggregate bound", settings(&["plain"]))
         .unwrap();
     seed_selected_image(&fixture, &thread, snapshot.clone());
-    let saved = std::fs::read(fixture.path()).unwrap();
+    let saved = fixture.snapshot();
     let mut send = request("second image", &["plain"]);
     send.attachment_refs.push(source);
     assert!(fixture
@@ -437,7 +435,7 @@ async fn aggregate_image_budget_rejects_and_history_pairs_are_trimmed_before_blo
         .send(&thread.id, &send, "aggregate-budget")
         .await
         .is_err());
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), saved);
+    assert_eq!(fixture.snapshot(), saved);
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
     assert_eq!(
         port.loads.load(Ordering::SeqCst),

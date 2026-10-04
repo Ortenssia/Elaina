@@ -242,30 +242,10 @@ impl AppRuntime {
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
         };
-        let workbench_config = runtime.config.clone();
-        runtime.stardust.compose_workbench_chat(
-            crate::service::stardust::workbench::WorkbenchChatService::new(
-                project_root,
-                Arc::new(move || {
-                    workbench_config
-                        .read()
-                        .map(|config| config.clone())
-                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-                }),
-                runtime.event_bus.clone(),
-            ),
-        );
+        // Chat is composed when PostgreSQL Workbench storage is attached.
         runtime.stardust.compose_resources(
             crate::service::stardust::resources::StardustResourcesService::new(project_root),
         );
-        if let (Ok(chat), Ok(resources)) = (
-            runtime.stardust.workbench_chat(),
-            runtime.stardust.resources(),
-        ) {
-            if let Err(error) = chat.attach_resource_context(resources) {
-                tracing::error!("Could not attach Stardust resource context: {error}");
-            }
-        }
         let drawing_config = runtime.config.clone();
         runtime.stardust.compose_drawing(
             crate::service::stardust::drawing::StardustDrawingService::new(

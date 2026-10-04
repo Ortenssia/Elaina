@@ -641,7 +641,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 3: Chat And Translation Cutover
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: `WorkbenchChatService` stores topics through
 `PostgresWorkbenchRepository`, and `infra/database/json_workbench.rs` is
@@ -691,7 +691,35 @@ Rollback/follow-up risks: the original file stays as
 `workbench.json.imported`; rolling back means renaming it back. Streaming
 writes share the two-connection production pool.
 
-Result: pending.
+Result (2026-10-05):
+
+- Changed: `WorkbenchChatService` stores topics through the repository;
+  `json_workbench.rs` is deleted. Attaching the workbench store now imports
+  `workbench.json` (`postgres_workbench/import.rs`), interrupts responses left
+  active by the previous run, and composes chat with its resource context.
+  Response events come from the repository's returned response; streamed text
+  flushes every 100 ms or 1 KiB; the thread and exchange caps are gone.
+  `AppError::from(tokio_postgres::Error)` now keeps the SQLSTATE and server
+  message (it was only "db error"). Acceptance chat rejections compare the
+  stored topics (`rejected_chat`) instead of file bytes.
+- Test changes: the fixture runs on an isolated schema; "nothing changed"
+  checks compare a full topic snapshot; restart is a new service over the same
+  store; unwritable storage is simulated with a trigger that rejects message
+  updates. Two fixes surfaced: a test that relied on the JSON store creating
+  `Data/Runtime/Stardust/`, and a test that reused fixed message ids across two
+  topics (message ids are now globally unique, as production protocol ids
+  already are).
+- Verified: `cargo check --workspace --tests` (no new warnings); 38 tests
+  passed (3 importer tests; chat service and resource suites; assistants and
+  chat repository; settings and global-settings tests).
+- Real-run result: the bootstrap test imported the live `workbench.json` (one
+  empty translation topic, owner `default`) and renamed it to
+  `workbench.json.imported`. The deployed exe's hidden `--reliability-smoke`
+  passed on the first run with `ok: true`, 69 embedded assets and the
+  workbench acceptance (create, send, stream, compare, cancel, select,
+  rename, reopen and delete) through the PostgreSQL store.
+- Startup sync result: deployed right after the import.
+- Commit: `feat(workbench): move chat history to PostgreSQL`.
 
 ## Friction Log
 

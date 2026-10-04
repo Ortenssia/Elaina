@@ -73,7 +73,17 @@ impl From<anyhow::Error> for AppError {
 
 impl From<tokio_postgres::Error> for AppError {
     fn from(error: tokio_postgres::Error) -> Self {
-        AppError::Database(error.to_string())
+        // A server error displays only as "db error"; keep its SQLSTATE and
+        // message so failures can be diagnosed.
+        match error.as_db_error() {
+            Some(db) => AppError::Database(format!(
+                "{} {}: {}",
+                db.severity(),
+                db.code().code(),
+                db.message()
+            )),
+            None => AppError::Database(error.to_string()),
+        }
     }
 }
 

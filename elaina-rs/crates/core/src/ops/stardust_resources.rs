@@ -1,6 +1,7 @@
 //! Resource acceptance only inside the reliability harness's disposable root.
 use super::stardust_workbench::{
-    answer, command, memory_domain_snapshot, read_thread, rejected, send, settled, write, Server,
+    answer, command, memory_domain_snapshot, read_thread, rejected, rejected_chat, send, settled,
+    write, Server,
 };
 use crate::domain::stardust::resources::*;
 use crate::domain::stardust::workbench::ChatThread;
@@ -198,12 +199,7 @@ async fn run_inner(
             .any(|e| e.source.revision == 1 && e.display_name == "Original note title"),
         "editing note silently changed pinned KB source",
     )?;
-    let history = root
-        .join("Data")
-        .join("Runtime")
-        .join("Stardust")
-        .join("workbench.json");
-    rejected(runtime,&history,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"stale source","models":[models[0].clone()],"note_refs":[reference(&note)]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"stale source","models":[models[0].clone()],"note_refs":[reference(&note)]})).await?;
     let updated:KnowledgeRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_knowledge_update","knowledge_base_id":knowledge.id,"expected_revision":1,"name":"Updated corpus","members":[reference(&document),reference(&changed)]})).await?)?;
     require(
         updated.revision == 2,
@@ -230,7 +226,7 @@ async fn run_inner(
             && empty.revisions[0].members.len() == 2,
         "source deletion did not version current membership atomically",
     )?;
-    rejected(runtime,&history,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"deleted source","models":[models[0].clone()],"attachment_refs":[reference(&image)]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"deleted source","models":[models[0].clone()],"attachment_refs":[reference(&image)]})).await?;
     send(
         runtime,
         &chat.id,
@@ -273,8 +269,7 @@ async fn run_inner(
             && reopened.image_bytes(&snapshot.images[0])? == pixels,
         "tombstoned immutable revisions failed after reopen",
     )?;
-    let stored = crate::infra::database::json_workbench::JsonWorkbenchStore::open(&history)?
-        .get(&chat.id)?;
+    let stored = runtime.stardust.workbench_store()?.get_topic(&chat.id)?;
     require(
         serde_json::to_value(&stored.exchanges[0].context_snapshot)?
             == serde_json::to_value(snapshot)?

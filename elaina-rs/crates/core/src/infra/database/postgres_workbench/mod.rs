@@ -4,6 +4,7 @@
 
 pub mod assistants;
 pub mod chat;
+pub mod import;
 
 use std::sync::Arc;
 
@@ -25,6 +26,13 @@ impl PostgresWorkbenchRepository {
     #[cfg(test)]
     pub fn new_for_tests() -> Result<Self> {
         Ok(Self::new(Arc::new(PostgresDatabase::isolated_from_env()?)))
+    }
+
+    /// Runs SQL against a test schema, for example to simulate unwritable
+    /// storage. Only available in tests.
+    #[cfg(test)]
+    pub fn execute_for_tests(&self, sql: &str) -> Result<()> {
+        self.database.connection()?.batch_execute(sql)
     }
 }
 

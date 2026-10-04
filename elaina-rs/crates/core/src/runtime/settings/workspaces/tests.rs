@@ -233,48 +233,19 @@ async fn failed_persistence_does_not_publish_or_change_authoritative_catalog() {
 }
 
 #[test]
-fn workspace_removal_retains_owned_journals_and_legacy_default_membership() {
-    let root = std::env::temp_dir().join(crate::interface::new_protocol_id("workspace-journal"));
-    let service = crate::service::stardust::workbench::WorkbenchChatService::new(
-        &root,
-        Arc::new(RuntimeConfig::default),
-        crate::interface::bus::EventBus::new(16).0,
-    )
-    .unwrap();
-    let thread = service
-        .create_thread_in_workspace(
-            ChatPurpose::Chat,
-            "kept history",
-            Default::default(),
-            "deleted-workspace",
-        )
-        .unwrap();
-    let mut legacy = serde_json::to_value(&thread).unwrap();
-    legacy.as_object_mut().unwrap().remove("workspaceId");
+fn workspace_removal_retains_owned_topics_and_legacy_default_membership() {
+    // Archiving with stored topics is covered by the assistants repository
+    // tests. Here: a legacy thread without an owner belongs to the default
+    // workspace, and a removed owner falls back to the default for display.
+    let legacy = json!({"id":"t","purpose":"chat","title":"kept","settings":{},"revision":1,
+        "createdAt":"2026-10-05T00:00:00+00:00","updatedAt":"2026-10-05T00:00:00+00:00","exchanges":[]});
     let legacy: crate::domain::stardust::workbench::ChatThread =
         serde_json::from_value(legacy).unwrap();
     assert_eq!(legacy.workspace_id, "default");
-    assert!(service
-        .store
-        .update_thread(&thread.id, |thread| {
-            thread.workspace_id = "different".into();
-            Ok(())
-        })
-        .is_err());
-    let reopened = crate::infra::database::json_workbench::JsonWorkbenchStore::open(
-        root.join("Data/Runtime/Stardust/workbench.json"),
-    )
-    .unwrap();
-    assert_eq!(
-        reopened.get(&thread.id).unwrap().workspace_id,
-        "deleted-workspace"
-    );
+    assert_eq!(legacy.purpose, ChatPurpose::Chat);
     let catalog = ChatWorkspaceCatalog::default();
-    assert!(catalog.find(&thread.workspace_id).is_err());
+    assert!(catalog.find("deleted-workspace").is_err());
     assert!(catalog.find("default").is_ok());
-    drop(reopened);
-    drop(service);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

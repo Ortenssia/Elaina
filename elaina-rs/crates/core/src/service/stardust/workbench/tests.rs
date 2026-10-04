@@ -1,7 +1,8 @@
 //! Real local HTTP/SSE boundaries for workbench ownership and lifecycle tests.
 use super::WorkbenchChatService;
 use crate::domain::stardust::workbench::*;
-use crate::infra::database::json_workbench::JsonWorkbenchStore;
+use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
+use crate::infra::loader::config::ChatWorkspaceCatalog;
 use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::AppEvent;
@@ -288,6 +289,7 @@ pub(super) fn request(input: &str, models: &[&str]) -> ChatSendRequest {
 pub(super) struct WorkbenchFixture {
     pub(super) root: StoreRoot,
     pub(super) config: Arc<RwLock<RuntimeConfig>>,
+    pub(super) store: Arc<PostgresWorkbenchRepository>,
     pub(super) service: Arc<WorkbenchChatService>,
     events: broadcast::Receiver<AppEvent>,
     observed: Vec<Value>,
@@ -299,8 +301,12 @@ impl WorkbenchFixture {
         let config = Arc::new(RwLock::new(isolated_config(provider)));
         let reader = config.clone();
         let (bus, events) = EventBus::new(1024);
+        let store = Arc::new(PostgresWorkbenchRepository::new_for_tests().unwrap());
+        store
+            .import_chat_catalog(&ChatWorkspaceCatalog::default())
+            .unwrap();
         let service = WorkbenchChatService::new(
-            &root.0,
+            store.clone(),
             Arc::new(move || reader.read().unwrap().clone()),
             bus,
         )
@@ -308,6 +314,7 @@ impl WorkbenchFixture {
         Self {
             root,
             config,
+            store,
             service,
             events,
             observed: vec![],
@@ -374,8 +381,50 @@ impl WorkbenchFixture {
         .expect("workbench did not release its finished response drivers");
     }
 
-    pub(super) fn path(&self) -> std::path::PathBuf {
-        self.root.0.join("Data/Runtime/Stardust/workbench.json")
+    /// Every stored topic, for "a rejected operation changed nothing" checks.
+    pub(super) fn snapshot(&self) -> Value {
+        Value::Array(
+            self.store
+                .list_topics()
+                .unwrap()
+                .iter()
+                .map(|summary| {
+                    serde_json::to_value(self.store.get_topic(&summary.id).unwrap()).unwrap()
+                })
+                .collect(),
+        )
+    }
+
+    /// A new service over the same storage, as after an application restart.
+    pub(super) fn restart(&self) -> Arc<WorkbenchChatService> {
+        let reader = self.config.clone();
+        WorkbenchChatService::new(
+            self.store.clone(),
+            Arc::new(move || reader.read().unwrap().clone()),
+            EventBus::new(16).0,
+        )
+        .unwrap()
+    }
+
+    /// Simulates unwritable storage: message updates fail, reads still work.
+    pub(super) fn block_message_writes(&self) {
+        self.store
+            .execute_for_tests(
+                "CREATE FUNCTION workbench_test_block() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RAISE EXCEPTION 'simulated storage failure'; END $$;
+                 CREATE TRIGGER workbench_test_block BEFORE UPDATE ON workbench_messages
+                 FOR EACH ROW EXECUTE FUNCTION workbench_test_block();",
+            )
+            .unwrap();
+    }
+
+    pub(super) fn allow_message_writes(&self) {
+        self.store
+            .execute_for_tests(
+                "DROP TRIGGER workbench_test_block ON workbench_messages;
+                 DROP FUNCTION workbench_test_block();",
+            )
+            .unwrap();
     }
 
     fn assert_events_owned(&mut self, purpose: &str) {
@@ -482,13 +531,13 @@ async fn plain_stream_is_owned_and_provider_rotation_applies_to_next_request() {
     assert_eq!(old.count.load(Ordering::SeqCst), 1);
     assert_eq!(new.count.load(Ordering::SeqCst), 1);
     fixture.assert_events_owned("chat");
-    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
+    let reopened = fixture.store.clone();
     assert_eq!(
-        serde_json::to_value(reopened.get(&first.id).unwrap()).unwrap(),
+        serde_json::to_value(reopened.get_topic(&first.id).unwrap()).unwrap(),
         serde_json::to_value(first).unwrap()
     );
     assert_eq!(
-        serde_json::to_value(reopened.get(&second.id).unwrap()).unwrap(),
+        serde_json::to_value(reopened.get_topic(&second.id).unwrap()).unwrap(),
         serde_json::to_value(second).unwrap()
     );
 }
@@ -571,7 +620,7 @@ async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance()
             settings(&["explicit-model"]),
         )
         .unwrap();
-    let before = std::fs::read(fixture.path()).unwrap();
+    let before = fixture.snapshot();
     let mut cases = vec![
         request("missing models", &[]),
         request("too many models", &["a", "b", "c", "d", "e"]),
@@ -609,7 +658,7 @@ async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance()
             input.input
         );
         assert_eq!(
-            std::fs::read(fixture.path()).unwrap(),
+            fixture.snapshot(),
             before,
             "rejected request mutated durable state"
         );
@@ -630,10 +679,11 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
         .create_thread(ChatPurpose::Chat, "recovered", settings(&["model"]))
         .unwrap();
     fixture
-        .service
         .store
-        .update_thread(&thread.id, |thread| {
-            thread.exchanges.push(ChatExchange {
+        .append_exchange(
+            &thread.id,
+            thread.revision,
+            &ChatExchange {
                 id: "interrupted-exchange".into(),
                 input: "saved input".into(),
                 parent_response_id: None,
@@ -661,13 +711,12 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                     seq: 3,
                 })
                 .collect(),
-            });
-            Ok(())
-        })
+            },
+        )
         .unwrap();
-    // Read the raw persisted catalog before simulating restart. A live service
+    // Read the raw stored topic before simulating restart. A live service
     // read intentionally repairs missing drivers and would recover it early.
-    let saved = fixture.service.store.get(&thread.id).unwrap();
+    let saved = fixture.store.get_topic(&thread.id).unwrap();
     assert_eq!(
         response(&saved, "queued").status,
         ChatResponseStatus::Queued
@@ -676,8 +725,8 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
         response(&saved, "running").status,
         ChatResponseStatus::Running
     );
-    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
-    let recovered = reopened.get(&thread.id).unwrap();
+    fixture.restart();
+    let recovered = fixture.store.get_topic(&thread.id).unwrap();
     assert_eq!(recovered.revision, saved.revision + 1);
     for id in ["queued", "running"] {
         assert_eq!(
@@ -700,10 +749,13 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
         recovered.exchanges[0].selected_response_id.as_deref(),
         Some("finished")
     );
-    let once = std::fs::read(fixture.path()).unwrap();
-    let twice = JsonWorkbenchStore::open(fixture.path()).unwrap();
-    assert_eq!(twice.get(&thread.id).unwrap().revision, recovered.revision);
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), once);
+    let once = fixture.snapshot();
+    fixture.restart();
+    assert_eq!(
+        fixture.store.get_topic(&thread.id).unwrap().revision,
+        recovered.revision
+    );
+    assert_eq!(fixture.snapshot(), once);
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
 }
 
@@ -834,7 +886,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
     )
     .status
     .is_active());
-    let after_cancel = std::fs::read(fixture.path()).unwrap();
+    let after_cancel = fixture.snapshot();
     assert!(fixture
         .service
         .cancel(
@@ -844,7 +896,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
         )
         .is_err());
     assert_eq!(
-        std::fs::read(fixture.path()).unwrap(),
+        fixture.snapshot(),
         after_cancel,
         "wrong-thread cancellation mutated another operation"
     );
@@ -948,18 +1000,15 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
         .is_some_and(|error| !error.is_empty()));
     assert_eq!(failed.exchanges[0].input, "question survives");
     assert!(failed.exchanges[0].selected_response_id.is_none());
-    let before = std::fs::read(fixture.path()).unwrap();
+    let before = fixture.snapshot();
     assert!(fixture
         .service
         .select_response(&thread.id, &accepted.exchange_id, &accepted.response_ids[0])
         .is_err());
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    assert_eq!(fixture.snapshot(), before);
     assert_eq!(selected.count.load(Ordering::SeqCst), 1);
     assert_eq!(backup.count.load(Ordering::SeqCst), 0);
-    let reopened = JsonWorkbenchStore::open(fixture.path())
-        .unwrap()
-        .get(&thread.id)
-        .unwrap();
+    let reopened = fixture.store.get_topic(&thread.id).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(failed).unwrap()
@@ -1036,7 +1085,7 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     server.next_request().await;
     server.next_request().await;
     fixture.settled(&thread.id).await;
-    let before = std::fs::read(fixture.path()).unwrap();
+    let before = fixture.snapshot();
     assert!(fixture
         .service
         .send(
@@ -1046,7 +1095,7 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
         )
         .await
         .is_err());
-    assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
+    assert_eq!(fixture.snapshot(), before);
     fixture
         .service
         .select_response(
@@ -1190,6 +1239,7 @@ async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owne
         .0
         .join("Data/Runtime/Stardust/conversations.json");
     let lumos = fixture.root.0.join("Data/Runtime/Lumos/state.json");
+    std::fs::create_dir_all(chapter.parent().unwrap()).unwrap();
     std::fs::create_dir_all(lumos.parent().unwrap()).unwrap();
     std::fs::write(&chapter, b"chapter-owner-sentinel").unwrap();
     std::fs::write(&lumos, b"lumos-owner-sentinel").unwrap();
@@ -1222,10 +1272,12 @@ async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owne
     fixture.idle().await;
     assert!(fixture.service.read_thread(&doomed.id).is_err());
     assert!(!fixture.service.delete_thread(&doomed.id).unwrap());
-    let reopened = JsonWorkbenchStore::open(fixture.path()).unwrap();
-    assert!(reopened.get(&doomed.id).is_err());
-    assert_eq!(reopened.list().unwrap().len(), 1);
-    assert_eq!(reopened.get(&kept.id).unwrap().exchanges.len(), 0);
+    assert!(fixture.store.get_topic(&doomed.id).is_err());
+    assert_eq!(fixture.store.list_topics().unwrap().len(), 1);
+    assert_eq!(
+        fixture.store.get_topic(&kept.id).unwrap().exchanges.len(),
+        0
+    );
     assert_eq!(std::fs::read(chapter).unwrap(), b"chapter-owner-sentinel");
     assert_eq!(std::fs::read(lumos).unwrap(), b"lumos-owner-sentinel");
     assert_eq!(
@@ -1236,7 +1288,7 @@ async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owne
 }
 
 #[tokio::test]
-async fn failed_disk_flush_recovers_orphaned_partial_only_after_writable_restore() {
+async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_restore() {
     let release = Arc::new(Notify::new());
     let mut server = HttpFixture::new(
         "disk-failure-key",
@@ -1273,22 +1325,17 @@ async fn failed_disk_flush_recovers_orphaned_partial_only_after_writable_restore
             response(thread, &accepted.response_ids[0]).text == "durable partial"
         })
         .await;
-    let saved_bytes = std::fs::read(fixture.path()).unwrap();
-    let backup_path = fixture.root.0.join("saved-workbench.json");
-    // A directory at the target file path rejects atomic replacement on both
-    // Windows and Unix without changing process permissions or user data.
-    std::fs::rename(fixture.path(), &backup_path).unwrap();
-    std::fs::create_dir(fixture.path()).unwrap();
+    let saved = fixture.snapshot();
+    fixture.block_message_writes();
     release.notify_one();
     fixture.idle().await;
-    assert_eq!(std::fs::read(&backup_path).unwrap(), saved_bytes);
+    assert_eq!(fixture.snapshot(), saved);
     assert!(
         fixture.service.read_thread(&thread.id).is_err(),
         "failed persistence was acknowledged as recovered history"
     );
-    assert_eq!(std::fs::read(&backup_path).unwrap(), saved_bytes);
-    std::fs::remove_dir(fixture.path()).unwrap();
-    std::fs::rename(&backup_path, fixture.path()).unwrap();
+    assert_eq!(fixture.snapshot(), saved);
+    fixture.allow_message_writes();
     let recovered = fixture.service.read_thread(&thread.id).unwrap();
     let interrupted = response(&recovered, &accepted.response_ids[0]);
     assert_eq!(interrupted.status, ChatResponseStatus::Interrupted);
@@ -1303,10 +1350,10 @@ async fn failed_disk_flush_recovers_orphaned_partial_only_after_writable_restore
         fixture.service.list_threads().unwrap()[0].active_responses,
         0
     );
-    let recovered_bytes = std::fs::read(fixture.path()).unwrap();
+    let recovered_bytes = fixture.snapshot();
     fixture.service.read_thread(&thread.id).unwrap();
     assert_eq!(
-        std::fs::read(fixture.path()).unwrap(),
+        fixture.snapshot(),
         recovered_bytes,
         "recovery repeated after the orphan was persisted"
     );
@@ -1345,10 +1392,7 @@ async fn failed_disk_flush_recovers_orphaned_partial_only_after_writable_restore
     );
     assert_eq!(done.exchanges[1].responses[0].text, "recovered answer");
     assert_eq!(server.count.load(Ordering::SeqCst), 2);
-    let reopened = JsonWorkbenchStore::open(fixture.path())
-        .unwrap()
-        .get(&thread.id)
-        .unwrap();
+    let reopened = fixture.store.get_topic(&thread.id).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(done).unwrap()

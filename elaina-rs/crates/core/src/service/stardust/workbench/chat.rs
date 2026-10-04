@@ -1,7 +1,8 @@
 //! Ordinary Stardust chat: owned histories, explicit routes, no tools or character state.
 use crate::domain::stardust::resources::ResourceContextRequest;
 use crate::domain::stardust::workbench::*;
-use crate::infra::database::json_workbench::JsonWorkbenchStore;
+use crate::infra::database::postgres_workbench::chat::{ResponseChange, ResponseTransition};
+use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::{
     client_factory::build_clients_for_providers, openai_compat_client::OpenAiCompatClient,
@@ -12,7 +13,6 @@ use crate::{AppError, Result};
 use futures::StreamExt;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex, OnceLock,
@@ -21,8 +21,10 @@ use tokio::sync::{Notify, Semaphore};
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
-const MAX_EXCHANGES: usize = 256;
 const MAX_ACTIVE_RESPONSES: usize = 16;
+/// Streamed text is persisted and published at most this often, or per KiB.
+const STREAM_FLUSH: std::time::Duration = std::time::Duration::from_millis(100);
+const ORPHANED_MESSAGE: &str = "The response stopped before its completion could be saved. Saved input and persisted output were retained; retry explicitly.";
 type ResponseKey = (String, String, String);
 type ConfigurationSource = Arc<dyn Fn() -> RuntimeConfig + Send + Sync>;
 struct Cancellation {
@@ -46,7 +48,7 @@ impl Cancellation {
     }
 }
 pub struct WorkbenchChatService {
-    pub store: Arc<JsonWorkbenchStore>,
+    pub store: Arc<PostgresWorkbenchRepository>,
     config: ConfigurationSource,
     bus: EventBus,
     operations: Mutex<HashMap<ResponseKey, Arc<Cancellation>>>,
@@ -54,15 +56,22 @@ pub struct WorkbenchChatService {
     preparation: Arc<Semaphore>,
 }
 impl WorkbenchChatService {
-    /// `root` is the injected project/data base, never a character directory.
-    pub fn new(root: &Path, config: ConfigurationSource, bus: EventBus) -> Result<Arc<Self>> {
+    /// Composes the service over stored topics. No response worker survives a
+    /// restart, so responses a previous run left active become interrupted.
+    pub fn new(
+        store: Arc<PostgresWorkbenchRepository>,
+        config: ConfigurationSource,
+        bus: EventBus,
+    ) -> Result<Arc<Self>> {
+        let recovered = store.recover_active_responses(RESTART_INTERRUPTED_MESSAGE)?;
+        if recovered > 0 {
+            tracing::warn!(
+                recovered,
+                "Interrupted chat responses left active by the previous run"
+            );
+        }
         Ok(Arc::new(Self {
-            store: Arc::new(JsonWorkbenchStore::open(
-                root.join("Data")
-                    .join("Runtime")
-                    .join("Stardust")
-                    .join("workbench.json"),
-            )?),
+            store,
             config,
             bus,
             operations: Mutex::new(HashMap::new()),
@@ -80,12 +89,12 @@ impl WorkbenchChatService {
     }
     pub fn list_threads(&self) -> Result<Vec<ChatThreadSummary>> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        for summary in self.store.list()? {
+        for summary in self.store.list_topics()? {
             if summary.active_responses > 0 {
                 self.read_thread_locked(&summary.id, &operations)?;
             }
         }
-        self.store.list()
+        self.store.list_topics()
     }
     pub fn read_thread(&self, id: &str) -> Result<ChatThread> {
         let operations = self.operations.lock().map_err(lock_error)?;
@@ -96,13 +105,13 @@ impl WorkbenchChatService {
         id: &str,
         operations: &HashMap<ResponseKey, Arc<Cancellation>>,
     ) -> Result<ChatThread> {
-        let thread = self.store.get(id)?;
-        if has_orphaned_responses(&thread, operations) {
-            self.store.update_thread(id, |thread| {
-                interrupt_orphaned_responses(thread, operations)
-            })
-        } else {
+        let thread = self.store.get_topic(id)?;
+        let orphans = orphaned_responses(&thread, operations);
+        if orphans.is_empty() {
             Ok(thread)
+        } else {
+            self.store
+                .interrupt_responses(id, &orphans, ORPHANED_MESSAGE)
         }
     }
     #[cfg(test)]
@@ -132,7 +141,7 @@ impl WorkbenchChatService {
         crate::infra::loader::config::validate_workspace_id(workspace_id)?;
         validate_settings(&settings)?;
         let now = chrono::Utc::now().to_rfc3339();
-        self.store.create(ChatThread {
+        let thread = ChatThread {
             id: new_protocol_id("chat"),
             workspace_id: workspace_id.into(),
             purpose,
@@ -142,18 +151,17 @@ impl WorkbenchChatService {
             created_at: now.clone(),
             updated_at: now,
             exchanges: vec![],
-        })
+        };
+        self.store.insert_topic(&thread)?;
+        Ok(thread)
     }
     pub fn rename_thread(&self, id: &str, title: &str) -> Result<ChatThread> {
         let title = valid_title(title)?;
-        self.store.update_thread(id, |thread| {
-            thread.title = title;
-            Ok(())
-        })
+        self.store.rename_topic(id, &title)
     }
     pub fn delete_thread(&self, id: &str) -> Result<bool> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        let deleted = self.store.delete(id)?;
+        let deleted = self.store.delete_topic(id)?;
         if deleted {
             for (_, token) in operations.iter().filter(|(key, _)| key.0 == id) {
                 token.cancel();
@@ -167,25 +175,8 @@ impl WorkbenchChatService {
         exchange_id: &str,
         response_id: &str,
     ) -> Result<ChatThread> {
-        self.store.update_thread(thread_id, |thread| {
-            let exchange = thread
-                .exchanges
-                .iter_mut()
-                .find(|e| e.id == exchange_id)
-                .ok_or_else(|| missing("exchange", exchange_id))?;
-            let response = exchange
-                .responses
-                .iter()
-                .find(|r| r.id == response_id)
-                .ok_or_else(|| missing("response", response_id))?;
-            if response.status != ChatResponseStatus::Completed {
-                return Err(AppError::Parse(
-                    "Only a completed response can be selected for continuation".into(),
-                ));
-            }
-            exchange.selected_response_id = Some(response_id.into());
-            Ok(())
-        })
+        self.store
+            .select_response(thread_id, exchange_id, response_id)
     }
     pub fn cancel(
         &self,
@@ -194,41 +185,23 @@ impl WorkbenchChatService {
         response_id: Option<&str>,
     ) -> Result<ChatThread> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        let mut cancelled = Vec::new();
-        let thread = self.store.update_thread(thread_id, |thread| {
-            let exchange = thread
-                .exchanges
-                .iter_mut()
-                .find(|e| e.id == exchange_id)
-                .ok_or_else(|| missing("exchange", exchange_id))?;
-            if let Some(id) = response_id {
-                if !exchange.responses.iter().any(|r| r.id == id) {
-                    return Err(missing("response", id));
-                }
-            }
-            for response in &mut exchange.responses {
-                if response_id.is_none_or(|id| response.id == id) && response.status.is_active() {
-                    response.status = ChatResponseStatus::Cancelled;
-                    response.seq += 1;
-                    response.error = None;
-                    cancelled.push(response.id.clone());
-                }
-            }
-            Ok(())
-        })?;
+        let (thread, cancelled) =
+            self.store
+                .cancel_responses(thread_id, exchange_id, response_id)?;
         for id in cancelled {
             let token = operations.get(&(thread_id.into(), exchange_id.into(), id.clone()));
             if let Some(token) = token {
                 token.cancel();
             }
-            self.emit_response(
-                &thread,
-                exchange_id,
-                &id,
-                "chat_response_cancelled",
-                None,
-                token.map(|token| token.command_id.as_str()),
-            );
+            if let Some(view) = ResponseView::in_thread(&thread, exchange_id, &id) {
+                self.emit_response(
+                    &view,
+                    exchange_id,
+                    "chat_response_cancelled",
+                    None,
+                    token.map(|token| token.command_id.as_str()),
+                );
+            }
         }
         Ok(thread)
     }
@@ -317,37 +290,33 @@ impl WorkbenchChatService {
         }
         let exchange_id = new_protocol_id("exchange");
         let response_ids: Vec<_> = routes.iter().map(|_| new_protocol_id("response")).collect();
-        let thread = self.store.update_thread(thread_id, |thread| {
-            if thread.revision != baseline.revision {
-                return Err(AppError::Other(
-                    "Chat changed while preparing resources; refresh and send again".into(),
-                ));
-            }
-            validate_send_thread(thread)?;
-            thread.exchanges.push(ChatExchange {
-                id: exchange_id.clone(),
-                input: request.input.clone(),
-                parent_response_id: parent,
-                context_snapshot: prepared.snapshot,
-                languages,
-                created_at: chrono::Utc::now().to_rfc3339(),
-                selected_response_id: None,
-                responses: request
-                    .models
-                    .iter()
-                    .zip(&response_ids)
-                    .map(|(route, id)| ChatResponse {
-                        id: id.clone(),
-                        route: route.clone(),
-                        status: ChatResponseStatus::Queued,
-                        text: String::new(),
-                        error: None,
-                        seq: 0,
-                    })
-                    .collect(),
-            });
-            Ok(())
-        })?;
+        let exchange = ChatExchange {
+            id: exchange_id.clone(),
+            input: request.input.clone(),
+            parent_response_id: parent,
+            context_snapshot: prepared.snapshot,
+            languages,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            selected_response_id: None,
+            responses: request
+                .models
+                .iter()
+                .zip(&response_ids)
+                .map(|(route, id)| ChatResponse {
+                    id: id.clone(),
+                    route: route.clone(),
+                    status: ChatResponseStatus::Queued,
+                    text: String::new(),
+                    error: None,
+                    seq: 0,
+                })
+                .collect(),
+        };
+        // The revision check rejects a thread that changed while sources were
+        // prepared, including one that gained an active response.
+        let thread = self
+            .store
+            .append_exchange(thread_id, baseline.revision, &exchange)?;
         let accepted = ChatSendAccepted {
             thread_id: thread_id.into(),
             exchange_id: exchange_id.clone(),
@@ -410,21 +379,19 @@ impl WorkbenchChatService {
         if token.flag.load(Ordering::Acquire) {
             return;
         }
-        let started = self.update_response(key, |response| {
-            response.status = ChatResponseStatus::Running;
-            Ok(())
-        });
+        let started =
+            self.store
+                .transition_response(&key.0, &key.1, &key.2, &ResponseChange::Start);
         let started = match started {
-            Ok(thread) => thread,
+            Ok(started) => started,
             Err(error) => {
                 self.emit_persistence_failure(key, &error, command_id);
                 return;
             }
         };
         self.emit_response(
-            &started,
+            &ResponseView::of(&started),
             &key.1,
-            &key.2,
             "chat_response_started",
             None,
             Some(command_id),
@@ -447,42 +414,49 @@ impl WorkbenchChatService {
                 "chat_response_failed",
             ),
         };
-        match self.update_response(key, |response| {
-            response.status = status;
-            response.error = error.clone();
-            Ok(())
-        }) {
-            Ok(thread) => {
-                self.emit_response(&thread, &key.1, &key.2, event, None, Some(command_id))
-            }
+        let finish = ResponseChange::Finish { status, error };
+        match self
+            .store
+            .transition_response(&key.0, &key.1, &key.2, &finish)
+        {
+            Ok(finished) => self.emit_response(
+                &ResponseView::of(&finished),
+                &key.1,
+                event,
+                None,
+                Some(command_id),
+            ),
             Err(error) => self.emit_persistence_failure(key, &error, command_id),
         }
     }
     fn emit_persistence_failure(&self, key: &ResponseKey, error: &AppError, command_id: &str) {
-        // A deleted/cancelled response is fenced out. A failed disk write cannot
+        // A deleted or cancelled response is fenced out. A failed write cannot
         // be acknowledged as durable completion; reopening recovers the saved row.
-        if let Ok(mut thread) = self.store.get(&key.0) {
-            if let Some(response) = thread
-                .exchanges
-                .iter_mut()
-                .find(|e| e.id == key.1)
-                .and_then(|e| e.responses.iter_mut().find(|r| r.id == key.2))
-                .filter(|r| r.status.is_active())
-            {
-                response.status = ChatResponseStatus::Failed;
-                response.seq += 1;
-                response.error=Some(format!("Could not persist the response: {error}. Saved input remains available; reopen this workspace or retry after storage becomes writable to recover the interrupted response."));
-                self.emit_response(
-                    &thread,
-                    &key.1,
-                    &key.2,
-                    "chat_response_failed",
-                    None,
-                    Some(command_id),
-                );
-                tracing::error!(%error,"Workbench response persistence failed");
-            }
+        let Ok(thread) = self.store.get_topic(&key.0) else {
+            return;
+        };
+        let Some(view) = ResponseView::in_thread(&thread, &key.1, &key.2) else {
+            return;
+        };
+        if !view.response.status.is_active() {
+            return;
         }
+        let mut response = view.response.clone();
+        response.status = ChatResponseStatus::Failed;
+        response.seq += 1;
+        response.error = Some(format!("Could not persist the response: {error}. Saved input remains available; reopen this workspace or retry after storage becomes writable to recover the interrupted response."));
+        let failed = ResponseView {
+            response: &response,
+            ..view
+        };
+        self.emit_response(
+            &failed,
+            &key.1,
+            "chat_response_failed",
+            None,
+            Some(command_id),
+        );
+        tracing::error!(%error, "Workbench response persistence failed");
     }
     async fn consume_stream(
         &self,
@@ -498,15 +472,16 @@ impl WorkbenchChatService {
         stream=crate::service::model_execution::stream_chat(clients,route,None,system,messages)=>stream? };
         let mut received = false;
         let mut pending = String::new();
+        let mut persisted = 0usize;
         let mut flush_at = tokio::time::Instant::now();
         loop {
             let next = tokio::select! { biased; _=token.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
             _=tokio::time::sleep_until(flush_at), if !pending.is_empty()=>{
-                self.append_delta(key,&pending,command_id)?; pending.clear(); continue;
+                self.append_delta(key,&pending,command_id,&mut persisted)?; pending.clear(); continue;
             }, next=stream.next()=>next };
             let Some(delta) = next else {
                 if !pending.is_empty() {
-                    self.append_delta(key, &pending, command_id)?;
+                    self.append_delta(key, &pending, command_id, &mut persisted)?;
                 }
                 break;
             };
@@ -514,7 +489,7 @@ impl WorkbenchChatService {
                 Ok(delta) => delta,
                 Err(error) => {
                     if !pending.is_empty() {
-                        self.append_delta(key, &pending, command_id)?;
+                        self.append_delta(key, &pending, command_id, &mut persisted)?;
                     }
                     return Err(error);
                 }
@@ -524,7 +499,7 @@ impl WorkbenchChatService {
             }
             received |= !delta.trim().is_empty();
             if pending.is_empty() {
-                flush_at = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+                flush_at = tokio::time::Instant::now() + STREAM_FLUSH;
             }
             // Bound the buffer before copying an incoming fragment. Publish only
             // persisted batches, so the visible partial text always survives reopen.
@@ -535,7 +510,7 @@ impl WorkbenchChatService {
             }
             pending.push_str(&delta);
             if pending.len() >= 1024 {
-                self.append_delta(key, &pending, command_id)?;
+                self.append_delta(key, &pending, command_id, &mut persisted)?;
                 pending.clear();
             }
         }
@@ -544,72 +519,44 @@ impl WorkbenchChatService {
         }
         Ok(())
     }
-    fn append_delta(&self, key: &ResponseKey, delta: &str, command_id: &str) -> Result<()> {
-        let thread = self.update_response(key, |response| {
-            if response.text.len().saturating_add(delta.len()) > MAX_RESPONSE_BYTES {
-                return Err(AppError::Config(
-                    "Model response exceeds the 1 MiB output limit; partial text was retained"
-                        .into(),
-                ));
-            }
-            response.text.push_str(delta);
-            Ok(())
-        })?;
-        self.emit_response(
-            &thread,
+    fn append_delta(
+        &self,
+        key: &ResponseKey,
+        delta: &str,
+        command_id: &str,
+        persisted: &mut usize,
+    ) -> Result<()> {
+        if persisted.saturating_add(delta.len()) > MAX_RESPONSE_BYTES {
+            return Err(AppError::Config(
+                "Model response exceeds the 1 MiB output limit; partial text was retained".into(),
+            ));
+        }
+        let appended = self.store.transition_response(
+            &key.0,
             &key.1,
             &key.2,
+            &ResponseChange::AppendText(delta.into()),
+        )?;
+        *persisted += delta.len();
+        self.emit_response(
+            &ResponseView::of(&appended),
+            &key.1,
             "chat_response_delta",
             Some(delta),
             Some(command_id),
         );
         Ok(())
     }
-    fn update_response(
-        &self,
-        key: &ResponseKey,
-        update: impl FnOnce(&mut ChatResponse) -> Result<()>,
-    ) -> Result<ChatThread> {
-        self.store.update_thread(&key.0, |thread| {
-            let exchange = thread
-                .exchanges
-                .iter_mut()
-                .find(|e| e.id == key.1)
-                .ok_or_else(|| missing("exchange", &key.1))?;
-            let response = exchange
-                .responses
-                .iter_mut()
-                .find(|r| r.id == key.2)
-                .ok_or_else(|| missing("response", &key.2))?;
-            if !response.status.is_active() {
-                return Err(AppError::Other("WORKBENCH_RESPONSE_INACTIVE".into()));
-            }
-            update(response)?;
-            response.seq += 1;
-            if response.status == ChatResponseStatus::Completed && exchange.responses.len() == 1 {
-                exchange.selected_response_id = Some(key.2.clone());
-            }
-            Ok(())
-        })
-    }
     fn emit_response(
         &self,
-        thread: &ChatThread,
+        view: &ResponseView<'_>,
         exchange_id: &str,
-        response_id: &str,
         event: &str,
         delta: Option<&str>,
         command_id: Option<&str>,
     ) {
-        let Some(response) = thread
-            .exchanges
-            .iter()
-            .find(|e| e.id == exchange_id)
-            .and_then(|e| e.responses.iter().find(|r| r.id == response_id))
-        else {
-            return;
-        };
-        let workspace = match thread.purpose {
+        let response = view.response;
+        let workspace = match view.purpose {
             ChatPurpose::Chat => "chat",
             ChatPurpose::Translation => "translation",
         };
@@ -626,8 +573,8 @@ impl WorkbenchChatService {
             ChatResponseStatus::Cancelled => OperationStatus::Cancelled,
             _ => OperationStatus::Failed,
         };
-        let mut payload = json!({"owner":"stardust","workspace":workspace,"event":event,"thread_id":thread.id,"exchange_id":exchange_id,"response_id":response_id,
-            "provider":response.route.provider,"model":response.route.model,"route":response.route,"status":response.status,"text":response.text,"error":response.error,"seq":response.seq,"revision":thread.revision});
+        let mut payload = json!({"owner":"stardust","workspace":workspace,"event":event,"thread_id":view.thread_id,"exchange_id":exchange_id,"response_id":response.id,
+            "provider":response.route.provider,"model":response.route.model,"route":response.route,"status":response.status,"text":response.text,"error":response.error,"seq":response.seq,"revision":view.revision});
         if let Some(delta) = delta {
             payload["delta"] = json!(delta);
         }
@@ -648,29 +595,48 @@ impl WorkbenchChatService {
         self.bus.emit_object(event);
     }
 }
-fn has_orphaned_responses(
+/// The response fields an event needs, from a transition or a loaded topic.
+struct ResponseView<'a> {
+    thread_id: &'a str,
+    purpose: ChatPurpose,
+    revision: u64,
+    response: &'a ChatResponse,
+}
+impl<'a> ResponseView<'a> {
+    fn of(transition: &'a ResponseTransition) -> Self {
+        Self {
+            thread_id: &transition.thread_id,
+            purpose: transition.purpose,
+            revision: transition.revision,
+            response: &transition.response,
+        }
+    }
+    fn in_thread(thread: &'a ChatThread, exchange_id: &str, response_id: &str) -> Option<Self> {
+        let response = thread
+            .exchanges
+            .iter()
+            .find(|e| e.id == exchange_id)?
+            .responses
+            .iter()
+            .find(|r| r.id == response_id)?;
+        Some(Self {
+            thread_id: &thread.id,
+            purpose: thread.purpose,
+            revision: thread.revision,
+            response,
+        })
+    }
+}
+/// Active responses without a live worker. Admission, recovery and driver
+/// removal hold the same operations lock, so an absent key means no worker can
+/// complete the saved row.
+fn orphaned_responses(
     thread: &ChatThread,
     operations: &HashMap<ResponseKey, Arc<Cancellation>>,
-) -> bool {
-    thread.exchanges.iter().any(|exchange| {
-        exchange.responses.iter().any(|response| {
-            response.status.is_active()
-                && !operations.contains_key(&(
-                    thread.id.clone(),
-                    exchange.id.clone(),
-                    response.id.clone(),
-                ))
-        })
-    })
-}
-fn interrupt_orphaned_responses(
-    thread: &mut ChatThread,
-    operations: &HashMap<ResponseKey, Arc<Cancellation>>,
-) -> Result<()> {
-    // Admission, recovery and driver removal all hold the same operations lock.
-    // An absent exact key therefore means no worker can complete this saved row.
-    for exchange in &mut thread.exchanges {
-        for response in &mut exchange.responses {
+) -> Vec<String> {
+    let mut orphans = Vec::new();
+    for exchange in &thread.exchanges {
+        for response in &exchange.responses {
             if response.status.is_active()
                 && !operations.contains_key(&(
                     thread.id.clone(),
@@ -678,18 +644,11 @@ fn interrupt_orphaned_responses(
                     response.id.clone(),
                 ))
             {
-                response.seq = response.seq.checked_add(1).ok_or_else(|| {
-                    AppError::Config("Workbench response sequence exhausted".into())
-                })?;
-                response.status = ChatResponseStatus::Interrupted;
-                response.error = Some(
-                    "The response stopped before its completion could be saved. Saved input and persisted output were retained; retry explicitly."
-                        .into(),
-                );
+                orphans.push(response.id.clone());
             }
         }
     }
-    Ok(())
+    orphans
 }
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> AppError {
     AppError::Other("Workbench operation lock poisoned".into())
@@ -825,11 +784,6 @@ fn resolve_parent(thread: &ChatThread, requested: Option<&str>) -> Result<Option
 }
 fn validate_send_thread(thread: &ChatThread) -> Result<()> {
     validate_settings(&thread.settings)?;
-    if thread.exchanges.len() >= MAX_EXCHANGES {
-        return Err(AppError::Config(
-            "Thread has reached its 256-exchange limit; create another thread".into(),
-        ));
-    }
     if thread
         .exchanges
         .iter()
