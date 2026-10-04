@@ -707,7 +707,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(readiness.payload["version"], "object-architecture-v5.8.0");
+        assert_eq!(readiness.payload["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(readiness.payload["ready"], true, "{}", readiness.payload);
     }
 }

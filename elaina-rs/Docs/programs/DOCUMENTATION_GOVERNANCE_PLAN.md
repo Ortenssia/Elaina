@@ -17,7 +17,7 @@ Keep the engineering documentation usable as a daily work guide:
 
 ## Update Record: 0.2.0 Documentation Restructure And Version Unification
 
-Status: in progress; step 1 complete (2026-10-05). Route context:
+Status: in progress; steps 1-2 complete (2026-10-05). Route context:
 [STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md).
 
 Scope:
@@ -353,6 +353,46 @@ own commit. The guide will state that completed one-off records stay in
 Verified: assignment script (83/83, no duplicates); `git diff --check`.
 Commit: `docs: inventory documentation for the 0.2 restructure`.
 
+
+Step 2 result: version single source and gate rewrite (2026-10-05)
+
+- Changed: `elaina-rs/Cargo.toml` defines `[workspace.package] version`; both
+  crates use `version.workspace = true`; `tauri.conf.json` no longer sets a
+  version. The readiness gate and diagnostics bundle report
+  `env!("CARGO_PKG_VERSION")`, and the bootstrap and soak tests assert the
+  same constant. The old V3/V4 release-phase readiness checks still carry
+  `object-architecture-*` detail strings; they go with Workbench 0.3 step 9.
+- Release gate (520 → 373 lines): kept the live code guards, relabeled
+  without phase numbers (speech key scan and regression wiring, window
+  protocol, runtime scopes, proactive OS, diagnostics, scheduler and
+  supervisor recovery, semantic events, browser and World artifact tools,
+  Lumos state, rhythm, relationship, LifeIntent, narrative, environment,
+  force tick, reset and protocol acceptance). Removed V3/V4 release markers,
+  Lumos v5.8 release-evidence markers, the hard-coded version and every
+  README, status, roadmap and design-document content assertion. Added
+  workspace SemVer, crate inheritance, no Tauri version, package.json and
+  lock equality, and the readiness top-level version check.
+- Added `scripts/check-doc-links.mjs` and `npm run check:docs` (also in the
+  build chain; 0.3 s): 168 links in 106 files pass.
+- Verified: `cargo check --workspace` (one pre-existing warning,
+  `ExplicitAgentOutcome`); `cargo test -p elaina-core --lib` for
+  `test_bootstrap_registers_medium_term_capabilities_and_providers` and
+  `soak_readiness_gate_stability`: 2 passed; `npm --prefix Web run build`
+  with all gates; negative tests: a mismatched `Web/package.json` version
+  fails the gate, and a missing target and a missing anchor fail the link
+  check while inline-code and fenced links are ignored.
+- Real-run result: `Startup/elaina-tauri-debug.exe --reliability-smoke` (hidden;
+  isolated database schema; local fixture model; the verified Code harness
+  fixture root reused) exited 0 with `ok: true` and 69 embedded assets. The
+  exe reports ProductVersion and FileVersion 0.1.0, so Tauri takes the version
+  from Cargo. The smoke needs `ELAINA_DATABASE_URL` and
+  `ELAINA_CODE_HARNESS_FIXTURE_ROOT` in its environment (pre-existing).
+- Startup sync result: deployed (`scripts/deploy-debug.ps1`, SHA-256 verified,
+  no running copy stopped).
+- Not run: `smoke:readiness` needs `ELAINA_ALLOW_LIVE_STATE_SMOKE=1` against
+  the live project root; the bootstrap test exercises the same readiness
+  command.
+- Commit: `build: single-source product version and replace phase release gate`.
 
 Changed: Pending implementation.
 Verified: Pending implementation.
