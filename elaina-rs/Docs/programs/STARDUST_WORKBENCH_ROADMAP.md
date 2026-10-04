@@ -281,28 +281,35 @@ No Workbench code changes. Released 2026-10-05 as `v0.2.0`.
 
 ### 0.3.0 — Foundation
 
-1. **Schema and repositories.** Add the Workbench migration and a PostgreSQL
-   repository module under `crates/core/src/infra/database/`. Add the blob
-   store helper.
-   - Verification: repository tests against a disposable database
-     (`ELAINA_DATABASE_URL`); `cargo check --workspace`.
-2. **Chat and translation cutover.** Point `WorkbenchChatService` at the
-   repositories; throttled per-row streaming; importer for `workbench.json`;
+Order revised while planning step 1 (2026-10-05): topics reference assistants,
+so assistants come before the chat cutover; the blob store arrives with its
+first user (materials); drawing presets move with the drawing cutover. Each
+step adds its own migration.
+
+1. **Chat schema and repository.** Migration `0004_workbench_chat.sql`
+   (`workbench_topics`, `workbench_messages`) and a PostgreSQL repository
+   over the existing chat domain types. No service or protocol change.
+   - Verification: repository tests on isolated schemas;
+     `cargo check --workspace`; migration applied by the deployed app.
+2. **Assistants replace the chat workspace catalog.** Add
+   `workbench_assistants` and the topic foreign key; move
+   `ChatWorkspaceCatalog` out of runtime configuration; update
+   `BACKEND_PROTOCOL.md`.
+   - Verification: settings read/write regression; importer for existing
+     catalog entries; protocol gate.
+3. **Chat and translation cutover.** Point `WorkbenchChatService` at the
+   repository; throttled per-row streaming; importer for `workbench.json`;
    delete `json_workbench.rs`.
    - Verification: service tests for create/send/stream/cancel/restart
      interruption/branch selection; importer test on a copy of the real file;
      app build, deploy, Stardust reliability smoke.
-3. **Assistants replace workspace catalogs.** Move `ChatWorkspaceCatalog` into
-   `workbench_assistants` and `DrawingWorkspaceCatalog` into drawing presets.
-   Remove both from runtime configuration and update `BACKEND_PROTOCOL.md`.
-   - Verification: settings read/write regression; importer for existing
-     catalog entries; protocol gate.
-4. **Materials cutover.** Resources, notes and knowledge bases move to the
-   repositories and blob store; keyword retrieval moves to SQL with `pg_trgm`;
-   delete `json_stardust_resources.rs`.
+4. **Materials cutover.** Add the blob store helper. Resources, notes and
+   knowledge bases move to PostgreSQL and the blob store; keyword retrieval
+   moves to SQL with `pg_trgm`; delete `json_stardust_resources.rs`.
    - Verification: ingest, revise, delete, retrieval and restart tests.
-5. **Drawing cutover.** Jobs move to the repositories; existing artifacts are
-   adopted by hash; delete `json_stardust_drawing.rs`.
+5. **Drawing cutover.** Jobs move to PostgreSQL and `DrawingWorkspaceCatalog`
+   becomes drawing presets; existing artifacts are adopted by hash; delete
+   `json_stardust_drawing.rs`.
    - Verification: the existing job and image survive with byte-identical
      SHA-256; export still works.
 6. **Detach coding from the companion.** Remove the coding capabilities from
@@ -469,6 +476,58 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
   failed acceptance checks, spending and time budgets.
 - Quick-ask hosted by the desktop companion.
 - Resume Stardust Activities, including their PostgreSQL migration.
+
+## Step Records
+
+### 0.3 Step 1: Chat Schema And Repository
+
+Status: in progress (2026-10-05).
+
+Scope: migration `0004_workbench_chat.sql` and
+`infra/database/postgres_workbench.rs`, a repository over the existing domain
+types (`ChatThread`, `ChatExchange`, `ChatResponse`, `ChatThreadSummary`),
+with tests on isolated schemas. No service, protocol, UI or bootstrap change;
+`JsonWorkbenchStore` remains the live store until step 3.
+
+Design:
+
+- `workbench_topics`: id, `assistant_id` (today's workspace id; its foreign
+  key arrives with `workbench_assistants` in step 2), purpose, title, settings
+  (JSONB), revision, created_at, updated_at.
+- `workbench_messages`: one row per user input or model response. `parent_id`
+  links a response to its user row and a user row to the response it
+  continues; `position` orders exchanges and the responses of one exchange.
+  User rows carry context, languages and the selected response; response rows
+  carry route, status, error and seq. Deleting a topic cascades.
+- Operations mirror the service's current mutations at row level: insert a
+  topic with its exchanges (also the step 3 importer path), get, list
+  summaries, rename, delete, append an exchange with a revision check,
+  response transitions (start, append text, finish, cancel, interrupt) that
+  return only the changed response and the new revision, select a response,
+  and startup recovery of active responses. Every mutation bumps the topic
+  revision in the same transaction. Storage has no count caps; per-message
+  bounds stay in the service.
+- Timestamps stay RFC 3339 TEXT like the existing domain fields.
+
+Affected surfaces: `crates/core/migrations/postgres/0004_workbench_chat.sql`;
+`infra/database/postgres.rs` (migration list); `infra/database/mod.rs`; new
+`infra/database/postgres_workbench.rs`.
+
+Path/OS compatibility check: SQL and Rust only; no paths, processes or
+platform behavior.
+
+Verification: `cargo check --workspace`; `cargo test -p elaina-core --lib
+postgres_workbench` on isolated schemas; the existing workbench tests still
+pass; the deployed app applies the migration at startup (reliability smoke).
+
+Startup sync plan: deploy with `scripts/deploy-debug.ps1`; the migration runs
+when the app next starts.
+
+Rollback/follow-up risks: the migration only adds two empty tables; an older
+executable ignores them. JSONB must round-trip the `deny_unknown_fields`
+domain types exactly, so tests compare whole threads.
+
+Result: pending.
 
 ## Friction Log
 
