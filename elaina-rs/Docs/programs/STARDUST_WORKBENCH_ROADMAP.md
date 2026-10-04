@@ -554,6 +554,60 @@ Result (2026-10-05):
   left for the user to remove.
 - Commit: `feat(workbench): add PostgreSQL chat schema and repository`.
 
+### 0.3 Step 2: Assistants Replace The Chat Workspace Catalog
+
+Status: in progress (2026-10-05).
+
+Scope: move the chat workspace catalog from `Config/setting.yaml` into
+PostgreSQL (`workbench_assistants` plus a one-row catalog state). The frontend
+protocol is unchanged: `settings_read stardust_chat_workspaces` and
+`settings_write stardust_chat_workspaces_save` keep their payloads, catalog
+CAS and per-workspace revisions. Renaming the UI to assistants belongs to 0.4;
+the drawing catalog stays in configuration until step 5.
+
+Decisions:
+
+- Removing a workspace from the catalog archives its assistant row, so topics
+  keep a valid owner and still appear under the default workspace as today
+  (confirmed by the user). Re-adding an archived id restores it with a higher
+  revision.
+- `workbench_topics.assistant_id` gains its foreign key (the table is empty).
+- Import: when the runtime attaches the workbench store and no catalog exists,
+  it imports the effective catalog from configuration (an explicit
+  `chatWorkspaces`, or the one seeded from the legacy chat defaults).
+  Configuration still reads `chatWorkspaces` as import input only and never
+  writes it again, so the key disappears at the next settings save.
+- The catalog types and validation stay in `infra/loader/config/workspaces.rs`
+  until the drawing catalog leaves configuration in step 5; the module then
+  moves out of config in one change.
+
+Affected surfaces: migration `0005_workbench_assistants.sql`;
+`infra/database/postgres_workbench/` (split into `mod.rs`, `chat.rs`,
+`assistants.rs`); `infra/loader/config/{workbench,workspaces}.rs`;
+`runtime/stardust.rs`; `runtime/settings/{workspaces,workbench,stardust_export,config}.rs`
+and the workspace tests; `infra/loader/bootstrap.rs`; `ops/reliability.rs` and
+`ops/stardust_workspaces.rs`; `Web/src/Service/tts.ts` (drop the unused
+`chatWorkspaces` field); `Docs/reference/BACKEND_PROTOCOL.md` (new Stardust
+workspace subsection).
+
+Path/OS compatibility check: SQL and Rust only; no path or platform change.
+
+Verification: repository tests for idempotent import, CAS and stale
+rejection, per-workspace revisions, archive and restore, and the topic foreign
+key; updated settings tests; `cargo check --workspace --tests`; Web build and
+gates; the bootstrap test against the live database (imports the real
+catalog); the deployed exe's reliability smoke, whose workspace acceptance
+also checks that rejected writes leave the stored catalog unchanged.
+
+Startup sync plan: deploy; the migration and import run at the next start.
+
+Rollback/follow-up risks: an older executable would read the catalog from
+`setting.yaml`, which stops receiving updates after the next save. Step 3
+must create archived assistant rows for threads whose workspace no longer
+exists before importing them.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
