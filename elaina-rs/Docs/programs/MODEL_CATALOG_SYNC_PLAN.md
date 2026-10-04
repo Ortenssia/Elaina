@@ -209,7 +209,7 @@ Rules:
    live catalog covers.
 3. Retire `fetch_models_from_provider` once no caller remains.
 4. Re-run the settings acceptance matrix in
-   `programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md`.
+   `archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md`.
 
 ## Implementation Status (2026-09-20)
 

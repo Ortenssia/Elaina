@@ -269,7 +269,7 @@ impl LifeIntentKind {
 
     /// Whether this intent kind is eligible for bounded proactive web
     /// research (see
-    /// `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`).
+    /// `Docs/archive/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`).
     ///
     /// Only topic-opening intents may use research: `ask_question`,
     /// `share_thought`, `suggest_activity`, and `explore_interest`.

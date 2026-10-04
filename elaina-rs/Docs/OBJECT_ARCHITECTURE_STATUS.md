@@ -15,7 +15,7 @@ counts and artifact hashes do not describe the current checkout. Recent scoped
 configuration, provider and settings verification is recorded in
 [Structure and Configuration Refactoring](./reference/CORE_INTERNAL_BOUNDARY_STANDARD.md#structure-and-configuration-refactoring-2026-09-24).
 Documentation/configuration retirement is recorded in
-[Documentation Governance](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md#update-record-retired-documentation-and-configuration-2026-09-24).
+[Documentation Governance](./archive/DOCUMENTATION_GOVERNANCE_HISTORY.md#update-record-retired-documentation-and-configuration-2026-09-24).
 
 ### Historical Full-Project Baselines (2026-06-15 and V6.1)
 
@@ -68,7 +68,7 @@ Documentation/configuration retirement is recorded in
 - Lumos v5 is complete and preserved in
   [V5_ROADMAP.md](./archive/V5_ROADMAP.md).
 - The active product route is
-  [V6_ROADMAP.md](./programs/V6_ROADMAP.md): V6.0 Activity Runtime Foundation
+  [V6_ROADMAP.md](./archive/V6_ROADMAP.md): V6.0 Activity Runtime Foundation
   and V6.1 Authoritative Werewolf Cartridge are complete. V6.2 Authoritative
   TRPG And Content Runtime is the next milestone. Stardust Activity adds a
   discrete-event LLM game framework, governed Activity runtime, native
@@ -80,7 +80,7 @@ Documentation/configuration retirement is recorded in
   conversation content/settings migrate offline into Stardust with verified
   backups; the runtime reads only the Stardust format. Windows debug Startup
   synchronization and exact-artifact background acceptance passed; see the
-  [V6 ownership result](./programs/V6_ROADMAP.md#implementation-result-record--2026-10-01).
+  [V6 ownership result](./archive/V6_ROADMAP.md#implementation-result-record--2026-10-01).
 
 ### Coding Agents And Control Surfaces
 
@@ -89,7 +89,7 @@ Documentation/configuration retirement is recorded in
 - PC-side orchestration is implemented.
 - Remaining work is MCP server extraction, stronger isolation, mobile
   productization, pairing/event transport, and external social-channel smoke.
-- **[V7 Agent Runtime](./programs/V7_AGENT_RUNTIME_PLAN.md)** — parallel platform
+- **[V7 Agent Runtime](./archive/V7_AGENT_RUNTIME_PLAN.md)** — parallel platform
   track for unified agent loop, new capabilities (execute_command, execute_code,
   write_file, agent_memory), task planning, and sub-agent delegation. The shared
   agent runtime is active; the plan records implementation and follow-on work.
@@ -117,24 +117,24 @@ Documentation/configuration retirement is recorded in
 
 | Program | Remaining purpose |
 |---|---|
-| [ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md](./programs/ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md) | Configuration protection, typed tool outcomes, persistence recovery, memory consistency and delivery verification. |
-| [AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md](./programs/AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md) | Runtime event-shape and visual acceptance for capability hints. |
-| [AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md](./programs/AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md) | Close capability execution and dialogue/TTS runtime acceptance. |
-| [ASR_VOICE_INPUT_FIX_PLAN.md](./programs/ASR_VOICE_INPUT_FIX_PLAN.md) | Complete real microphone acceptance. |
+| [ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md](./archive/ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md) | Configuration protection, typed tool outcomes, persistence recovery, memory consistency and delivery verification. |
+| [AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md](./archive/AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md) | Runtime event-shape and visual acceptance for capability hints. |
+| [AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md](./archive/AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md) | Close capability execution and dialogue/TTS runtime acceptance. |
+| [ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) | Complete real microphone acceptance. |
 | [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Implement config-backed search and weather routing. |
-| [CODING_AGENT_ORCHESTRATION_PLAN.md](./programs/CODING_AGENT_ORCHESTRATION_PLAN.md) | MCP extraction and stronger session isolation. |
+| [CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) | MCP extraction and stronger session isolation. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Own documentation lifecycle and enforcement. |
-| [GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md](./programs/GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md) | Complete remaining multilingual GPT-SoVITS phases. |
-| [MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) | Build pairing, event transport, and a dedicated mobile client. |
-| [MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md](./programs/MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md) | Pending UI relocation. |
-| [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./programs/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md) | Reduce the default resident footprint and finish measured resource/cost controls; unused legacy degradation configuration has been removed. |
+| [GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md](./archive/GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md) | Complete remaining multilingual GPT-SoVITS phases. |
+| [MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) | Build pairing, event transport, and a dedicated mobile client. |
+| [MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md](./archive/MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md) | Pending UI relocation. |
+| [MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md](./archive/MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md) | Reduce the default resident footprint and finish measured resource/cost controls; unused legacy degradation configuration has been removed. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog shared by the Providers and Models surfaces. |
-| [PSD_EXPRESSION_ANIMATION_PLAN.md](./programs/PSD_EXPRESSION_ANIMATION_PLAN.md) | Improve expression and idle animation for the active PSD-based Web Canvas renderer. |
-| [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
-| [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
+| [PSD_EXPRESSION_ANIMATION_PLAN.md](./archive/PSD_EXPRESSION_ANIMATION_PLAN.md) | Improve expression and idle animation for the active PSD-based Web Canvas renderer. |
+| [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
+| [SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
 | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main product route (2026-10-05) from 0.2.0 to 1.0.0: PostgreSQL Workbench storage, conversation core, MCP tools, Coding Hub, knowledge retrieval, daily-use acceptance. |
-| [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
-| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | Activities paused 2026-10-05 after V6.2 slice 2; Workbench work continues in STARDUST_WORKBENCH_ROADMAP.md. Archived during the 0.2.0 cleanup. |
+| [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./archive/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
+| [V6_ROADMAP.md](./archive/V6_ROADMAP.md) | Activities paused 2026-10-05 after V6.2 slice 2; Workbench work continues in STARDUST_WORKBENCH_ROADMAP.md. Archived during the 0.2.0 cleanup. |
 
 ## Known Release Risks
 

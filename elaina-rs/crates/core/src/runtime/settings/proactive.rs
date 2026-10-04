@@ -2,7 +2,7 @@
 //! runtime-governed proactive desktop-capture dispatch entry point.
 //!
 //! Design intent (see
-//! `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`):
+//! `Docs/archive/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`):
 //!
 //! - The visual-roast checkbox is the *only* grant control. There is no
 //!   duplicate boolean in `CompanionConfig` that could drift from the

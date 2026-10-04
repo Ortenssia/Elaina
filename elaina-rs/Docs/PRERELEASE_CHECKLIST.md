@@ -30,7 +30,7 @@ This file codifies what must be verified and updated before every version bump. 
 ### 3. Documentation (must be synchronized)
 
 - [ ] `Docs/OBJECT_ARCHITECTURE_STATUS.md` — version string updated to the new version
-- [ ] `Docs/programs/V6_ROADMAP.md` — active Stardust roadmap updated if the release changes conversation, room, agent, or activity scope
+- [ ] `Docs/archive/V6_ROADMAP.md` — active Stardust roadmap updated if the release changes conversation, room, agent, or activity scope
 - [ ] `Docs/archive/V5_ROADMAP.md` — completed Lumos evidence remains immutable and linked
 - [ ] `Docs/programs/` contains only routes with remaining work; completed plans are indexed under `Docs/archive/`
 - [ ] `Docs/reference/BACKEND_PROTOCOL.md` and `Docs/reference/CAPABILITY_INVENTORY.md` — reviewed if protocol or capability surfaces changed
@@ -48,7 +48,7 @@ object-architecture-vX.Y.Z → object-architecture-v<NEXT>.<NEXT>.<NEXT>
 
 Files that typically contain version strings:
 - `Docs/OBJECT_ARCHITECTURE_STATUS.md`
-- `Docs/programs/V6_ROADMAP.md`
+- `Docs/archive/V6_ROADMAP.md`
 - `Docs/archive/V5_ROADMAP.md`
 - `crates/core/src/ops/release_gate.rs`
 - `crates/core/src/runtime/readiness_gate.rs` (readiness gate `version` field)

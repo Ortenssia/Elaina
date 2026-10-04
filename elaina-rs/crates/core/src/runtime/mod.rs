@@ -1,6 +1,6 @@
 // Core runtime module — struct, initialization, and command dispatch.
 // Handler methods live in submodules by responsibility.
-// See Docs/OBJECT_ARCHITECTURE_STATUS.md#file-length-guidelines for the split policy.
+// See Docs/ENGINEERING_GUIDE.md (Core Engineering Rules) for the split policy.
 
 pub(crate) mod diary;
 mod executor;

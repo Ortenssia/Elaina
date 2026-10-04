@@ -53,7 +53,7 @@ by that outcome, not by a feature count.
 - [reference/CAPABILITY_INVENTORY.md](../reference/CAPABILITY_INVENTORY.md):
   read before 0.3 step 6, 0.5 and 0.6; tool and worker execution stay inside
   capability governance.
-- [V6_ROADMAP.md](./V6_ROADMAP.md) sections "Stardust AI Workbench", "Stardust
+- [V6_ROADMAP.md](../archive/V6_ROADMAP.md) sections "Stardust AI Workbench", "Stardust
   Agent Code and managed harness plugins" and "Stardust workspace usability
   correction": the 2026-10-02 functional requirements remain the baseline that
   this route must not regress. Lumos and Stardust ownership separation remains

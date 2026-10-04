@@ -122,15 +122,15 @@ requirement to read this guide and update the plan before implementation.
 | Backend command payloads, settings scopes, protocol shape | [reference/BACKEND_PROTOCOL.md](./reference/BACKEND_PROTOCOL.md) |
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
 | Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
-| Stardust, focused conversation, rooms, message revision/branching, participant identity, mini-games | [programs/V6_ROADMAP.md](./programs/V6_ROADMAP.md) |
+| Stardust, focused conversation, rooms, message revision/branching, participant identity, mini-games | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |
-| Voice input, ASR transcript parsing, and speech-recognition UI flow | [programs/ASR_VOICE_INPUT_FIX_PLAN.md](./programs/ASR_VOICE_INPUT_FIX_PLAN.md) |
+| Voice input, ASR transcript parsing, and speech-recognition UI flow | [archive/ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) |
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |
-| Settings productization and section-model architecture | [programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
-| Coding-agent orchestration, worktrees, approvals, MCP bridge | [programs/CODING_AGENT_ORCHESTRATION_PLAN.md](./programs/CODING_AGENT_ORCHESTRATION_PLAN.md) |
-| Unified agent runtime loop, task planning, agent memory, command/code execution capabilities | [programs/V7_AGENT_RUNTIME_PLAN.md](./programs/V7_AGENT_RUNTIME_PLAN.md) |
-| Mobile control plane, pairing, event transport | [programs/MOBILE_APP_CONTROL_PLANE_PLAN.md](./programs/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
-| Social connector or QQ/message-channel integration | [programs/SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
+| Settings productization and section-model architecture | [archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
+| Coding-agent orchestration, worktrees, approvals, MCP bridge | [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
+| Unified agent runtime loop, task planning, agent memory, command/code execution capabilities | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
+| Mobile control plane, pairing, event transport | [archive/MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
+| Social connector or QQ/message-channel integration | [archive/SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) |
 | Documentation structure or engineering-guide policy | [programs/DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) |
 | Release readiness, version evidence, public status | [OBJECT_ARCHITECTURE_STATUS.md](./OBJECT_ARCHITECTURE_STATUS.md), [PRERELEASE_CHECKLIST.md](./PRERELEASE_CHECKLIST.md) |
 

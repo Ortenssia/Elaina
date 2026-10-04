@@ -53,8 +53,8 @@ Elaina has a **mind and life**, not just tools. The Life Simulation Runtime tick
 | Track / 路线 | Status / 状态 |
 |---|---|
 | **Lumos V5** | Completed life-simulation baseline / 已完成的生命模拟基线；见 [V5 release record](elaina-rs/Docs/archive/V5_ROADMAP.md)。 |
-| **Stardust V6** | Active product route: Activity runtime and authoritative Werewolf are complete; TRPG/content runtime is next / 活动运行时与狼人杀已完成，下一阶段为 TRPG 与内容运行时；见 [V6 roadmap](elaina-rs/Docs/programs/V6_ROADMAP.md)。 |
-| **Agent Runtime V7** | Shared agent loop, task planning, governed actions and agent memory, with follow-on work tracked separately / 共享代理循环、任务规划、受管控动作与代理记忆；见 [V7 program](elaina-rs/Docs/programs/V7_AGENT_RUNTIME_PLAN.md)。 |
+| **Stardust V6** | Active product route: Activity runtime and authoritative Werewolf are complete; TRPG/content runtime is next / 活动运行时与狼人杀已完成，下一阶段为 TRPG 与内容运行时；见 [V6 roadmap](elaina-rs/Docs/archive/V6_ROADMAP.md)。 |
+| **Agent Runtime V7** | Shared agent loop, task planning, governed actions and agent memory, with follow-on work tracked separately / 共享代理循环、任务规划、受管控动作与代理记忆；见 [V7 program](elaina-rs/Docs/archive/V7_AGENT_RUNTIME_PLAN.md)。 |
 | **Settings & Speech** | Provider/model configuration, autosave, local voice weights and runtime modes / 提供商与模型配置、自动保存、本地语音权重和运行模式。 |
 
 The architecture release marker remains `object-architecture-v5.8.0`. Roadmap
@@ -281,9 +281,9 @@ Key docs / 核心文档：
 | [Core boundaries](elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | 核心模块边界规范 |
 | [Backend protocol](elaina-rs/Docs/reference/BACKEND_PROTOCOL.md) | 后端协议格式 |
 | [Lumos V5 record](elaina-rs/Docs/archive/V5_ROADMAP.md) | 已完成的生命模拟路线与证据 |
-| [Stardust V6 roadmap](elaina-rs/Docs/programs/V6_ROADMAP.md) | 活动、游戏与会话产品路线 |
-| [Agent Runtime V7](elaina-rs/Docs/programs/V7_AGENT_RUNTIME_PLAN.md) | 共享代理运行时与后续工作 |
-| [Coding-agent orchestration](elaina-rs/Docs/programs/CODING_AGENT_ORCHESTRATION_PLAN.md) | 编程代理编排技术方案 |
+| [Stardust V6 roadmap](elaina-rs/Docs/archive/V6_ROADMAP.md) | 活动、游戏与会话产品路线 |
+| [Agent Runtime V7](elaina-rs/Docs/archive/V7_AGENT_RUNTIME_PLAN.md) | 共享代理运行时与后续工作 |
+| [Coding-agent orchestration](elaina-rs/Docs/archive/CODING_AGENT_ORCHESTRATION_PLAN.md) | 编程代理编排技术方案 |
 | [Linux compatibility](elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux 兼容路线与验收记录 |
 | [Prerelease checklist](elaina-rs/Docs/PRERELEASE_CHECKLIST.md) | 发布准备与剩余验收项 |
 

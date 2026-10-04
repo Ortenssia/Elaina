@@ -2049,7 +2049,7 @@ async fn runtime_stardust_werewolf_random_role_persists_after_restart() {
 // ── Proactive Visual Roast: scoped SecurityGrant toggle (Step 1) ──────
 //
 // These tests cover the grant/permission matrix from
-// `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md` Step 1
+// `Docs/archive/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md` Step 1
 // required test matrix:
 //   - Unchecked checkbox means no matching active grant.
 //   - Checking creates only the scoped proactive desktop-capture grant.

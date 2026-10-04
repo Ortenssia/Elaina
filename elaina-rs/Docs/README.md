@@ -24,7 +24,7 @@ If a plan is not listed there, treat it as historical unless a current
 engineering record explicitly reopens it.
 
 Current product route:
-[V6 Stardust](./programs/V6_ROADMAP.md). The completed Lumos V5 route is
+[V6 Stardust](./archive/V6_ROADMAP.md). The completed Lumos V5 route is
 preserved in [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md).
 
 ## Reading Policy

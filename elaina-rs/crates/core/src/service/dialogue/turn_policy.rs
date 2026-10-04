@@ -1,7 +1,7 @@
 //! Typed per-turn dialogue capability policy.
 //!
 //! This module is the contract surface for Step 2 of
-//! `Docs/programs/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`. It
+//! `Docs/archive/PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`. It
 //! defines the typed `DialogueTurnContext` and a pure intersection
 //! function that the dialogue service uses to narrow the governed tool
 //! schemas for a single turn.
