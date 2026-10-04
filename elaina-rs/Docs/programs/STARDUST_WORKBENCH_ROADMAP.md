@@ -481,7 +481,7 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
 
 ### 0.3 Step 1: Chat Schema And Repository
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: migration `0004_workbench_chat.sql` and
 `infra/database/postgres_workbench.rs`, a repository over the existing domain
@@ -527,7 +527,32 @@ Rollback/follow-up risks: the migration only adds two empty tables; an older
 executable ignores them. JSONB must round-trip the `deny_unknown_fields`
 domain types exactly, so tests compare whole threads.
 
-Result: pending.
+Result (2026-10-05):
+
+- Changed: `0004_workbench_chat.sql` adds `workbench_topics` and
+  `workbench_messages` (role-shape CHECK, ordering indexes, an index of active
+  responses). `infra/database/postgres_workbench.rs` implements the repository
+  over the existing chat domain types; a stale append returns
+  `AppError::Conflict` with code `WORKBENCH_TOPIC_REVISION_CONFLICT`, and the
+  service's `WORKBENCH_RESPONSE_INACTIVE` text is kept. Text containing NUL is
+  rejected because PostgreSQL TEXT cannot store it.
+- Verified: `cargo check --workspace --tests`; rustfmt on the new file;
+  `cargo test -p elaina-core --lib postgres_workbench`: 6 passed (whole-thread
+  round trip with JSON fields, summaries, revision conflict, streaming
+  transitions, cancel/select/interrupt/recovery, delete cascade and insert
+  integrity); workbench and bootstrap filters: 24 passed.
+- Real-run result: the bootstrap test started the runtime against the live
+  database and applied `0004_workbench_chat` (`schema_migrations` lists
+  0001-0004; `workbench_topics` is empty). The deployed exe's hidden
+  `--reliability-smoke` first failed in the Code harness acceptance
+  (DeepSeek ACP `initialize` timed out, the intermittent handshake noted in
+  the V6 record; that adapter goes in 0.6). An immediate rerun of the same
+  exe passed with `ok: true` and 69 embedded assets.
+- Startup sync result: deployed.
+- Observation: three `elaina_test_33312_*` schemas left by an earlier test
+  process remain in the live database; none contains the new tables. They are
+  left for the user to remove.
+- Commit: `feat(workbench): add PostgreSQL chat schema and repository`.
 
 ## Friction Log
 

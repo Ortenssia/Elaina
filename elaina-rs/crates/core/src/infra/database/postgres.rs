@@ -486,6 +486,10 @@ impl PostgresDatabase {
                 "0003_memory_job_disposition",
                 include_str!("../../../migrations/postgres/0003_memory_job_disposition.sql"),
             ),
+            (
+                "0004_workbench_chat",
+                include_str!("../../../migrations/postgres/0004_workbench_chat.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction
