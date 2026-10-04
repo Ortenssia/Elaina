@@ -132,8 +132,9 @@ Documentation/configuration retirement is recorded in
 | [PSD_EXPRESSION_ANIMATION_PLAN.md](./programs/PSD_EXPRESSION_ANIMATION_PLAN.md) | Improve expression and idle animation for the active PSD-based Web Canvas renderer. |
 | [SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./programs/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) | Continue settings information architecture and product polish. |
 | [SOCIAL_ACCOUNT_AGENT_PLAN.md](./programs/SOCIAL_ACCOUNT_AGENT_PLAN.md) | Complete external QQ/social credential smoke and productization. |
+| [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main product route (2026-10-05) from 0.2.0 to 1.0.0: PostgreSQL Workbench storage, conversation core, MCP tools, Coding Hub, knowledge retrieval, daily-use acceptance. |
 | [TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md](./programs/TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md) | Own the still-open end-to-end TTS acceptance matrix. |
-| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | V6.0 Activity Runtime Foundation and V6.1 Authoritative Werewolf complete. Next: V6.2 Authoritative TRPG And Content Runtime. |
+| [V6_ROADMAP.md](./programs/V6_ROADMAP.md) | Activities paused 2026-10-05 after V6.2 slice 2; Workbench work continues in STARDUST_WORKBENCH_ROADMAP.md. Archived during the 0.2.0 cleanup. |
 
 ## Known Release Risks
 
