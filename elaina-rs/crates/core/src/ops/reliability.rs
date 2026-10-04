@@ -176,6 +176,11 @@ pub async fn run(quick: bool) -> Result<Value> {
                     ),
                 ),
             ));
+            runtime.attach_stardust_workbench_store(Arc::new(
+                crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new(
+                    database.clone(),
+                ),
+            ))?;
             runtime.attach_stardust_agent_host()?;
             runtime.attach_stardust_code_host()?;
             let result = runtime

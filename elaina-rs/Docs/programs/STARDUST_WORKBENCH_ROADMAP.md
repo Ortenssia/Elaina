@@ -556,7 +556,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 2: Assistants Replace The Chat Workspace Catalog
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: move the chat workspace catalog from `Config/setting.yaml` into
 PostgreSQL (`workbench_assistants` plus a one-row catalog state). The frontend
@@ -606,7 +606,38 @@ Rollback/follow-up risks: an older executable would read the catalog from
 must create archived assistant rows for threads whose workspace no longer
 exists before importing them.
 
-Result: pending.
+Result (2026-10-05):
+
+- Changed: `0005_workbench_assistants.sql` adds `workbench_assistants`, the
+  one-row `workbench_assistant_catalog` and the topic foreign key. The
+  repository became `infra/database/postgres_workbench/` (`mod.rs`, `chat.rs`,
+  `assistants.rs`). `ChatWorkspaceCatalog::apply_save` now owns the save rules
+  shared with the repository; the drawing branch in
+  `runtime/settings/workspaces.rs` reuses its helpers. Configuration keeps the
+  chat catalog only as `legacy_chat_workspaces` (import input, never
+  serialized). Topic creation, export and the workspace scopes read the stored
+  catalog through `AppRuntime::stardust_chat_catalog`; bootstrap and the
+  reliability runtime call `attach_stardust_workbench_store`, which imports
+  the catalog when none is stored. `BACKEND_PROTOCOL.md` gained section 12.3;
+  the unused `chatWorkspaces` field left `Web/src/Service/tts.ts`.
+- Verified: `cargo check --workspace --tests` (no new warnings); rustfmt on new
+  and previously clean files; 38 tests passed (5 new assistant repository
+  tests: idempotent import, CAS and stale rejection, per-workspace revisions,
+  archive and restore with topics kept, topic foreign key, one winner of two
+  concurrent saves; reworked drawing CAS tests; chat repository, workbench,
+  global-settings and bootstrap tests); `npm --prefix Web run build` with all
+  gates.
+- Real-run result: the bootstrap test applied `0005_workbench_assistants` to
+  the live database and imported the catalog seeded from the legacy chat
+  defaults (`setting.yaml` held no explicit catalog): revision 1, `default`
+  only. The deployed exe's hidden `--reliability-smoke` first failed in the
+  Code harness acceptance (DeepSeek ACP `initialize` exceeded its 45-second
+  handshake, as in step 1); the workspace acceptance before it had passed. A
+  rerun passed with `ok: true`, 69 embedded assets and the new
+  `chat_catalog_in_postgres` flag (stored catalog unchanged by rejected writes,
+  global settings without `chatWorkspaces`, settings file without the key).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store the chat workspace catalog in PostgreSQL`.
 
 ## Friction Log
 

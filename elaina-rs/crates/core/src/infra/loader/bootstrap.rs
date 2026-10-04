@@ -133,6 +133,13 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         &root,
         activity_store,
     ));
+    if let Err(error) = runtime.attach_stardust_workbench_store(Arc::new(
+        crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new(
+            database.clone(),
+        ),
+    )) {
+        tracing::error!("Stardust workbench storage is unavailable: {error}");
+    }
     if let Err(error) = runtime.attach_stardust_agent_host() {
         tracing::warn!("Stardust Agent tools are unavailable: {error}");
     }

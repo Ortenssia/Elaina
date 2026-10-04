@@ -91,6 +91,9 @@ Open items from archived plans that are not on the current route.
   remain until Workbench 0.3 step 9.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
+- The reliability smoke's DeepSeek harness acceptance intermittently exceeds
+  its 45-second `initialize` handshake; rerun before suspecting a change. The
+  adapter is removed in Workbench 0.6.
 
 ## History
 

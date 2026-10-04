@@ -72,6 +72,7 @@ async fn rejected(
 ) -> Result<()> {
     let stage = command_stage(&payload);
     let before = std::fs::read(root.join("Config/setting.yaml"))?;
+    let chat_before = read(runtime, "stardust_chat_workspaces").await?;
     let result = runtime
         .dispatch(
             AppCommand::new(
@@ -102,6 +103,10 @@ async fn rejected(
     require(
         before == std::fs::read(root.join("Config/setting.yaml"))?,
         &format!("[{stage}] rejected command changed settings bytes"),
+    )?;
+    require(
+        chat_before == read(runtime, "stardust_chat_workspaces").await?,
+        &format!("[{stage}] rejected command changed the stored chat catalog"),
     )
 }
 fn without_catalogs(mut config: Value) -> Value {
@@ -152,7 +157,8 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         require(reopened==after,"settings reopen differs from authoritative publication")?;
         let mut global=after["stardust"].clone();global["workbench"]["chatWorkspaces"]=original_chat;global["workbench"]["drawingWorkspaces"]=original_drawing;
         let global=write(runtime,json!({"action":"save_stardust_config","stardust":global,"expected_stardust":after["stardust"]})).await?;
-        require(global["stardust"]["workbench"]["chatWorkspaces"]==saved_chat && global["stardust"]["workbench"]["drawingWorkspaces"]==saved_drawing,"global editor overwrote catalog owner preferences")?;
+        require(global["stardust"]["workbench"].get("chatWorkspaces").is_none() && global["stardust"]["workbench"]["drawingWorkspaces"]==saved_drawing && read(runtime,"stardust_chat_workspaces").await?==saved_chat,"global editor overwrote catalog owner preferences")?;
+        require(!std::fs::read_to_string(root.join("Config/setting.yaml"))?.contains("chatWorkspaces"),"settings file still carries the chat catalog")?;
         let thread=write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"原始导出 <script>alert(1)</script>","workspace_id":"native-chat-workspace","workspace_revision":1})).await?;
         let id=thread["id"].as_str().ok_or_else(||AppError::Other("missing thread id".into()))?.to_string();thread_id=Some(id.clone());
         require(thread["workspaceId"]=="native-chat-workspace" && thread["settings"]["systemPrompt"]=="  workspace prompt literal\n","chat admission did not capture workspace/default snapshot")?;
@@ -195,7 +201,7 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         // transport Value may order JSON object keys differently from ChatThread.
         let original_json_export=original_json_export.ok_or_else(||AppError::Other("workspace fixture did not capture original JSON export".into()))?;
         require(decoded(&orphan_export)?==original_json_export,"orphan workspace JSON export changed after preference removal")?;
-        Ok::<Value,AppError>(json!({"named_workspaces_persisted":true,"catalog_cas_stale_byte_identical":true,"display_validation":true,"owner_isolation":true,"authoritative_reopen":true,"global_editor_preserves_catalogs":true,"chat_workspace_snapshot":true,"chat_exports_all_formats":true,"html_escaped":true,"original_png_bytes":true,"cross_workspace_export_rejected":true,"removed_workspace_retains_history":true,"removed_drawing_workspace_exports_original":true}))
+        Ok::<Value,AppError>(json!({"named_workspaces_persisted":true,"catalog_cas_stale_byte_identical":true,"display_validation":true,"owner_isolation":true,"authoritative_reopen":true,"global_editor_preserves_catalogs":true,"chat_catalog_in_postgres":true,"chat_workspace_snapshot":true,"chat_exports_all_formats":true,"html_escaped":true,"original_png_bytes":true,"cross_workspace_export_rejected":true,"removed_workspace_retains_history":true,"removed_drawing_workspace_exports_original":true}))
     }.await;
     let restored = async {
         if let Some(id) = thread_id {

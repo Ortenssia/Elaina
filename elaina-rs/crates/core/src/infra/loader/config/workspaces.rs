@@ -213,6 +213,55 @@ impl ChatWorkspaceCatalog {
             .ok_or_else(|| AppError::NotFound(format!("聊天工作区 '{id}' 不存在")))
     }
 }
+/// Rejection for a catalog save made against an older revision.
+pub fn catalog_stale() -> AppError {
+    AppError::Config("工作区设置已被其他操作修改，请重新加载后再保存。".into())
+}
+pub fn next_catalog_revision(revision: u64) -> Result<u64> {
+    revision
+        .checked_add(1)
+        .ok_or_else(|| AppError::Config("工作区版本已达到上限".into()))
+}
+/// A workspace record without its revision, for change detection.
+pub fn without_revision<T: Serialize>(value: &T) -> Result<serde_json::Value> {
+    let mut value = serde_json::to_value(value)?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| AppError::Config("无效的工作区记录".into()))?
+        .remove("revision");
+    Ok(value)
+}
+impl ChatWorkspaceCatalog {
+    /// Applies a client save to this (current) catalog: catalog CAS, the old
+    /// revision for unchanged workspaces, a bumped one for edited workspaces,
+    /// and revision 1 for new ones.
+    pub fn apply_save(
+        &self,
+        mut incoming: ChatWorkspaceCatalog,
+        expected_revision: u64,
+    ) -> Result<ChatWorkspaceCatalog> {
+        if self.revision != expected_revision || incoming.revision != expected_revision {
+            return Err(catalog_stale());
+        }
+        incoming.validate()?;
+        for workspace in &mut incoming.workspaces {
+            if let Some(old) = self.workspaces.iter().find(|old| old.id == workspace.id) {
+                if workspace.revision != old.revision {
+                    return Err(catalog_stale());
+                }
+                workspace.revision = if without_revision(workspace)? == without_revision(old)? {
+                    old.revision
+                } else {
+                    next_catalog_revision(old.revision)?
+                };
+            } else if workspace.revision != 1 {
+                return Err(AppError::Config("新工作区版本须为 1".into()));
+            }
+        }
+        incoming.revision = next_catalog_revision(self.revision)?;
+        Ok(incoming)
+    }
+}
 impl DrawingWorkspaceCatalog {
     pub fn validate(&self) -> Result<()> {
         validate_catalog(

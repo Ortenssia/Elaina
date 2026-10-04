@@ -100,8 +100,7 @@ impl super::super::AppRuntime {
                     "stardust_chat_create" => {
                         let payload: CreatePayload = parse_payload(command)?;
                         let config = self.current_runtime_config();
-                        let catalog = config.stardust.workbench.chat_workspace_catalog();
-                        catalog.validate()?;
+                        let catalog = self.stardust_chat_catalog()?;
                         let fallback_id = if payload.purpose == ChatPurpose::Translation {
                             crate::infra::loader::config::DEFAULT_WORKSPACE_ID
                         } else {

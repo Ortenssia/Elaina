@@ -1,21 +1,19 @@
-//! PostgreSQL persistence for Stardust Workbench chat and translation topics.
-//!
-//! Each user input and each model response is one `workbench_messages` row, so
-//! a streamed delta updates a single row instead of rewriting every thread.
-//! The repository keeps the service-facing `ChatThread` shape and bumps the
-//! topic revision in the same transaction as every mutation.
+//! Chat and translation topics: one `workbench_messages` row per user input or
+//! model response, so a streamed delta updates a single row instead of
+//! rewriting every thread. The repository keeps the service-facing
+//! `ChatThread` shape and bumps the topic revision in the same transaction as
+//! every mutation.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::Row;
 
+use super::{from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository};
 use crate::domain::stardust::workbench::{
     ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatThread, ChatThreadSummary,
 };
-use crate::infra::database::postgres::{PgExecutor, PgTransaction, PostgresDatabase};
+use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
 
 /// Conflict code when an exchange is appended against a stale topic revision.
@@ -47,20 +45,7 @@ pub struct ResponseTransition {
     pub response: ChatResponse,
 }
 
-pub struct PostgresWorkbenchRepository {
-    database: Arc<PostgresDatabase>,
-}
-
 impl PostgresWorkbenchRepository {
-    pub fn new(database: Arc<PostgresDatabase>) -> Self {
-        Self { database }
-    }
-
-    #[cfg(test)]
-    pub fn new_for_tests() -> Result<Self> {
-        Ok(Self::new(Arc::new(PostgresDatabase::isolated_from_env()?)))
-    }
-
     /// Inserts a topic with all of its exchanges. Topic creation and the
     /// one-shot JSON importer share this path.
     pub fn insert_topic(&self, thread: &ChatThread) -> Result<()> {
@@ -619,30 +604,6 @@ fn parse_status(value: &str) -> Result<ChatResponseStatus> {
     })
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<Value> {
-    Ok(serde_json::to_value(value)?)
-}
-
-fn from_json<T: DeserializeOwned>(value: Value) -> Result<T> {
-    Ok(serde_json::from_value(value)?)
-}
-
-fn to_i64(value: u64) -> Result<i64> {
-    i64::try_from(value).map_err(|_| AppError::Database("Value exceeds BIGINT range".into()))
-}
-
-fn to_u64(value: i64) -> Result<u64> {
-    u64::try_from(value).map_err(|_| AppError::Database("Negative stored counter".into()))
-}
-
-fn to_i32(value: usize) -> Result<i32> {
-    i32::try_from(value).map_err(|_| AppError::Database("Position exceeds INTEGER range".into()))
-}
-
-fn to_usize(value: i64) -> Result<usize> {
-    usize::try_from(value).map_err(|_| AppError::Database("Negative stored count".into()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +612,15 @@ mod tests {
     };
 
     const T0: &str = "2026-10-05T00:00:00+00:00";
+
+    /// A test schema whose catalog holds the default assistant, which every
+    /// fixture topic belongs to.
+    fn seeded() -> PostgresWorkbenchRepository {
+        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        repo.import_chat_catalog(&crate::infra::loader::config::ChatWorkspaceCatalog::default())
+            .unwrap();
+        repo
+    }
 
     fn route(model: &str) -> ChatModelRoute {
         ChatModelRoute {
@@ -707,7 +677,7 @@ mod tests {
 
     #[test]
     fn whole_threads_round_trip_including_json_fields() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         let mut first = exchange(
             "ex1",
             None,
@@ -748,7 +718,7 @@ mod tests {
 
     #[test]
     fn summaries_count_exchanges_and_active_responses_newest_first() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         let mut older = thread(
             "older",
             vec![exchange(
@@ -775,7 +745,7 @@ mod tests {
 
     #[test]
     fn appending_requires_the_current_revision_and_orders_exchanges() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         repo.insert_topic(&thread("t", vec![])).unwrap();
         let first = exchange(
             "e1",
@@ -817,7 +787,7 @@ mod tests {
 
     #[test]
     fn transitions_stream_finish_and_reject_inactive_or_missing_responses() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         repo.insert_topic(&thread(
             "t",
             vec![exchange(
@@ -887,7 +857,7 @@ mod tests {
 
     #[test]
     fn cancelling_selecting_and_interrupting_follow_response_state() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         repo.insert_topic(&thread(
             "t",
             vec![exchange(
@@ -956,7 +926,7 @@ mod tests {
 
     #[test]
     fn rename_delete_and_insert_integrity() {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let repo = seeded();
         let mut original = thread(
             "t",
             vec![exchange(

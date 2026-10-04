@@ -211,7 +211,7 @@ impl super::super::AppRuntime {
                     if expected_revision.is_some_and(|revision| revision != thread.revision) {
                         return Err(AppError::Config("聊天记录已更新，请刷新后再导出。".into()));
                     }
-                    let catalog = config.stardust.workbench.chat_workspace_catalog();
+                    let catalog = self.stardust_chat_catalog()?;
                     let workspace = catalog.find(&thread.workspace_id).or_else(|_| {
                         catalog.find(crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
                     })?;

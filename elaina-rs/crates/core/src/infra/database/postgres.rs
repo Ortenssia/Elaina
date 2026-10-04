@@ -490,6 +490,10 @@ impl PostgresDatabase {
                 "0004_workbench_chat",
                 include_str!("../../../migrations/postgres/0004_workbench_chat.sql"),
             ),
+            (
+                "0005_workbench_assistants",
+                include_str!("../../../migrations/postgres/0005_workbench_assistants.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction

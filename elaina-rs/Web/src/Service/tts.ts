@@ -1,4 +1,4 @@
-import type { StardustChatWorkspaceCatalog, StardustDrawingWorkspaceCatalog } from "./stardustWorkspaceTypes";
+import type { StardustDrawingWorkspaceCatalog } from "./stardustWorkspaceTypes";
 
 export const LOCAL_TTS_PROVIDERS = [
   "GPT-SoVITS-V2ProPlus",
@@ -171,7 +171,6 @@ export interface StardustWorkbenchConfig {
   drawing: StardustDrawingDefaults;
   agent: StardustAgentDefaults;
   code: StardustCodeDefaults;
-  chatWorkspaces?: StardustChatWorkspaceCatalog;
   drawingWorkspaces?: StardustDrawingWorkspaceCatalog;
 }
 

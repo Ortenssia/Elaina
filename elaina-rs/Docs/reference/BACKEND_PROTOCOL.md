@@ -806,6 +806,34 @@ Elaina core; local subprocesses are allowed only inside adapters so Elaina can
 benefit from installed Codex/Claude Code updates without reimplementing either
 tool.
 
+### 12.3. Stardust Workspace Catalogs
+
+Named Stardust workspaces are settings scopes with catalog-level
+compare-and-swap.
+
+| Command | Storage | Payload |
+|---|---|---|
+| `settings_read` scope `stardust_chat_workspaces` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, workspaces:[{id, name, revision, settings, display, outputDirectory}]}` |
+| `settings_write` action `stardust_chat_workspaces_save` with `catalog` and `expected_revision` | same | the saved catalog |
+| `settings_read` scope `stardust_drawing_workspaces`, `settings_write` action `stardust_drawing_workspaces_save` | `Config/setting.yaml` until Workbench 0.3 step 5 | drawing catalog of the same shape |
+
+Rules:
+
+- `expected_revision` and `catalog.revision` must both equal the stored
+  catalog revision; otherwise the save is rejected as stale and nothing changes.
+- A workspace keeps its revision when unchanged, gets the next revision when
+  edited, and must arrive with revision 1 when new.
+- The catalog keeps the `default` workspace, selects an existing workspace and
+  holds at most 32.
+- Removing a chat workspace archives it: its topics keep their owner id and are
+  shown under the default workspace. Adding the same id again restores it with
+  a revision above the archived one.
+- The global Stardust settings payload (`save_stardust_config`) no longer
+  carries `chatWorkspaces`; a value sent there is ignored.
+- On the first start after upgrading, the catalog in `setting.yaml` (or one
+  seeded from the legacy chat defaults) is imported once; the file stops
+  carrying it at its next save.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

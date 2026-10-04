@@ -1,6 +1,7 @@
 //! Stardust's composition boundary. Conversation and Activity share platform
 //! ownership while keeping separate stores, execution, and recovery state.
 use crate::infra::database::json_conversation::JsonConversationStore;
+use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::interface::ActivityStore;
 use crate::service::stardust::agent::StardustAgentService;
 use crate::service::stardust::code::StardustCodeService;
@@ -15,6 +16,7 @@ pub struct StardustPlatform {
     pub conversations: Arc<JsonConversationStore>,
     pub(crate) activities: ActivitySubsystem,
     conversation_service: OnceLock<Arc<ConversationService>>,
+    workbench_store: OnceLock<Arc<PostgresWorkbenchRepository>>,
     workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
     resources: OnceLock<std::result::Result<Arc<StardustResourcesService>, String>>,
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
@@ -31,6 +33,7 @@ impl StardustPlatform {
             conversations,
             activities: ActivitySubsystem::new(activity_store),
             conversation_service: OnceLock::new(),
+            workbench_store: OnceLock::new(),
             workbench_chat: OnceLock::new(),
             resources: OnceLock::new(),
             drawing: OnceLock::new(),
@@ -48,6 +51,18 @@ impl StardustPlatform {
     }
     pub fn conversation_service(&self) -> Option<Arc<ConversationService>> {
         self.conversation_service.get().cloned()
+    }
+
+    fn attach_workbench_store(&self, store: Arc<PostgresWorkbenchRepository>) -> crate::Result<()> {
+        self.workbench_store.set(store).map_err(|_| {
+            crate::AppError::Other("Stardust workbench storage is already composed".into())
+        })
+    }
+    pub fn workbench_store(&self) -> crate::Result<Arc<PostgresWorkbenchRepository>> {
+        self.workbench_store
+            .get()
+            .cloned()
+            .ok_or_else(|| crate::AppError::Other("Stardust 工作台存储尚未初始化".into()))
     }
 
     pub(crate) fn compose_workbench_chat(&self, service: crate::Result<Arc<WorkbenchChatService>>) {
@@ -231,5 +246,24 @@ impl Drop for ActivityControllerTurn<'_> {
                 }
             }
         }
+    }
+}
+
+impl super::AppRuntime {
+    /// Attaches PostgreSQL Workbench storage. When no chat workspace catalog is
+    /// stored yet, the one from configuration is imported first.
+    pub fn attach_stardust_workbench_store(
+        &self,
+        store: Arc<PostgresWorkbenchRepository>,
+    ) -> crate::Result<()> {
+        let legacy = self
+            .current_runtime_config()
+            .stardust
+            .workbench
+            .legacy_chat_workspace_catalog();
+        if store.import_chat_catalog(&legacy)? {
+            tracing::info!("Imported the chat workspace catalog into PostgreSQL");
+        }
+        self.stardust.attach_workbench_store(store)
     }
 }

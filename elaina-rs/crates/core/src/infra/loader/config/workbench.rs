@@ -16,7 +16,10 @@ pub struct StardustWorkbenchConfig {
     pub drawing: StardustDrawingDefaults,
     pub agent: StardustAgentDefaults,
     pub code: StardustCodeDefaults,
-    pub chat_workspaces: super::ChatWorkspaceCatalog,
+    /// Import input for the PostgreSQL chat workspace catalog. Read from older
+    /// settings files, never written back.
+    #[serde(skip_serializing)]
+    pub legacy_chat_workspaces: super::ChatWorkspaceCatalog,
     pub drawing_workspaces: super::DrawingWorkspaceCatalog,
 }
 
@@ -43,7 +46,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             T::deserialize(deserializer).map(Some)
         }
         let wire = Wire::deserialize(deserializer)?;
-        let chat_workspaces = wire.chat_workspaces.unwrap_or_else(|| {
+        let legacy_chat_workspaces = wire.chat_workspaces.unwrap_or_else(|| {
             let mut catalog = super::ChatWorkspaceCatalog::default();
             catalog.workspaces[0].settings = ChatThreadSettings {
                 models: wire.chat.default_models.clone(),
@@ -64,7 +67,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             drawing: wire.drawing,
             agent: wire.agent,
             code: wire.code,
-            chat_workspaces,
+            legacy_chat_workspaces,
             drawing_workspaces,
         })
     }
@@ -125,10 +128,11 @@ impl Default for StardustTranslationDefaults {
 }
 
 impl StardustWorkbenchConfig {
-    /// Absent legacy catalogs are seeded during deserialization. Once present,
-    /// an intentional empty model selection remains empty.
-    pub fn chat_workspace_catalog(&self) -> super::ChatWorkspaceCatalog {
-        self.chat_workspaces.clone()
+    /// The chat catalog to import into PostgreSQL when none is stored yet.
+    /// An absent legacy catalog is seeded from the legacy chat defaults during
+    /// deserialization; an intentional empty model selection remains empty.
+    pub fn legacy_chat_workspace_catalog(&self) -> super::ChatWorkspaceCatalog {
+        self.legacy_chat_workspaces.clone()
     }
     pub fn drawing_workspace_catalog(&self) -> super::DrawingWorkspaceCatalog {
         self.drawing_workspaces.clone()
@@ -151,7 +155,6 @@ impl StardustWorkbenchConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.chat_workspaces.validate()?;
         self.drawing_workspaces.validate()?;
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
