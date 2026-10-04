@@ -17,7 +17,7 @@ Keep the engineering documentation usable as a daily work guide:
 
 ## Update Record: 0.2.0 Documentation Restructure And Version Unification
 
-Status: planned 2026-10-05; not started. Route context:
+Status: in progress; step 1 complete (2026-10-05). Route context:
 [STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md).
 
 Scope:
@@ -239,6 +239,120 @@ Rollback/follow-up risks:
 - A wrong hook pattern would block commits. Step 4 runs the hook script against
   the staged set before committing.
 - The Rust release-evidence modules remain until Workbench roadmap 0.3 step 9.
+
+Step 1 result: inventory (2026-10-05)
+
+Disposition of all 83 `programs/` files; a script check confirmed each
+file is assigned exactly once.
+
+- Keep (5): `DOCUMENTATION_GOVERNANCE_PLAN.md`, `STARDUST_WORKBENCH_ROADMAP.md`,
+  `MODEL_CATALOG_SYNC_PLAN.md`, `BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md`,
+  `CHARACTER_ASSET_TUNING_PLAN.md`. `CHARACTER_ASSET_TUNING_PLAN.md` stays as
+  the active running record for character voice and skin tuning.
+- Superseded (2): `CODING_AGENT_ORCHESTRATION_PLAN.md` (Coding Hub, roadmap
+  0.6); `STARDUST_WORKSPACE_AESTHETICS_AND_SETTINGS_OVERHAUL_PLAN.md` (design
+  tokens and primitives, roadmap 0.3 step 8).
+- Paused (15), one STATUS line each: `V6_ROADMAP.md`,
+  `V61_LLM_PARTICIPANT_QUALITY_PLAN.md`, `V7_AGENT_RUNTIME_PLAN.md`,
+  `MOBILE_APP_CONTROL_PLANE_PLAN.md`, `SOCIAL_ACCOUNT_AGENT_PLAN.md`,
+  `GPT_SOVITS_SPEECH_GENERATION_PIPELINE_REPAIR_PLAN.md`,
+  `TTS_PIPELINE_REPAIR_AND_ACCEPTANCE_PLAN.md`, `ASR_VOICE_INPUT_FIX_PLAN.md`,
+  `AGENT_CAPABILITY_HINT_OVER_CHARACTER_PLAN.md`,
+  `AGENT_CAPABILITY_RUNTIME_FIX_PLAN.md`,
+  `ARCHITECTURE_RELIABILITY_EXECUTION_PLAN.md`,
+  `MEMORY_FOOTPRINT_AND_PERFORMANCE_PLAN.md`,
+  `MOVE_INTIMACY_MOOD_TO_COMPANION_TAB_PLAN.md`,
+  `SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md`,
+  `PROACTIVE_PERCEPTION_AND_TOPIC_RESEARCH_PLAN.md`.
+- Cancelled (1): `PSD_EXPRESSION_ANIMATION_PLAN.md`.
+- Historical with an open item carried to the STATUS Backlog (7):
+  - `DIARY_ARTIFACT_FORMAT_REPAIR_PLAN.md`: the planned diary artifact format
+    repair was never implemented.
+  - `LUMOS_MODEL_ROLES_PLAN.md`: steps 2-3: live-first queue for background
+    roles, per-role latency and failure metrics.
+  - `LUMOS_STATUS_BAR_REFRESH_PLAN.md`: visual acceptance by the user.
+  - `HOT_PATH_COMPLEXITY_REDUCTION_PLAN.md`: Windows real-run acceptance.
+  - `WEB_DEAD_CODE_CLEANUP_PLAN.md`: wire `check:knip` into the build gate.
+  - `POSTGRESQL_PERSISTENCE_AND_CHARACTER_LAYOUT_PLAN.md`: final repository
+    audit.
+  - `LOCAL_E5_RAG_BASELINE_PLAN.md`: embedding-model selection UI (roadmap 0.7).
+- Historical, complete (53): `ACTIVITY_FACADE_OWNERSHIP_PLAN.md`,
+  `ACTIVITY_PERSISTENCE_PORT_OWNERSHIP_PLAN.md`,
+  `ACTIVITY_RANDOM_PORT_OWNERSHIP_PLAN.md`,
+  `CANONICAL_PERSONA_AND_WORLD_KNOWLEDGE_PLAN.md`,
+  `CHARACTER_CANON_RECALL_PLAN.md`, `CHINESE_BUBBLE_LANGUAGE_INTEGRITY_PLAN.md`,
+  `COMPANION_BUBBLE_PARAGRAPH_REPAIR_PLAN.md`,
+  `COMPANION_DISPLAY_SWITCH_LAYOUT_PLAN.md`,
+  `COMPANION_EMOTION_DECORATION_REPAIR_PLAN.md`,
+  `COMPANION_MEMORY_AND_PERSONA_COHERENCE_PLAN.md`,
+  `COMPANION_RESPONSE_PRESENTATION_AND_SPEECH_RELIABILITY_PLAN.md`,
+  `COMPANION_SHORTCUTS_INPUT_PLAN.md`,
+  `CONTEXTUAL_CONTINUITY_ORCHESTRATION_PLAN.md`,
+  `CONVERSATION_TEMPORAL_CONTEXT_PLAN.md`,
+  `CORE_INTERFACE_DEBT_REDUCTION_PLAN.md`,
+  `CORE_RELIABILITY_AND_BOUNDARY_GATE_REPAIR_PLAN.md`,
+  `CORPUS_GROUNDED_WORLD_MEMORY_PLAN.md`, `DEBUG_BUILD_DEPLOY_PIPELINE_PLAN.md`,
+  `DEEPSEEK_SEARCH_IMAGE_GENERATION_PLAN.md`,
+  `DIALOGUE_FIRST_BEAT_LATENCY_TRACE_PLAN.md`,
+  `DIALOGUE_PROMPT_RELOAD_CACHE_PLAN.md`,
+  `DIALOGUE_PROMPT_TRUST_BOUNDARY_PLAN.md`, `DIALOGUE_RECALL_SCALING_PLAN.md`,
+  `DIALOGUE_THINKING_LATENCY_PLAN.md`, `EMPTY_TOOL_PLANNER_BYPASS_PLAN.md`,
+  `EXPLICIT_PERSONA_SOURCES_PLAN.md`,
+  `FRONTEND_MOUTH_SIGNAL_PERFORMANCE_PLAN.md`,
+  `LIFE_TIME_CONFIG_BOUNDARY_CLEANUP_PLAN.md`,
+  `LOW_MEMORY_AUTONOMOUS_DISCOVERY_PLAN.md`,
+  `LOW_MEMORY_LUMOS_LIFECYCLE_PLAN.md`, `LUMOS_HANDBOOK_PLAN.md`,
+  `MASCOT_CANVAS_RENDER_PERF_PLAN.md`,
+  `MASCOT_POINTER_CAPTURE_ASYNC_FIX_PLAN.md`,
+  `MEMORY_RETRIEVAL_OPTIMIZATION_PLAN.md`, `OFFLINE_CONTINUITY_BRIDGE_PLAN.md`,
+  `OPENAI_STREAM_DECODER_HARDENING_PLAN.md`,
+  `PROMPT_MAINTAINABILITY_AND_WORKSPACE_BLOAT_PLAN.md`,
+  `REALTIME_RP_DIALOGUE_VOICE_V2_PLAN.md`,
+  `RENDERER_WARNING_DEBT_CLEANUP_PLAN.md`,
+  `RENDER_OBJECT_SYNC_PERFORMANCE_PLAN.md`,
+  `RP_CONVERSATION_SURFACE_AND_PRESENTATION_PLAN.md`,
+  `RUST_WARNING_DEBT_CLEANUP_PLAN.md`, `STARTUP_PRESENTATION_REPAIR_PLAN.md`,
+  `STREAMING_TOOL_LOOP_PLAN.md`, `STYLE_BERT_PROSODY_PLANNING_PLAN.md`,
+  `TAURI_EVENT_LISTENER_RACE_FIX_PLAN.md`, `TEST_SUITE_REDUCTION_PLAN.md`,
+  `V3_RP_VOICE_MODEL_DEPLOYMENT_PLAN.md`,
+  `VOICE_DATA_CLEANING_AND_EVALUATION_PLAN.md`,
+  `WARDROBE_AND_AGENT_ACTION_RELIABILITY_PLAN.md`,
+  `WEB_INCREMENTAL_SPEECH_STATE_CONVERGENCE_PLAN.md`,
+  `WINDOWS_TELEMETRY_BLOCKING_ISOLATION_PLAN.md`,
+  `WINDOW_SHELL_STARTUP_REPAIR_PLAN.md`.
+  Remaining notes in these files are verification limits (live provider,
+  visual or audible acceptance), not unfinished work.
+  `DEBUG_BUILD_DEPLOY_PIPELINE_PLAN.md`'s pending Windows run was satisfied
+  by later recorded `deploy-debug.ps1` runs (V6 roadmap, 2026-10-02).
+
+Inbound references to update:
+
+- Root `README.md`: `V6_ROADMAP.md` (2), `V7_AGENT_RUNTIME_PLAN.md` (2),
+  `CODING_AGENT_ORCHESTRATION_PLAN.md`, the status file (4) and
+  `PRERELEASE_CHECKLIST.md` (steps 3-4).
+- `elaina-rs/README.md`: `V6_ROADMAP.md` (4), `V7_AGENT_RUNTIME_PLAN.md` (2)
+  and the status file (5) (steps 3-4).
+- `Docs/README.md`: `V6_ROADMAP.md`. `ENGINEERING_GUIDE.md`: the V6, V7,
+  social, settings, mobile, coding-agent and ASR rows (steps 3-4).
+- `Web/scripts/check-release-gate.mjs`: status file (3), `V6_ROADMAP.md`,
+  `archive/V5_ROADMAP.md` (rewritten in step 2).
+- `scripts/check-planning-record.mjs`: status file and checklist (step 4).
+- Code comments: `domain/life/intent.rs:272`, `runtime/settings/proactive.rs:5`,
+  `runtime/tests.rs:2052`, `service/dialogue/turn_policy.rs:4` (archived
+  proactive perception plan) and `runtime/mod.rs:3` (status anchor).
+- Kept programs that link to archived siblings are found by the link
+  checker in step 3. `reference/` documents have no links into `programs/`.
+- The readiness `version` string has no consumer in `Web/src`, `Tool/` or
+  `Startup/` scripts.
+
+Finding for step 4: the planning hook accepts only `programs/` and
+`reference/` paths, so a one-off fix record cannot move to `archive/` in its
+own commit. The guide will state that completed one-off records stay in
+`programs/` until the next release sweep.
+
+Verified: assignment script (83/83, no duplicates); `git diff --check`.
+Commit: `docs: inventory documentation for the 0.2 restructure`.
+
 
 Changed: Pending implementation.
 Verified: Pending implementation.
