@@ -721,6 +721,65 @@ Result (2026-10-05):
 - Startup sync result: deployed right after the import.
 - Commit: `feat(workbench): move chat history to PostgreSQL`.
 
+### 0.3 Step 4: Materials Cutover
+
+Status: in progress (2026-10-05).
+
+Scope: files, notes and knowledge bases move from
+`infra/database/json_stardust_resources.rs` to PostgreSQL plus a shared
+content-addressed blob store; the JSON store is deleted. Frontend commands and
+events are unchanged, and so are the extractors.
+
+Design:
+
+- Blob store (`infra/blob_store.rs`): original bytes under
+  `Data/Runtime/Stardust/blobs/<sha256>`, created atomically, verified by hash
+  on every read, never overwritten. Step 5 reuses it for drawing artifacts.
+- Migration `0006_workbench_resources.sql`: resources, immutable resource
+  revisions (metadata, extracted text and pages), revision text chunks with a
+  trigram index on `lower(text)`, knowledge bases, knowledge revisions and
+  pinned members. Revisions stay immutable; deletes stay tombstones; deleting
+  a source still advances every live knowledge base that contained it.
+- Repository (`postgres_workbench/resources.rs`): row-level operations whose
+  revision checks run inside one transaction; the pure checks move to
+  `domain/stardust/resources.rs` so service and repository share them.
+- Search keeps the current keyword ranking exactly. SQL selects only member
+  chunks containing a query term (trigram index) and returns the corpus size;
+  Rust scores those candidates as before, so results are identical while a
+  search no longer reads every extraction. Ranking itself (trigram similarity,
+  vectors, fusion) is redesigned in 0.7. The 8192-chunk corpus limit becomes a
+  candidate limit.
+- Removed caps: resource, revision, knowledge base, member and blob-quota
+  counts. Per-file limits (16 MiB documents, 8 MiB images, 2 MiB text) stay.
+- No importer: the live `Data/Runtime/Stardust/resources` holds no catalog and
+  an empty `blobs/` directory (checked 2026-10-05).
+- Composition: the resources service is composed with chat when the workbench
+  store is attached.
+
+Affected surfaces: migration 0006; new `infra/blob_store.rs` and
+`infra/database/postgres_workbench/resources.rs`; deleted
+`infra/database/json_stardust_resources.rs`;
+`domain/stardust/resources.rs`; `service/stardust/resources/{service,resolver,tests}.rs`;
+`runtime/{mod,stardust}.rs`; `ops/stardust_resources.rs`.
+
+Path/OS compatibility check: blob paths derive from the runtime root; writes
+use create-new temp files and rename; no platform-specific calls are added.
+
+Verification: blob store tests (atomic create, hash-verified read, tamper
+detection); repository and service tests on isolated schemas (note CAS,
+immutable history, tombstones and knowledge advancement, concurrent saves,
+failed writes leaving state unchanged, keyword ranking and provenance, context
+budgets, image originals); `cargo check --workspace --tests`; Web build;
+deploy and the reliability smoke's resource acceptance.
+
+Startup sync plan: deploy.
+
+Rollback/follow-up risks: no live resource data exists, so rollback is the
+previous executable. A failed database write after new blobs were created
+removes those blobs; unreferenced blobs from crashes are collected later.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
