@@ -277,7 +277,7 @@ rebuild and deploy through `scripts/deploy-debug.ps1`.
 
 Planned in
 [DOCUMENTATION_GOVERNANCE_PLAN.md](./DOCUMENTATION_GOVERNANCE_PLAN.md#update-record-020-documentation-restructure-and-version-unification).
-No Workbench code changes.
+No Workbench code changes. Released 2026-10-05 as `v0.2.0`.
 
 ### 0.3.0 — Foundation
 

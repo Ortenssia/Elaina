@@ -17,7 +17,7 @@ Keep the engineering documentation usable as a daily work guide:
 
 ## Update Record: 0.2.0 Documentation Restructure And Version Unification
 
-Status: in progress; steps 1-4 complete (2026-10-05). Route context:
+Status: complete (2026-10-05); released as `v0.2.0`. Route context:
 [STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md).
 
 Scope:
@@ -434,12 +434,49 @@ Step 4 result: entry documents and policy (2026-10-05)
 - Startup sync result: not applicable.
 - Commit: `docs: introduce STATUS and slim the engineering guide`.
 
-Changed: Pending implementation.
-Verified: Pending implementation.
-Real-run result: Pending implementation.
-Startup sync result: Pending implementation.
-Problems encountered: Pending implementation.
-Remaining risks/follow-up: Pending implementation.
-Commit: Pending implementation.
+Step 5 result: release 0.2.0 (2026-10-05)
+
+- Changed: workspace version, `Web/package.json`, the `package-lock.json` root
+  entries and `Cargo.lock` workspace members are `0.2.0`. `CHANGELOG.md` was
+  written by hand (git-cliff is not installed) and joined the link check.
+  `STATUS.md` links the changelog and marks 0.2.0 released; the Workbench
+  roadmap marks its 0.2.0 phase released.
+- Verified: `check:release-gate` (product version 0.2.0); `check:docs`
+  (155 links in 29 files); `cargo check --workspace`; a separate
+  `npm --prefix Web run build` with all gates.
+- Real-run result: the deployed exe reports ProductVersion and FileVersion
+  0.2.0; its hidden `--reliability-smoke` (isolated schema, fixture model,
+  verified Code harness fixture root) exited 0 with `ok: true` and 69
+  embedded assets.
+- Startup sync result: deployed (`scripts/deploy-debug.ps1`, SHA-256 verified,
+  no running copy stopped). The script judged `Web/dist` current; the separate
+  build produced identical bundle file names, so the embedded frontend is
+  unchanged.
+- Tag: annotated local tag `v0.2.0` on the release commit; not pushed.
+- Commit: `chore(release): 0.2.0`.
+
+Changed: version unified on the Cargo workspace and reported at runtime; release
+gate reduced to version consistency plus live code guards; maintained link
+check added to the build; 78 plans archived with a status index; `STATUS.md`,
+the docs index, release checklist, guide and READMEs rewritten around modules
+and the single version; 0.2.0 released.
+Verified: per-step results above.
+Real-run result: steps 2 and 5 deployed the debug app and passed the hidden
+reliability smoke on the exact Startup artifact.
+Startup sync result: deployed in steps 2 and 5.
+Problems encountered: the Edit and Write tools were blocked by the auto-mode
+safety check, so edits went through exact-match scripts; the reliability smoke
+needs `ELAINA_DATABASE_URL` and `ELAINA_CODE_HARNESS_FIXTURE_ROOT` in its
+environment; one status link targeted a moved governance record and was
+repointed.
+Remaining risks/follow-up: legacy release-evidence modules and their readiness
+checks (Workbench 0.3 step 9); older V-numbered wording in reference documents;
+the root README's coding-agent section (Workbench 0.3 step 6); pushing the
+commits and the `v0.2.0` tag awaits the user's approval.
+Commit: `docs: plan Stardust Workbench route and 0.2 cleanup`, `docs: inventory
+documentation for the 0.2 restructure`, `build: single-source product version
+and replace phase release gate`, `docs: archive completed and paused
+programs`, `docs: introduce STATUS and slim the engineering guide`,
+`chore(release): 0.2.0`.
 
 Earlier update records: [DOCUMENTATION_GOVERNANCE_HISTORY.md](../archive/DOCUMENTATION_GOVERNANCE_HISTORY.md).

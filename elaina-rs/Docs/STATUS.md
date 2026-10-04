@@ -8,8 +8,8 @@ backlog and known risks. Keep this page short; history belongs in `archive/`.
 - The product version is defined once, in `elaina-rs/Cargo.toml`
   (`[workspace.package] version`). Both crates inherit it, the Tauri app reads
   it from the crate, and `Web/package.json` must match (release gate).
-- Release notes: `CHANGELOG.md` at the repository root (from 0.2.0). Each
-  release is tagged `vX.Y.Z`.
+- Release notes: [CHANGELOG.md](../../CHANGELOG.md). Each release is tagged
+  `vX.Y.Z`.
 - Until 1.0.0, a milestone bumps the minor version and a fix bumps the patch
   version. 1.0.0 is defined in the
   [Workbench roadmap](./programs/STARDUST_WORKBENCH_ROADMAP.md).
@@ -43,7 +43,7 @@ This table is the authoritative list. A plan not listed here is historical.
 
 ## Now And Next
 
-- **Now**: 0.2.0 documentation and version cleanup.
+- **Released**: 0.2.0, documentation and version cleanup (2026-10-05).
 - **Next**: Workbench 0.3.0 foundation (PostgreSQL storage, module registry,
   design system, detaching coding from the companion).
 

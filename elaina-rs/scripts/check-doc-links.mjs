@@ -24,6 +24,7 @@ const collectMarkdown = (directory) =>
 const sources = [
   ...collectMarkdown(docsRoot),
   join(repoRoot, "README.md"),
+  join(repoRoot, "CHANGELOG.md"),
   join(workspaceRoot, "README.md"),
   join(repoRoot, "Config", "README.md"),
 ].filter((path) => existsSync(path));
