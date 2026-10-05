@@ -1,6 +1,8 @@
-//! Named Stardust workspace preferences. Journals retain immutable ownership;
-//! deleting a preference never deletes its historical threads or images.
-use crate::domain::stardust::workbench::ChatThreadSettings;
+//! Named Stardust workspace preferences: the chat catalog (stored as
+//! assistants) and the drawing catalog (stored as drawing presets), with their
+//! validation and save rules. Journals retain immutable ownership; deleting a
+//! preference never deletes its historical threads or images.
+use crate::domain::stardust::workbench::{ChatModelRoute, ChatThreadSettings};
 use crate::interface::stardust_drawing::{DrawingOptions, DrawingRoute};
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -176,7 +178,7 @@ impl ChatWorkspaceCatalog {
         )?;
         for workspace in &self.workspaces {
             validate_directory(workspace.output_directory.as_deref())?;
-            super::workbench::validate_models(&workspace.settings.models)?;
+            validate_models(&workspace.settings.models)?;
             let settings = &workspace.settings;
             const LANGUAGES: &[&str] = &[
                 "zh", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar",
@@ -212,6 +214,39 @@ impl ChatWorkspaceCatalog {
             .find(|w| w.id == id)
             .ok_or_else(|| AppError::NotFound(format!("聊天工作区 '{id}' 不存在")))
     }
+}
+/// Workbench model routes: at most four, well-formed and distinct.
+pub fn validate_models(models: &[ChatModelRoute]) -> Result<()> {
+    if models.len() > 4 {
+        return Err(AppError::Config("最多配置四个并发模型".into()));
+    }
+    let mut identities = HashSet::new();
+    for route in models {
+        if route.provider.trim().is_empty()
+            || route.provider.len() > 128
+            || route.model.trim().is_empty()
+            || route.model.len() > 512
+            || route.provider.chars().any(char::is_control)
+            || route.model.chars().any(char::is_control)
+            || route.provider != route.provider.trim()
+            || route.model != route.model.trim()
+        {
+            return Err(AppError::Config(
+                "工作台模型须指定有效的连接和模型名称".into(),
+            ));
+        }
+        if route
+            .thinking_mode
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "enabled" | "disabled"))
+        {
+            return Err(AppError::Config("无效的工作台模型思考模式".into()));
+        }
+        if !identities.insert((&route.provider, &route.model)) {
+            return Err(AppError::Config("工作台默认模型不能重复".into()));
+        }
+    }
+    Ok(())
 }
 /// Rejection for a catalog save made against an older revision.
 pub fn catalog_stale() -> AppError {
@@ -314,8 +349,8 @@ impl DrawingWorkspaceCatalog {
         )?;
         for workspace in &self.workspaces {
             if let Some(route) = &workspace.default_model {
-                super::workbench::validate_models(&[
-                    crate::domain::stardust::workbench::ChatModelRoute {
+                validate_models(&[
+                    ChatModelRoute {
                         provider: route.provider.clone(),
                         model: route.model.clone(),
                         thinking_mode: None,

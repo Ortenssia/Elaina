@@ -1,12 +1,14 @@
 //! Stardust workbench defaults. New threads capture these independently of
 //! chapter generation and Lumos policy; provider credentials remain shared.
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatThreadSettings};
+use crate::domain::stardust::workspaces::{
+    validate_models, ChatWorkspaceCatalog, DrawingWorkspaceCatalog,
+};
 use crate::interface::stardust_agent::AgentModelRoute;
 use crate::interface::stardust_code::CodeModelRoute;
 use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,9 +21,9 @@ pub struct StardustWorkbenchConfig {
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
-    pub legacy_chat_workspaces: super::ChatWorkspaceCatalog,
+    pub legacy_chat_workspaces: ChatWorkspaceCatalog,
     #[serde(skip_serializing)]
-    pub legacy_drawing_workspaces: super::DrawingWorkspaceCatalog,
+    pub legacy_drawing_workspaces: DrawingWorkspaceCatalog,
 }
 
 impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
@@ -37,9 +39,9 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             agent: StardustAgentDefaults,
             code: StardustCodeDefaults,
             #[serde(default, deserialize_with = "present_catalog")]
-            chat_workspaces: Option<super::ChatWorkspaceCatalog>,
+            chat_workspaces: Option<ChatWorkspaceCatalog>,
             #[serde(default, deserialize_with = "present_catalog")]
-            drawing_workspaces: Option<super::DrawingWorkspaceCatalog>,
+            drawing_workspaces: Option<DrawingWorkspaceCatalog>,
         }
         fn present_catalog<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
             deserializer: D,
@@ -48,7 +50,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
         }
         let wire = Wire::deserialize(deserializer)?;
         let legacy_chat_workspaces = wire.chat_workspaces.unwrap_or_else(|| {
-            let mut catalog = super::ChatWorkspaceCatalog::default();
+            let mut catalog = ChatWorkspaceCatalog::default();
             catalog.workspaces[0].settings = ChatThreadSettings {
                 models: wire.chat.default_models.clone(),
                 system_prompt: wire.chat.system_prompt.clone(),
@@ -58,7 +60,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             catalog
         });
         let legacy_drawing_workspaces = wire.drawing_workspaces.unwrap_or_else(|| {
-            let mut catalog = super::DrawingWorkspaceCatalog::default();
+            let mut catalog = DrawingWorkspaceCatalog::default();
             catalog.workspaces[0].default_model = wire.drawing.default_model.clone();
             catalog
         });
@@ -132,12 +134,12 @@ impl StardustWorkbenchConfig {
     /// The chat catalog to import into PostgreSQL when none is stored yet.
     /// An absent legacy catalog is seeded from the legacy chat defaults during
     /// deserialization; an intentional empty model selection remains empty.
-    pub fn legacy_chat_workspace_catalog(&self) -> super::ChatWorkspaceCatalog {
+    pub fn legacy_chat_workspace_catalog(&self) -> ChatWorkspaceCatalog {
         self.legacy_chat_workspaces.clone()
     }
     /// The drawing catalog to import into PostgreSQL when none is stored yet,
     /// seeded from `drawing.defaultModel` when the settings file has none.
-    pub fn legacy_drawing_workspace_catalog(&self) -> super::DrawingWorkspaceCatalog {
+    pub fn legacy_drawing_workspace_catalog(&self) -> DrawingWorkspaceCatalog {
         self.legacy_drawing_workspaces.clone()
     }
     pub fn thread_settings(&self, purpose: ChatPurpose) -> ChatThreadSettings {
@@ -230,38 +232,6 @@ impl StardustWorkbenchConfig {
     }
 }
 
-pub(super) fn validate_models(models: &[ChatModelRoute]) -> Result<()> {
-    if models.len() > 4 {
-        return Err(AppError::Config("最多配置四个并发模型".into()));
-    }
-    let mut identities = HashSet::new();
-    for route in models {
-        if route.provider.trim().is_empty()
-            || route.provider.len() > 128
-            || route.model.trim().is_empty()
-            || route.model.len() > 512
-            || route.provider.chars().any(char::is_control)
-            || route.model.chars().any(char::is_control)
-            || route.provider != route.provider.trim()
-            || route.model != route.model.trim()
-        {
-            return Err(AppError::Config(
-                "工作台模型须指定有效的连接和模型名称".into(),
-            ));
-        }
-        if route
-            .thinking_mode
-            .as_deref()
-            .is_some_and(|value| !matches!(value, "enabled" | "disabled"))
-        {
-            return Err(AppError::Config("无效的工作台模型思考模式".into()));
-        }
-        if !identities.insert((&route.provider, &route.model)) {
-            return Err(AppError::Config("工作台默认模型不能重复".into()));
-        }
-    }
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests {

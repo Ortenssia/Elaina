@@ -11,7 +11,7 @@ use crate::domain::stardust::workbench::{
     ChatResponseStatus, ChatThread, ChatThreadSettings, RESTART_INTERRUPTED_MESSAGE,
 };
 use crate::infra::database::postgres::PgExecutor;
-use crate::infra::loader::config::{validate_workspace_id, ChatDisplayPreferences};
+use crate::domain::stardust::workspaces::{validate_workspace_id, ChatDisplayPreferences};
 use crate::{AppError, Result};
 
 const LEGACY_SCHEMA: &str = "elaina.stardust.workbench.v1";
@@ -162,7 +162,7 @@ pub(super) fn imported_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::domain::stardust::workbench::{ChatExchange, ChatPurpose, ChatResponse};
-    use crate::infra::loader::config::ChatWorkspaceCatalog;
+    use crate::domain::stardust::workspaces::ChatWorkspaceCatalog;
     use serde_json::json;
 
     struct Dir(PathBuf);

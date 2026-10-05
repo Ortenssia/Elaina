@@ -126,7 +126,7 @@ impl StardustDrawingService {
             .ok_or_else(|| AppError::NotFound(format!("Drawing job '{id}' not found")))
     }
     pub async fn start(self: &Arc<Self>, request: &DrawingRequest) -> Result<DrawingJob> {
-        self.start_in_workspace(request, crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
+        self.start_in_workspace(request, crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID)
             .await
     }
     pub async fn start_in_workspace(
@@ -134,7 +134,7 @@ impl StardustDrawingService {
         request: &DrawingRequest,
         workspace_id: &str,
     ) -> Result<DrawingJob> {
-        crate::infra::loader::config::validate_workspace_id(workspace_id)?;
+        crate::domain::stardust::workspaces::validate_workspace_id(workspace_id)?;
         let config = (self.config)();
         validate_request(&config, &request.route, &request.options, &request.prompt)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;

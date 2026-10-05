@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::{from_json, to_i32, to_i64, to_json, to_u64, PostgresWorkbenchRepository};
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
-use crate::infra::loader::config::{next_catalog_revision, ChatWorkspace, ChatWorkspaceCatalog};
+use crate::domain::stardust::workspaces::{next_catalog_revision, ChatWorkspace, ChatWorkspaceCatalog};
 use crate::{AppError, Result};
 
 /// Serializes concurrent imports within one schema.

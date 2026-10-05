@@ -212,7 +212,7 @@ impl super::super::AppRuntime {
                     }
                     let catalog = self.stardust_chat_catalog()?;
                     let workspace = catalog.find(&thread.workspace_id).or_else(|_| {
-                        catalog.find(crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
+                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID)
                     })?;
                     let (bytes, mime, extension) = chat_bytes(&thread, format)?;
                     StardustExportData {
@@ -237,7 +237,7 @@ impl super::super::AppRuntime {
                     }
                     let catalog = self.stardust_drawing_catalog()?;
                     let workspace = catalog.find(&image.job.workspace_id).or_else(|_| {
-                        catalog.find(crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
+                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID)
                     })?;
                     // A retained job keeps its original owner after that owner's
                     // preferences are removed. Both its immutable owner and the

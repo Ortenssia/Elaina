@@ -617,7 +617,7 @@ mod tests {
     /// fixture topic belongs to.
     fn seeded() -> PostgresWorkbenchRepository {
         let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
-        repo.import_chat_catalog(&crate::infra::loader::config::ChatWorkspaceCatalog::default())
+        repo.import_chat_catalog(&crate::domain::stardust::workspaces::ChatWorkspaceCatalog::default())
             .unwrap();
         repo
     }

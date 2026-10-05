@@ -1,7 +1,7 @@
 //! Scoped, revision-checked workspace preferences. Both catalogs are stored
 //! in PostgreSQL: chat workspaces as assistants, drawing workspaces as drawing
 //! presets. Neither write edits owned journals.
-use crate::infra::loader::config::{ChatWorkspaceCatalog, DrawingWorkspaceCatalog};
+use crate::domain::stardust::workspaces::{ChatWorkspaceCatalog, DrawingWorkspaceCatalog};
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 use serde::Deserialize;

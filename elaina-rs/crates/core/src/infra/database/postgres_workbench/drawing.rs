@@ -13,9 +13,7 @@ use tokio_postgres::Row;
 use super::{from_json, to_i32, to_i64, to_json, to_u64, PostgresWorkbenchRepository};
 use crate::infra::blob_store::content_hash;
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
-use crate::infra::loader::config::{
-    next_catalog_revision, validate_workspace_id, DrawingWorkspace, DrawingWorkspaceCatalog,
-};
+use crate::domain::stardust::workspaces::{next_catalog_revision, validate_workspace_id, DrawingWorkspace, DrawingWorkspaceCatalog};
 use crate::interface::stardust_drawing::*;
 use crate::{AppError, Result};
 

@@ -805,7 +805,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 5: Drawing Cutover
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: drawing jobs and the drawing workspace catalog move from
 `infra/database/json_stardust_drawing.rs` and runtime configuration to
@@ -897,37 +897,33 @@ Rollback/follow-up risks: the import keeps `drawing.imported/` intact, so
 rollback is renaming it back and running the previous executable. Resource
 tables are empty, so adding `blob_hash` needs no backfill.
 
-Result (in progress):
+Result (2026-10-05):
 
-- Sub-step 1 (2026-10-05): migration 0007 adds `workbench_blobs` and
-  `workbench_resource_revisions.blob_hash`; `postgres_workbench/blobs.rs`
-  registers a blob inside the referencing transaction and settles the
-  directory at attach (interrupted writes, staged releases, unregistered
-  files; registered blobs without a file are logged). The repository owns the
-  blob store (`PostgresWorkbenchRepository::open`); the resources service no
-  longer holds a blob path. Release (delete when unreferenced) lands with its
-  first user, drawing, in sub-step 2. Verified: `cargo check --workspace
-  --tests`; 63 tests (blob store, registry recovery including a writer held
-  open across recovery, resources, workbench, agent tools, bootstrap); Web
-  build. The bootstrap test applied 0007 to the live database. Commit:
-  `feat(workbench): register shared blobs in PostgreSQL`.
-- Sub-step 2 (2026-10-05): migration 0008 and `postgres_workbench/drawing.rs`
-  hold presets, the preset catalog and jobs; release lands in `blobs.rs`;
-  `StardustDrawingService` runs over the repository and is composed at attach;
-  settings, start and export read the stored catalog; configuration keeps
-  `drawingWorkspaces` as import input only; `json_stardust_drawing.rs` is
-  deleted. JSON-only tests (abandoned publications, symlinks, quotas, staged
-  deletes) were replaced by registry, repository and storage-failure tests.
-  The smoke first failed "last owned image not reclaimed": the resources
-  fixture stores the same PNG bytes, and its revision correctly keeps the
-  shared blob; the drawing fixture now uses its own pixel. Verified: `cargo
-  check --workspace --tests`; 86 tests; importer on a copy of the live
-  `drawing/`; Web build. Real-run result: the bootstrap test imported the live
-  job (`default`, completed, revision 3) and its image with an identical
-  SHA-256 and renamed `drawing/` to `drawing.imported/`; the real
-  `stardust_drawing_export_original` command returned the identical bytes;
+- Changed: migrations 0007 (`workbench_blobs`, resource `blob_hash`) and 0008
+  (drawing presets, preset catalog, jobs). The repository owns the shared blob
+  store: writers register a blob in the referencing transaction, a delete
+  releases it once nothing references it, and attach settles interrupted
+  writes, staged releases and unregistered files. Drawing runs over
+  `postgres_workbench/drawing.rs` and is composed at attach; the drawing
+  catalog is stored like assistants (`drawingWorkspaces` in configuration is
+  import input only); `json_stardust_drawing.rs` is deleted; the catalogs and
+  `validate_models` moved to `domain/stardust/workspaces.rs`. Release came in
+  sub-step 2 with its first user.
+- Problems: the smoke first failed "last owned image not reclaimed": the
+  resources fixture stores the same PNG bytes and correctly keeps the shared
+  blob, so the drawing fixture now uses its own pixel. Sub-step 1 left an
+  unused `root` parameter; removed.
+- Verified: `cargo check --workspace --tests` (no new warnings); 120 tests;
+  importer on a copy of the live `drawing/`; Web build. Startup sync result:
+  deployed after sub-steps 2 and 3.
+- Real-run result: the bootstrap test applied 0007 and 0008 and imported the
+  live job (`default`, completed, revision 3) with its image (identical SHA-256
+  `a8cbb129…c4b1`), renaming `drawing/` to `drawing.imported/`; the real
+  `stardust_drawing_export_original` command returned identical bytes;
   `--reliability-smoke` passed (`ok: true`; drawing 16/16, workspaces 15/15).
-  Startup sync: deployed. Commit: `feat(workbench): move drawing to PostgreSQL`.
+- Commits: `feat(workbench): register shared blobs in PostgreSQL`, `feat(workbench):
+  move drawing to PostgreSQL`, `refactor(workbench): move workspace catalogs to
+  the domain layer`.
 
 ## Friction Log
 

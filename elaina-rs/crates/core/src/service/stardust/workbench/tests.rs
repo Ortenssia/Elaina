@@ -2,7 +2,7 @@
 use super::WorkbenchChatService;
 use crate::domain::stardust::workbench::*;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
-use crate::infra::loader::config::ChatWorkspaceCatalog;
+use crate::domain::stardust::workspaces::ChatWorkspaceCatalog;
 use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::AppEvent;

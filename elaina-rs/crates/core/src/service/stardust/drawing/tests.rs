@@ -1,9 +1,8 @@
 use super::service::*;
 use crate::infra::blob_store::content_hash as hash;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
-use crate::infra::loader::config::{
-    DrawingWorkspaceCatalog, ProviderApiType, ProviderConfig, RuntimeConfig,
-};
+use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
+use crate::domain::stardust::workspaces::DrawingWorkspaceCatalog;
 use crate::interface::{new_protocol_id, stardust_drawing::*};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};

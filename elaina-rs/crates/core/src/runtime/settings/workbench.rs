@@ -102,7 +102,7 @@ impl super::super::AppRuntime {
                         let config = self.current_runtime_config();
                         let catalog = self.stardust_chat_catalog()?;
                         let fallback_id = if payload.purpose == ChatPurpose::Translation {
-                            crate::infra::loader::config::DEFAULT_WORKSPACE_ID
+                            crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID
                         } else {
                             catalog.selected_id.as_str()
                         };

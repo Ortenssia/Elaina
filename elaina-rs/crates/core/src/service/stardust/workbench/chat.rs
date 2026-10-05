@@ -128,7 +128,7 @@ impl WorkbenchChatService {
             purpose,
             title,
             settings,
-            crate::infra::loader::config::DEFAULT_WORKSPACE_ID,
+            crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID,
         )
     }
     pub fn create_thread_in_workspace(
@@ -138,7 +138,7 @@ impl WorkbenchChatService {
         settings: ChatThreadSettings,
         workspace_id: &str,
     ) -> Result<ChatThread> {
-        crate::infra::loader::config::validate_workspace_id(workspace_id)?;
+        crate::domain::stardust::workspaces::validate_workspace_id(workspace_id)?;
         validate_settings(&settings)?;
         let now = chrono::Utc::now().to_rfc3339();
         let thread = ChatThread {
