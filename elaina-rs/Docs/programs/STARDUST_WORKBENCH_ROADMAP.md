@@ -803,6 +803,102 @@ Result (2026-10-05):
 - Startup sync result: deployed before the smoke.
 - Commit: `feat(workbench): move materials to PostgreSQL and a blob store`.
 
+### 0.3 Step 5: Drawing Cutover
+
+Status: in progress (2026-10-05).
+
+Scope: drawing jobs and the drawing workspace catalog move from
+`infra/database/json_stardust_drawing.rs` and runtime configuration to
+PostgreSQL; drawing images join the shared blob store, which gains a reference
+registry so a delete can reclaim bytes safely; the JSON drawing store is
+deleted and the workspace catalog module leaves configuration. Frontend
+commands, scopes and payloads are unchanged (`stardust_drawing_*`,
+`stardust_drawing_workspaces[_save]`, job `workspaceId`); renaming workspaces
+to presets in the UI belongs to 0.4.
+
+Baseline (checked 2026-10-05): one completed job in
+`Data/Runtime/Stardust/drawing/jobs.json` (no `workspaceId`, so `default`) with
+one 2,201,168-byte PNG, SHA-256 `a8cbb129…c4b1`; `Config/setting.yaml` has no
+`drawingWorkspaces`, so the effective catalog is the default one seeded from
+`drawing.defaultModel`.
+
+Decisions:
+
+- Blob registry: `workbench_blobs(hash, byte_len)`; resource revisions
+  (`blob_hash`, NULL for notes) and drawing jobs (`artifact_hash`) reference it
+  by foreign key. A writer upserts and locks the registry row inside the
+  transaction that adds its reference, then writes or verifies the file. A
+  release (drawing delete) locks the row, checks that nothing references it,
+  deletes the row and stages the file before commit; the staged file is
+  removed after commit or restored on failure. Attach-time recovery restores
+  or drops staged files by registry state and removes unregistered files
+  (holding the registry slot so a concurrent writer waits). This replaces the
+  step 4 note that orphans wait for a later collector.
+- The repository owns the blob store (`PostgresWorkbenchRepository::new`
+  takes the database and the blob root); services no longer handle blob paths.
+- Drawing presets: `workbench_drawing_presets` plus a one-row catalog state,
+  with the assistant semantics of step 2 (catalog CAS, per-preset revisions,
+  removal archives the row, re-adding restores it with a higher revision).
+  Attaching the store imports the effective configuration catalog when none is
+  stored; configuration then reads `drawingWorkspaces` only as import input.
+- Jobs: `workbench_drawing_jobs`, one row per job; status transitions bump
+  `seq` and `revision` in the transaction that applies them; jobs left active
+  by a previous run become interrupted at attach. The 256-job and 256 MiB
+  caps go; at most four active jobs and the 16 MiB per-image bound stay.
+- Importer: `drawing/jobs.json` jobs are inserted with their ids, revisions
+  and timestamps; each artifact is verified (hash and size) and registered in
+  the shared blob store; a job whose workspace is missing gets an archived
+  preset. On success `drawing/` is renamed to `drawing.imported/` (the backup,
+  including the original artifact files).
+- `infra/loader/config/workspaces.rs` and `validate_models` move to
+  `domain/stardust/workspaces.rs`; configuration keeps only legacy import
+  input.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Blob registry. Migration `0007_workbench_blobs.sql`; `postgres_workbench/blobs.rs`
+   (retain, release, recovery); `infra/blob_store.rs` gains staging and
+   listing; the resources path writes through the registry.
+   - Verification: registry tests (retain/release interleavings on two
+     connections, staged-file recovery, unregistered-file sweep, foreign keys);
+     resources, workbench and agent-tool suites; `cargo check --workspace --tests`.
+2. Drawing. Migration `0008_workbench_drawing.sql`; `postgres_workbench/drawing.rs`
+   (presets, jobs, importer); `StardustDrawingService` over the repository;
+   `runtime/settings/{workspaces,drawing,stardust_export}.rs`;
+   `infra/loader/config/workbench.rs` (legacy import input); `runtime/stardust.rs`
+   composition at attach; `ops/{stardust_drawing,stardust_workspaces}.rs`;
+   delete `json_stardust_drawing.rs`.
+   - Verification: drawing service tests on isolated schemas (route and
+     options, cancel/delete fencing, failure, active limit, restart
+     interruption, shared-artifact delete, decoder limits), preset catalog
+     tests, importer test on a copy of the real `drawing/` directory; Web
+     build; deploy; reliability smoke; the live job and image survive with an
+     identical SHA-256 and `stardust_drawing_export_original` still writes it.
+3. Workspaces module out of configuration (pure move plus imports).
+   - Verification: `cargo check --workspace --tests`; settings, workspace,
+     chat and drawing suites; Web build; deploy.
+
+Affected surfaces: migrations 0007 and 0008; `infra/blob_store.rs`;
+`infra/database/postgres_workbench/{mod,blobs,resources,drawing}.rs`;
+deleted `infra/database/json_stardust_drawing.rs`;
+`service/stardust/{resources,drawing}/`; `infra/loader/{bootstrap,config}`;
+`runtime/{mod,stardust}.rs`; `runtime/settings/{workspaces,drawing,stardust_export,config}.rs`;
+`ops/{reliability,stardust_drawing,stardust_workspaces,stardust_resources}.rs`;
+new `domain/stardust/workspaces.rs`.
+
+Path/OS compatibility check: paths derive from the runtime root; staging uses
+rename within one directory; no platform-specific calls are added (the Windows
+`ReplaceFileW` path leaves with the JSON store).
+
+Startup sync plan: deploy after sub-steps 2 and 3; the import runs on first
+attach.
+
+Rollback/follow-up risks: the import keeps `drawing.imported/` intact, so
+rollback is renaming it back and running the previous executable. Resource
+tables are empty, so adding `blob_hash` needs no backfill.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
