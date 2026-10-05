@@ -483,6 +483,93 @@ Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
 when this file nears its 800-line cap; 0.3 steps 1-8 are there.
 
+### 0.3 Step 9: Retire Legacy Release-Evidence Code
+
+Status: in progress (2026-10-06).
+
+Scope: delete code that only proves retired phases and give what still
+guards live behavior stable names; revive the browser checks that stopped
+running when Playwright left `package.json`.
+
+Baseline (audited 2026-10-06):
+
+- `ops/release_gate.rs` (v3 transition framework) is static phase metadata
+  whose "is wired" check tests its own constants. `ops/v3_release.rs` and
+  `ops/v4_release.rs` build snapshots of hard-coded phase labels and `true`
+  constants; the only live content is "no character profile is broken".
+  They reach users through settings scopes `v3_release_gate`,
+  `v4_release_gate`, `v3_transition_framework`, `lumos_release_manifest`,
+  write actions `write_v3_release_evidence`/`write_v4_release_evidence`,
+  `bin/v4_release_smoke.rs`, npm `smoke:v4-release`, and the Lumos settings
+  card "v3.0 发布闸". `interface/semantic_events.rs` keeps three helpers only
+  `v4_release.rs` calls.
+- The readiness gate (`runtime/readiness_gate.rs`, run at startup, by the
+  scheduler and by `smoke:readiness`) is live but named `v1_readiness_gate`
+  and carries four phase checks: `v3_transition_framework`,
+  `v3_release_gate`, `v4_release_gate_surface` (always true) and
+  `lumos_v5_release_evidence_surface` (always true).
+- `ops/lumos_release.rs` (deterministic 30-day Lumos simulation) and
+  `ops/lumos_acceptance.rs` (isolated protocol and restart acceptance) guard
+  live Lumos behavior under phase-named IDs (`lumos-v5.8-...`).
+- Eight Lumos/companion browser checks need Playwright, which was removed on
+  2026-09-24: four pass once it is installed, two fail only because they
+  launch without the system browser, `check-image-generation-ui` still drives
+  the native select that step 8 replaced, and `check-offline-journey-ui`
+  times out. `check-loading-readiness` asserts a 480x360 viewport but opens a
+  520x480 window, which leaves 504x338 in headless Edge.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Delete `release_gate.rs`, `v3_release.rs`, `v4_release.rs`,
+   `runtime/settings/release.rs`, `bin/v4_release_smoke.rs`, npm
+   `smoke:v4-release`, the four scopes and two write actions, the Web
+   `commandBus` methods and types, and the Lumos card. Rename
+   `v1_readiness_gate` to `readiness_gate`; drop the four phase checks; keep
+   the window-command check as `window_protocol`; `active_character` also
+   requires that no character profile is broken. Delete the orphaned
+   semantic-event helpers and test that every event variant has a known
+   schema ID. Update `BACKEND_PROTOCOL.md`, `CORE_INTERNAL_BOUNDARY_STANDARD.md`
+   and `STATUS.md`.
+2. Rename `ops/lumos_release.rs` to `ops/lumos_simulation.rs` (types,
+   evidence ID `lumos-30day-simulation`, `bin/lumos_simulation_smoke.rs`, npm
+   `smoke:lumos-simulation`); the acceptance evidence ID becomes
+   `lumos-protocol-acceptance`. Update `check-release-gate.mjs` and
+   `LIFE_OS_TECHNICAL.md`.
+3. Pin `playwright` as a dev dependency (no browser download; checks use the
+   system browser), make every Playwright check launch the same way, port
+   `check-image-generation-ui` to the Radix select, fix or retire
+   `check-offline-journey-ui`, fix the `check-loading-readiness` window size,
+   and expose the revived checks as npm scripts.
+
+Verification: `cargo check --workspace --tests` without new warnings;
+`cargo test -p elaina-core` filters for readiness, settings, semantic events
+and Lumos simulation/acceptance (`.env` loaded); Web build with all gates;
+the Lumos settings checks; each revived browser check; deploy and the
+reliability smoke after sub-steps 1 and 3; `smoke:lumos-simulation` and
+`smoke:lumos-acceptance` after sub-step 2. `smoke:readiness` touches live
+state (`ELAINA_ALLOW_LIVE_STATE_SMOKE=1`); its gate is covered by the soak
+test and the startup readiness run instead.
+
+Affected surfaces: `crates/core/src/ops/`, `crates/core/src/bin/`,
+`runtime/readiness_gate.rs`, `runtime/settings/{read,write}.rs`,
+`interface/semantic_events.rs`; `Web/package.json` and lock file,
+`Web/src/Service/commandBus.ts`, `Web/src/Service/settings/`,
+`Web/src/UI/Settings/SettingsTabSystemCore.tsx`, `Web/src/UI/SettingsPanel.tsx`,
+`Web/scripts/`; the reference documents and `STATUS.md` named above.
+
+Path/OS compatibility check: no new paths; browser checks keep the
+`ELAINA_TEST_BROWSER` override with a platform default.
+
+Startup sync plan: deploy after sub-steps 1 and 3.
+
+Rollback/follow-up risks: removed settings scopes return "unknown scope"
+errors for any external caller (none in the repository). Out of scope,
+recorded in `STATUS.md`: the app loads Noto Serif SC from Google at runtime;
+`ExplicitAgentOutcome` fields are read only in tests (non-test build
+warning); the 13 headless-Edge scripts duplicate their launch setup.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
