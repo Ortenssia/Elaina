@@ -6,14 +6,6 @@ use serde::{Deserialize, Serialize};
 pub const SEMANTIC_EVENT_SCHEMA_VERSION: &str = "1.0";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SemanticEventSchema {
-    pub event_type: &'static str,
-    pub schema_id: &'static str,
-    pub schema_version: &'static str,
-    pub required_fields: Vec<&'static str>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "event_type", content = "payload")]
 #[serde(rename_all = "snake_case")]
 pub enum SemanticEvent {
@@ -88,81 +80,6 @@ impl SemanticEvent {
     }
 }
 
-pub fn v4_required_semantic_event_types() -> Vec<&'static str> {
-    vec![
-        "MessageRawReceived",
-        "ReplyParsed",
-        "WorldInfoInjected",
-        "ActionExtracted",
-        "VoiceTextReady",
-    ]
-}
-
-pub fn semantic_event_schema_manifest() -> Vec<SemanticEventSchema> {
-    vec![
-        SemanticEventSchema {
-            event_type: "MessageRawReceived",
-            schema_id: "elaina.semantic.message_raw_received",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["raw", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "ReplyParsed",
-            schema_id: "elaina.semantic.reply_parsed",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["reply", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "WorldInfoInjected",
-            schema_id: "elaina.semantic.world_info_injected",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["entries", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "ActionExtracted",
-            schema_id: "elaina.semantic.action_extracted",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["actions", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "VoiceTextReady",
-            schema_id: "elaina.semantic.voice_text_ready",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["text", "mood", "language", "turn_id", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "VoiceTextSkipped",
-            schema_id: "elaina.semantic.voice_text_skipped",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["reason", "turn_id", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "VoiceTextFailed",
-            schema_id: "elaina.semantic.voice_text_failed",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["reason", "turn_id", "correlation_id"],
-        },
-        SemanticEventSchema {
-            event_type: "ExpressionChanged",
-            schema_id: "elaina.semantic.expression_changed",
-            schema_version: SEMANTIC_EVENT_SCHEMA_VERSION,
-            required_fields: vec!["expression", "mood", "action", "correlation_id"],
-        },
-    ]
-}
-
-pub fn semantic_event_surface_is_v4_ready() -> bool {
-    let manifest = semantic_event_schema_manifest();
-    v4_required_semantic_event_types().iter().all(|event_type| {
-        manifest.iter().any(|schema| {
-            schema.event_type == *event_type
-                && schema.schema_id == schema_id_for_event_type(event_type)
-                && schema.schema_version == SEMANTIC_EVENT_SCHEMA_VERSION
-                && schema.required_fields.contains(&"correlation_id")
-        })
-    })
-}
-
 fn schema_id_for_event_type(event_type: &str) -> &'static str {
     match event_type {
         "MessageRawReceived" => "elaina.semantic.message_raw_received",
@@ -195,6 +112,22 @@ mod tests {
         assert_eq!(event.event_type(), "VoiceTextReady");
         assert_eq!(schema.id, "elaina.semantic.voice_text_ready");
         assert_eq!(schema.version, SEMANTIC_EVENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn every_semantic_event_type_has_a_known_schema_id() {
+        for event_type in [
+            "MessageRawReceived",
+            "ReplyParsed",
+            "WorldInfoInjected",
+            "ActionExtracted",
+            "VoiceTextReady",
+            "VoiceTextSkipped",
+            "VoiceTextFailed",
+            "ExpressionChanged",
+        ] {
+            assert_ne!(schema_id_for_event_type(event_type), "elaina.semantic.unknown", "{event_type}");
+        }
     }
 
 }

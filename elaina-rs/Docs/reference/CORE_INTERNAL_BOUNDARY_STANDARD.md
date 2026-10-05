@@ -1059,7 +1059,6 @@ Full validation:
 ```powershell
 npm run build
 npm run smoke:readiness
-npm run smoke:v4-release
 ```
 
 Known note:

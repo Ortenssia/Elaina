@@ -1,19 +1,16 @@
 use super::helpers::*;
 
-use crate::infra::loader::character::CharacterCatalog;
+use crate::infra::loader::character::{CharacterCatalog, CharacterHealthStatus};
 use crate::infra::loader::paths::get_characters_dir;
 use crate::infra::scheduler::SchedulerStore;
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::ops::diagnostics::build_diagnostics_bundle;
-use crate::ops::release_gate::{v3_transition_framework, v3_transition_framework_is_wired};
-use crate::ops::v3_release::build_v3_release_gate_snapshot;
-use crate::ops::v4_release::build_v4_release_gate_snapshot;
 use crate::service::memory::profile_builder::build_memory_profile;
 use crate::service::proactive_os::build_proactive_os_snapshot;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
-    pub(super) fn v1_readiness_gate(&self) -> Result<serde_json::Value> {
+    pub(super) fn readiness_gate(&self) -> Result<serde_json::Value> {
         let objects = self.registry.list_objects()?;
         let object_ids: std::collections::HashSet<String> =
             objects.iter().map(|object| object.id.clone()).collect();
@@ -103,6 +100,12 @@ impl super::AppRuntime {
         let catalog = CharacterCatalog::scan(get_characters_dir());
         let active_character_id = self.get_active_character_id();
         let active_character_ok = catalog.find(&active_character_id).is_some();
+        let broken_characters: Vec<String> = catalog
+            .summaries()
+            .into_iter()
+            .filter(|profile| profile.health.status == CharacterHealthStatus::Broken)
+            .map(|profile| profile.id)
+            .collect();
         let plugin_invoke_surface_ok = matches!(
             command_kind_from_wire("plugin_invoke"),
             CommandKind::PluginInvoke
@@ -126,15 +129,13 @@ impl super::AppRuntime {
             );
             read_result.is_ok()
         };
-        let v3_transition_framework_ok = v3_transition_framework_is_wired()
-            && matches!(
-                command_kind_from_wire("window_open"),
-                CommandKind::WindowOpen
-            )
-            && matches!(
-                command_kind_from_wire("window_close"),
-                CommandKind::WindowClose
-            );
+        let window_protocol_ok = matches!(
+            command_kind_from_wire("window_open"),
+            CommandKind::WindowOpen
+        ) && matches!(
+            command_kind_from_wire("window_close"),
+            CommandKind::WindowClose
+        );
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();
         let diagnostics_bundle_ok =
             self.repo.get_security_audit_log(1).is_ok() && self.scheduler_state_path.exists();
@@ -155,11 +156,6 @@ impl super::AppRuntime {
                 ) && status.writable
             })
             .unwrap_or(false);
-        let v3_release_gate_ok = self
-            .build_v3_release_gate_snapshot()
-            .map(|snapshot| snapshot.ready)
-            .unwrap_or(false);
-        let v4_release_gate_surface_ok = self.build_v3_release_gate_snapshot().is_ok();
 
         let checks = vec![
             readiness_check(
@@ -229,8 +225,11 @@ impl super::AppRuntime {
             ),
             readiness_check(
                 "active_character",
-                active_character_ok,
-                serde_json::json!({ "active_character_id": active_character_id }),
+                active_character_ok && broken_characters.is_empty(),
+                serde_json::json!({
+                    "active_character_id": active_character_id,
+                    "broken_characters": broken_characters
+                }),
             ),
             readiness_check(
                 "first_run_wizard",
@@ -249,13 +248,9 @@ impl super::AppRuntime {
                 }),
             ),
             readiness_check(
-                "v3_transition_framework",
-                v3_transition_framework_ok,
-                serde_json::json!({
-                    "scope": "v3_transition_framework",
-                    "target": "elaina-object-architecture-v3.0",
-                    "protocol_commands": ["window_open", "window_close"]
-                }),
+                "window_protocol",
+                window_protocol_ok,
+                serde_json::json!({ "commands": ["window_open", "window_close"] }),
             ),
             readiness_check(
                 "proactive_os",
@@ -274,24 +269,6 @@ impl super::AppRuntime {
                     "write_action": "write_diagnostics_bundle",
                     "scheduler_corruption": "preserve_and_restore_defaults",
                     "supervisor_restart_limit": 3
-                }),
-            ),
-            readiness_check(
-                "v3_release_gate",
-                v3_release_gate_ok,
-                serde_json::json!({
-                    "scope": "v3_release_gate",
-                    "write_action": "write_v3_release_evidence",
-                    "version": "object-architecture-v3.3.0"
-                }),
-            ),
-            readiness_check(
-                "v4_release_gate_surface",
-                v4_release_gate_surface_ok,
-                serde_json::json!({
-                    "scope": "v4_release_gate",
-                    "write_action": "write_v4_release_evidence",
-                    "version": "object-architecture-v4.4.0"
                 }),
             ),
             readiness_check(
@@ -378,11 +355,6 @@ impl super::AppRuntime {
                 }),
             ),
             readiness_check(
-                "lumos_v5_release_evidence_surface",
-                true,
-                crate::ops::lumos_release::lumos_release_manifest(),
-            ),
-            readiness_check(
                 "environment_awareness",
                 {
                     let read_result = self.handle_settings_read(
@@ -465,35 +437,5 @@ impl super::AppRuntime {
 
     pub(super) fn diagnostics_bundle(&self) -> Result<serde_json::Value> {
         serde_json::to_value(self.build_diagnostics_bundle_value()?).map_err(AppError::from)
-    }
-
-    pub(super) fn build_v3_release_gate_snapshot(
-        &self,
-    ) -> Result<crate::ops::v3_release::V3ReleaseGateSnapshot> {
-        let catalog = CharacterCatalog::scan(get_characters_dir());
-        Ok(build_v3_release_gate_snapshot(
-            self.get_active_character_id(),
-            catalog.summaries(),
-            self.build_diagnostics_bundle_value()?,
-            v3_transition_framework(),
-        ))
-    }
-
-    pub(super) fn v3_release_gate_snapshot(&self) -> Result<serde_json::Value> {
-        serde_json::to_value(self.build_v3_release_gate_snapshot()?).map_err(AppError::from)
-    }
-
-    pub(super) fn build_v4_release_gate_snapshot(
-        &self,
-    ) -> Result<crate::ops::v4_release::V4ReleaseGateSnapshot> {
-        Ok(build_v4_release_gate_snapshot(
-            self.v1_readiness_gate()?,
-            self.build_v3_release_gate_snapshot()?,
-            crate::interface::BACKEND_PROTOCOL_VERSION,
-        ))
-    }
-
-    pub(super) fn v4_release_gate_snapshot(&self) -> Result<serde_json::Value> {
-        serde_json::to_value(self.build_v4_release_gate_snapshot()?).map_err(AppError::from)
     }
 }

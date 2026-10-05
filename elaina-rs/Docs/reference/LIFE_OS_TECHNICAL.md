@@ -413,10 +413,6 @@ enters the ordinary dialogue path.
 { "scope": "life_intents", "limit": 12 }
 ```
 
-```json
-{ "scope": "lumos_release_manifest" }
-```
-
 Mutations use governed `settings_write` actions. `reset_life_state` requires
 the exact backend confirmation token `RESET_LIFE_STATE`; a frontend dialog
 alone is not sufficient authorization.
@@ -432,7 +428,6 @@ Readiness must report the product version (`CARGO_PKG_VERSION`) and include chec
 - life intents
 - life narrative
 - environment awareness
-- V5.8 release evidence manifest
 
 Current validation command set:
 
@@ -442,7 +437,6 @@ cargo check --workspace
 cargo test --workspace
 npm run check:release-gate
 npm run smoke:readiness
-npm run smoke:v4-release
 npm run smoke:lumos-release
 npm run smoke:lumos-acceptance
 ```

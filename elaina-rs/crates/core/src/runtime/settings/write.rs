@@ -74,9 +74,6 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_life_write(action, command).await {
             return result;
         }
-        if let Some(result) = self.dispatch_release_write(action, command).await {
-            return result;
-        }
         if let Some(result) = self.dispatch_conversation_write(action, command).await {
             return result;
         }

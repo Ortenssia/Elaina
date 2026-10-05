@@ -19,7 +19,6 @@ const files = {
   packageLock: read("Web", "package-lock.json"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtimeSettings: read("crates", "core", "src", "runtime", "settings", "read.rs"),
-  runtimeRelease: read("crates", "core", "src", "runtime", "settings", "release.rs"),
   runtimeGate: read("crates", "core", "src", "runtime", "readiness_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "ops", "diagnostics.rs"),
@@ -51,7 +50,7 @@ const files = {
   ttsProviderSmoke: read("crates", "core", "src", "bin", "tts_provider_smoke.rs"),
 };
 // The runtime settings surface is split across these modules.
-files.runtime = files.runtimeSettings + files.runtimeRelease + files.runtimeGate;
+files.runtime = files.runtimeSettings + files.runtimeGate;
 
 const violations = [];
 
@@ -186,7 +185,7 @@ if (!files.supervisor.includes("max_restart_attempts") || !files.supervisor.incl
   violations.push("Supervisor status must report restart limits");
 }
 
-for (const marker of ["SemanticEventSchema", "SEMANTIC_EVENT_SCHEMA_VERSION", "semantic_event_surface_is_v4_ready"]) {
+for (const marker of ["SEMANTIC_EVENT_SCHEMA_VERSION", "fn schema_ref", "every_semantic_event_type_has_a_known_schema_id"]) {
   if (!files.semanticEvents.includes(marker)) {
     violations.push(`Semantic event surface must include ${marker}`);
   }

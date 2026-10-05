@@ -8,7 +8,7 @@ impl super::super::AppRuntime {
         _command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match scope {
-            "readiness_gate" => Some(self.v1_readiness_gate()),
+            "readiness_gate" => Some(self.readiness_gate()),
             "diagnostics_bundle" => Some(self.diagnostics_bundle()),
             "proactive_os" => Some(self.proactive_os_snapshot()),
             _ => None,

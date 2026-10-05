@@ -23,7 +23,6 @@ mod platform_compatibility;
 pub(crate) mod proactive;
 mod providers;
 mod read;
-mod release;
 mod scheduler;
 mod tts_export;
 

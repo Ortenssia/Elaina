@@ -568,6 +568,27 @@ recorded in `STATUS.md`: the app loads Noto Serif SC from Google at runtime;
 `ExplicitAgentOutcome` fields are read only in tests (non-test build
 warning); the 13 headless-Edge scripts duplicate their launch setup.
 
+Sub-step 1 result (2026-10-06):
+
+- Changed: the three phase modules, `runtime/settings/release.rs` and
+  `bin/v4_release_smoke.rs` are deleted with their scopes, write actions, npm
+  script, Web methods and types and the Lumos "v3.0 发布闸" card (whose
+  `characters` prop had no other use). The readiness gate is
+  `readiness_gate`; `window_protocol` replaces `v3_transition_framework`;
+  `active_character` also fails on a broken character profile; the always-true
+  phase checks are gone. The semantic-event manifest and v4 predicate are
+  replaced by a test that maps every event type to a known schema ID.
+  `check-release-gate.mjs` reads the remaining files and checks the current
+  semantic-event contract. `BACKEND_PROTOCOL.md`, `LIFE_OS_TECHNICAL.md` and
+  `CORE_INTERNAL_BOUNDARY_STANDARD.md` drop the removed surfaces; `STATUS.md`
+  is updated with the step result.
+- Verified: `cargo check --workspace --tests` (no warning in touched files);
+  `cargo test -p elaina-core --lib` 671 passed, 27 ignored, including
+  `soak_readiness_gate_stability` (50 live-bootstrap reads, all ready); Web
+  build with all gates; Lumos settings checks; knip; deploy; the reliability
+  smoke (`ok: true`, 84 embedded assets).
+- Commit: `refactor(release): retire the v3 and v4 release gates`.
+
 Result: pending.
 
 ## Friction Log

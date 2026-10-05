@@ -21,7 +21,6 @@ import type {
   SecurityGrant,
   ServiceLogTail,
   TaskRecord,
-  V3ReleaseGateSnapshot,
 } from "../commandBus";
 import type { TtsServiceStatus, TtsModelCatalogEntry, TtsActivationState } from "../tts";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "../tts";
@@ -161,10 +160,8 @@ export interface SettingsSystemSection {
   schedulerState: SchedulerState | null;
   proactiveOs: ProactiveOsSnapshot | null;
   diagnosticsBundle: DiagnosticsBundle | null;
-  v3ReleaseGate: V3ReleaseGateSnapshot | null;
   setProactiveMode: (mode: ProactiveModeId) => Promise<void>;
   writeDiagnosticsBundle: () => Promise<void>;
-  writeV3ReleaseEvidence: () => Promise<void>;
   runSchedulerJob: (id: string) => Promise<void>;
   enableSchedulerJob: (id: string) => Promise<void>;
   disableSchedulerJob: (id: string) => Promise<void>;

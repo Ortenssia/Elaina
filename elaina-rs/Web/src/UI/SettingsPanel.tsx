@@ -183,14 +183,12 @@ function renderTabContent(
           platformCompatibility={platformCompatibility}
           activeCharacter={appearance.characters.find(c => c.id === appearance.activeCharacterId) || null}
           activeCharacterId={appearance.activeCharacterId}
-          characters={appearance.characters}
           memoryCounts={memoryCounts}
           memoryProfile={memory.memoryProfile}
           schedulerState={system.schedulerState}
           schedulerJobs={system.schedulerJobs}
           autoSchedulerJobs={system.schedulerJobs.filter((job) => job.status === "enabled").length}
           diagnosticsBundle={system.diagnosticsBundle}
-          v3ReleaseGate={system.v3ReleaseGate}
           ttsServices={ttsServices}
           ttsServiceBusy={ttsServiceBusy}
           serviceLogTail={tts.serviceLogTail}
@@ -204,7 +202,6 @@ function renderTabContent(
           onDisableSchedulerJob={system.disableSchedulerJob}
           onEnableSchedulerJob={system.enableSchedulerJob}
           onWriteDiagnosticsBundle={system.writeDiagnosticsBundle}
-          onWriteV3ReleaseEvidence={system.writeV3ReleaseEvidence}
           onRefreshTtsServices={tts.refreshTtsServiceStatus}
           onRecoverFailedTtsServices={tts.recoverFailedTtsServices}
           onStopTtsService={tts.stopTtsService}

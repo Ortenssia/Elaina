@@ -10,7 +10,6 @@ import {
   type SchedulerJob,
   type SchedulerState,
   type TaskRecord,
-  type V3ReleaseGateSnapshot,
 } from "../commandBus";
 import type { NoticeFn } from "./settingsControllerTypes";
 
@@ -29,7 +28,6 @@ export function useSystemSettings({
   const [schedulerState, setSchedulerState] = useState<SchedulerState | null>(null);
   const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
   const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
-  const [v3ReleaseGate, setV3ReleaseGate] = useState<V3ReleaseGateSnapshot | null>(null);
 
   const refreshSystem = async () => requireSettingsSlices([
     { name: "就绪状态", refresh: () => settingsReads.read("就绪状态", () => commandBus.getReadinessGate(), setReadinessGate) },
@@ -41,7 +39,6 @@ export function useSystemSettings({
     }) },
     { name: "主动状态", refresh: () => settingsReads.read("主动状态", () => commandBus.getProactiveOs(), setProactiveOs) },
     { name: "诊断", refresh: () => settingsReads.read("诊断", () => commandBus.getDiagnosticsBundle(), setDiagnosticsBundle) },
-    { name: "发布状态", refresh: () => settingsReads.read("发布状态", () => commandBus.getV3ReleaseGate(), setV3ReleaseGate) },
   ]);
 
   const setProactiveMode = async (mode: ProactiveModeId) => {
@@ -61,16 +58,6 @@ export function useSystemSettings({
       showSystemNotice(`诊断包已写入: ${result.path}`, 6000);
     } catch (err) {
       showSystemNotice(`诊断包导出失败: ${err}`, 6000);
-    }
-  };
-
-  const writeV3ReleaseEvidence = async () => {
-    try {
-      const result = await commandBus.writeV3ReleaseEvidence();
-      settingsReads.publish("发布状态", result.snapshot, setV3ReleaseGate);
-      showSystemNotice(`v3 release evidence 已写入: ${result.path}`, 7000);
-    } catch (err) {
-      showSystemNotice(`v3 release evidence 写入失败: ${err}`, 7000);
     }
   };
 
@@ -122,11 +109,9 @@ export function useSystemSettings({
     schedulerState,
     proactiveOs,
     diagnosticsBundle,
-    v3ReleaseGate,
     refreshSystem,
     setProactiveMode,
     writeDiagnosticsBundle,
-    writeV3ReleaseEvidence,
     runSchedulerJob,
     enableSchedulerJob,
     disableSchedulerJob,

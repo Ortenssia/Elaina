@@ -9,7 +9,6 @@ import type {
   SecurityAuditEntry,
   TaskRecord,
   ServiceLogTail,
-  V3ReleaseGateSnapshot,
   PlatformSupportSnapshot,
   MemoryReleaseReport,
 } from "../../Service/commandBus";
@@ -32,14 +31,12 @@ interface SettingsTabSystemCoreProps {
   platformCompatibility: PlatformSupportSnapshot | null;
   activeCharacter: CharacterSummary | null;
   activeCharacterId: string;
-  characters: any[];
   memoryCounts: { user_facts?: number; dialogue_history?: number; episodic_milestones?: number };
   memoryProfile: MemoryProfile | null;
   schedulerState: SchedulerState | null;
   schedulerJobs: SchedulerJob[];
   autoSchedulerJobs: number;
   diagnosticsBundle: DiagnosticsBundle | null;
-  v3ReleaseGate: V3ReleaseGateSnapshot | null;
   ttsServices: TtsServiceStatus[];
   ttsServiceBusy: string | null;
   serviceLogTail: ServiceLogTail | null;
@@ -54,7 +51,6 @@ interface SettingsTabSystemCoreProps {
   onDisableSchedulerJob: (jobId: string) => void;
   onEnableSchedulerJob: (jobId: string) => void;
   onWriteDiagnosticsBundle: () => void;
-  onWriteV3ReleaseEvidence: () => void;
   onRefreshTtsServices: () => void;
   onRecoverFailedTtsServices: () => void;
   onStopTtsService: (service: string) => void;
@@ -68,14 +64,12 @@ export const SettingsTabSystemCore = ({
   platformCompatibility,
   activeCharacter,
   activeCharacterId,
-  characters,
   memoryCounts,
   memoryProfile,
   schedulerState,
   schedulerJobs,
   autoSchedulerJobs,
   diagnosticsBundle,
-  v3ReleaseGate,
   ttsServices,
   ttsServiceBusy,
   serviceLogTail,
@@ -90,7 +84,6 @@ export const SettingsTabSystemCore = ({
   onDisableSchedulerJob,
   onEnableSchedulerJob,
   onWriteDiagnosticsBundle,
-  onWriteV3ReleaseEvidence,
   onRefreshTtsServices,
   onRecoverFailedTtsServices,
   onStopTtsService,
@@ -445,7 +438,7 @@ export const SettingsTabSystemCore = ({
       </div>
 
       {developerMode && (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4">
           <Panel title="可靠性与诊断 (Diagnostics)">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -481,40 +474,6 @@ export const SettingsTabSystemCore = ({
             </div>
           </Panel>
 
-          <Panel title="v3.0 发布闸 (Release Gate)">
-            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-black text-[var(--elaina-gold)]">
-                  {v3ReleaseGate?.version ?? "object-architecture-v3.0.0"}
-                </span>
-                <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(v3ReleaseGate?.ready))}`}>
-                  {v3ReleaseGate ? "READY" : "CHECK"}
-                </span>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <MiniStat label="Profiles" value={`${characters.length}`} />
-                <MiniStat label="Commands" value={`${v3ReleaseGate?.release_evidence.required_commands.length ?? 0}`} />
-              </div>
-              <button
-                className="mt-3 rounded-lg border border-[var(--elaina-gold)]/30 bg-[var(--elaina-gold)]/10 px-3 py-1.5 text-[10px] font-black text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20"
-                onClick={onWriteV3ReleaseEvidence}
-              >
-                写入 v3 evidence
-              </button>
-            </div>
-            <div className="grid gap-2 mt-3 max-h-44 overflow-auto">
-              {(v3ReleaseGate?.final_checks ?? []).map((check: any) => (
-                <div key={check.id} className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-                  <div className="min-w-0">
-                    <div className="font-bold">{check.id}</div>
-                  </div>
-                  <span className={`self-start rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(check.ok)}`}>
-                    {check.ok ? "OK" : "FAIL"}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </Panel>
         </div>
       )}
     </div>

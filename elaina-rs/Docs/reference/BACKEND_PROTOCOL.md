@@ -62,13 +62,11 @@ v1.0 graduation evidence:
 
 ### 3.2. Semantic Event Schemas
 
-The v4 semantic interaction surface is schema-gated in Rust through `interface::semantic_events`:
+Semantic events are defined in Rust in `interface::semantic_events`. Each
+event carries a schema reference from `SemanticEvent::schema_ref()` (schema
+version `1.0`); a unit test keeps every event type mapped to a known schema ID.
 
-- Schema version: `1.0`
-- Manifest function: `semantic_event_schema_manifest()`
-- Runtime gate predicate: `semantic_event_surface_is_v4_ready()`
-
-The required v4 semantic event schemas are:
+The core semantic event schemas are:
 
 | Event | Schema ID | Required fields |
 |---|---|---|
@@ -78,7 +76,7 @@ The required v4 semantic event schemas are:
 | `ActionExtracted` | `elaina.semantic.action_extracted` | `actions`, `correlation_id` |
 | `VoiceTextReady` | `elaina.semantic.voice_text_ready` | `text`, `mood`, `correlation_id` |
 
-`ExpressionChanged` is also schema-registered as `elaina.semantic.expression_changed`; it is not part of the minimum v4 gate but remains available for renderer/expression consumers.
+`VoiceTextSkipped`, `VoiceTextFailed` and `ExpressionChanged` are also schema-registered (`elaina.semantic.voice_text_skipped`, `elaina.semantic.voice_text_failed`, `elaina.semantic.expression_changed`) for speech and renderer consumers.
 
 ## 4. Identity Rules
 
@@ -326,21 +324,19 @@ Current important `settings_read` scopes:
 
 | Scope | Purpose |
 |---|---|
-| `readiness_gate` | Current object architecture version and readiness checks. |
-| `v4_release_gate` | Historical v4 release evidence surface. |
+| `readiness_gate` | Product version and readiness checks. |
 | `tasks` | Runtime task ledger. |
 | `action_plans` | Runtime action-plan ledger. |
 | `scheduler_jobs` | Scheduler job descriptors and last-run state. |
 | `scheduler_state` | Persisted scheduler runtime state. |
 | `proactive_os` | Current proactive mode, safe-auto policy summary, and permission guidance. |
-| `diagnostics_bundle` | Recovery, supervisor, scheduler, release, and readiness diagnostics. |
+| `diagnostics_bundle` | Recovery, supervisor, scheduler, and readiness diagnostics. |
 | `life_state` | Life OS internal state snapshot: needs, emotion, energy, time, relationship, expression advice, and persistence health. |
 | `internal_monologue` | Private monologue snapshot with optional `limit` and `kind` filters. |
 | `life_intents` | Active LifeIntent queue and recent history with optional `limit`. |
 | `life_narrative` | Growth markers, latest reflection summary, and diary artifact records. |
 | `environment_awareness` | Permission-gated presence, classified screen context, and bounded activity patterns. |
 | `lumos_task_queue` | Persistent diary/narration task lifecycle with date, status, retry count, and last error. |
-| `lumos_release_manifest` | V5.8 deterministic simulation evidence ID, version, required invariants, and smoke command. |
 | `memory_profile` | Memora-backed memory layer profile. |
 | `security_audit_log` | Protected command/capability decisions. |
 | `security_grants` | User-approved persistent capability grants. |
