@@ -1,6 +1,6 @@
 pub mod diagnostics;
 pub mod lumos_acceptance;
-pub mod lumos_release;
+pub mod lumos_simulation;
 pub mod reliability;
 
 #[cfg(test)]

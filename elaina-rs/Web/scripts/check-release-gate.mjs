@@ -345,7 +345,7 @@ if (!files.settingsLumos.includes("onForceLifeTick") || !files.settingsLumos.inc
   violations.push("Lumos: OS Console must include ForceTick and ResetState controls");
 }
 for (const marker of [
-  "lumos-v5.8-protocol-acceptance",
+  "lumos-protocol-acceptance",
   "force_tick_truthful_and_idempotent",
   "reset_requires_confirmation",
   "restart_persistence",

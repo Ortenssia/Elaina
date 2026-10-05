@@ -14,35 +14,13 @@ use crate::infra::life_persistence::{
 use crate::runtime::diary::enforce_diary_retention;
 use crate::{AppError, Result};
 
-pub const LUMOS_RELEASE_EVIDENCE_ID: &str = "lumos-v5.8-30day-release-evidence";
+pub const LUMOS_SIMULATION_EVIDENCE_ID: &str = "lumos-30day-simulation";
 pub const LUMOS_SIMULATION_VERSION: &str = "lumos-simulation-v1";
 pub const LUMOS_SIMULATED_DAYS: u32 = 30;
 pub const MAX_INTENTS_PER_DAY: usize = 4;
 
-pub fn lumos_release_manifest() -> serde_json::Value {
-    serde_json::json!({
-        "evidence_id": LUMOS_RELEASE_EVIDENCE_ID,
-        "simulation_version": LUMOS_SIMULATION_VERSION,
-        "simulated_days": LUMOS_SIMULATED_DAYS,
-        "smoke_command": "npm --prefix elaina-rs/Web run smoke:lumos-release",
-        "required_invariants": [
-            "numeric_bounds",
-            "relationship_bounded_evolution",
-            "bounded_histories_and_queues",
-            "intent_daily_rate",
-            "unique_diary_and_growth_identity",
-            "deterministic_replay",
-            "growth_behavior_influence",
-            "diary_monthly_retention",
-            "environment_confidence_requires_day_coverage",
-            "milestone_acknowledgement_is_bounded",
-            "migration_recovery_restore"
-        ]
-    })
-}
-
 #[derive(Debug, Clone, Serialize)]
-pub struct LumosReleaseEvidence {
+pub struct LumosSimulationEvidence {
     pub evidence_id: &'static str,
     pub simulation_version: &'static str,
     pub generated_at: DateTime<Utc>,
@@ -124,13 +102,13 @@ pub struct LumosResourceEvidence {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct LumosReleaseEvidenceWriteResult {
+pub struct LumosSimulationEvidenceWriteResult {
     pub success: bool,
     pub path: String,
-    pub evidence: LumosReleaseEvidence,
+    pub evidence: LumosSimulationEvidence,
 }
 
-pub fn build_lumos_release_evidence(root: &Path) -> Result<LumosReleaseEvidence> {
+pub fn build_lumos_simulation_evidence(root: &Path) -> Result<LumosSimulationEvidence> {
     let started = Instant::now();
     let first = simulate_30_days(&root.join("simulation-a"))?;
     let second = simulate_30_days(&root.join("simulation-b"))?;
@@ -244,8 +222,8 @@ pub fn build_lumos_release_evidence(root: &Path) -> Result<LumosReleaseEvidence>
     ];
     let ready = invariants.iter().all(|invariant| invariant.ok);
 
-    Ok(LumosReleaseEvidence {
-        evidence_id: LUMOS_RELEASE_EVIDENCE_ID,
+    Ok(LumosSimulationEvidence {
+        evidence_id: LUMOS_SIMULATION_EVIDENCE_ID,
         simulation_version: LUMOS_SIMULATION_VERSION,
         generated_at: Utc::now(),
         ready,
@@ -275,28 +253,28 @@ pub fn build_lumos_release_evidence(root: &Path) -> Result<LumosReleaseEvidence>
     })
 }
 
-pub fn write_lumos_release_evidence() -> Result<LumosReleaseEvidenceWriteResult> {
+pub fn write_lumos_simulation_evidence() -> Result<LumosSimulationEvidenceWriteResult> {
     let project_root = crate::infra::loader::paths::get_project_root();
     let run_root = project_root.join("target").join(format!(
-        "lumos_release_smoke_{}_{}",
+        "lumos_simulation_smoke_{}_{}",
         std::process::id(),
         Utc::now().timestamp_millis()
     ));
-    let evidence = build_lumos_release_evidence(&run_root)?;
+    let evidence = build_lumos_simulation_evidence(&run_root)?;
     let evidence_dir = project_root
         .join("Data")
         .join("Runtime")
         .join("release_evidence");
     std::fs::create_dir_all(&evidence_dir)?;
     let path = evidence_dir.join(format!(
-        "lumos_v5_release_{}.json",
+        "lumos_simulation_{}.json",
         evidence.generated_at.format("%Y%m%d_%H%M%S")
     ));
     std::fs::write(
         &path,
         serde_json::to_vec_pretty(&evidence).map_err(AppError::from)?,
     )?;
-    Ok(LumosReleaseEvidenceWriteResult {
+    Ok(LumosSimulationEvidenceWriteResult {
         success: evidence.ready,
         path: path.to_string_lossy().to_string(),
         evidence,
@@ -676,16 +654,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lumos_simulation_produces_ready_deterministic_release_evidence() {
+    fn lumos_simulation_produces_ready_deterministic_evidence() {
         let root = std::env::temp_dir().join(format!(
             "elaina_lumos_simulation_{}",
             crate::interface::new_protocol_id("root")
         ));
 
-        let evidence = build_lumos_release_evidence(&root).unwrap();
+        let evidence = build_lumos_simulation_evidence(&root).unwrap();
 
         assert!(evidence.ready);
-        assert_eq!(evidence.evidence_id, LUMOS_RELEASE_EVIDENCE_ID);
+        assert_eq!(evidence.evidence_id, LUMOS_SIMULATION_EVIDENCE_ID);
         assert_eq!(evidence.simulation.days, LUMOS_SIMULATED_DAYS);
         assert_eq!(
             evidence.simulation.durable_hash,

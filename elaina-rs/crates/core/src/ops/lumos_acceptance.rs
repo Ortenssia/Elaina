@@ -18,7 +18,7 @@ use crate::interface::CommandHandler;
 use crate::runtime::AppRuntime;
 use crate::{AppError, Result};
 
-pub const LUMOS_ACCEPTANCE_EVIDENCE_ID: &str = "lumos-v5.8-protocol-acceptance";
+pub const LUMOS_ACCEPTANCE_EVIDENCE_ID: &str = "lumos-protocol-acceptance";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LumosAcceptanceEvidence {
@@ -293,7 +293,7 @@ pub async fn write_lumos_acceptance_evidence() -> Result<LumosAcceptanceWriteRes
         .join("release_evidence");
     std::fs::create_dir_all(&evidence_dir)?;
     let path = evidence_dir.join(format!(
-        "lumos_v5_acceptance_{}.json",
+        "lumos_acceptance_{}.json",
         evidence.generated_at.format("%Y%m%d_%H%M%S")
     ));
     std::fs::write(

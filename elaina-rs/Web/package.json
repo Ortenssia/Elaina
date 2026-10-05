@@ -31,7 +31,7 @@
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:tts-provider": "cargo run -p elaina-core --bin tts_provider_smoke --",
     "smoke:plugin-runtime": "cargo run -p elaina-core --bin plugin_runtime_smoke",
-    "smoke:lumos-release": "cargo run -p elaina-core --bin lumos_release_smoke",
+    "smoke:lumos-simulation": "cargo run -p elaina-core --bin lumos_simulation_smoke",
     "smoke:lumos-acceptance": "cargo run -p elaina-core --bin lumos_acceptance_smoke",
     "preview": "vite preview",
     "tauri": "tauri"

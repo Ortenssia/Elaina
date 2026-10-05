@@ -1,4 +1,4 @@
-use elaina_core::ops::lumos_release::write_lumos_release_evidence;
+use elaina_core::ops::lumos_simulation::write_lumos_simulation_evidence;
 
 fn main() -> elaina_core::Result<()> {
     tracing_subscriber::fmt()
@@ -6,9 +6,9 @@ fn main() -> elaina_core::Result<()> {
         .with_target(false)
         .init();
 
-    let result = write_lumos_release_evidence()?;
+    let result = write_lumos_simulation_evidence()?;
     println!(
-        "lumos_release_smoke ready={} evidence_id={} path={} hash={}",
+        "lumos_simulation_smoke ready={} evidence_id={} path={} hash={}",
         result.evidence.ready,
         result.evidence.evidence_id,
         result.path,
@@ -16,7 +16,7 @@ fn main() -> elaina_core::Result<()> {
     );
     if !result.evidence.ready {
         return Err(elaina_core::AppError::Other(format!(
-            "Lumos v5 release evidence failed; inspect {}",
+            "Lumos simulation evidence failed; inspect {}",
             result.path
         )));
     }

@@ -589,6 +589,17 @@ Sub-step 1 result (2026-10-06):
   smoke (`ok: true`, 84 embedded assets).
 - Commit: `refactor(release): retire the v3 and v4 release gates`.
 
+Sub-step 2 result (2026-10-06):
+
+- Changed: `ops/lumos_simulation.rs` and `bin/lumos_simulation_smoke.rs`
+  (types, functions and test renamed; the unused `lumos_release_manifest` is
+  deleted), npm `smoke:lumos-simulation`, evidence IDs
+  `lumos-30day-simulation` and `lumos-protocol-acceptance` with matching
+  file names; `check-release-gate.mjs` and `LIFE_OS_TECHNICAL.md` follow.
+- Verified: `cargo check --workspace --tests`; the simulation and acceptance
+  tests; both smokes through npm (`ready=true`); release gate and docs checks.
+- Commit: `refactor(lumos): give the simulation and acceptance evidence stable names`.
+
 Result: pending.
 
 ## Friction Log

@@ -39,7 +39,7 @@ crates/core/src/runtime/settings/                # settings_read/settings_write 
 crates/core/src/runtime/scheduler_bridge.rs      # LifeIntent -> TaskRecord/ActionPlan bridge
 crates/core/src/runtime/executor.rs              # action outcome -> LifeIntent history
 crates/core/src/runtime/readiness_gate.rs        # readiness checks
-crates/core/src/ops/lumos_release.rs              # deterministic 30-day release evidence
+crates/core/src/ops/lumos_simulation.rs           # deterministic 30-day simulation evidence
 crates/core/src/ops/lumos_acceptance.rs           # isolated protocol/restart acceptance
 ```
 
@@ -437,13 +437,12 @@ cargo check --workspace
 cargo test --workspace
 npm run check:release-gate
 npm run smoke:readiness
-npm run smoke:lumos-release
+npm run smoke:lumos-simulation
 npm run smoke:lumos-acceptance
 ```
 
-The V5.8 deterministic evidence ID is
-`lumos-v5.8-30day-release-evidence`; the isolated command/restart evidence ID
-is `lumos-v5.8-protocol-acceptance`.
+The deterministic simulation evidence ID is `lumos-30day-simulation`; the
+isolated command/restart evidence ID is `lumos-protocol-acceptance`.
 
 As of the final V5 implementation pass, `cargo test -p elaina-core` is expected
 to pass with `417 passed, 7 ignored`. Run the frontend build first when
