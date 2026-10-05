@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -532,6 +532,45 @@ const platformWindow = platformWindowStart >= 0
   : "";
 if (!platformWindow || /addEventListener\(\s*"keydown"/.test(platformWindow)) {
   violations.push("PlatformWindow must not duplicate DialoguePlatform's Escape listener");
+}
+
+// Workbench controls come from the primitives in src/UI/ui/ (Select, Checkbox,
+// Switch, Button, Input, Textarea). 时空乱流 views are paused work and keep
+// their native controls; every other Stardust view file is checked.
+const pausedViews = new Set(["StardustConversation.tsx", "StardustActivitiesWorkspace.tsx", "StardustActivityPanel.tsx"]);
+const workbenchViews = [
+  "DialoguePlatform.tsx",
+  ...readdirSync(join(webRoot, "src", "UI")).filter((name) => /^Stardust.*\.tsx$/.test(name) && !pausedViews.has(name)),
+  ...readdirSync(join(webRoot, "src", "UI", "stardust")).filter((name) => name.endsWith(".tsx")).map((name) => `stardust/${name}`),
+];
+// Opening JSX tags matched by `start`, read past `=>` inside attribute braces.
+const openingTags = (source, start) => {
+  const tags = [];
+  for (const match of source.matchAll(start)) {
+    let depth = 0, end = match.index;
+    while (end < source.length && !(depth === 0 && source[end] === ">")) {
+      if (source[end] === "{") depth += 1;
+      else if (source[end] === "}") depth -= 1;
+      end += 1;
+    }
+    tags.push(source.slice(match.index, end + 1));
+  }
+  return tags;
+};
+for (const name of workbenchViews) {
+  const source = src("UI", ...name.split("/"));
+  if (/<select\b/.test(source) || /type="(?:checkbox|range)"/.test(source)) {
+    violations.push(`${name} must use the Select, Checkbox or Switch primitive, not a native select, checkbox or range input`);
+  }
+  if (/\bStardustSelect\b/.test(source)) {
+    violations.push(`${name} must not use the removed StardustSelect`);
+  }
+  if (openingTags(source, /<input\b/g).some((tag) => !/\btype="file"/.test(tag)) || openingTags(source, /<textarea\b/g).length > 0) {
+    violations.push(`${name} must use the Input or Textarea primitive for text fields`);
+  }
+  if (/^(?:export )?const \w+ = ["`][^"`\n]*\b(?:rounded|border|px-\d)/m.test(source)) {
+    violations.push(`${name} must style controls through the primitives, not a per-view class constant`);
+  }
 }
 
 if (violations.length > 0) {

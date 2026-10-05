@@ -1121,7 +1121,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 8: Design Tokens And Primitives
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: the 魔女工坊 views (chat, translation, materials, drawing, Agent, Agent
 Code, global settings), their shared controls (`ModelRouteSelect`,
@@ -1257,7 +1257,41 @@ Sub-step 3 result (2026-10-05):
   files; knip reports nothing new. All JS -8 KB, CSS -2 KB.
 - Commit: `refactor(workbench): move buttons and fields onto the primitives`.
 
-Result: pending.
+Sub-step 4 result (2026-10-05):
+
+- Changed: `check-stardust-platform.mjs` scans `DialoguePlatform.tsx`, every
+  `UI/Stardust*.tsx` and `UI/stardust/*.tsx` except the three paused 时空乱流
+  views, so new Workbench files are covered by default. It fails on a native
+  select, checkbox or range input, `StardustSelect`, a raw `<input>` other
+  than a file picker or a raw `<textarea>`, and a module-level class-string
+  constant. Each rule was negative-tested by appending a violation to a view.
+- Commit: `test(workbench): check that Workbench views use the primitives`.
+
+Result (2026-10-05):
+
+- Changed: the Workbench views, their shared controls and the shell use
+  `@theme` tokens and the primitives in `Web/src/UI/ui/` (`cn`, `Select`,
+  `Checkbox`, `Switch`, `Button`, `Input`, `Textarea`); `StardustSelect.tsx`
+  and every per-view control class constant are gone, and the platform check
+  keeps it that way. The rendered suites drive controls through roles and
+  `data-`/`aria-` state, and no longer reach the network.
+- Bundle: main JS +0.5 kB (569.43 kB); all JS +109 kB raw, mostly Radix
+  and Popper in the view chunks; CSS +2 kB.
+- Problems: see the sub-step records; the largest was that the step 7 "Edge
+  stall" came from Google Fonts fetches, not the machine.
+- Verified: Web build with all gates; the six Workbench suites after every
+  sub-step; Lumos checks; headless screenshots; deploy (binary SHA-256
+  `69CC95B8…E970C`, verified in Startup); the reliability smoke (`ok: true`,
+  84 embedded assets, every Stardust section true).
+- Remaining risks: the app still loads Noto Serif SC from Google at runtime;
+  a non-test build warns that `ExplicitAgentOutcome` fields are unused (they
+  are read only in tests; predates this step). Both, plus the dead or failing
+  scripts named in sub-step 1, are candidates for step 9.
+- Startup sync result: deployed.
+- Commits: `refactor(workbench): move selects onto the Radix Select primitive`,
+  `refactor(workbench): move checkboxes onto Checkbox and Switch`,
+  `refactor(workbench): move buttons and fields onto the primitives`,
+  `test(workbench): check that Workbench views use the primitives`.
 
 ## Friction Log
 
