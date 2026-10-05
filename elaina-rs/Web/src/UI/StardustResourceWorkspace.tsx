@@ -4,6 +4,7 @@ import { stardustResourceKindLabel, stardustResourceSizeLabel } from "../Service
 import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
 import { Select } from "./ui/select";
+import { Checkbox } from "./ui/checkbox";
 
 export type StardustResourceWorkspaceMode = "files" | "notes" | "knowledge";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -95,8 +96,8 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           <input aria-label="知识库名称" maxLength={200} value={data.knowledgeName} onChange={(event) => data.setKnowledgeName(event.target.value)} placeholder="知识库名称" className={input} />
           <div aria-label="知识库成员" className="max-h-72 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-3.5 shadow-inner">
             {data.resources.filter((item) => item.kind !== "image").map((item) => { const pinned = data.members.find((member) => member.id === item.id); return <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/5 bg-white/[0.02] p-2.5 text-xs text-zinc-300 transition hover:border-white/15">
-              <label className="flex min-w-0 flex-1 items-center gap-2.5 cursor-pointer"><input type="checkbox" aria-label={`知识库成员 ${item.id}`} checked={!!pinned} disabled={!pinned && data.members.length >= 128} className="rounded accent-purple-500"
-                onChange={(event) => data.setMembers(event.target.checked ? [...data.members, { id: item.id, revision: item.currentRevision }] : data.members.filter((member) => member.id !== item.id))} />
+              <label className="flex min-w-0 flex-1 items-center gap-2.5 cursor-pointer"><Checkbox aria-label={`知识库成员 ${item.id}`} checked={!!pinned} disabled={!pinned && data.members.length >= 128}
+                onCheckedChange={(checked) => data.setMembers(checked ? [...data.members, { id: item.id, revision: item.currentRevision }] : data.members.filter((member) => member.id !== item.id))} />
                 <span className="break-all font-medium">{item.displayName} · <span className="text-zinc-500">{stardustResourceKindLabel(item.kind)} · v{pinned?.revision ?? item.currentRevision}</span></span></label>
               {pinned && pinned.revision !== item.currentRevision && <button type="button" onClick={() => data.setMembers(data.members.map((member) => member.id === item.id ? { id: item.id, revision: item.currentRevision } : member))} className={`${button} border-amber-400/30 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20`}>更新到 v{item.currentRevision}</button>}
             </div>; })}

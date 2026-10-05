@@ -3,6 +3,7 @@ import type { ModelChoiceGroup } from "../Service/settings/modelRoutePolicy";
 import type { StardustChatWorkspaceSettings as Workspace } from "../Service/stardustWorkspaceTypes";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { Select } from "./ui/select";
+import { Switch } from "./ui/switch";
 
 const field = "w-full min-w-0 rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-sm outline-none focus:border-violet-400/50";
 const button = "rounded-lg border border-white/15 px-3 py-2 text-xs hover:bg-white/10 disabled:opacity-40";
@@ -46,7 +47,7 @@ export default function StardustChatWorkspaceSettings({ workspace, groups, busy,
         <label className="space-y-1 text-xs">行距<input aria-label="聊天行距" type="number" min={1.3} max={2.2} step={0.1} value={draft.display.lineHeight} onChange={(event) => display("lineHeight", Number(event.target.value))} className={field} /></label>
         <div className="space-y-1 text-xs"><span className="block text-zinc-400">内容宽度</span><Select aria-label="聊天内容宽度" value={draft.display.contentWidth} onChange={(val) => display("contentWidth", val as Workspace["display"]["contentWidth"])} className="w-full" options={[{ value: "comfortable", label: "舒适阅读" }, { value: "wide", label: "宽屏" }, { value: "full", label: "填满聊天区" }]} /></div>
       </div>
-      <div className="flex flex-wrap gap-4 text-xs">{([['mathEnabled', '数学公式'], ['codeHighlight', '代码高亮'], ['codeWrap', '代码自动换行'], ['codeLineNumbers', '代码行号']] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2"><input aria-label={label} type="checkbox" checked={draft.display[key]} onChange={(event) => display(key, event.target.checked)} />{label}</label>)}</div>
+      <div className="flex flex-wrap gap-4 text-xs">{([['mathEnabled', '数学公式'], ['codeHighlight', '代码高亮'], ['codeWrap', '代码自动换行'], ['codeLineNumbers', '代码行号']] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2"><Switch aria-label={label} checked={draft.display[key]} onCheckedChange={(checked) => display(key, checked)} />{label}</label>)}</div>
       <label className="block space-y-1 text-xs">导出目录（可选）<div className="flex gap-2"><input aria-label="聊天导出目录" value={draft.outputDirectory ?? ""} onChange={(event) => setDraft({ ...draft, outputDirectory: event.target.value || null })} placeholder="每次导出时选择位置" className={field} /><button type="button" onClick={() => void chooseDirectory()} className={`${button} shrink-0`}>选择文件夹</button></div></label>
       <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个聊天区。模型、提示词与上下文默认值用于新对话；已有对话保留创建时的设置。导出时仍可选择文件名和位置。</p>
       {message && <p role="status" className="text-xs text-violet-200">{message}</p>}

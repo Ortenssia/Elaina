@@ -7,6 +7,7 @@ import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
 import { Select } from "./ui/select";
+import { Switch } from "./ui/switch";
 
 const input = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
 const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
@@ -217,8 +218,8 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               {defaultNumber("worldBookMaxEntries", "世界书条目上限", 0, 16)}
               {defaultNumber("worldBookMaxChars", "世界书字符上限", 0, 6000)}
               {defaultNumber("styleExampleMax", "风格示例上限", 0, 4)}
-              <label className="flex items-center gap-2 text-xs text-zinc-200"><input aria-label="篇章语音" type="checkbox" checked={draft.voiceEnabled} onChange={(event) => settings.update({ voiceEnabled: event.target.checked })} className="h-4 w-4 rounded accent-violet-500" />篇章语音</label>
-              <label className="flex items-center gap-2 text-xs text-zinc-200"><input aria-label="允许补全低风险用户动作" type="checkbox" checked={draft.director.allowUserActions} onChange={(event) => settings.updateDirector({ allowUserActions: event.target.checked })} className="h-4 w-4 rounded accent-violet-500" />允许补全低风险用户动作</label>
+              <label className="flex items-center gap-2 text-xs text-zinc-200"><Switch aria-label="篇章语音" checked={draft.voiceEnabled} onCheckedChange={(checked) => settings.update({ voiceEnabled: checked })} />篇章语音</label>
+              <label className="flex items-center gap-2 text-xs text-zinc-200"><Switch aria-label="允许补全低风险用户动作" checked={draft.director.allowUserActions} onCheckedChange={(checked) => settings.updateDirector({ allowUserActions: checked })} />允许补全低风险用户动作</label>
             </fieldset>
             <p className="mt-3 text-xs leading-6 text-zinc-500">角色卡、世界书和高级提示词在篇章设置中检查与确认。全局保存会保留其配置。</p>
           </details>

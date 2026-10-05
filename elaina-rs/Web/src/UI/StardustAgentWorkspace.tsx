@@ -4,6 +4,7 @@ import { isStardustAgentActive, type StardustAgentModelRoute, type StardustAgent
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
 import StardustAgentReceipt, { stardustAgentToolName } from "./StardustAgentReceipt";
 import { Select } from "./ui/select";
+import { Checkbox } from "./ui/checkbox";
 
 const input = "w-full min-w-0 rounded-xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-purple-400/50 focus:bg-black/60 focus:ring-1 focus:ring-purple-400/30 disabled:opacity-40";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -97,7 +98,7 @@ export default function StardustAgentWorkspace({ onBusyChange }: { onBusyChange?
             </div>
             <div className="space-y-2.5 rounded-2xl border border-white/5 bg-black/20 p-4"><h3 className="text-xs font-semibold text-zinc-200">允许工具</h3><p className="text-xs leading-6 text-zinc-400">默认不启用工具。保存后，运行时仍须明确选择要使用的子集。</p>
               <div className="grid gap-2 sm:grid-cols-2">
-                {agent.catalog.map((tool) => <label key={tool.id} className="flex items-start gap-3 rounded-xl border border-white/5 bg-white/[0.02] p-3 transition hover:border-white/15 cursor-pointer"><input type="checkbox" aria-label={`助手允许工具 ${tool.id}`} checked={draft.tools.includes(tool.id)} onChange={(event) => agent.setDraft({ tools: event.target.checked ? [...draft.tools, tool.id] : draft.tools.filter((id) => id !== tool.id) })} className="mt-1 rounded accent-purple-500" />
+                {agent.catalog.map((tool) => <label key={tool.id} className="flex items-start gap-3 rounded-xl border border-white/5 bg-white/[0.02] p-3 transition hover:border-white/15 cursor-pointer"><Checkbox aria-label={`助手允许工具 ${tool.id}`} className="mt-0.5" checked={draft.tools.includes(tool.id)} onCheckedChange={(checked) => agent.setDraft({ tools: checked ? [...draft.tools, tool.id] : draft.tools.filter((id) => id !== tool.id) })} />
                   <span><span className="block text-xs font-medium text-zinc-200">{stardustAgentToolName(tool.id, tool.name)}</span><span className="mt-1 block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span>
                 </label>)}
               </div>
@@ -124,8 +125,8 @@ export default function StardustAgentWorkspace({ onBusyChange }: { onBusyChange?
             {thinking("本次运行思考", agent.route, agent.setRoute)}
             {assistant && <div className="space-y-2 rounded-2xl border border-white/5 bg-black/20 p-4"><h4 className="text-xs font-semibold text-zinc-200">本次使用工具</h4>
               <div className="flex flex-wrap gap-3">
-                {agent.catalog.filter((tool) => assistant.tools.includes(tool.id)).map((tool) => <label key={tool.id} className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"><input type="checkbox" aria-label={`运行工具 ${tool.id}`} checked={agent.tools.includes(tool.id)} className="rounded accent-purple-500"
-                  onChange={(event) => agent.setTools(event.target.checked ? [...agent.tools, tool.id] : agent.tools.filter((id) => id !== tool.id))} />{stardustAgentToolName(tool.id, tool.name)}</label>)}
+                {agent.catalog.filter((tool) => assistant.tools.includes(tool.id)).map((tool) => <label key={tool.id} className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-xs text-zinc-300 cursor-pointer"><Checkbox aria-label={`运行工具 ${tool.id}`} checked={agent.tools.includes(tool.id)}
+                  onCheckedChange={(checked) => agent.setTools(checked ? [...agent.tools, tool.id] : agent.tools.filter((id) => id !== tool.id))} />{stardustAgentToolName(tool.id, tool.name)}</label>)}
               </div>
               {!assistant.tools.length && <p className="text-xs text-zinc-500">此助手未允许任何工具，本次只生成回答。</p>}
             </div>}

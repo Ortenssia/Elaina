@@ -2,6 +2,7 @@ import type { useStardustChatSources } from "../Service/useStardustChatSources";
 import type { StardustResourceSummary } from "../Service/stardustResourceTypes";
 import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
+import { Checkbox } from "./ui/checkbox";
 
 const button = "rounded-lg border border-white/10 px-2 py-1 text-[10px] text-zinc-400 hover:bg-white/10 disabled:opacity-40";
 export default function StardustChatSources({ sources, disabled, query }: { sources: ReturnType<typeof useStardustChatSources>; disabled: boolean; query: string }) {
@@ -10,9 +11,9 @@ export default function StardustChatSources({ sources, disabled, query }: { sour
     const selected = (note ? sources.noteRefs : sources.attachmentRefs), update = note ? sources.setNoteRefs : sources.setAttachmentRefs;
     const pinned = selected.find((ref) => ref.id === item.id), revision = pinned?.revision ?? item.currentRevision;
     return <div key={item.id} className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-      <label className="flex min-w-0 flex-1 items-center gap-2"><input type="checkbox" aria-label={`聊天${note ? "笔记" : "附件"} ${item.id}`} checked={!!pinned}
+      <label className="flex min-w-0 flex-1 items-center gap-2"><Checkbox aria-label={`聊天${note ? "笔记" : "附件"} ${item.id}`} checked={!!pinned}
         disabled={disabled || (!pinned && (selected.length >= 8 || (!note && item.kind === "image" && imageCount >= 4)))}
-        onChange={(event) => update(event.target.checked ? [...selected, { id: item.id, revision: item.currentRevision }] : selected.filter((ref) => ref.id !== item.id))} />
+        onCheckedChange={(checked) => update(checked ? [...selected, { id: item.id, revision: item.currentRevision }] : selected.filter((ref) => ref.id !== item.id))} />
         <span className="break-all">{item.displayName} · v{revision}{item.kind === "image" ? " · 图片" : ""}</span></label>
       {pinned && revision !== item.currentRevision && <button type="button" disabled={disabled} className={button} onClick={() => update(selected.map((ref) => ref.id === item.id ? { id: item.id, revision: item.currentRevision } : ref))}>使用 v{item.currentRevision}</button>}
       <button type="button" disabled={disabled} className={button} onClick={() => void sources.previewResource(item.id, revision)}>预览</button>
@@ -32,8 +33,8 @@ export default function StardustChatSources({ sources, disabled, query }: { sour
       </div>
       <section className="space-y-2"><h3 className="text-xs text-zinc-200">知识库 · 本地关键词检索</h3>
         {sources.collections.map((item) => { const pinned = sources.knowledgeBaseRefs.find((ref) => ref.id === item.id), revision = pinned?.expectedRevision ?? item.revision; return <div key={item.id} className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <label className="flex min-w-0 flex-1 items-center gap-2"><input type="checkbox" aria-label={`聊天知识库 ${item.id}`} checked={!!pinned} disabled={disabled || (!pinned && sources.knowledgeBaseRefs.length >= 4)}
-            onChange={(event) => sources.setKnowledgeBaseRefs(event.target.checked ? [...sources.knowledgeBaseRefs, { id: item.id, expectedRevision: item.revision }] : sources.knowledgeBaseRefs.filter((ref) => ref.id !== item.id))} />
+          <label className="flex min-w-0 flex-1 items-center gap-2"><Checkbox aria-label={`聊天知识库 ${item.id}`} checked={!!pinned} disabled={disabled || (!pinned && sources.knowledgeBaseRefs.length >= 4)}
+            onCheckedChange={(checked) => sources.setKnowledgeBaseRefs(checked ? [...sources.knowledgeBaseRefs, { id: item.id, expectedRevision: item.revision }] : sources.knowledgeBaseRefs.filter((ref) => ref.id !== item.id))} />
             <span className="break-all">{item.name} · v{revision} · {item.members.length} 个成员</span></label>
           {pinned && revision !== item.revision && <button type="button" disabled={disabled} className={button} onClick={() => sources.setKnowledgeBaseRefs(sources.knowledgeBaseRefs.map((ref) => ref.id === item.id ? { id: item.id, expectedRevision: item.revision } : ref))}>使用 v{item.revision}</button>}
           <button type="button" disabled={disabled || !query.trim()} className={button} onClick={() => void sources.previewKnowledge(item.id, revision, query)}>预览检索</button>

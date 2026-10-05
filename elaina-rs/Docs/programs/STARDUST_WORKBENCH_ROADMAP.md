@@ -1223,6 +1223,19 @@ Sub-step 1 result (2026-10-05):
   Playwright; both go to step 9. The app still loads the font from Google.
 - Commit: `refactor(workbench): move selects onto the Radix Select primitive`.
 
+Sub-step 2 result (2026-10-05):
+
+- Changed: `Checkbox` (its `onCheckedChange` takes a boolean, so callers never
+  see Radix's indeterminate state) for the item lists: assistant and run
+  tools, chat attachments, notes and knowledge bases, knowledge-base members.
+  `Switch` for the settings toggles: chat display flags, plugin enable and
+  project resources, chapter voice and low-risk user actions. Dependencies
+  `@radix-ui/react-checkbox` and `@radix-ui/react-switch`. The suites read
+  state through `aria-checked`.
+- Verified: Web build with all gates; the six Workbench suites; knip reports
+  nothing new. All JS +8 KB, CSS -2 KB.
+- Commit: `refactor(workbench): move checkboxes onto Checkbox and Switch`.
+
 Result: pending.
 
 ## Friction Log
