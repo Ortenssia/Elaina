@@ -607,6 +607,57 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `refactor(workbench): name chat assistants and topics`.
 
+### 0.4 Step 2: Workshop Rail And Chat Panel
+
+Status: in progress (2026-10-06).
+
+Scope: navigation inside 魔女工坊 and the chat view layout. No backend change.
+
+Baseline: the shell header carries a back button, an area select ("Stardust
+分区") and a "切换工具" menu that holds every module button on every page.
+The chat view stacks assistant settings, topic actions, next-answer models,
+translation languages and source selection above the conversation (up to 45%
+of its height). `check-stardust-platform.mjs` still asserts the tool menu and
+"no permanent product sidebar", which predates decision 5.
+
+Design:
+
+- Shell: inside the workshop area (its overview and its modules) a narrow
+  icon rail on the left lists Stardust home, the workshop overview and the
+  workshop modules from the registry, each with a tooltip, `aria-current`
+  and the navigation lock. The area select and the tool menu are removed;
+  the back button remains for the 时空乱流 pages; Escape still goes from a
+  module to its area and from an area to home. Home keeps its two cards.
+- Primitive: `Tooltip` on `@radix-ui/react-tooltip` (first user: the rail).
+- Chat view: the header keeps the topic title and topic actions; a
+  collapsible right panel ("参数面板") holds the next-answer models,
+  translation languages, sources and the assistant settings. The panel
+  stays mounted while collapsed so drafts survive; it starts open on windows
+  at least 1100 px wide, and its state is a per-viewer convenience in
+  `localStorage`.
+- Tests: suite navigation goes home → workshop card → rail like a user; the
+  platform check asserts the registry-driven rail instead of the tool menu.
+
+Verification: Web build with all gates; the six Workbench suites; the
+platform check (rail from the registry, lock on every navigation control);
+headless screenshots of the workshop overview, chat and translation at
+1280 px and a narrow width; deploy and the reliability smoke. Layout and
+ergonomics are judged by the user.
+
+Affected surfaces: `Web/src/UI/DialoguePlatform.tsx`, new
+`Web/src/UI/stardust/StardustRail.tsx` and `Web/src/UI/ui/tooltip.tsx`,
+`Web/src/UI/StardustChatWorkspace.tsx`, `Web/package.json` and lock file,
+`Web/scripts/check-stardust-{platform,workbench,chat,resources,drawing,agent,code}.mjs`.
+
+Path/OS compatibility check: frontend only.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: a user who relied on the tool menu from the home
+page now enters 魔女工坊 first.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
