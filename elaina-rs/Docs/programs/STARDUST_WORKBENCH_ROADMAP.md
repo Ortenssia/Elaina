@@ -481,227 +481,7 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
 
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
-when this file nears its 800-line cap; 0.3 steps 1-8 are there.
-
-### 0.3 Step 9: Retire Legacy Release-Evidence Code
-
-Status: complete (2026-10-06).
-
-Scope: delete code that only proves retired phases and give what still
-guards live behavior stable names; revive the browser checks that stopped
-running when Playwright left `package.json`.
-
-Baseline (audited 2026-10-06):
-
-- `ops/release_gate.rs` (v3 transition framework) is static phase metadata
-  whose "is wired" check tests its own constants. `ops/v3_release.rs` and
-  `ops/v4_release.rs` build snapshots of hard-coded phase labels and `true`
-  constants; the only live content is "no character profile is broken".
-  They reach users through settings scopes `v3_release_gate`,
-  `v4_release_gate`, `v3_transition_framework`, `lumos_release_manifest`,
-  write actions `write_v3_release_evidence`/`write_v4_release_evidence`,
-  `bin/v4_release_smoke.rs`, npm `smoke:v4-release`, and the Lumos settings
-  card "v3.0 发布闸". `interface/semantic_events.rs` keeps three helpers only
-  `v4_release.rs` calls.
-- The readiness gate (`runtime/readiness_gate.rs`, run at startup, by the
-  scheduler and by `smoke:readiness`) is live but named `v1_readiness_gate`
-  and carries four phase checks: `v3_transition_framework`,
-  `v3_release_gate`, `v4_release_gate_surface` (always true) and
-  `lumos_v5_release_evidence_surface` (always true).
-- `ops/lumos_release.rs` (deterministic 30-day Lumos simulation) and
-  `ops/lumos_acceptance.rs` (isolated protocol and restart acceptance) guard
-  live Lumos behavior under phase-named IDs (`lumos-v5.8-...`).
-- Eight Lumos/companion browser checks need Playwright, which was removed on
-  2026-09-24: four pass once it is installed, two fail only because they
-  launch without the system browser, `check-image-generation-ui` still drives
-  the native select that step 8 replaced, and `check-offline-journey-ui`
-  times out. `check-loading-readiness` asserts a 480x360 viewport but opens a
-  520x480 window, which leaves 504x338 in headless Edge.
-
-Sub-steps (each: verify, update this record, commit):
-
-1. Delete `release_gate.rs`, `v3_release.rs`, `v4_release.rs`,
-   `runtime/settings/release.rs`, `bin/v4_release_smoke.rs`, npm
-   `smoke:v4-release`, the four scopes and two write actions, the Web
-   `commandBus` methods and types, and the Lumos card. Rename
-   `v1_readiness_gate` to `readiness_gate`; drop the four phase checks; keep
-   the window-command check as `window_protocol`; `active_character` also
-   requires that no character profile is broken. Delete the orphaned
-   semantic-event helpers and test that every event variant has a known
-   schema ID. Update `BACKEND_PROTOCOL.md`, `CORE_INTERNAL_BOUNDARY_STANDARD.md`
-   and `STATUS.md`.
-2. Rename `ops/lumos_release.rs` to `ops/lumos_simulation.rs` (types,
-   evidence ID `lumos-30day-simulation`, `bin/lumos_simulation_smoke.rs`, npm
-   `smoke:lumos-simulation`); the acceptance evidence ID becomes
-   `lumos-protocol-acceptance`. Update `check-release-gate.mjs` and
-   `LIFE_OS_TECHNICAL.md`.
-3. Pin `playwright` as a dev dependency (no browser download; checks use the
-   system browser), make every Playwright check launch the same way, port
-   `check-image-generation-ui` to the Radix select, fix or retire
-   `check-offline-journey-ui`, fix the `check-loading-readiness` window size,
-   and expose the revived checks as npm scripts.
-
-Verification: `cargo check --workspace --tests` without new warnings;
-`cargo test -p elaina-core` filters for readiness, settings, semantic events
-and Lumos simulation/acceptance (`.env` loaded); Web build with all gates;
-the Lumos settings checks; each revived browser check; deploy and the
-reliability smoke after sub-steps 1 and 3; `smoke:lumos-simulation` and
-`smoke:lumos-acceptance` after sub-step 2. `smoke:readiness` touches live
-state (`ELAINA_ALLOW_LIVE_STATE_SMOKE=1`); its gate is covered by the soak
-test and the startup readiness run instead.
-
-Affected surfaces: `crates/core/src/ops/`, `crates/core/src/bin/`,
-`runtime/readiness_gate.rs`, `runtime/settings/{read,write}.rs`,
-`interface/semantic_events.rs`; `Web/package.json` and lock file,
-`Web/src/Service/commandBus.ts`, `Web/src/Service/settings/`,
-`Web/src/UI/Settings/SettingsTabSystemCore.tsx`, `Web/src/UI/SettingsPanel.tsx`,
-`Web/scripts/`; the reference documents and `STATUS.md` named above.
-
-Path/OS compatibility check: no new paths; browser checks keep the
-`ELAINA_TEST_BROWSER` override with a platform default.
-
-Startup sync plan: deploy after sub-steps 1 and 3.
-
-Rollback/follow-up risks: removed settings scopes return "unknown scope"
-errors for any external caller (none in the repository). Out of scope,
-recorded in `STATUS.md`: the app loads Noto Serif SC from Google at runtime;
-`ExplicitAgentOutcome` fields are read only in tests (non-test build
-warning); the 13 headless-Edge scripts duplicate their launch setup.
-
-Sub-step 1 result (2026-10-06):
-
-- Changed: the three phase modules, `runtime/settings/release.rs` and
-  `bin/v4_release_smoke.rs` are deleted with their scopes, write actions, npm
-  script, Web methods and types and the Lumos "v3.0 发布闸" card (whose
-  `characters` prop had no other use). The readiness gate is
-  `readiness_gate`; `window_protocol` replaces `v3_transition_framework`;
-  `active_character` also fails on a broken character profile; the always-true
-  phase checks are gone. The semantic-event manifest and v4 predicate are
-  replaced by a test that maps every event type to a known schema ID.
-  `check-release-gate.mjs` reads the remaining files and checks the current
-  semantic-event contract. `BACKEND_PROTOCOL.md`, `LIFE_OS_TECHNICAL.md` and
-  `CORE_INTERNAL_BOUNDARY_STANDARD.md` drop the removed surfaces; `STATUS.md`
-  is updated with the step result.
-- Verified: `cargo check --workspace --tests` (no warning in touched files);
-  `cargo test -p elaina-core --lib` 671 passed, 27 ignored, including
-  `soak_readiness_gate_stability` (50 live-bootstrap reads, all ready); Web
-  build with all gates; Lumos settings checks; knip; deploy; the reliability
-  smoke (`ok: true`, 84 embedded assets).
-- Commit: `refactor(release): retire the v3 and v4 release gates`.
-
-Sub-step 2 result (2026-10-06):
-
-- Changed: `ops/lumos_simulation.rs` and `bin/lumos_simulation_smoke.rs`
-  (types, functions and test renamed; the unused `lumos_release_manifest` is
-  deleted), npm `smoke:lumos-simulation`, evidence IDs
-  `lumos-30day-simulation` and `lumos-protocol-acceptance` with matching
-  file names; `check-release-gate.mjs` and `LIFE_OS_TECHNICAL.md` follow.
-- Verified: `cargo check --workspace --tests`; the simulation and acceptance
-  tests; both smokes through npm (`ready=true`); release gate and docs checks.
-- Commit: `refactor(lumos): give the simulation and acceptance evidence stable names`.
-
-Sub-step 3 result (2026-10-06):
-
-- Changed: `playwright` 1.63.0 and `esbuild` (already used through Vite) are
-  dev dependencies; `scripts/lib/playwright-browser.mjs` owns the Playwright
-  launch (system browser, local hosts only) and is a knip entry. Ported to
-  current components: `check-image-generation-ui` (Radix select),
-  `check-offline-journey-ui` (journey page API), `check-window-controls-ui`
-  (entry stylesheet without the remote font import; maximize-state reads),
-  `check-loading-readiness` (window size, serialized window operations).
-  npm `check:lumos` (offline-journey and voice-runtime-mode logic) joins the
-  build gates; `check:lumos-ui` runs the 13 browser-based Lumos checks.
-- Verified: `check:lumos-ui` (13 passed, 75 s); Web build with all gates;
-  knip reports nothing new.
-- Commit: `test(lumos): revive the companion browser checks`.
-
-Result (2026-10-06):
-
-- Changed: the v3/v4 release gates, transition framework, their scopes,
-  write actions, smoke binary and Lumos card are gone; the readiness gate has
-  a stable name and only live checks; the Lumos simulation and acceptance
-  evidence have stable names; every check script that had stopped running
-  runs again and is reachable from an npm script.
-- Verified: see the sub-step records; final deploy (binary SHA-256
-  `394A277E…D084D`, verified in Startup) and the reliability smoke (`ok: true`,
-  84 embedded assets, no false flag).
-- Problems: the dead browser checks had drifted from three component changes,
-  one of them step 8's select; nothing ran them, so nothing noticed.
-- Remaining risks: recorded in `STATUS.md`: the runtime Google Fonts
-  dependency, test-module unused-import warnings and the
-  `ExplicitAgentOutcome` warning, and the repeated headless-Edge launch setup.
-- Startup sync result: deployed.
-- Commits: `refactor(release): retire the v3 and v4 release gates`,
-  `refactor(lumos): give the simulation and acceptance evidence stable names`,
-  `test(lumos): revive the companion browser checks`.
-
-### 0.3 Follow-Up: Self-Hosted UI Font
-
-Status: complete (2026-10-06).
-
-Scope: the app stops loading Noto Serif SC from Google Fonts at runtime and
-bundles it, so the UI looks the same offline and makes no network request
-for its typeface (decided by the user 2026-10-06).
-
-Baseline: `Web/src/index.css` imports Noto Serif SC 400/600/700 from
-`fonts.googleapis.com`; eleven font stacks in `index.css`, `HeaderBadges.css`,
-`LumosHandbook.css` and `LoadingScreen.tsx` name `Noto Serif SC`. Tauri sets
-no CSP. `@fontsource/noto-serif-sc` is 87 MB unpacked (every weight, woff and
-woff2); `@fontsource-variable/noto-serif-sc` is 6.4 MB and covers weights
-200-900 in unicode-range woff2 subsets, so the browser loads only the
-subsets a page uses.
-
-Design: add `@fontsource-variable/noto-serif-sc` and import it in
-`index.css`; add a `--font-serif` theme token (`Noto Serif SC Variable`, then
-an installed `Noto Serif SC` and the existing system fallbacks), and point
-every stack at the token; drop the Google import and the remote-import
-stripping in `check-window-controls-ui.mjs`. The diary HTML written by
-`runtime/diary.rs` is a standalone artifact and keeps naming system fonts.
-The first deploy grew the debug binary by 35 MB, not 6 MB: `generate_context!`
-expands in `run()` and five smoke harnesses, embedding the bundle six times
-(KaTeX fonts were already in six copies). `app_context()` in the Tauri crate
-becomes the single expansion that every caller uses.
-
-Verification: Web build with all gates; `dist` references no Google host;
-bundle and embedded-asset growth recorded; a headless check (external hosts
-unresolvable) confirms `document.fonts` loads the bundled face; the rendered
-Workbench and Lumos suites; deploy and the reliability smoke. Glyph quality
-is judged by the user.
-
-Affected surfaces: `Web/package.json` and lock file, `Web/src/index.css`,
-`Web/src/UI/HeaderBadges.css`, `Web/src/UI/LumosHandbook.css`,
-`Web/src/UI/LoadingScreen.tsx`, `Web/scripts/check-window-controls-ui.mjs`,
-`Web/scripts/check-release-gate.mjs` (no remote font host in the UI sources),
-`crates/tauri/src/{lib,main-side smoke}` context callers, `Docs/STATUS.md`.
-
-Path/OS compatibility check: no paths; the font ships inside the bundle on
-every platform.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: the binary grows by the woff2 subsets (about
-6 MB); a page using rare characters loads more subsets on first use.
-
-Result (2026-10-06):
-
-- Changed: `@fontsource-variable/noto-serif-sc` 5.3.0 is imported by
-  `index.css`; the `--font-serif` token feeds every stack; the Google import
-  is gone and `check-release-gate.mjs` rejects a remote font host in the UI
-  sources (negative-tested). `app_context()` is the only
-  `generate_context!` expansion; `run()` and the five smoke harnesses call it.
-- Verified: Web build with all gates; `dist` has no Google font reference and
-  100 Noto subsets (6.03 MB of 9.32 MB); an offline Playwright page over the
-  built `dist` loaded the face (5 subsets, all `loaded`, no failed request);
-  the six Workbench suites and `check:lumos-ui`; deploy; the reliability smoke
-  (`ok: true`, 184 embedded assets); the settings-window and native
-  companion-layout harnesses.
-- Real-run result: the debug binary went from 83.8 MB to 78.3 MB with the font
-  (one embedded copy of each asset instead of six; 118 woff2 headers).
-- Problems: the first deploy measured 118.5 MB, which exposed the six-fold
-  embedding.
-- Remaining risks: glyph rendering is judged by the user in the app.
-- Startup sync result: deployed.
-- Commit: `feat(ui): bundle the Noto Serif SC typeface`.
+when this file nears its 800-line cap; all 0.3 records are there.
 
 ### 0.4 Plan: Conversation Core
 
@@ -762,6 +542,51 @@ Visual layout and ergonomics are judged by the user.
 Rollback/follow-up risks: steps 2 and 5 rewrite most of the chat view, so the
 rendered chat suite is rewritten with them; migrations only add columns or
 indexes and an older executable ignores them.
+
+### 0.4 Step 1: Assistants And Topics By Name
+
+Status: in progress (2026-10-06).
+
+Scope: the chat vocabulary follows the target design. Behavior, storage and
+the Lumos side do not change. Drawing presets and Agent Code git workspaces
+keep their own `workspace` names.
+
+Rename map (chat only):
+
+| Area | Old | New |
+|---|---|---|
+| Domain | `ChatThread`, `ChatThreadSummary`, `ChatThreadSettings` | `ChatTopic`, `ChatTopicSummary`, `ChatSettings` |
+| Domain | `ChatWorkspace`, `ChatWorkspaceCatalog` | `Assistant`, `AssistantCatalog` |
+| Fields | `workspace_id` / `workspaceId` on topics and requests | `assistant_id` / `assistantId` |
+| Fields | `thread_id`, `thread` in accepted sends and events | `topic_id`, `topic` |
+| Service | `list_threads`, `read_thread`, `create_thread*`, `rename_thread`, `delete_thread` | `*_topic(s)` |
+| Protocol | scopes `stardust_chat_threads`, `stardust_chat_thread` | `stardust_chat_topics`, `stardust_chat_topic` |
+| Protocol | scope `stardust_chat_workspaces`, action `stardust_chat_workspaces_save` | `stardust_assistants`, `stardust_assistants_save` |
+| Web | `StardustChatThread*`, `useStardustChatWorkspaces`, `StardustChatWorkspaceSettings.tsx` | `StardustChatTopic*`, `useStardustAssistants`, `StardustAssistantSettings.tsx` |
+| Copy | 聊天区, 会话 | 助手, 话题 |
+
+The legacy `workbench.json` importer and the configuration import input keep
+reading the old JSON names through serde aliases; the export formats name
+topics.
+
+Verification: `cargo check --workspace --tests`; the Workbench service,
+repository, settings and export tests; the chat, message and resources
+protocol checks and rendered suites; Web build with all gates; deploy and the
+reliability smoke.
+
+Affected surfaces: the 32 chat files under `crates/core/src`,
+`crates/tauri/src/commands/stardust_files.rs`, `Web/src/Service`,
+`Web/src/UI`, `Web/scripts/check-stardust-{chat,chat-protocol,resources,resources-protocol}.mjs`,
+`Docs/reference/BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older frontend cannot talk to the renamed
+scopes (frontend and backend ship together in one executable).
+
+Result: pending.
 
 ## Friction Log
 
