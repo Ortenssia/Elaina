@@ -1,7 +1,7 @@
 //! Owned workbench commands; no Lumos/character history projection.
 use super::super::helpers::payload_str;
 use crate::domain::stardust::workbench::{
-    ChatModelRoute, ChatPurpose, ChatSendRequest, ChatThreadSettings, CollectionRef, ResourceRef,
+    ChatModelRoute, ChatPurpose, ChatSendRequest, ChatSettings, CollectionRef, ResourceRef,
     TranslationLanguages,
 };
 use crate::interface::command::AppCommand;
@@ -15,18 +15,18 @@ struct CreatePayload {
     _action: String,
     purpose: ChatPurpose,
     title: String,
-    settings: Option<ChatThreadSettings>,
+    settings: Option<ChatSettings>,
     #[serde(default)]
-    workspace_id: Option<String>,
+    assistant_id: Option<String>,
     #[serde(default)]
-    workspace_revision: Option<u64>,
+    assistant_revision: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SendPayload {
     #[serde(rename = "action")]
     _action: String,
-    thread_id: String,
+    topic_id: String,
     input: String,
     models: Vec<ChatModelRoute>,
     #[serde(default)]
@@ -53,25 +53,25 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match scope {
-            "stardust_chat_threads" => Some((|| {
+            "stardust_chat_topics" => Some((|| {
                 let purpose = command
                     .payload
                     .get("purpose")
                     .map(|value| serde_json::from_value::<ChatPurpose>(value.clone()))
                     .transpose()
                     .map_err(|error| AppError::Parse(format!("无效的聊天类型：{error}")))?;
-                let mut threads = self.stardust.workbench_chat()?.list_threads()?;
+                let mut topics = self.stardust.workbench_chat()?.list_topics()?;
                 if let Some(purpose) = purpose {
-                    threads.retain(|thread| thread.purpose == purpose);
+                    topics.retain(|topic| topic.purpose == purpose);
                 }
-                serde_json::to_value(threads).map_err(AppError::from)
+                serde_json::to_value(topics).map_err(AppError::from)
             })()),
-            "stardust_chat_thread" => Some((|| {
-                let thread = self
+            "stardust_chat_topic" => Some((|| {
+                let topic = self
                     .stardust
                     .workbench_chat()?
-                    .read_thread(payload_str(command, "thread_id")?)?;
-                serde_json::to_value(thread).map_err(AppError::from)
+                    .read_topic(payload_str(command, "topic_id")?)?;
+                serde_json::to_value(topic).map_err(AppError::from)
             })()),
             _ => None,
         }
@@ -100,46 +100,46 @@ impl super::super::AppRuntime {
                     "stardust_chat_create" => {
                         let payload: CreatePayload = parse_payload(command)?;
                         let config = self.current_runtime_config();
-                        let catalog = self.stardust_chat_catalog()?;
+                        let catalog = self.stardust_assistant_catalog()?;
                         let fallback_id = if payload.purpose == ChatPurpose::Translation {
-                            crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID
+                            crate::domain::stardust::workspaces::DEFAULT_CATALOG_ID
                         } else {
                             catalog.selected_id.as_str()
                         };
-                        let workspace_id = payload.workspace_id.as_deref().unwrap_or(fallback_id);
-                        let workspace = catalog.find(workspace_id)?;
+                        let assistant_id = payload.assistant_id.as_deref().unwrap_or(fallback_id);
+                        let assistant = catalog.find(assistant_id)?;
                         if payload
-                            .workspace_revision
-                            .is_some_and(|revision| revision != workspace.revision)
+                            .assistant_revision
+                            .is_some_and(|revision| revision != assistant.revision)
                         {
                             return Err(AppError::Config(
-                                "聊天工作区设置已更新，请重新加载后再创建。".into(),
+                                "助手设置已更新，请重新加载后再创建。".into(),
                             ));
                         }
                         let settings = payload.settings.unwrap_or_else(|| {
                             if payload.purpose == ChatPurpose::Chat
-                                && payload.workspace_id.is_some()
+                                && payload.assistant_id.is_some()
                             {
-                                workspace.settings.clone()
+                                assistant.settings.clone()
                             } else {
-                                config.stardust.workbench.thread_settings(payload.purpose)
+                                config.stardust.workbench.topic_settings(payload.purpose)
                             }
                         });
-                        serde_json::to_value(service.create_thread_in_workspace(
+                        serde_json::to_value(service.create_topic_for_assistant(
                             payload.purpose,
                             &payload.title,
                             settings,
-                            workspace_id,
+                            assistant_id,
                         )?)
                         .map_err(AppError::from)
                     }
-                    "stardust_chat_rename" => serde_json::to_value(service.rename_thread(
-                        payload_str(command, "thread_id")?,
+                    "stardust_chat_rename" => serde_json::to_value(service.rename_topic(
+                        payload_str(command, "topic_id")?,
                         payload_str(command, "title")?,
                     )?)
                     .map_err(AppError::from),
                     "stardust_chat_delete" => {
-                        let deleted = service.delete_thread(payload_str(command, "thread_id")?)?;
+                        let deleted = service.delete_topic(payload_str(command, "topic_id")?)?;
                         Ok(serde_json::json!({"success":true,"deleted":deleted}))
                     }
                     "stardust_chat_send" => {
@@ -155,14 +155,14 @@ impl super::super::AppRuntime {
                         };
                         serde_json::to_value(
                             service
-                                .send(&payload.thread_id, &request, &command.id)
+                                .send(&payload.topic_id, &request, &command.id)
                                 .await?,
                         )
                         .map_err(AppError::from)
                     }
                     "stardust_chat_select_response" => {
                         serde_json::to_value(service.select_response(
-                            payload_str(command, "thread_id")?,
+                            payload_str(command, "topic_id")?,
                             payload_str(command, "exchange_id")?,
                             payload_str(command, "response_id")?,
                         )?)
@@ -179,7 +179,7 @@ impl super::super::AppRuntime {
                             })
                             .transpose()?;
                         serde_json::to_value(service.cancel(
-                            payload_str(command, "thread_id")?,
+                            payload_str(command, "topic_id")?,
                             payload_str(command, "exchange_id")?,
                             response_id,
                         )?)

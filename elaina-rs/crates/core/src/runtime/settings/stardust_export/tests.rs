@@ -1,31 +1,31 @@
 use super::*;
 use crate::domain::stardust::workbench::*;
 use serde_json::json;
-fn thread() -> ChatThread {
+fn topic() -> ChatTopic {
     serde_json::from_value(json!({
-        "id":"owned-thread","workspaceId":"export-workspace","purpose":"chat","title":"<script>alert(1)</script>","settings":{},"revision":4,"createdAt":"now","updatedAt":"now",
+        "id":"owned-topic","assistantId":"export-workspace","purpose":"chat","title":"<script>alert(1)</script>","settings":{},"revision":4,"createdAt":"now","updatedAt":"now",
         "exchanges":[{"id":"exchange","input":" literal user \n<script src=evil></script>","responses":[{"id":"answer","route":{"provider":"explicit","model":"fixture"},"status":"completed","text":"```rust\nlet x = 1;\n```\n数学 $x^2$ <img src=x onerror=alert(1)>","seq":2}],"selectedResponseId":"answer","createdAt":"now"}]
     })).unwrap()
 }
 #[test]
 fn export_roundtrips_json_and_keeps_literal_markdown_and_comparison_identity() {
-    let thread = thread();
-    let (bytes, mime, extension) = chat_bytes(&thread, ChatExportFormat::Json).unwrap();
+    let topic = topic();
+    let (bytes, mime, extension) = chat_bytes(&topic, ChatExportFormat::Json).unwrap();
     assert_eq!(mime, "application/json");
     assert_eq!(extension, "json");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-        serde_json::to_value(&thread).unwrap()
+        serde_json::to_value(&topic).unwrap()
     );
-    let (bytes, _, _) = chat_bytes(&thread, ChatExportFormat::Markdown).unwrap();
+    let (bytes, _, _) = chat_bytes(&topic, ChatExportFormat::Markdown).unwrap();
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains(&thread.exchanges[0].input));
-    assert!(text.contains(&thread.exchanges[0].responses[0].text));
+    assert!(text.contains(&topic.exchanges[0].input));
+    assert!(text.contains(&topic.exchanges[0].responses[0].text));
     assert!(text.contains("explicit / fixture · completed · 已选回复"));
 }
 #[test]
 fn html_export_escapes_untrusted_text_and_has_no_active_source_markup_or_links() {
-    let (bytes, mime, extension) = chat_bytes(&thread(), ChatExportFormat::Html).unwrap();
+    let (bytes, mime, extension) = chat_bytes(&topic(), ChatExportFormat::Html).unwrap();
     let text = String::from_utf8(bytes).unwrap();
     assert_eq!(extension, "html");
     assert_eq!(mime, "text/html;charset=utf-8");
@@ -52,10 +52,10 @@ fn export_is_bounded_before_expansion_and_filename_is_a_leaf() {
 }
 #[test]
 fn export_requests_accept_native_save_flag_and_reject_client_supplied_bytes_or_path() {
-    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","thread_id":"one","format":"html","save_as":true,"expected_revision":4})).is_ok());
+    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","topic_id":"one","format":"html","save_as":true,"expected_revision":4})).is_ok());
     assert!(serde_json::from_value::<Request>(
         json!({"action":"stardust_drawing_export_original","job_id":"one","base64":"forged"})
     )
     .is_err());
-    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","thread_id":"one","format":"json","path":"arbitrary"})).is_err());
+    assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","topic_id":"one","format":"json","path":"arbitrary"})).is_err());
 }

@@ -17,7 +17,7 @@ export const DEFAULT_STARDUST_CHAT_DISPLAY: StardustChatDisplay = {
   contentWidth: "comfortable", mathEnabled: true, codeHighlight: true,
   codeWrap: false, codeLineNumbers: false,
 };
-export interface StardustChatWorkspaceSettings {
+export interface StardustAssistant {
   id: string; name: string; revision: number;
   settings: StardustChatSettings;
   display: StardustChatDisplay;
@@ -29,8 +29,8 @@ export interface StardustDrawingWorkspaceSettings {
   options: StardustDrawingOptions;
   outputDirectory: string | null;
 }
-export interface StardustChatWorkspaceCatalog {
-  revision: number; selectedId: string; workspaces: StardustChatWorkspaceSettings[];
+export interface StardustAssistantCatalog {
+  revision: number; selectedId: string; assistants: StardustAssistant[];
 }
 export interface StardustDrawingWorkspaceCatalog {
   revision: number; selectedId: string; workspaces: StardustDrawingWorkspaceSettings[];

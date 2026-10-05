@@ -72,7 +72,7 @@ async fn rejected(
 ) -> Result<()> {
     let stage = command_stage(&payload);
     let before = std::fs::read(root.join("Config/setting.yaml"))?;
-    let chat_before = read(runtime, "stardust_chat_workspaces").await?;
+    let chat_before = read(runtime, "stardust_assistants").await?;
     let result = runtime
         .dispatch(
             AppCommand::new(
@@ -105,7 +105,7 @@ async fn rejected(
         &format!("[{stage}] rejected command changed settings bytes"),
     )?;
     require(
-        chat_before == read(runtime, "stardust_chat_workspaces").await?,
+        chat_before == read(runtime, "stardust_assistants").await?,
         &format!("[{stage}] rejected command changed the stored chat catalog"),
     )
 }
@@ -128,21 +128,21 @@ fn decoded(export: &Value) -> Result<Vec<u8>> {
 }
 pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
     let baseline = load_runtime_config(&root.join("Config"))?;
-    let mut thread_id = None;
+    let mut topic_id = None;
     let mut job_id = None;
     let result=async {
         let original=read(runtime,"runtime_config").await?;
-        let original_chat=read(runtime,"stardust_chat_workspaces").await?;
-        let mut chat=original_chat.clone();let mut workspace=chat["workspaces"][0].clone();
+        let original_chat=read(runtime,"stardust_assistants").await?;
+        let mut chat=original_chat.clone();let mut workspace=chat["assistants"][0].clone();
         workspace["id"]=json!("native-chat-workspace");workspace["name"]=json!("原始记录导出工作区");workspace["revision"]=json!(1);
         workspace["settings"]["systemPrompt"]=json!("  workspace prompt literal\n");workspace["display"]["fontSize"]=json!(20);workspace["display"]["codeWrap"]=json!(true);
         workspace["outputDirectory"]=json!(root.to_string_lossy());
-        chat["workspaces"].as_array_mut().unwrap().push(workspace);chat["selectedId"]=json!("native-chat-workspace");
-        let saved_chat=write(runtime,json!({"action":"stardust_chat_workspaces_save","catalog":chat,"expected_revision":original_chat["revision"]})).await?;
+        chat["assistants"].as_array_mut().unwrap().push(workspace);chat["selectedId"]=json!("native-chat-workspace");
+        let saved_chat=write(runtime,json!({"action":"stardust_assistants_save","catalog":chat,"expected_revision":original_chat["revision"]})).await?;
         require(saved_chat["revision"].as_u64()==original_chat["revision"].as_u64().map(|n|n+1),"chat catalog revision did not advance")?;
-        rejected(runtime,root,json!({"action":"stardust_chat_workspaces_save","catalog":chat,"expected_revision":original_chat["revision"]}),"工作区设置已被其他操作修改").await?;
-        let mut invalid=saved_chat.clone();invalid["workspaces"][0]["display"]["fontSize"]=json!(1000);
-        rejected(runtime,root,json!({"action":"stardust_chat_workspaces_save","catalog":invalid,"expected_revision":saved_chat["revision"]}),"无效的聊天显示设置").await?;
+        rejected(runtime,root,json!({"action":"stardust_assistants_save","catalog":chat,"expected_revision":original_chat["revision"]}),"工作区设置已被其他操作修改").await?;
+        let mut invalid=saved_chat.clone();invalid["assistants"][0]["display"]["fontSize"]=json!(1000);
+        rejected(runtime,root,json!({"action":"stardust_assistants_save","catalog":invalid,"expected_revision":saved_chat["revision"]}),"无效的聊天显示设置").await?;
         let original_drawing=read(runtime,"stardust_drawing_workspaces").await?;
         let mut drawing=original_drawing.clone();let mut workspace=drawing["workspaces"][0].clone();
         workspace["id"]=json!("native-drawing-workspace");workspace["name"]=json!("原始图片工作区");workspace["revision"]=json!(1);workspace["options"]=json!({"size":"1024x1024","quality":"high"});
@@ -152,24 +152,24 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         let saved_drawing=write(runtime,json!({"action":"stardust_drawing_workspaces_save","catalog":drawing,"expected_revision":original_drawing["revision"]})).await?;
         let after=read(runtime,"runtime_config").await?;
         require(without_catalogs(original.clone())==without_catalogs(after.clone()),"workspace save touched unrelated domains")?;
-        require(read(runtime,"stardust_chat_workspaces").await?==saved_chat,"drawing write erased chat catalog")?;
+        require(read(runtime,"stardust_assistants").await?==saved_chat,"drawing write erased chat catalog")?;
         let reopened=serde_json::to_value(load_runtime_config(&root.join("Config"))?)?;
         require(reopened==after,"settings reopen differs from authoritative publication")?;
         let mut global=after["stardust"].clone();global["workbench"]["chatWorkspaces"]=original_chat;global["workbench"]["drawingWorkspaces"]=original_drawing;
         let global=write(runtime,json!({"action":"save_stardust_config","stardust":global,"expected_stardust":after["stardust"]})).await?;
-        require(global["stardust"]["workbench"].get("chatWorkspaces").is_none() && global["stardust"]["workbench"].get("drawingWorkspaces").is_none() && read(runtime,"stardust_chat_workspaces").await?==saved_chat && read(runtime,"stardust_drawing_workspaces").await?==saved_drawing,"global editor overwrote catalog owner preferences")?;
+        require(global["stardust"]["workbench"].get("chatWorkspaces").is_none() && global["stardust"]["workbench"].get("drawingWorkspaces").is_none() && read(runtime,"stardust_assistants").await?==saved_chat && read(runtime,"stardust_drawing_workspaces").await?==saved_drawing,"global editor overwrote catalog owner preferences")?;
         let settings_file=std::fs::read_to_string(root.join("Config/setting.yaml"))?;
         require(!settings_file.contains("chatWorkspaces") && !settings_file.contains("drawingWorkspaces"),"settings file still carries a workspace catalog")?;
-        let thread=write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"原始导出 <script>alert(1)</script>","workspace_id":"native-chat-workspace","workspace_revision":1})).await?;
-        let id=thread["id"].as_str().ok_or_else(||AppError::Other("missing thread id".into()))?.to_string();thread_id=Some(id.clone());
-        require(thread["workspaceId"]=="native-chat-workspace" && thread["settings"]["systemPrompt"]=="  workspace prompt literal\n","chat admission did not capture workspace/default snapshot")?;
-        rejected(runtime,root,json!({"action":"stardust_chat_create","purpose":"chat","title":"must not create","workspace_id":"missing-workspace"}),"不存在").await?;
+        let topic=write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"原始导出 <script>alert(1)</script>","assistant_id":"native-chat-workspace","assistant_revision":1})).await?;
+        let id=topic["id"].as_str().ok_or_else(||AppError::Other("missing topic id".into()))?.to_string();topic_id=Some(id.clone());
+        require(topic["assistantId"]=="native-chat-workspace" && topic["settings"]["systemPrompt"]=="  workspace prompt literal\n","chat admission did not capture workspace/default snapshot")?;
+        rejected(runtime,root,json!({"action":"stardust_chat_create","purpose":"chat","title":"must not create","assistant_id":"missing-workspace"}),"不存在").await?;
         let mut original_json_export=None;
         for format in ["markdown","json","html"] {
-            let export=write(runtime,json!({"action":"stardust_chat_export","thread_id":id,"format":format,"expected_revision":thread["revision"]})).await?;
+            let export=write(runtime,json!({"action":"stardust_chat_export","topic_id":id,"format":format,"expected_revision":topic["revision"]})).await?;
             let bytes=decoded(&export)?;
-            require(export["sourceId"]==id && export["sourceRevision"]==thread["revision"] && export["outputDirectory"]==root.to_string_lossy().as_ref(),"chat export identity/directory mismatch")?;
-            if format=="json" {require(serde_json::from_slice::<Value>(&bytes)?==thread,"JSON export differs from durable thread")?;original_json_export=Some(bytes.clone());}
+            require(export["sourceId"]==id && export["sourceRevision"]==topic["revision"] && export["outputDirectory"]==root.to_string_lossy().as_ref(),"chat export identity/directory mismatch")?;
+            if format=="json" {require(serde_json::from_slice::<Value>(&bytes)?==topic,"JSON export differs from durable topic")?;original_json_export=Some(bytes.clone());}
             if format=="html" {let html=std::str::from_utf8(&bytes).map_err(|e|AppError::Parse(e.to_string()))?;require(!html.contains("<script>") && html.contains("&lt;script&gt;"),"HTML export allowed active source markup")?;}
         }
         let now=chrono::Utc::now().to_rfc3339();let id=new_protocol_id("workspace-drawing");job_id=Some(id.clone());
@@ -192,21 +192,21 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         }
         rejected(runtime,root,json!({"action":"stardust_drawing_export_original","job_id":id,"workspace_id":"native-other-drawing-workspace","expected_revision":original_job["revision"]}),"图片不属于").await?;
         require(command(runtime,CommandKind::SettingsRead,json!({"scope":"stardust_drawing_job","job_id":id})).await?==original_job,"orphan export changed immutable job")?;
-        let mut without_workspace=saved_chat.clone();without_workspace["workspaces"].as_array_mut().unwrap().retain(|w|w["id"]!="native-chat-workspace");without_workspace["selectedId"]=json!("default");
-        write(runtime,json!({"action":"stardust_chat_workspaces_save","catalog":without_workspace,"expected_revision":saved_chat["revision"]})).await?;
-        let preserved=command(runtime,CommandKind::SettingsRead,json!({"scope":"stardust_chat_thread","thread_id":thread_id})).await?;
-        require(preserved==thread,"removed workspace changed historical thread")?;
-        let orphan_export=write(runtime,json!({"action":"stardust_chat_export","thread_id":thread_id,"format":"json","expected_revision":thread["revision"]})).await?;
-        require(orphan_export["sourceId"]==thread["id"] && orphan_export["sourceRevision"]==thread["revision"],"orphan workspace export source/revision changed")?;
+        let mut without_workspace=saved_chat.clone();without_workspace["assistants"].as_array_mut().unwrap().retain(|w|w["id"]!="native-chat-workspace");without_workspace["selectedId"]=json!("default");
+        write(runtime,json!({"action":"stardust_assistants_save","catalog":without_workspace,"expected_revision":saved_chat["revision"]})).await?;
+        let preserved=command(runtime,CommandKind::SettingsRead,json!({"scope":"stardust_chat_topic","topic_id":topic_id})).await?;
+        require(preserved==topic,"removed workspace changed historical topic")?;
+        let orphan_export=write(runtime,json!({"action":"stardust_chat_export","topic_id":topic_id,"format":"json","expected_revision":topic["revision"]})).await?;
+        require(orphan_export["sourceId"]==topic["id"] && orphan_export["sourceRevision"]==topic["revision"],"orphan workspace export source/revision changed")?;
         // Compare the same authoritative serializer before/after removal. A
-        // transport Value may order JSON object keys differently from ChatThread.
+        // transport Value may order JSON object keys differently from ChatTopic.
         let original_json_export=original_json_export.ok_or_else(||AppError::Other("workspace fixture did not capture original JSON export".into()))?;
         require(decoded(&orphan_export)?==original_json_export,"orphan workspace JSON export changed after preference removal")?;
         Ok::<Value,AppError>(json!({"named_workspaces_persisted":true,"catalog_cas_stale_byte_identical":true,"display_validation":true,"owner_isolation":true,"authoritative_reopen":true,"global_editor_preserves_catalogs":true,"chat_catalog_in_postgres":true,"drawing_catalog_in_postgres":true,"chat_workspace_snapshot":true,"chat_exports_all_formats":true,"html_escaped":true,"original_png_bytes":true,"cross_workspace_export_rejected":true,"removed_workspace_retains_history":true,"removed_drawing_workspace_exports_original":true}))
     }.await;
     let restored = async {
-        if let Some(id) = thread_id {
-            runtime.stardust.workbench_chat()?.delete_thread(&id)?;
+        if let Some(id) = topic_id {
+            runtime.stardust.workbench_chat()?.delete_topic(&id)?;
         }
         if let Some(id) = job_id {
             runtime.stardust.drawing()?.delete(&id)?;

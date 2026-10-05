@@ -8,10 +8,10 @@ use serde::Deserialize;
 
 use super::{to_json, PostgresWorkbenchRepository};
 use crate::domain::stardust::workbench::{
-    ChatResponseStatus, ChatThread, ChatThreadSettings, RESTART_INTERRUPTED_MESSAGE,
+    ChatResponseStatus, ChatTopic, ChatSettings, RESTART_INTERRUPTED_MESSAGE,
 };
 use crate::infra::database::postgres::PgExecutor;
-use crate::domain::stardust::workspaces::{validate_workspace_id, ChatDisplayPreferences};
+use crate::domain::stardust::workspaces::{validate_catalog_id, ChatDisplayPreferences};
 use crate::{AppError, Result};
 
 const LEGACY_SCHEMA: &str = "elaina.stardust.workbench.v1";
@@ -22,7 +22,7 @@ const MAX_LEGACY_BYTES: u64 = 64 * 1024 * 1024;
 struct LegacyCatalog {
     schema_id: String,
     version: u32,
-    threads: BTreeMap<String, ChatThread>,
+    threads: BTreeMap<String, ChatTopic>,
 }
 
 /// What one legacy import did.
@@ -61,27 +61,27 @@ impl PostgresWorkbenchRepository {
             )));
         }
         let mut threads = Vec::with_capacity(catalog.threads.len());
-        for (id, thread) in catalog.threads {
-            if id != thread.id {
+        for (id, topic) in catalog.threads {
+            if id != topic.id {
                 return Err(AppError::Config(format!(
-                    "{} has a thread stored under the wrong id '{id}'",
+                    "{} has a topic stored under the wrong id '{id}'",
                     path.display()
                 )));
             }
-            validate_workspace_id(&thread.workspace_id)?;
-            threads.push(thread);
+            validate_catalog_id(&topic.assistant_id)?;
+            threads.push(topic);
         }
         threads.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
-        for mut thread in threads {
-            if self.topic_exists(&thread.id)? {
+        for mut topic in threads {
+            if self.topic_exists(&topic.id)? {
                 report.skipped += 1;
                 continue;
             }
-            if self.ensure_import_owner(&thread.workspace_id)? {
+            if self.ensure_import_owner(&topic.assistant_id)? {
                 report.archived_owners += 1;
             }
-            interrupt_active(&mut thread);
-            self.insert_topic(&thread)?;
+            interrupt_active(&mut topic);
+            self.insert_topic(&topic)?;
             report.imported += 1;
         }
         let target = imported_path(path);
@@ -111,7 +111,7 @@ impl PostgresWorkbenchRepository {
              ON CONFLICT (id) DO NOTHING",
             &[
                 &id,
-                &to_json(&ChatThreadSettings::default())?,
+                &to_json(&ChatSettings::default())?,
                 &to_json(&ChatDisplayPreferences::default())?,
                 &now,
             ],
@@ -121,9 +121,9 @@ impl PostgresWorkbenchRepository {
 }
 
 /// No worker survives the restart that precedes an import.
-fn interrupt_active(thread: &mut ChatThread) {
+fn interrupt_active(topic: &mut ChatTopic) {
     let mut changed = false;
-    for response in thread
+    for response in topic
         .exchanges
         .iter_mut()
         .flat_map(|exchange| &mut exchange.responses)
@@ -136,8 +136,8 @@ fn interrupt_active(thread: &mut ChatThread) {
         }
     }
     if changed {
-        thread.revision += 1;
-        thread.updated_at = chrono::Utc::now().to_rfc3339();
+        topic.revision += 1;
+        topic.updated_at = chrono::Utc::now().to_rfc3339();
     }
 }
 
@@ -162,7 +162,7 @@ pub(super) fn imported_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::domain::stardust::workbench::{ChatExchange, ChatPurpose, ChatResponse};
-    use crate::domain::stardust::workspaces::ChatWorkspaceCatalog;
+    use crate::domain::stardust::workspaces::AssistantCatalog;
     use serde_json::json;
 
     struct Dir(PathBuf);
@@ -184,15 +184,15 @@ mod tests {
 
     fn seeded() -> PostgresWorkbenchRepository {
         let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
-        repo.import_chat_catalog(&ChatWorkspaceCatalog::default())
+        repo.import_assistant_catalog(&AssistantCatalog::default())
             .unwrap();
         repo
     }
 
-    fn thread(id: &str, workspace: &str, status: ChatResponseStatus) -> ChatThread {
-        ChatThread {
+    fn topic(id: &str, workspace: &str, status: ChatResponseStatus) -> ChatTopic {
+        ChatTopic {
             id: id.into(),
-            workspace_id: workspace.into(),
+            assistant_id: workspace.into(),
             purpose: ChatPurpose::Chat,
             title: id.into(),
             settings: Default::default(),
@@ -223,7 +223,7 @@ mod tests {
         }
     }
 
-    fn write_catalog(path: &Path, threads: &[ChatThread]) {
+    fn write_catalog(path: &Path, threads: &[ChatTopic]) {
         let threads: serde_json::Map<String, serde_json::Value> = threads
             .iter()
             .map(|t| (t.id.clone(), serde_json::to_value(t).unwrap()))
@@ -242,8 +242,8 @@ mod tests {
     fn imports_recovers_active_responses_and_keeps_removed_owners() {
         let repo = seeded();
         let dir = Dir::new();
-        let done = thread("done", "default", ChatResponseStatus::Completed);
-        let active = thread("running", "removed-workspace", ChatResponseStatus::Running);
+        let done = topic("done", "default", ChatResponseStatus::Completed);
+        let active = topic("running", "removed-workspace", ChatResponseStatus::Running);
         write_catalog(&dir.file(), &[done.clone(), active]);
         let report = repo.import_legacy_chat_file(&dir.file()).unwrap();
         assert_eq!(
@@ -264,9 +264,9 @@ mod tests {
         assert_eq!(response.status, ChatResponseStatus::Interrupted);
         assert_eq!((response.seq, recovered.revision), (3, 4));
         assert_eq!(response.text, "partial");
-        assert_eq!(recovered.workspace_id, "removed-workspace");
+        assert_eq!(recovered.assistant_id, "removed-workspace");
         // The archived owner is not an active workspace.
-        let catalog = repo.chat_catalog().unwrap().unwrap();
+        let catalog = repo.assistant_catalog().unwrap().unwrap();
         assert!(catalog.find("removed-workspace").is_err());
     }
 
@@ -278,8 +278,8 @@ mod tests {
             repo.import_legacy_chat_file(&dir.file()).unwrap(),
             LegacyChatImport::default()
         );
-        let first = thread("a", "default", ChatResponseStatus::Completed);
-        let second = thread("bb", "default", ChatResponseStatus::Completed);
+        let first = topic("a", "default", ChatResponseStatus::Completed);
+        let second = topic("bb", "default", ChatResponseStatus::Completed);
         repo.insert_topic(&first).unwrap();
         write_catalog(&dir.file(), &[first, second]);
         std::fs::write(dir.0.join("workbench.json.imported"), b"older").unwrap();

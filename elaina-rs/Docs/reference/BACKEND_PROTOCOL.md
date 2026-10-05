@@ -589,34 +589,40 @@ envelopes. Social connectors (`SOCIAL_ACCOUNT_AGENT_PLAN.md`, paused) normalize
 authorized messages into command envelopes and never expose raw shell, git or
 filesystem control.
 
-### 12.3. Stardust Workspace Catalogs
+### 12.3. Stardust Assistant And Drawing Preset Catalogs
 
-Named Stardust workspaces are settings scopes with catalog-level
-compare-and-swap.
+Chat assistants and drawing presets are settings scopes with catalog-level
+compare-and-swap. Chat topics belong to an assistant (`assistantId`); chat
+topic commands use `topic_id` (`stardust_chat_topics`, `stardust_chat_topic`,
+`stardust_chat_create` with optional `assistant_id` and `assistant_revision`,
+`stardust_chat_send`, `stardust_chat_rename`, `stardust_chat_delete`,
+`stardust_chat_select_response`, `stardust_chat_cancel`, `stardust_chat_export`),
+and response events carry `topic_id`.
 
 | Command | Storage | Payload |
 |---|---|---|
-| `settings_read` scope `stardust_chat_workspaces` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, workspaces:[{id, name, revision, settings, display, outputDirectory}]}` |
-| `settings_write` action `stardust_chat_workspaces_save` with `catalog` and `expected_revision` | same | the saved catalog |
-| `settings_read` scope `stardust_drawing_workspaces`, `settings_write` action `stardust_drawing_workspaces_save` | PostgreSQL (`workbench_drawing_presets`, `workbench_drawing_preset_catalog`) | drawing catalog of the same shape: `{revision, selectedId, workspaces:[{id, name, revision, defaultModel, options, outputDirectory}]}` |
+| `settings_read` scope `stardust_assistants` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, assistants:[{id, name, revision, settings, display, outputDirectory}]}` |
+| `settings_write` action `stardust_assistants_save` with `catalog` and `expected_revision` | same | the saved catalog |
+| `settings_read` scope `stardust_drawing_workspaces`, `settings_write` action `stardust_drawing_workspaces_save` | PostgreSQL (`workbench_drawing_presets`, `workbench_drawing_preset_catalog`) | `{revision, selectedId, workspaces:[...]}` |
 
 Rules:
 
 - `expected_revision` and `catalog.revision` must both equal the stored
   catalog revision; otherwise the save is rejected as stale and nothing changes.
-- A workspace keeps its revision when unchanged, gets the next revision when
+- An entry keeps its revision when unchanged, gets the next revision when
   edited, and must arrive with revision 1 when new.
-- The catalog keeps the `default` workspace, selects an existing workspace and
-  holds at most 32.
-- Removing a workspace archives it: its topics or drawing jobs keep their owner
-  id and are shown under the default workspace. Adding the same id again
-  restores it with a revision above the archived one.
+- A catalog keeps its `default` entry, selects an existing entry and holds at
+  most 32.
+- Removing an entry archives it: its topics or drawing jobs keep their owner id
+  and are shown under the default entry. Adding the same id again restores it
+  with a revision above the archived one.
 - The global Stardust settings payload (`save_stardust_config`) carries
   neither `chatWorkspaces` nor `drawingWorkspaces`; a value sent there is
   ignored.
 - On the first start after upgrading, each catalog in `setting.yaml` (or one
   seeded from the legacy chat or drawing defaults) is imported once; the file
-  stops carrying it at its next save.
+  stops carrying it at its next save. The legacy chat catalog lists its entries
+  under `workspaces`.
 
 ## 13. Plugin Descriptors
 

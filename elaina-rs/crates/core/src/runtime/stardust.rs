@@ -264,7 +264,7 @@ impl super::AppRuntime {
             .stardust
             .workbench
             .legacy_chat_workspace_catalog();
-        if store.import_chat_catalog(&legacy)? {
+        if store.import_assistant_catalog(&legacy)? {
             tracing::info!("Imported the chat workspace catalog into PostgreSQL");
         }
         let legacy_drawing = self

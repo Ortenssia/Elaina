@@ -1,8 +1,8 @@
-//! Stardust workbench defaults. New threads capture these independently of
+//! Stardust workbench defaults. New topics capture these independently of
 //! chapter generation and Lumos policy; provider credentials remain shared.
-use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatThreadSettings};
+use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatSettings};
 use crate::domain::stardust::workspaces::{
-    validate_models, ChatWorkspaceCatalog, DrawingWorkspaceCatalog,
+    validate_models, AssistantCatalog, DrawingWorkspaceCatalog,
 };
 use crate::interface::stardust_agent::AgentModelRoute;
 use crate::interface::stardust_code::CodeModelRoute;
@@ -21,7 +21,7 @@ pub struct StardustWorkbenchConfig {
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
-    pub legacy_chat_workspaces: ChatWorkspaceCatalog,
+    pub legacy_chat_workspaces: AssistantCatalog,
     #[serde(skip_serializing)]
     pub legacy_drawing_workspaces: DrawingWorkspaceCatalog,
 }
@@ -39,7 +39,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             agent: StardustAgentDefaults,
             code: StardustCodeDefaults,
             #[serde(default, deserialize_with = "present_catalog")]
-            chat_workspaces: Option<ChatWorkspaceCatalog>,
+            chat_workspaces: Option<AssistantCatalog>,
             #[serde(default, deserialize_with = "present_catalog")]
             drawing_workspaces: Option<DrawingWorkspaceCatalog>,
         }
@@ -50,8 +50,8 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
         }
         let wire = Wire::deserialize(deserializer)?;
         let legacy_chat_workspaces = wire.chat_workspaces.unwrap_or_else(|| {
-            let mut catalog = ChatWorkspaceCatalog::default();
-            catalog.workspaces[0].settings = ChatThreadSettings {
+            let mut catalog = AssistantCatalog::default();
+            catalog.assistants[0].settings = ChatSettings {
                 models: wire.chat.default_models.clone(),
                 system_prompt: wire.chat.system_prompt.clone(),
                 max_context_messages: wire.chat.max_context_messages,
@@ -134,7 +134,7 @@ impl StardustWorkbenchConfig {
     /// The chat catalog to import into PostgreSQL when none is stored yet.
     /// An absent legacy catalog is seeded from the legacy chat defaults during
     /// deserialization; an intentional empty model selection remains empty.
-    pub fn legacy_chat_workspace_catalog(&self) -> ChatWorkspaceCatalog {
+    pub fn legacy_chat_workspace_catalog(&self) -> AssistantCatalog {
         self.legacy_chat_workspaces.clone()
     }
     /// The drawing catalog to import into PostgreSQL when none is stored yet,
@@ -142,15 +142,15 @@ impl StardustWorkbenchConfig {
     pub fn legacy_drawing_workspace_catalog(&self) -> DrawingWorkspaceCatalog {
         self.legacy_drawing_workspaces.clone()
     }
-    pub fn thread_settings(&self, purpose: ChatPurpose) -> ChatThreadSettings {
+    pub fn topic_settings(&self, purpose: ChatPurpose) -> ChatSettings {
         match purpose {
-            ChatPurpose::Chat => ChatThreadSettings {
+            ChatPurpose::Chat => ChatSettings {
                 models: self.chat.default_models.clone(),
                 system_prompt: self.chat.system_prompt.clone(),
                 max_context_messages: self.chat.max_context_messages,
                 ..Default::default()
             },
-            ChatPurpose::Translation => ChatThreadSettings {
+            ChatPurpose::Translation => ChatSettings {
                 models: self.translation.default_models.clone(),
                 source_language: self.translation.source_language.clone(),
                 target_language: self.translation.target_language.clone(),
@@ -238,18 +238,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_defaults_and_new_thread_ownership_are_independent() {
+    fn legacy_defaults_and_new_topic_ownership_are_independent() {
         let mut config: StardustWorkbenchConfig = serde_json::from_str("{}").unwrap();
         config.validate().unwrap();
-        assert!(config.thread_settings(ChatPurpose::Chat).models.is_empty());
+        assert!(config.topic_settings(ChatPurpose::Chat).models.is_empty());
         config.chat.system_prompt = "literal user prompt".into();
         config.chat.default_models.push(ChatModelRoute {
             provider: "owned".into(),
             model: "chat".into(),
             thinking_mode: None,
         });
-        let chat = config.thread_settings(ChatPurpose::Chat);
-        let translation = config.thread_settings(ChatPurpose::Translation);
+        let chat = config.topic_settings(ChatPurpose::Chat);
+        let translation = config.topic_settings(ChatPurpose::Translation);
         assert_eq!(chat.system_prompt, "literal user prompt");
         assert!(translation.system_prompt.is_empty());
         assert!(translation.models.is_empty());

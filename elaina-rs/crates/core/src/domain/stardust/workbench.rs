@@ -23,14 +23,14 @@ pub struct ChatModelRoute {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChatThreadSettings {
+pub struct ChatSettings {
     pub models: Vec<ChatModelRoute>,
     pub system_prompt: String,
     pub max_context_messages: usize,
     pub source_language: String,
     pub target_language: String,
 }
-impl Default for ChatThreadSettings {
+impl Default for ChatSettings {
     fn default() -> Self {
         Self {
             models: vec![],
@@ -101,13 +101,14 @@ pub struct ChatExchange {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChatThread {
+pub struct ChatTopic {
     pub id: String,
-    #[serde(default = "default_workspace_id")]
-    pub workspace_id: String,
+    /// `workspaceId` is the name in the legacy `workbench.json` import input.
+    #[serde(default = "default_assistant_id", alias = "workspaceId")]
+    pub assistant_id: String,
     pub purpose: ChatPurpose,
     pub title: String,
-    pub settings: ChatThreadSettings,
+    pub settings: ChatSettings,
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
@@ -115,10 +116,10 @@ pub struct ChatThread {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChatThreadSummary {
+pub struct ChatTopicSummary {
     pub id: String,
-    #[serde(default = "default_workspace_id")]
-    pub workspace_id: String,
+    #[serde(default = "default_assistant_id")]
+    pub assistant_id: String,
     pub purpose: ChatPurpose,
     pub title: String,
     pub revision: u64,
@@ -127,18 +128,18 @@ pub struct ChatThreadSummary {
     pub exchange_count: usize,
     pub active_responses: usize,
 }
-impl From<&ChatThread> for ChatThreadSummary {
-    fn from(thread: &ChatThread) -> Self {
+impl From<&ChatTopic> for ChatTopicSummary {
+    fn from(topic: &ChatTopic) -> Self {
         Self {
-            id: thread.id.clone(),
-            workspace_id: thread.workspace_id.clone(),
-            purpose: thread.purpose,
-            title: thread.title.clone(),
-            revision: thread.revision,
-            created_at: thread.created_at.clone(),
-            updated_at: thread.updated_at.clone(),
-            exchange_count: thread.exchanges.len(),
-            active_responses: thread
+            id: topic.id.clone(),
+            assistant_id: topic.assistant_id.clone(),
+            purpose: topic.purpose,
+            title: topic.title.clone(),
+            revision: topic.revision,
+            created_at: topic.created_at.clone(),
+            updated_at: topic.updated_at.clone(),
+            exchange_count: topic.exchanges.len(),
+            active_responses: topic
                 .exchanges
                 .iter()
                 .flat_map(|exchange| &exchange.responses)
@@ -147,7 +148,7 @@ impl From<&ChatThread> for ChatThreadSummary {
         }
     }
 }
-fn default_workspace_id() -> String {
+fn default_assistant_id() -> String {
     "default".into()
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,9 +170,9 @@ pub struct ChatSendRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ChatSendAccepted {
-    pub thread_id: String,
+    pub topic_id: String,
     pub exchange_id: String,
     pub response_ids: Vec<String>,
     pub revision: u64,
-    pub thread: ChatThread,
+    pub topic: ChatTopic,
 }

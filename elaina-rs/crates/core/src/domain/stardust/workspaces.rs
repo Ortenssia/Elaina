@@ -1,16 +1,16 @@
 //! Named Stardust workspace preferences: the chat catalog (stored as
 //! assistants) and the drawing catalog (stored as drawing presets), with their
 //! validation and save rules. Journals retain immutable ownership; deleting a
-//! preference never deletes its historical threads or images.
-use crate::domain::stardust::workbench::{ChatModelRoute, ChatThreadSettings};
+//! preference never deletes its historical topics or images.
+use crate::domain::stardust::workbench::{ChatModelRoute, ChatSettings};
 use crate::interface::stardust_drawing::{DrawingOptions, DrawingRoute};
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-pub const DEFAULT_WORKSPACE_ID: &str = "default";
-pub fn default_workspace_id() -> String {
-    DEFAULT_WORKSPACE_ID.into()
+pub const DEFAULT_CATALOG_ID: &str = "default";
+pub fn default_catalog_id() -> String {
+    DEFAULT_CATALOG_ID.into()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,11 +43,11 @@ impl Default for ChatDisplayPreferences {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChatWorkspace {
+pub struct Assistant {
     pub id: String,
     pub name: String,
     pub revision: u64,
-    pub settings: ChatThreadSettings,
+    pub settings: ChatSettings,
     #[serde(default)]
     pub display: ChatDisplayPreferences,
     #[serde(default)]
@@ -68,10 +68,12 @@ pub struct DrawingWorkspace {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ChatWorkspaceCatalog {
+pub struct AssistantCatalog {
     pub revision: u64,
     pub selected_id: String,
-    pub workspaces: Vec<ChatWorkspace>,
+    /// `workspaces` is the name in the legacy configuration import input.
+    #[serde(alias = "workspaces")]
+    pub assistants: Vec<Assistant>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -80,16 +82,16 @@ pub struct DrawingWorkspaceCatalog {
     pub selected_id: String,
     pub workspaces: Vec<DrawingWorkspace>,
 }
-impl Default for ChatWorkspaceCatalog {
+impl Default for AssistantCatalog {
     fn default() -> Self {
         Self {
             revision: 1,
-            selected_id: default_workspace_id(),
-            workspaces: vec![ChatWorkspace {
-                id: default_workspace_id(),
+            selected_id: default_catalog_id(),
+            assistants: vec![Assistant {
+                id: default_catalog_id(),
                 name: "默认聊天工作区".into(),
                 revision: 1,
-                settings: ChatThreadSettings::default(),
+                settings: ChatSettings::default(),
                 display: ChatDisplayPreferences::default(),
                 output_directory: None,
             }],
@@ -100,9 +102,9 @@ impl Default for DrawingWorkspaceCatalog {
     fn default() -> Self {
         Self {
             revision: 1,
-            selected_id: default_workspace_id(),
+            selected_id: default_catalog_id(),
             workspaces: vec![DrawingWorkspace {
-                id: default_workspace_id(),
+                id: default_catalog_id(),
                 name: "默认绘图工作区".into(),
                 revision: 1,
                 default_model: None,
@@ -112,7 +114,7 @@ impl Default for DrawingWorkspaceCatalog {
         }
     }
 }
-pub fn validate_workspace_id(id: &str) -> Result<()> {
+pub fn validate_catalog_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -135,7 +137,7 @@ fn validate_catalog<'a>(
     }
     let mut ids = HashSet::new();
     for (id, name, revision) in entries {
-        validate_workspace_id(id)?;
+        validate_catalog_id(id)?;
         if revision == 0
             || name.trim().is_empty()
             || name.chars().count() > 80
@@ -147,7 +149,7 @@ fn validate_catalog<'a>(
     }
     if ids.is_empty()
         || ids.len() > 32
-        || !ids.contains(DEFAULT_WORKSPACE_ID)
+        || !ids.contains(DEFAULT_CATALOG_ID)
         || !ids.contains(selected)
     {
         return Err(AppError::Config(
@@ -167,16 +169,16 @@ fn validate_directory(directory: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
-impl ChatWorkspaceCatalog {
+impl AssistantCatalog {
     pub fn validate(&self) -> Result<()> {
         validate_catalog(
             self.revision,
             &self.selected_id,
-            self.workspaces
+            self.assistants
                 .iter()
                 .map(|w| (w.id.as_str(), w.name.as_str(), w.revision)),
         )?;
-        for workspace in &self.workspaces {
+        for workspace in &self.assistants {
             validate_directory(workspace.output_directory.as_deref())?;
             validate_models(&workspace.settings.models)?;
             let settings = &workspace.settings;
@@ -208,8 +210,8 @@ impl ChatWorkspaceCatalog {
         }
         Ok(())
     }
-    pub fn find(&self, id: &str) -> Result<&ChatWorkspace> {
-        self.workspaces
+    pub fn find(&self, id: &str) -> Result<&Assistant> {
+        self.assistants
             .iter()
             .find(|w| w.id == id)
             .ok_or_else(|| AppError::NotFound(format!("聊天工作区 '{id}' 不存在")))
@@ -295,21 +297,21 @@ fn rebase_revisions<W: Serialize>(
     }
     Ok(())
 }
-impl ChatWorkspaceCatalog {
+impl AssistantCatalog {
     /// Applies a client save to this (current) catalog: catalog CAS plus
     /// per-workspace revisions (`rebase_revisions`).
     pub fn apply_save(
         &self,
-        mut incoming: ChatWorkspaceCatalog,
+        mut incoming: AssistantCatalog,
         expected_revision: u64,
-    ) -> Result<ChatWorkspaceCatalog> {
+    ) -> Result<AssistantCatalog> {
         if self.revision != expected_revision || incoming.revision != expected_revision {
             return Err(catalog_stale());
         }
         incoming.validate()?;
         rebase_revisions(
-            &self.workspaces,
-            &mut incoming.workspaces,
+            &self.assistants,
+            &mut incoming.assistants,
             |w| (w.id.as_str(), w.revision),
             |w, revision| w.revision = revision,
         )?;

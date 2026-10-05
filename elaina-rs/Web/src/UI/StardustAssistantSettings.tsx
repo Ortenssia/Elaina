@@ -1,29 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModelChoiceGroup } from "../Service/settings/modelRoutePolicy";
-import type { StardustChatWorkspaceSettings as Workspace } from "../Service/stardustWorkspaceTypes";
+import type { StardustAssistant as Assistant } from "../Service/stardustWorkspaceTypes";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
 
-export default function StardustChatWorkspaceSettings({ workspace, groups, busy, onSave, onCreate, onRemove, onBusyChange }: {
-  workspace: Workspace; groups: ModelChoiceGroup[]; busy: boolean;
-  onSave: (draft: Workspace) => Promise<boolean>; onCreate: (draft: Workspace) => Promise<boolean>; onRemove: () => Promise<boolean>;
+export default function StardustAssistantSettings({ assistant, groups, busy, onSave, onCreate, onRemove, onBusyChange }: {
+  assistant: Assistant; groups: ModelChoiceGroup[]; busy: boolean;
+  onSave: (draft: Assistant) => Promise<boolean>; onCreate: (draft: Assistant) => Promise<boolean>; onRemove: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const [draft, setDraft] = useState(() => structuredClone(workspace));
+  const [draft, setDraft] = useState(() => structuredClone(assistant));
   const [remove, setRemove] = useState(false), [message, setMessage] = useState("");
   const [picking, setPicking] = useState(false), pickLock = useRef(false);
-  const mounted = useRef(true), generation = useRef(0), owner = useRef(workspace);
-  owner.current = workspace;
+  const mounted = useRef(true), generation = useRef(0), owner = useRef(assistant);
+  owner.current = assistant;
   useEffect(() => { mounted.current = true; ++generation.current; pickLock.current = false; setPicking(false); return () => { mounted.current = false; ++generation.current; }; }, []);
-  useEffect(() => { setDraft(structuredClone(workspace)); setRemove(false); }, [workspace.id, workspace.revision]);
-  const display = <K extends keyof Workspace["display"]>(key: K, value: Workspace["display"][K]) => setDraft((previous) => ({ ...previous, display: { ...previous.display, [key]: value } }));
+  useEffect(() => { setDraft(structuredClone(assistant)); setRemove(false); }, [assistant.id, assistant.revision]);
+  const display = <K extends keyof Assistant["display"]>(key: K, value: Assistant["display"][K]) => setDraft((previous) => ({ ...previous, display: { ...previous.display, [key]: value } }));
   const chooseDirectory = async () => {
     if (pickLock.current || busy) return;
     pickLock.current = true; setPicking(true); onBusyChange?.(true);
-    const life = generation.current, id = workspace.id, revision = workspace.revision;
+    const life = generation.current, id = assistant.id, revision = assistant.revision;
     try {
       const { commandBus } = await import("../Service/commandBus");
       const path = await commandBus.pickStardustOutputDirectory(draft.outputDirectory ?? undefined);
@@ -34,25 +34,25 @@ export default function StardustChatWorkspaceSettings({ workspace, groups, busy,
     finally { if (mounted.current && life === generation.current) { pickLock.current = false; setPicking(false); onBusyChange?.(false); } }
   };
   return <details data-stardust-chat-settings className="border-b border-white/10 bg-violet-950/10 px-5 py-3">
-    <summary className="cursor-pointer text-xs text-violet-200">聊天区设置 · {workspace.name}</summary>
+    <summary className="cursor-pointer text-xs text-violet-200">助手设置 · {assistant.name}</summary>
     <fieldset disabled={busy || picking} className="mt-4 space-y-5 text-zinc-300">
-      <label className="block space-y-1 text-xs">聊天区名称<Input aria-label="聊天区名称" maxLength={80} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-      <div className="space-y-2"><p className="text-xs text-zinc-400">新对话的默认模型</p><StardustModelSetPicker name="stardust-workspace-default-model" groups={groups} models={draft.settings.models} disabled={busy} onChange={(models) => setDraft({ ...draft, settings: { ...draft.settings, models } })} /></div>
-      <label className="block space-y-1 text-xs">新对话的系统提示词<Textarea aria-label="聊天区系统提示词" rows={3} maxLength={12000} value={draft.settings.systemPrompt} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, systemPrompt: event.target.value } })} /></label>
+      <label className="block space-y-1 text-xs">助手名称<Input aria-label="助手名称" maxLength={80} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+      <div className="space-y-2"><p className="text-xs text-zinc-400">新话题的默认模型</p><StardustModelSetPicker name="stardust-assistant-default-model" groups={groups} models={draft.settings.models} disabled={busy} onChange={(models) => setDraft({ ...draft, settings: { ...draft.settings, models } })} /></div>
+      <label className="block space-y-1 text-xs">新话题的系统提示词<Textarea aria-label="助手系统提示词" rows={3} maxLength={12000} value={draft.settings.systemPrompt} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, systemPrompt: event.target.value } })} /></label>
       <label className="block max-w-xs space-y-1 text-xs">上下文消息上限<Input aria-label="聊天上下文消息上限" type="number" min={2} max={200} value={draft.settings.maxContextMessages} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, maxContextMessages: Number(event.target.value) } })} /></label>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <div className="space-y-1 text-xs"><span className="block text-zinc-400">内容格式</span><Select aria-label="聊天内容格式" value={draft.display.renderMode} onChange={(val) => display("renderMode", val as "markdown" | "plain")} className="w-full" options={[{ value: "markdown", label: "Markdown" }, { value: "plain", label: "纯文本" }]} /></div>
         <label className="space-y-1 text-xs">字体大小<Input aria-label="聊天字体大小" type="number" min={12} max={24} value={draft.display.fontSize} onChange={(event) => display("fontSize", Number(event.target.value))} /></label>
-        <div className="space-y-1 text-xs"><span className="block text-zinc-400">字体</span><Select aria-label="聊天字体" value={draft.display.fontFamily} onChange={(val) => display("fontFamily", val as Workspace["display"]["fontFamily"])} className="w-full" options={[{ value: "system", label: "系统字体" }, { value: "serif", label: "衬线字体" }, { value: "mono", label: "等宽字体" }]} /></div>
+        <div className="space-y-1 text-xs"><span className="block text-zinc-400">字体</span><Select aria-label="聊天字体" value={draft.display.fontFamily} onChange={(val) => display("fontFamily", val as Assistant["display"]["fontFamily"])} className="w-full" options={[{ value: "system", label: "系统字体" }, { value: "serif", label: "衬线字体" }, { value: "mono", label: "等宽字体" }]} /></div>
         <label className="space-y-1 text-xs">行距<Input aria-label="聊天行距" type="number" min={1.3} max={2.2} step={0.1} value={draft.display.lineHeight} onChange={(event) => display("lineHeight", Number(event.target.value))} /></label>
-        <div className="space-y-1 text-xs"><span className="block text-zinc-400">内容宽度</span><Select aria-label="聊天内容宽度" value={draft.display.contentWidth} onChange={(val) => display("contentWidth", val as Workspace["display"]["contentWidth"])} className="w-full" options={[{ value: "comfortable", label: "舒适阅读" }, { value: "wide", label: "宽屏" }, { value: "full", label: "填满聊天区" }]} /></div>
+        <div className="space-y-1 text-xs"><span className="block text-zinc-400">内容宽度</span><Select aria-label="聊天内容宽度" value={draft.display.contentWidth} onChange={(val) => display("contentWidth", val as Assistant["display"]["contentWidth"])} className="w-full" options={[{ value: "comfortable", label: "舒适阅读" }, { value: "wide", label: "宽屏" }, { value: "full", label: "填满对话区域" }]} /></div>
       </div>
       <div className="flex flex-wrap gap-4 text-xs">{([['mathEnabled', '数学公式'], ['codeHighlight', '代码高亮'], ['codeWrap', '代码自动换行'], ['codeLineNumbers', '代码行号']] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2"><Switch aria-label={label} checked={draft.display[key]} onCheckedChange={(checked) => display(key, checked)} />{label}</label>)}</div>
       <label className="block space-y-1 text-xs">导出目录（可选）<div className="flex gap-2"><Input aria-label="聊天导出目录" value={draft.outputDirectory ?? ""} onChange={(event) => setDraft({ ...draft, outputDirectory: event.target.value || null })} placeholder="每次导出时选择位置" /><Button onClick={() => void chooseDirectory()}>选择文件夹</Button></div></label>
-      <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个聊天区。模型、提示词与上下文默认值用于新对话；已有对话保留创建时的设置。导出时仍可选择文件名和位置。</p>
+      <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个助手。模型、提示词与上下文默认值用于新话题；已有话题保留创建时的设置。导出时仍可选择文件名和位置。</p>
       {message && <p role="status" className="text-xs text-violet-200">{message}</p>}
-      <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存聊天区设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === workspace.name ? `${draft.name} 副本` : draft.name })}>新建聊天区</Button>{workspace.id !== "default" && <Button onClick={() => setRemove(true)}>移除聊天区</Button>}</div>
-      {remove && <div role="alert" className="space-y-2 text-xs text-amber-200"><p>移除这个聊天区？已有对话会保留在默认聊天区。</p><Button onClick={() => void onRemove()}>确认移除聊天区</Button><Button className="ml-2" onClick={() => setRemove(false)}>保留聊天区</Button></div>}
+      <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存助手设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === assistant.name ? `${draft.name} 副本` : draft.name })}>新建助手</Button>{assistant.id !== "default" && <Button onClick={() => setRemove(true)}>移除助手</Button>}</div>
+      {remove && <div role="alert" className="space-y-2 text-xs text-amber-200"><p>移除这个助手？已有话题会保留在默认助手下。</p><Button onClick={() => void onRemove()}>确认移除助手</Button><Button className="ml-2" onClick={() => setRemove(false)}>保留助手</Button></div>}
     </fieldset>
   </details>;
 }

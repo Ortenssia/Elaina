@@ -1,6 +1,6 @@
 //! Hidden executable acceptance through the production Settings command path.
 //! Uses only the reliability harness's disposable root and loopback providers.
-use crate::domain::stardust::workbench::{ChatSendAccepted, ChatThread};
+use crate::domain::stardust::workbench::{ChatSendAccepted, ChatTopic};
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::runtime::AppRuntime;
@@ -42,12 +42,12 @@ pub(super) async fn command(
 pub(super) async fn write(runtime: &AppRuntime, payload: Value) -> Result<Value> {
     command(runtime, CommandKind::SettingsWrite, payload).await
 }
-pub(super) async fn read_thread(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+pub(super) async fn read_topic(runtime: &AppRuntime, id: &str) -> Result<ChatTopic> {
     Ok(serde_json::from_value(
         command(
             runtime,
             CommandKind::SettingsRead,
-            json!({"scope":"stardust_chat_thread","thread_id":id}),
+            json!({"scope":"stardust_chat_topic","topic_id":id}),
         )
         .await?,
     )?)
@@ -60,23 +60,23 @@ pub(super) async fn send(
     extra: Value,
 ) -> Result<ChatSendAccepted> {
     let mut payload =
-        json!({"action":"stardust_chat_send","thread_id":id,"input":input,"models":models});
+        json!({"action":"stardust_chat_send","topic_id":id,"input":input,"models":models});
     if let Some(extra) = extra.as_object() {
         payload.as_object_mut().unwrap().extend(extra.clone());
     }
     Ok(serde_json::from_value(write(runtime, payload).await?)?)
 }
-pub(super) async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatThread> {
+pub(super) async fn settled(runtime: &AppRuntime, id: &str) -> Result<ChatTopic> {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let thread = read_thread(runtime, id).await?;
-            if thread
+            let topic = read_topic(runtime, id).await?;
+            if topic
                 .exchanges
                 .iter()
                 .flat_map(|e| &e.responses)
                 .all(|r| !r.status.is_active())
             {
-                return Ok(thread);
+                return Ok(topic);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -299,7 +299,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     defaults["workbench"] = json!({"chat":{"defaultModels":models,"systemPrompt":"OWNED_CHAT_SYSTEM","maxContextMessages":40},
         "translation":{"defaultModels":[{"provider":"chat-fixture","model":"translate"}],"sourceLanguage":"en","targetLanguage":"zh"}});
     write(runtime,json!({"action":"save_stardust_config","stardust":defaults,"expected_stardust":baseline.stardust})).await?;
-    let chat: ChatThread = serde_json::from_value(
+    let chat: ChatTopic = serde_json::from_value(
         write(
             runtime,
             json!({"action":"stardust_chat_create","purpose":"chat","title":"Fixture comparison"}),
@@ -308,12 +308,12 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     )?;
     require(
         chat.settings.models.len() == 2 && chat.settings.system_prompt == "OWNED_CHAT_SYSTEM",
-        "new thread did not capture chat defaults",
+        "new topic did not capture chat defaults",
     )?;
-    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":models,"attachment_refs":[{"id":"unknown","revision":1}]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","topic_id":chat.id,"input":"rejected","models":models,"attachment_refs":[{"id":"unknown","revision":1}]})).await?;
     rejected_chat(
         runtime,
-        json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"rejected","models":[]}),
+        json!({"action":"stardust_chat_send","topic_id":chat.id,"input":"rejected","models":[]}),
     )
     .await?;
     let accepted = send(
@@ -325,7 +325,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     )
     .await?;
     require(
-        accepted.thread.exchanges[0]
+        accepted.topic.exchanges[0]
             .responses
             .iter()
             .all(|r| r.status == crate::domain::stardust::workbench::ChatResponseStatus::Queued),
@@ -363,13 +363,13 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             }),
         "comparison answers lost identity",
     )?;
-    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"unselected","models":[models[0].clone()]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","topic_id":chat.id,"input":"unselected","models":[models[0].clone()]})).await?;
     let selected = exchange
         .responses
         .iter()
         .find(|r| r.route.model == "plain-b")
         .unwrap();
-    write(runtime,json!({"action":"stardust_chat_select_response","thread_id":chat.id,"exchange_id":exchange.id,"response_id":selected.id})).await?;
+    write(runtime,json!({"action":"stardust_chat_select_response","topic_id":chat.id,"exchange_id":exchange.id,"response_id":selected.id})).await?;
     let mut rotated = first["providers"]["chat-fixture"].clone();
     rotated["api_key"] = json!("rotated-local-key");
     rotated["temperature"] = json!(0.5);
@@ -398,7 +398,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     )?;
     answer(continuation, "continued plain text").await?;
     settled(runtime, &chat.id).await?;
-    let translation:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"translation","title":"Fixture translation"})).await?)?;
+    let translation:ChatTopic=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"translation","title":"Fixture translation"})).await?)?;
     require(
         translation.settings.models[0].model == "translate"
             && translation.settings.system_prompt.is_empty(),
@@ -436,7 +436,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     )
     .await?;
     let held = server.next().await?;
-    write(runtime,json!({"action":"stardust_chat_cancel","thread_id":chat.id,"exchange_id":stopping.exchange_id,"response_id":stopping.response_ids[0]})).await?;
+    write(runtime,json!({"action":"stardust_chat_cancel","topic_id":chat.id,"exchange_id":stopping.exchange_id,"response_id":stopping.response_ids[0]})).await?;
     answer(held, "LATE_MUST_NOT_REVIVE").await?;
     let stopped = settled(runtime, &chat.id).await?;
     require(
@@ -448,7 +448,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         !serde_json::to_string(&stopped)?.contains("LATE_MUST_NOT_REVIVE"),
         "late cancelled answer persisted",
     )?;
-    let renamed:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_rename","thread_id":chat.id,"title":"Renamed durable chat"})).await?)?;
+    let renamed:ChatTopic=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_rename","topic_id":chat.id,"title":"Renamed durable chat"})).await?)?;
     require(renamed.title == "Renamed durable chat", "rename failed")?;
     let reopened = runtime.stardust.workbench_store()?.get_topic(&chat.id)?;
     require(
@@ -458,7 +458,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     let summaries = command(
         runtime,
         CommandKind::SettingsRead,
-        json!({"scope":"stardust_chat_threads","purpose":"translation"}),
+        json!({"scope":"stardust_chat_topics","purpose":"translation"}),
     )
     .await?;
     require(
@@ -466,11 +466,11 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             items.iter().any(|t| t["id"] == translation.id)
                 && items.iter().all(|t| t["purpose"] == "translation")
         }),
-        "thread summary purpose filter failed",
+        "topic summary purpose filter failed",
     )?;
     let deleted = write(
         runtime,
-        json!({"action":"stardust_chat_delete","thread_id":translation.id}),
+        json!({"action":"stardust_chat_delete","topic_id":translation.id}),
     )
     .await?;
     require(
@@ -478,7 +478,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             && runtime
                 .stardust
                 .workbench_chat()?
-                .read_thread(&translation.id)
+                .read_topic(&translation.id)
                 .is_err(),
         "delete did not remove history",
     )?;
@@ -520,11 +520,11 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
     let baseline = load_runtime_config(&root.join("Config"))?;
     let result = run_inner(runtime, &baseline).await;
     let restored = async {
-        for thread in runtime.stardust.workbench_chat()?.list_threads()? {
+        for topic in runtime.stardust.workbench_chat()?.list_topics()? {
             runtime
                 .stardust
                 .workbench_chat()?
-                .delete_thread(&thread.id)?;
+                .delete_topic(&topic.id)?;
         }
         write(
             runtime,

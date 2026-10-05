@@ -2,7 +2,7 @@
 use super::WorkbenchChatService;
 use crate::domain::stardust::workbench::*;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
-use crate::domain::stardust::workspaces::ChatWorkspaceCatalog;
+use crate::domain::stardust::workspaces::AssistantCatalog;
 use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
 use crate::interface::bus::EventBus;
 use crate::interface::event_types::AppEvent;
@@ -266,8 +266,8 @@ fn route(model: &str) -> ChatModelRoute {
     }
 }
 
-pub(super) fn settings(models: &[&str]) -> ChatThreadSettings {
-    ChatThreadSettings {
+pub(super) fn settings(models: &[&str]) -> ChatSettings {
+    ChatSettings {
         models: models.iter().map(|model| route(model)).collect(),
         system_prompt: "WORKBENCH_ONLY_INSTRUCTION".into(),
         ..Default::default()
@@ -303,7 +303,7 @@ impl WorkbenchFixture {
         let (bus, events) = EventBus::new(1024);
         let store = Arc::new(PostgresWorkbenchRepository::new_for_tests().unwrap());
         store
-            .import_chat_catalog(&ChatWorkspaceCatalog::default())
+            .import_assistant_catalog(&AssistantCatalog::default())
             .unwrap();
         let service = WorkbenchChatService::new(
             store.clone(),
@@ -334,17 +334,17 @@ impl WorkbenchFixture {
         }
     }
 
-    pub(super) async fn wait_thread(
+    pub(super) async fn wait_topic(
         &mut self,
         id: &str,
-        predicate: impl Fn(&ChatThread) -> bool,
-    ) -> ChatThread {
+        predicate: impl Fn(&ChatTopic) -> bool,
+    ) -> ChatTopic {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 self.drain();
-                let thread = self.service.read_thread(id).unwrap();
-                if predicate(&thread) {
-                    return thread;
+                let topic = self.service.read_topic(id).unwrap();
+                if predicate(&topic) {
+                    return topic;
                 }
                 let event = self
                     .events
@@ -358,9 +358,9 @@ impl WorkbenchFixture {
         .expect("workbench did not reach the required persisted state")
     }
 
-    pub(super) async fn settled(&mut self, id: &str) -> ChatThread {
-        self.wait_thread(id, |thread| {
-            thread
+    pub(super) async fn settled(&mut self, id: &str) -> ChatTopic {
+        self.wait_topic(id, |topic| {
+            topic
                 .exchanges
                 .iter()
                 .flat_map(|exchange| &exchange.responses)
@@ -433,13 +433,13 @@ impl WorkbenchFixture {
         for event in &self.observed {
             assert_eq!(event["payload"]["owner"], "stardust");
             assert_eq!(event["payload"]["workspace"], purpose);
-            assert!(event["payload"]["thread_id"].is_string());
+            assert!(event["payload"]["topic_id"].is_string());
         }
     }
 }
 
-pub(super) fn response<'a>(thread: &'a ChatThread, id: &str) -> &'a ChatResponse {
-    thread
+pub(super) fn response<'a>(topic: &'a ChatTopic, id: &str) -> &'a ChatResponse {
+    topic
         .exchanges
         .iter()
         .flat_map(|exchange| &exchange.responses)
@@ -470,7 +470,7 @@ async fn plain_stream_is_owned_and_provider_rotation_applies_to_next_request() {
     let mut fixture = WorkbenchFixture::new(&old.provider);
     let first = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "first", settings(&["old-model"]))
+        .create_topic(ChatPurpose::Chat, "first", settings(&["old-model"]))
         .unwrap();
     let accepted = fixture
         .service
@@ -492,8 +492,8 @@ async fn plain_stream_is_owned_and_provider_rotation_applies_to_next_request() {
         "original question"
     );
     fixture
-        .wait_thread(&first.id, |thread| {
-            response(thread, &accepted.response_ids[0]).text == "old partial"
+        .wait_topic(&first.id, |topic| {
+            response(topic, &accepted.response_ids[0]).text == "old partial"
         })
         .await;
     fixture
@@ -504,7 +504,7 @@ async fn plain_stream_is_owned_and_provider_rotation_applies_to_next_request() {
         .insert("selected".into(), new.provider.clone());
     let second = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "second", settings(&["new-model"]))
+        .create_topic(ChatPurpose::Chat, "second", settings(&["new-model"]))
         .unwrap();
     fixture
         .service
@@ -550,9 +550,9 @@ async fn translation_uses_explicit_languages_and_retains_plain_result() {
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(
+        .create_topic(
             ChatPurpose::Translation,
             "translation",
             settings(&["translator"]),
@@ -565,7 +565,7 @@ async fn translation_uses_explicit_languages_and_retains_plain_result() {
     });
     fixture
         .service
-        .send(&thread.id, &input, "translation-command")
+        .send(&topic.id, &input, "translation-command")
         .await
         .unwrap();
     let sent = server.next_request().await;
@@ -582,7 +582,7 @@ async fn translation_uses_explicit_languages_and_retains_plain_result() {
         "translation language choices did not reach the model: {system}"
     );
     assert_eq!(messages.last().unwrap()["content"], "Hello world.");
-    let done = fixture.settled(&thread.id).await;
+    let done = fixture.settled(&topic.id).await;
     assert_eq!(done.purpose, ChatPurpose::Translation);
     assert_eq!(
         done.exchanges[0]
@@ -612,9 +612,9 @@ async fn translation_uses_explicit_languages_and_retains_plain_result() {
 async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance() {
     let server = HttpFixture::new("unused-key", &[]).await;
     let fixture = WorkbenchFixture::new(&server.provider);
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(
+        .create_topic(
             ChatPurpose::Chat,
             "unchanged",
             settings(&["explicit-model"]),
@@ -651,7 +651,7 @@ async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance()
         assert!(
             fixture
                 .service
-                .send(&thread.id, &input, "rejected-command")
+                .send(&topic.id, &input, "rejected-command")
                 .await
                 .is_err(),
             "invalid input was accepted: {}",
@@ -663,8 +663,8 @@ async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance()
             "rejected request mutated durable state"
         );
         assert_eq!(
-            fixture.service.read_thread(&thread.id).unwrap().revision,
-            thread.revision
+            fixture.service.read_topic(&topic.id).unwrap().revision,
+            topic.revision
         );
     }
     assert_eq!(server.count.load(Ordering::SeqCst), 0);
@@ -674,15 +674,15 @@ async fn invalid_routes_or_unresolved_resources_are_rejected_before_acceptance()
 async fn reopening_interrupts_only_unfinished_answers_without_replaying_network() {
     let server = HttpFixture::new("unused-key", &[]).await;
     let fixture = WorkbenchFixture::new(&server.provider);
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "recovered", settings(&["model"]))
+        .create_topic(ChatPurpose::Chat, "recovered", settings(&["model"]))
         .unwrap();
     fixture
         .store
         .append_exchange(
-            &thread.id,
-            thread.revision,
+            &topic.id,
+            topic.revision,
             &ChatExchange {
                 id: "interrupted-exchange".into(),
                 input: "saved input".into(),
@@ -690,7 +690,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                 context_snapshot: Default::default(),
                 languages: None,
                 selected_response_id: Some("finished".into()),
-                created_at: thread.created_at.clone(),
+                created_at: topic.created_at.clone(),
                 responses: [
                     ("queued", ChatResponseStatus::Queued, ""),
                     ("running", ChatResponseStatus::Running, "saved partial"),
@@ -716,7 +716,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
         .unwrap();
     // Read the raw stored topic before simulating restart. A live service
     // read intentionally repairs missing drivers and would recover it early.
-    let saved = fixture.store.get_topic(&thread.id).unwrap();
+    let saved = fixture.store.get_topic(&topic.id).unwrap();
     assert_eq!(
         response(&saved, "queued").status,
         ChatResponseStatus::Queued
@@ -726,7 +726,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
         ChatResponseStatus::Running
     );
     fixture.restart();
-    let recovered = fixture.store.get_topic(&thread.id).unwrap();
+    let recovered = fixture.store.get_topic(&topic.id).unwrap();
     assert_eq!(recovered.revision, saved.revision + 1);
     for id in ["queued", "running"] {
         assert_eq!(
@@ -752,7 +752,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
     let once = fixture.snapshot();
     fixture.restart();
     assert_eq!(
-        fixture.store.get_topic(&thread.id).unwrap().revision,
+        fixture.store.get_topic(&topic.id).unwrap().revision,
         recovered.revision
     );
     assert_eq!(fixture.snapshot(), once);
@@ -760,7 +760,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
 }
 
 #[tokio::test]
-async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread() {
+async fn cancelling_one_comparison_answer_preserves_other_model_and_other_topic() {
     let gates = [
         Arc::new(Notify::new()),
         Arc::new(Notify::new()),
@@ -799,7 +799,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
     let mut fixture = WorkbenchFixture::new(&server.provider);
     let compared = fixture
         .service
-        .create_thread(
+        .create_topic(
             ChatPurpose::Chat,
             "comparison",
             settings(&["alpha", "beta"]),
@@ -833,14 +833,14 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
         "comparison-key",
     );
     fixture
-        .wait_thread(&compared.id, |thread| {
-            response(thread, &accepted.response_ids[0]).text == "alpha partial"
-                && response(thread, &accepted.response_ids[1]).text == "beta partial"
+        .wait_topic(&compared.id, |topic| {
+            response(topic, &accepted.response_ids[0]).text == "alpha partial"
+                && response(topic, &accepted.response_ids[1]).text == "beta partial"
         })
         .await;
     let independent = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "independent", settings(&["independent"]))
+        .create_topic(ChatPurpose::Chat, "independent", settings(&["independent"]))
         .unwrap();
     let other = fixture
         .service
@@ -857,8 +857,8 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
         "comparison-key",
     );
     fixture
-        .wait_thread(&independent.id, |thread| {
-            response(thread, &other.response_ids[0]).text == "other partial"
+        .wait_topic(&independent.id, |topic| {
+            response(topic, &other.response_ids[0]).text == "other partial"
         })
         .await;
     let cancelled = fixture
@@ -881,7 +881,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
         .status
         .is_active());
     assert!(response(
-        &fixture.service.read_thread(&independent.id).unwrap(),
+        &fixture.service.read_topic(&independent.id).unwrap(),
         &other.response_ids[0]
     )
     .status
@@ -898,7 +898,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
     assert_eq!(
         fixture.snapshot(),
         after_cancel,
-        "wrong-thread cancellation mutated another operation"
+        "wrong-topic cancellation mutated another operation"
     );
     for gate in &gates {
         gate.notify_one();
@@ -934,7 +934,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
     for event in &fixture.observed {
         let payload = &event["payload"];
         let response_id = payload["response_id"].as_str().unwrap();
-        let (thread_id, exchange_id, model) = if response_id == accepted.response_ids[0] {
+        let (topic_id, exchange_id, model) = if response_id == accepted.response_ids[0] {
             (&compared.id, &accepted.exchange_id, "alpha")
         } else if response_id == accepted.response_ids[1] {
             (&compared.id, &accepted.exchange_id, "beta")
@@ -942,7 +942,7 @@ async fn cancelling_one_comparison_answer_preserves_other_model_and_other_thread
             assert_eq!(response_id, other.response_ids[0]);
             (&independent.id, &other.exchange_id, "independent")
         };
-        assert_eq!(payload["thread_id"], thread_id.as_str());
+        assert_eq!(payload["topic_id"], topic_id.as_str());
         assert_eq!(payload["exchange_id"], exchange_id.as_str());
         assert_eq!(payload["provider"], "selected");
         assert_eq!(payload["model"], model);
@@ -976,21 +976,21 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
         config.reason_backup.provider = "forbidden-backup".into();
         config.reason_backup.model = "backup-model".into();
     }
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "partial failure", settings(&["broken"]))
+        .create_topic(ChatPurpose::Chat, "partial failure", settings(&["broken"]))
         .unwrap();
     let accepted = fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("question survives", &["broken"]),
             "partial-command",
         )
         .await
         .unwrap();
     assert_owned_plain_request(&selected.next_request().await, "broken", "partial-key");
-    let failed = fixture.settled(&thread.id).await;
+    let failed = fixture.settled(&topic.id).await;
     let partial = response(&failed, &accepted.response_ids[0]);
     assert_eq!(partial.status, ChatResponseStatus::Failed);
     assert_eq!(partial.text, "retained partial");
@@ -1003,12 +1003,12 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
     let before = fixture.snapshot();
     assert!(fixture
         .service
-        .select_response(&thread.id, &accepted.exchange_id, &accepted.response_ids[0])
+        .select_response(&topic.id, &accepted.exchange_id, &accepted.response_ids[0])
         .is_err());
     assert_eq!(fixture.snapshot(), before);
     assert_eq!(selected.count.load(Ordering::SeqCst), 1);
     assert_eq!(backup.count.load(Ordering::SeqCst), 0);
-    let reopened = fixture.store.get_topic(&thread.id).unwrap();
+    let reopened = fixture.store.get_topic(&topic.id).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(failed).unwrap()
@@ -1017,7 +1017,7 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
     fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("retry fresh question", &["healthy"]),
             "retry-command",
         )
@@ -1031,7 +1031,7 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
             {"role":"user","content":"retry fresh question"},
         ])
     );
-    let recovered = fixture.settled(&thread.id).await;
+    let recovered = fixture.settled(&topic.id).await;
     assert_eq!(recovered.exchanges.len(), 2);
     assert_eq!(
         recovered.exchanges[0].responses[0].status,
@@ -1069,14 +1069,14 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "branch", settings(&["alpha", "beta"]))
+        .create_topic(ChatPurpose::Chat, "branch", settings(&["alpha", "beta"]))
         .unwrap();
     let comparison = fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("FIRST_QUESTION", &["alpha", "beta"]),
             "compare-command",
         )
@@ -1084,12 +1084,12 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
         .unwrap();
     server.next_request().await;
     server.next_request().await;
-    fixture.settled(&thread.id).await;
+    fixture.settled(&topic.id).await;
     let before = fixture.snapshot();
     assert!(fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("ambiguous continuation", &["continuation"]),
             "rejected-command"
         )
@@ -1099,7 +1099,7 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     fixture
         .service
         .select_response(
-            &thread.id,
+            &topic.id,
             &comparison.exchange_id,
             &comparison.response_ids[0],
         )
@@ -1107,7 +1107,7 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     let continued = fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("SECOND_QUESTION", &["continuation"]),
             "continue-command",
         )
@@ -1122,8 +1122,8 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     ]);
     assert_eq!(sent.body["messages"], expected);
     fixture
-        .wait_thread(&thread.id, |thread| {
-            response(thread, &continued.response_ids[0]).text == "CONTINUATION_ANSWER"
+        .wait_topic(&topic.id, |topic| {
+            response(topic, &continued.response_ids[0]).text == "CONTINUATION_ANSWER"
         })
         .await;
     // Changing the older comparison choice after admission must not rewrite
@@ -1131,17 +1131,17 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     fixture
         .service
         .select_response(
-            &thread.id,
+            &topic.id,
             &comparison.exchange_id,
             &comparison.response_ids[1],
         )
         .unwrap();
     release.notify_one();
-    fixture.settled(&thread.id).await;
+    fixture.settled(&topic.id).await;
     fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("THIRD_QUESTION", &["last"]),
             "last-command",
         )
@@ -1160,7 +1160,7 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
         ])
     );
     assert!(!sent.body.to_string().contains("COMPETING_BETA_ANSWER"));
-    let done = fixture.settled(&thread.id).await;
+    let done = fixture.settled(&topic.id).await;
     assert_eq!(
         done.exchanges[1].parent_response_id.as_deref(),
         Some(comparison.response_ids[0].as_str())
@@ -1182,14 +1182,14 @@ async fn context_limit_keeps_complete_selected_pairs_and_current_input() {
     let mut fixture = WorkbenchFixture::new(&server.provider);
     let mut bounded = settings(&["model"]);
     bounded.max_context_messages = 4;
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "bounded", bounded)
+        .create_topic(ChatPurpose::Chat, "bounded", bounded)
         .unwrap();
     for input in ["first", "second", "third"] {
         fixture
             .service
-            .send(&thread.id, &request(input, &["model"]), "bounded-command")
+            .send(&topic.id, &request(input, &["model"]), "bounded-command")
             .await
             .unwrap();
         let sent = server.next_request().await;
@@ -1204,12 +1204,12 @@ async fn context_limit_keeps_complete_selected_pairs_and_current_input() {
                 ])
             );
         }
-        fixture.settled(&thread.id).await;
+        fixture.settled(&topic.id).await;
     }
     assert_eq!(
         fixture
             .service
-            .read_thread(&thread.id)
+            .read_topic(&topic.id)
             .unwrap()
             .exchanges
             .len(),
@@ -1219,7 +1219,7 @@ async fn context_limit_keeps_complete_selected_pairs_and_current_input() {
 }
 
 #[tokio::test]
-async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owners() {
+async fn deleting_a_streaming_topic_fences_late_output_and_preserves_other_owners() {
     let release = Arc::new(Notify::new());
     let mut server = HttpFixture::new(
         "delete-key",
@@ -1246,11 +1246,11 @@ async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owne
     let before_config = serde_json::to_value(&*fixture.config.read().unwrap()).unwrap();
     let kept = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "kept thread", settings(&["held"]))
+        .create_topic(ChatPurpose::Chat, "kept topic", settings(&["held"]))
         .unwrap();
     let doomed = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "delete me", settings(&["held"]))
+        .create_topic(ChatPurpose::Chat, "delete me", settings(&["held"]))
         .unwrap();
     let accepted = fixture
         .service
@@ -1263,15 +1263,15 @@ async fn deleting_a_streaming_thread_fences_late_output_and_preserves_other_owne
         .unwrap();
     server.next_request().await;
     fixture
-        .wait_thread(&doomed.id, |thread| {
-            response(thread, &accepted.response_ids[0]).text == "saved before delete"
+        .wait_topic(&doomed.id, |topic| {
+            response(topic, &accepted.response_ids[0]).text == "saved before delete"
         })
         .await;
-    assert!(fixture.service.delete_thread(&doomed.id).unwrap());
+    assert!(fixture.service.delete_topic(&doomed.id).unwrap());
     release.notify_one();
     fixture.idle().await;
-    assert!(fixture.service.read_thread(&doomed.id).is_err());
-    assert!(!fixture.service.delete_thread(&doomed.id).unwrap());
+    assert!(fixture.service.read_topic(&doomed.id).is_err());
+    assert!(!fixture.service.delete_topic(&doomed.id).unwrap());
     assert!(fixture.store.get_topic(&doomed.id).is_err());
     assert_eq!(fixture.store.list_topics().unwrap().len(), 1);
     assert_eq!(
@@ -1306,14 +1306,14 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "disk failure", settings(&["held"]))
+        .create_topic(ChatPurpose::Chat, "disk failure", settings(&["held"]))
         .unwrap();
     let accepted = fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("saved question", &["held"]),
             "disk-failure-command",
         )
@@ -1321,8 +1321,8 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
         .unwrap();
     server.next_request().await;
     let partial = fixture
-        .wait_thread(&thread.id, |thread| {
-            response(thread, &accepted.response_ids[0]).text == "durable partial"
+        .wait_topic(&topic.id, |topic| {
+            response(topic, &accepted.response_ids[0]).text == "durable partial"
         })
         .await;
     let saved = fixture.snapshot();
@@ -1331,12 +1331,12 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
     fixture.idle().await;
     assert_eq!(fixture.snapshot(), saved);
     assert!(
-        fixture.service.read_thread(&thread.id).is_err(),
+        fixture.service.read_topic(&topic.id).is_err(),
         "failed persistence was acknowledged as recovered history"
     );
     assert_eq!(fixture.snapshot(), saved);
     fixture.allow_message_writes();
-    let recovered = fixture.service.read_thread(&thread.id).unwrap();
+    let recovered = fixture.service.read_topic(&topic.id).unwrap();
     let interrupted = response(&recovered, &accepted.response_ids[0]);
     assert_eq!(interrupted.status, ChatResponseStatus::Interrupted);
     assert_eq!(interrupted.text, "durable partial");
@@ -1347,11 +1347,11 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
     assert!(interrupted.seq > response(&partial, &accepted.response_ids[0]).seq);
     assert!(recovered.revision > partial.revision);
     assert_eq!(
-        fixture.service.list_threads().unwrap()[0].active_responses,
+        fixture.service.list_topics().unwrap()[0].active_responses,
         0
     );
     let recovered_bytes = fixture.snapshot();
-    fixture.service.read_thread(&thread.id).unwrap();
+    fixture.service.read_topic(&topic.id).unwrap();
     assert_eq!(
         fixture.snapshot(),
         recovered_bytes,
@@ -1365,7 +1365,7 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
     fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("explicit retry", &["retry"]),
             "disk-retry-command",
         )
@@ -1379,7 +1379,7 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
             {"role":"user","content":"explicit retry"},
         ])
     );
-    let done = fixture.settled(&thread.id).await;
+    let done = fixture.settled(&topic.id).await;
     fixture.idle().await;
     assert_eq!(
         done.exchanges[0].responses[0].status,
@@ -1392,7 +1392,7 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
     );
     assert_eq!(done.exchanges[1].responses[0].text, "recovered answer");
     assert_eq!(server.count.load(Ordering::SeqCst), 2);
-    let reopened = fixture.store.get_topic(&thread.id).unwrap();
+    let reopened = fixture.store.get_topic(&topic.id).unwrap();
     assert_eq!(
         serde_json::to_value(reopened).unwrap(),
         serde_json::to_value(done).unwrap()

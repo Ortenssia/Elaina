@@ -34,9 +34,9 @@ export interface StardustChatExchange {
   selectedResponseId?: string | null;
   createdAt: string;
 }
-export interface StardustChatThread {
+export interface StardustChatTopic {
   id: string;
-  workspaceId?: string;
+  assistantId?: string;
   purpose: StardustChatPurpose;
   title: string;
   settings: StardustChatSettings;
@@ -45,9 +45,9 @@ export interface StardustChatThread {
   updatedAt: string;
   exchanges: StardustChatExchange[];
 }
-export interface StardustChatThreadSummary {
+export interface StardustChatTopicSummary {
   id: string;
-  workspaceId?: string;
+  assistantId?: string;
   purpose: StardustChatPurpose;
   title: string;
   revision: number;
@@ -57,7 +57,7 @@ export interface StardustChatThreadSummary {
   activeResponses: number;
 }
 export interface StardustChatSendRequest {
-  threadId: string;
+  topicId: string;
   input: string;
   models: StardustChatModelRoute[];
   parentResponseId?: string;
@@ -67,11 +67,11 @@ export interface StardustChatSendRequest {
   knowledgeBaseRefs?: StardustKnowledgeRef[];
 }
 export interface StardustChatAccepted {
-  threadId: string;
+  topicId: string;
   exchangeId: string;
   responseIds: string[];
   revision: number;
-  thread: StardustChatThread;
+  topic: StardustChatTopic;
 }
 
 export const isStardustChatResponseActive = (response: StardustChatResponse) => response.status === "queued" || response.status === "running";

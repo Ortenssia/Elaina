@@ -1,7 +1,7 @@
 //! Scoped, revision-checked workspace preferences. Both catalogs are stored
 //! in PostgreSQL: chat workspaces as assistants, drawing workspaces as drawing
 //! presets. Neither write edits owned journals.
-use crate::domain::stardust::workspaces::{ChatWorkspaceCatalog, DrawingWorkspaceCatalog};
+use crate::domain::stardust::workspaces::{AssistantCatalog, DrawingWorkspaceCatalog};
 use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 use serde::Deserialize;
@@ -10,9 +10,9 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(tag = "action", deny_unknown_fields)]
 enum Write {
-    #[serde(rename = "stardust_chat_workspaces_save")]
+    #[serde(rename = "stardust_assistants_save")]
     Chat {
-        catalog: ChatWorkspaceCatalog,
+        catalog: AssistantCatalog,
         expected_revision: u64,
     },
     #[serde(rename = "stardust_drawing_workspaces_save")]
@@ -24,10 +24,10 @@ enum Write {
 impl super::super::AppRuntime {
     /// The stored chat workspace catalog. Attaching the workbench store imports
     /// it, so it exists whenever the store is available.
-    pub(crate) fn stardust_chat_catalog(&self) -> Result<ChatWorkspaceCatalog> {
+    pub(crate) fn stardust_assistant_catalog(&self) -> Result<AssistantCatalog> {
         self.stardust
             .workbench_store()?
-            .chat_catalog()?
+            .assistant_catalog()?
             .ok_or_else(|| AppError::Other("聊天工作区尚未导入".into()))
     }
     /// The stored drawing workspace catalog, imported like the chat catalog.
@@ -39,8 +39,8 @@ impl super::super::AppRuntime {
     }
     pub(super) fn dispatch_workspace_read(&self, scope: &str) -> Option<Result<Value>> {
         match scope {
-            "stardust_chat_workspaces" => Some(
-                self.stardust_chat_catalog()
+            "stardust_assistants" => Some(
+                self.stardust_assistant_catalog()
                     .and_then(|catalog| serde_json::to_value(catalog).map_err(AppError::from)),
             ),
             "stardust_drawing_workspaces" => Some(
@@ -57,7 +57,7 @@ impl super::super::AppRuntime {
     ) -> Option<Result<Value>> {
         if !matches!(
             action,
-            "stardust_chat_workspaces_save" | "stardust_drawing_workspaces_save"
+            "stardust_assistants_save" | "stardust_drawing_workspaces_save"
         ) {
             return None;
         }
@@ -70,7 +70,7 @@ impl super::super::AppRuntime {
                     catalog,
                     expected_revision,
                 } => Ok(serde_json::to_value(
-                    store.save_chat_catalog(catalog, expected_revision)?,
+                    store.save_assistant_catalog(catalog, expected_revision)?,
                 )?),
                 Write::Drawing {
                     catalog,

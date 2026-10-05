@@ -26,12 +26,12 @@ assert.equal(additive.workbench.translation.future, "keep-translation");
 assert.deepEqual(types.stardustChatModelRoute({ provider: "Alpha", model: "a", thinking_mode: "disabled", streaming_tools: true }),
   { provider: "Alpha", model: "a", thinking_mode: "disabled" }, "Generic chat must not send chapter tools routing");
 
-const queued = { id: "thread", purpose: "chat", revision: 1, exchanges: [{ id: "exchange", responses: [
+const queued = { id: "topic", purpose: "chat", revision: 1, exchanges: [{ id: "exchange", responses: [
   { id: "a", route: { provider: "Alpha", model: "a" }, status: "queued", text: "", seq: 0 },
   { id: "b", route: { provider: "Beta", model: "b" }, status: "queued", text: "", seq: 0 },
 ] }] };
 const envelope = (response = "a", seq = 1, revision = 2) => ({ source: "service.stardust.chat", target: "ui.frontend", correlation_id: "exchange", status: "delta", payload: {
-  owner: "stardust", workspace: "chat", event: "chat_response_delta", thread_id: "thread", exchange_id: "exchange", response_id: response,
+  owner: "stardust", workspace: "chat", event: "chat_response_delta", topic_id: "topic", exchange_id: "exchange", response_id: response,
   provider: response === "a" ? "Alpha" : "Beta", model: response, text: response + seq, status: "running", seq, revision,
 } });
 for (const [name, mutate] of [
@@ -39,7 +39,7 @@ for (const [name, mutate] of [
   ["owner", (e) => e.payload.owner = "lumos"], ["workspace", (e) => e.payload.workspace = "chapter"],
   ["correlation", (e) => e.correlation_id = "other"], ["phase", (e) => e.status = "finished"],
   ["event", (e) => e.payload.event = "constructor"], ["status", (e) => e.payload.status = "completed"],
-  ["empty ID", (e) => e.payload.response_id = ""], ["noncanonical ID", (e) => e.payload.thread_id = " thread"],
+  ["empty ID", (e) => e.payload.response_id = ""], ["noncanonical ID", (e) => e.payload.topic_id = " topic"],
   ["sequence", (e) => e.payload.seq = 0], ["unsafe sequence", (e) => e.payload.seq = Number.MAX_SAFE_INTEGER + 1],
   ["revision", (e) => e.payload.revision = 1.5], ["text", (e) => e.payload.text = null],
 ]) { const bad = envelope(); mutate(bad); assert.equal(events.parseStardustChatEvent(bad), null, name + " was trusted"); }
@@ -49,7 +49,7 @@ assert.equal(current.exchanges[0].responses[0].text, "a2", "Another model's revi
 assert.equal(current.revision, 20);
 assert.equal(queued.exchanges[0].responses[0].text, "", "Reducer mutated persisted snapshot");
 for (const mutate of [
-  (e) => e.threadId = "other", (e) => e.workspace = "translation", (e) => e.exchangeId = "other",
+  (e) => e.topicId = "other", (e) => e.workspace = "translation", (e) => e.exchangeId = "other",
   (e) => e.responseId = "other", (e) => e.provider = "Other", (e) => e.model = "other", (e) => e.seq = 1,
 ]) { const bad = events.parseStardustChatEvent(envelope("a", 3, 21)); mutate(bad); assert.equal(events.applyStardustChatEvent(current, bad), current); }
 const terminal = { ...events.parseStardustChatEvent(envelope("a", 3, 21)), status: "cancelled", text: "partial" };
@@ -61,18 +61,18 @@ const bus = load("../src/Service/commandBus.ts", (id) => {
   assert.equal(id, "@tauri-apps/api/core");
   return { invoke: async (name, args) => { assert.equal(name, "dispatch_app_command"); writes.push(args.command); return { ok: true, payload: {} }; } };
 }).commandBus;
-await bus.getStardustChatThreads("translation");
-await bus.getStardustChatThread("thread");
-await bus.createStardustChatThread("chat", "Title");
-await bus.renameStardustChatThread("thread", "New title");
-await bus.deleteStardustChatThread("thread");
-await bus.sendStardustChat({ threadId: "thread", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parentResponseId: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
-await bus.selectStardustChatResponse("thread", "exchange", "a");
-await bus.cancelStardustChat("thread", "exchange", "a");
-await bus.cancelStardustChat("thread", "exchange");
+await bus.getStardustChatTopics("translation");
+await bus.getStardustChatTopic("topic");
+await bus.createStardustChatTopic("chat", "Title");
+await bus.renameStardustChatTopic("topic", "New title");
+await bus.deleteStardustChatTopic("topic");
+await bus.sendStardustChat({ topicId: "topic", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parentResponseId: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
+await bus.selectStardustChatResponse("topic", "exchange", "a");
+await bus.cancelStardustChat("topic", "exchange", "a");
+await bus.cancelStardustChat("topic", "exchange");
 assert.ok(writes.every((c) => c.source === "ui.frontend" && c.target === "runtime.elaina" && ["settings_read", "settings_write"].includes(c.kind)));
-assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_threads", "stardust_chat_thread", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel"]);
-assert.deepEqual(writes[5].payload, { action: "stardust_chat_send", thread_id: "thread", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parent_response_id: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
+assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel"]);
+assert.deepEqual(writes[5].payload, { action: "stardust_chat_send", topic_id: "topic", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parent_response_id: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
 assert.equal(writes[7].payload.response_id, "a");
 assert.ok(!Object.hasOwn(writes[8].payload, "response_id"));
 console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences and terminal fencing");

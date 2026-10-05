@@ -1,6 +1,6 @@
 //! Export immutable authoritative snapshots; the desktop transport owns the
 //! native destination dialog and write. Browser callers may explicitly download.
-use crate::domain::stardust::workbench::ChatThread;
+use crate::domain::stardust::workbench::ChatTopic;
 use crate::interface::command::AppCommand;
 use crate::interface::stardust_export::{
     ChatExportFormat, StardustExportData, MAX_STARDUST_EXPORT_BYTES,
@@ -15,7 +15,7 @@ use std::io::Write as IoWrite;
 enum Request {
     #[serde(rename = "stardust_chat_export")]
     Chat {
-        thread_id: String,
+        topic_id: String,
         format: ChatExportFormat,
         #[serde(default)]
         expected_revision: Option<u64>,
@@ -95,13 +95,13 @@ fn filename(title: &str, extension: &str) -> String {
     format!("Stardust-{safe}.{extension}")
 }
 fn chat_bytes(
-    thread: &ChatThread,
+    topic: &ChatTopic,
     format: ChatExportFormat,
 ) -> Result<(Vec<u8>, &'static str, &'static str)> {
     let mut output = Buffer(Vec::new());
     match format {
         ChatExportFormat::Json => {
-            serde_json::to_writer_pretty(&mut output, thread).map_err(|e| {
+            serde_json::to_writer_pretty(&mut output, topic).map_err(|e| {
                 if e.is_io() {
                     too_large()
                 } else {
@@ -112,9 +112,9 @@ fn chat_bytes(
         }
         ChatExportFormat::Markdown => {
             output.append("# ")?;
-            output.append(&thread.title)?;
+            output.append(&topic.title)?;
             output.append("\n\n")?;
-            for (index, exchange) in thread.exchanges.iter().enumerate() {
+            for (index, exchange) in topic.exchanges.iter().enumerate() {
                 output.append(&format!("## 用户 {}\n\n", index + 1))?;
                 output.append(&exchange.input)?;
                 output.append("\n\n")?;
@@ -145,11 +145,11 @@ fn chat_bytes(
         }
         ChatExportFormat::Html => {
             output.append("<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>")?;
-            output.html(&thread.title)?;
+            output.html(&topic.title)?;
             output.append("</title><style>body{max-width:960px;margin:40px auto;padding:0 24px;font:16px/1.7 system-ui,sans-serif;background:#fafafa;color:#202124}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#fff;padding:16px;border:1px solid #ddd;border-radius:8px}small{color:#555}</style></head><body><h1>")?;
-            output.html(&thread.title)?;
+            output.html(&topic.title)?;
             output.append("</h1>")?;
-            for (index, exchange) in thread.exchanges.iter().enumerate() {
+            for (index, exchange) in topic.exchanges.iter().enumerate() {
                 output.append(&format!("<h2>用户 {}</h2><pre>", index + 1))?;
                 output.html(&exchange.input)?;
                 output.append("</pre>")?;
@@ -200,27 +200,27 @@ impl super::super::AppRuntime {
                 .map_err(|e| AppError::Parse(format!("无效的导出参数：{e}")))?;
             let export = match request {
                 Request::Chat {
-                    thread_id,
+                    topic_id,
                     format,
                     expected_revision,
                     save_as,
                 } => {
                     let _native_destination_requested = save_as;
-                    let thread = self.stardust.workbench_chat()?.read_thread(&thread_id)?;
-                    if expected_revision.is_some_and(|revision| revision != thread.revision) {
+                    let topic = self.stardust.workbench_chat()?.read_topic(&topic_id)?;
+                    if expected_revision.is_some_and(|revision| revision != topic.revision) {
                         return Err(AppError::Config("聊天记录已更新，请刷新后再导出。".into()));
                     }
-                    let catalog = self.stardust_chat_catalog()?;
-                    let workspace = catalog.find(&thread.workspace_id).or_else(|_| {
-                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID)
+                    let catalog = self.stardust_assistant_catalog()?;
+                    let workspace = catalog.find(&topic.assistant_id).or_else(|_| {
+                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_CATALOG_ID)
                     })?;
-                    let (bytes, mime, extension) = chat_bytes(&thread, format)?;
+                    let (bytes, mime, extension) = chat_bytes(&topic, format)?;
                     StardustExportData {
-                        filename: filename(&thread.title, extension),
+                        filename: filename(&topic.title, extension),
                         mime_type: mime.into(),
                         base64: STANDARD.encode(bytes),
-                        source_id: thread.id,
-                        source_revision: thread.revision,
+                        source_id: topic.id,
+                        source_revision: topic.revision,
                         output_directory: workspace.output_directory.clone(),
                     }
                 }
@@ -237,7 +237,7 @@ impl super::super::AppRuntime {
                     }
                     let catalog = self.stardust_drawing_catalog()?;
                     let workspace = catalog.find(&image.job.workspace_id).or_else(|_| {
-                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_WORKSPACE_ID)
+                        catalog.find(crate::domain::stardust::workspaces::DEFAULT_CATALOG_ID)
                     })?;
                     // A retained job keeps its original owner after that owner's
                     // preferences are removed. Both its immutable owner and the

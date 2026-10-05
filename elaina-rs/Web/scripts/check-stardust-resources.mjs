@@ -33,13 +33,13 @@ const optionsOf=async target=>{const t=selectTrigger(target);if(!t||t.disabled)r
 const waitOptions=async(target,test,message='option condition timeout')=>{for(let i=0;i<90;i++){if(test(await optionsOf(target)))return;await pause()}throw Error(message+' '+String(test))};
 const pick=async(target,value)=>{const t=selectTrigger(target);if(!t)throw Error('missing select '+target);if(t.dataset.state!=='open')t.click();let option;for(let i=0;i<90&&!option;i++){await pause();option=Array.from(document.querySelectorAll('[role="option"]')).find(o=>o.dataset.value===value)}if(!option)throw Error('missing option '+value+' in '+target);option.click();await pause()};
 const isChecked=e=>e?.getAttribute('aria-checked')==='true';
-const callbacks=new Map(),listeners=new Map(),resources=new Map(),contents=new Map(),collections=new Map(),threads=new Map(),commands=[];
+const callbacks=new Map(),listeners=new Map(),resources=new Map(),contents=new Map(),collections=new Map(),topics=new Map(),commands=[];
 let serial=0,nextId=0,clock=0,closeCalls=0,writeRelease,holdWrite=false,failWrite=false,readFail=false,heldRead,holdRead=false,searchRelease,holdSearch=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const provider={api_type:'openai_chat',base_url:'https://fixture.invalid/v1',api_key:'fixture-key',timeout_seconds:60,max_tokens:3000,temperature:0.5};
 const saved={providers:{Alpha:provider},companion:{session_id:'lumos',voice_thoughts:true},reason_primary:{provider:'Alpha',model:'lumos'},
  stardust:{modelPrimary:{provider:'Alpha',model:'chapter'},persona:'chapter persona',promptPresets:{enabled:false,selectedPresetId:'',presets:[],preferCharacterPrompts:false},workbench:{chat:{defaultModels:[{provider:'Alpha',model:'a'},{provider:'Alpha',model:'b'}],systemPrompt:'ordinary',maxContextMessages:40},translation:{defaultModels:[{provider:'Alpha',model:'a'}],sourceLanguage:'auto',targetLanguage:'zh'}}}};
-const chatWorkspaceCatalog={revision:1,selectedId:'default',workspaces:[{id:'default',name:'默认聊天工作区',revision:1,
+const chatWorkspaceCatalog={revision:1,selectedId:'default',assistants:[{id:'default',name:'默认聊天工作区',revision:1,
  settings:{models:copy(saved.stardust.workbench.chat.defaultModels),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},
  display:{renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false},outputDirectory:null}]};
 const unchanged=JSON.stringify(saved),png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
@@ -61,7 +61,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  assert(c.source==='ui.frontend'&&c.target==='runtime.elaina','wrong owner');commands.push(copy(c));
  try{
  if(p.scope==='runtime_config')return ok(copy(saved));if(p.scope==='dialogue_history')return ok([]);
- if(p.scope==='stardust_chat_workspaces')return ok(copy(chatWorkspaceCatalog));
+ if(p.scope==='stardust_assistants')return ok(copy(chatWorkspaceCatalog));
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:{host:'fixture.invalid',endpoint:provider.base_url,source_id:await modelCatalogSourceId(provider),status:'ok',models:['a','b'].map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))}}});
  if(p.scope==='stardust_resources')return ok(Array.from(resources.values()).filter(r=>!r.deleted).map(summary));
  if(p.scope==='stardust_resource')return ok(copy(resources.get(p.resource_id)));
@@ -92,17 +92,17 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.action==='stardust_knowledge_update'||p.action==='stardust_knowledge_delete'){
   await writeGate();const k=collections.get(p.knowledge_base_id);if(k.revision!==p.expected_revision)return fail('knowledge revision conflict');if(p.action.endsWith('delete'))k.deleted=true;else{k.name=p.name;k.revision++;k.revisions.push({revision:k.revision,members:copy(p.members),createdAt:stamp()})}k.updatedAt=stamp();return ok(copy(k));
  }
- if(p.scope==='stardust_chat_threads')return ok(Array.from(threads.values()).filter(t=>t.purpose===p.purpose).map(t=>({...copy(t),exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(r=>['queued','running'].includes(r.status)).length})));
- if(p.scope==='stardust_chat_thread')return ok(copy(threads.get(p.thread_id)));
- if(p.action==='stardust_chat_create'){const workspace=chatWorkspaceCatalog.workspaces.find(w=>w.id===p.workspace_id);assert(workspace&&p.workspace_revision===workspace.revision&&!Object.hasOwn(p,'settings'),'new chat workspace invalid/stale or client overrides defaults');const time=stamp(),t={id:'thread.'+(++serial),workspaceId:workspace.id,purpose:p.purpose,title:p.title,settings:copy(workspace.settings),revision:1,createdAt:time,updatedAt:time,exchanges:[]};threads.set(t.id,t);return ok(copy(t))}
+ if(p.scope==='stardust_chat_topics')return ok(Array.from(topics.values()).filter(t=>t.purpose===p.purpose).map(t=>({...copy(t),exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(r=>['queued','running'].includes(r.status)).length})));
+ if(p.scope==='stardust_chat_topic')return ok(copy(topics.get(p.topic_id)));
+ if(p.action==='stardust_chat_create'){const workspace=chatWorkspaceCatalog.assistants.find(w=>w.id===p.assistant_id);assert(workspace&&p.assistant_revision===workspace.revision&&!Object.hasOwn(p,'settings'),'new chat workspace invalid/stale or client overrides defaults');const time=stamp(),t={id:'topic.'+(++serial),assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:copy(workspace.settings),revision:1,createdAt:time,updatedAt:time,exchanges:[]};topics.set(t.id,t);return ok(copy(t))}
  if(p.action==='stardust_chat_send'){
   const direct=[...(p.attachment_refs??[]),...(p.note_refs??[])],kb=p.knowledge_base_refs??[];
   for(const ref of direct){const r=resources.get(ref.id);if(!r||r.deleted||!r.revisions.some(v=>v.revision===ref.revision))return fail('resource context stale')}
   for(const ref of kb){const k=collections.get(ref.id);if(!k||k.deleted||ref.expectedRevision!==k.revision)return fail('knowledge revision conflict')}
   const snapshot={resources:copy(direct),collections:copy(kb),excerpts:direct.filter(ref=>resources.get(ref.id).kind!=='image').map(ref=>excerpt(ref)),images:direct.filter(ref=>resources.get(ref.id).kind==='image').map(ref=>{const v=resources.get(ref.id).revisions.find(v=>v.revision===ref.revision);return{source:copy(ref),displayName:v.displayName,blobHash:v.contentHash,mimeType:v.mimeType,width:1,height:1}}),retrievalMode:kb.length?'keyword':null};
-  for(const ref of kb)snapshot.excerpts.push(...search(collections.get(ref.id),p.input).excerpts);const t=threads.get(p.thread_id),e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:snapshot,languages:p.languages??null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};t.exchanges.push(e);t.revision++;t.updatedAt=stamp();return ok({threadId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,thread:copy(t)});
+  for(const ref of kb)snapshot.excerpts.push(...search(collections.get(ref.id),p.input).excerpts);const t=topics.get(p.topic_id),e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:snapshot,languages:p.languages??null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};t.exchanges.push(e);t.revision++;t.updatedAt=stamp();return ok({topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)});
  }
- if(p.action==='stardust_chat_cancel'){const t=threads.get(p.thread_id),e=t.exchanges.find(e=>e.id===p.exchange_id);for(const r of e.responses)if(['queued','running'].includes(r.status)){r.status='cancelled';r.seq++}t.revision++;return ok(copy(t))}
+ if(p.action==='stardust_chat_cancel'){const t=topics.get(p.topic_id),e=t.exchanges.find(e=>e.id===p.exchange_id);for(const r of e.responses)if(['queued','running'].includes(r.status)){r.status='cancelled';r.seq++}t.revision++;return ok(copy(t))}
  throw Error('unexpected protocol '+JSON.stringify(p));
  }catch(error){return fail(String(error))}
 };
@@ -145,7 +145,7 @@ const checks=[];
  const staleRevision=kb.revision;kb.revision++;kb.revisions.push({revision:kb.revision,members:copy(kb.revisions[kb.revisions.length-1].members),createdAt:stamp()});await input('知识库名称','conflict draft');btn('保存知识库').click();await wait(()=>document.body.textContent.includes('knowledge revision conflict'));assert(field('知识库名称').value==='conflict draft'&&actions('stardust_knowledge_update').at(-1).payload.expected_revision===staleRevision,'KB conflict lost draft or old revision');btn('重新读取知识库').click();await wait(()=>field('知识库名称').value==='Local sources');
  checks.push('versioned KB members, actual keyword results and citation provenance','note CAS failure retry and immutable historical title/body','explicit member revision update and stale search fence','KB CAS conflict retains draft and explicit reread');
 
- nav('chat').click();await wait(()=>btn('创建对话'));btn('新对话').click();await wait(()=>field('聊天消息'));const chat=Array.from(threads.values())[0];document.querySelector('[data-stardust-chat-sources]').open=true;await wait(()=>field('聊天附件 '+doc.id));
+ nav('chat').click();await wait(()=>btn('创建话题'));btn('新话题').click();await wait(()=>field('聊天消息'));const chat=Array.from(topics.values())[0];document.querySelector('[data-stardust-chat-sources]').open=true;await wait(()=>field('聊天附件 '+doc.id));
  const sourceSection=document.querySelector('[data-stardust-chat-sources]');btn('预览',sourceSection).click();await wait(()=>sourceSection.querySelector('[data-stardust-resource-preview]'));assert(!isChecked(field('聊天附件 '+doc.id))&&!isChecked(field('聊天笔记 '+note.id)),'preview auto-selected source');
  await checked('聊天附件 '+doc.id);await checked('聊天附件 '+image.id);await checked('聊天笔记 '+note.id);await checked('聊天知识库 '+kb.id);await input('聊天消息','beta');holdSearch=true;btn('预览检索',sourceSection).click();await wait(()=>searchRelease);await input('聊天消息','gamma while preview pending');searchRelease();searchRelease=null;await wait(()=>sourceSection.textContent.includes('关键词预览“beta”'));assert(field('聊天消息').value==='gamma while preview pending','preview overwrote edited composer');await input('聊天消息','beta');
  btn('发送').click();await wait(()=>chat.exchanges.length===1&&!field('聊天消息').disabled);const e=chat.exchanges[0],snapshot=JSON.stringify(e.contextSnapshot),send=actions('stardust_chat_send')[0].payload;

@@ -13,7 +13,7 @@ use tokio_postgres::Row;
 use super::{from_json, to_i32, to_i64, to_json, to_u64, PostgresWorkbenchRepository};
 use crate::infra::blob_store::content_hash;
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
-use crate::domain::stardust::workspaces::{next_catalog_revision, validate_workspace_id, DrawingWorkspace, DrawingWorkspaceCatalog};
+use crate::domain::stardust::workspaces::{next_catalog_revision, validate_catalog_id, DrawingWorkspace, DrawingWorkspaceCatalog};
 use crate::interface::stardust_drawing::*;
 use crate::{AppError, Result};
 
@@ -287,7 +287,7 @@ impl PostgresWorkbenchRepository {
                     path.display()
                 )));
             }
-            validate_workspace_id(&job.workspace_id)?;
+            validate_catalog_id(&job.workspace_id)?;
             jobs.push(job);
         }
         jobs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));

@@ -51,7 +51,7 @@ pub struct DrawingArtifact {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DrawingJob {
     pub id: String,
-    #[serde(default = "default_workspace_id")]
+    #[serde(default = "default_catalog_id")]
     pub workspace_id: String,
     pub prompt: String,
     pub route: DrawingRoute,
@@ -75,6 +75,6 @@ pub struct DrawingImage {
 pub const DRAWING_RESTART_INTERRUPTED: &str =
     "The application stopped before this drawing completed. Retry explicitly to create a new job.";
 
-fn default_workspace_id() -> String {
+fn default_catalog_id() -> String {
     "default".into()
 }

@@ -1,10 +1,10 @@
 //! Resource acceptance only inside the reliability harness's disposable root.
 use super::stardust_workbench::{
-    answer, command, memory_domain_snapshot, read_thread, rejected_chat, rejected_unchanged, send,
+    answer, command, memory_domain_snapshot, read_topic, rejected_chat, rejected_unchanged, send,
     settled, write, Server,
 };
 use crate::domain::stardust::resources::*;
-use crate::domain::stardust::workbench::ChatThread;
+use crate::domain::stardust::workbench::ChatTopic;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::command::CommandKind;
 use crate::interface::stardust_resources::StardustResourceContext;
@@ -59,7 +59,7 @@ async fn source(
 async fn run_inner(
     runtime: &AppRuntime,
     baseline: &RuntimeConfig,
-    owned_threads: &mut Vec<String>,
+    owned_topics: &mut Vec<String>,
     installed_provider: &mut Option<Value>,
 ) -> Result<Value> {
     let memory_before = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
@@ -121,8 +121,8 @@ async fn run_inner(
     rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":"!"}),stored_resources).await?;
     rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":STANDARD.encode(b"not a PNG")}),stored_resources).await?;
     let models = json!([{"provider":"fixture","model":"resource-a"},{"provider":"fixture","model":"resource-b"}]);
-    let chat:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"Native source comparison","settings":{"models":models,"systemPrompt":"RESOURCE_ONLY_SYSTEM","maxContextMessages":40}})).await?)?;
-    owned_threads.push(chat.id.clone());
+    let chat:ChatTopic=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"Native source comparison","settings":{"models":models,"systemPrompt":"RESOURCE_ONLY_SYSTEM","maxContextMessages":40}})).await?)?;
+    owned_topics.push(chat.id.clone());
     let accepted=send(runtime,&chat.id,"amber comet source question",models.clone(),json!({"attachment_refs":[reference(&document),reference(&image)],"note_refs":[reference(&note)],"knowledge_base_refs":[{"id":knowledge.id,"expectedRevision":1}]})).await?;
     let first = server.next().await?;
     let second = server.next().await?;
@@ -161,7 +161,7 @@ async fn run_inner(
             == pixels,
         "image request did not contain original PNG bytes",
     )?;
-    let snapshot = &accepted.thread.exchanges[0].context_snapshot;
+    let snapshot = &accepted.topic.exchanges[0].context_snapshot;
     require(
         snapshot.resources.len() == 3
             && snapshot.images.len() == 1
@@ -186,7 +186,7 @@ async fn run_inner(
         .iter()
         .find(|r| r.route.model == "resource-b")
         .ok_or_else(|| AppError::Other("selected comparison answer is missing".into()))?;
-    write(runtime,json!({"action":"stardust_chat_select_response","thread_id":chat.id,"exchange_id":accepted.exchange_id,"response_id":selected.id})).await?;
+    write(runtime,json!({"action":"stardust_chat_select_response","topic_id":chat.id,"exchange_id":accepted.exchange_id,"response_id":selected.id})).await?;
     let changed:ResourceRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_resource_note_save","resource_id":note.id,"expected_revision":1,"title":"Changed note title","text":"NATIVE_NOTE_CHANGED"})).await?)?;
     require(
         changed.current_revision == 2 && changed.revisions[0].display_name == "Original note title",
@@ -201,7 +201,7 @@ async fn run_inner(
             .any(|e| e.source.revision == 1 && e.display_name == "Original note title"),
         "editing note silently changed pinned KB source",
     )?;
-    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"stale source","models":[models[0].clone()],"note_refs":[reference(&note)]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","topic_id":chat.id,"input":"stale source","models":[models[0].clone()],"note_refs":[reference(&note)]})).await?;
     let updated:KnowledgeRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_knowledge_update","knowledge_base_id":knowledge.id,"expected_revision":1,"name":"Updated corpus","members":[reference(&document),reference(&changed)]})).await?)?;
     require(
         updated.revision == 2,
@@ -228,7 +228,7 @@ async fn run_inner(
             && empty.revisions[0].members.len() == 2,
         "source deletion did not version current membership atomically",
     )?;
-    rejected_chat(runtime,json!({"action":"stardust_chat_send","thread_id":chat.id,"input":"deleted source","models":[models[0].clone()],"attachment_refs":[reference(&image)]})).await?;
+    rejected_chat(runtime,json!({"action":"stardust_chat_send","topic_id":chat.id,"input":"deleted source","models":[models[0].clone()],"attachment_refs":[reference(&image)]})).await?;
     send(
         runtime,
         &chat.id,
@@ -248,8 +248,8 @@ async fn run_inner(
     answer(continued, "continued from immutable sources").await?;
     settled(runtime, &chat.id).await?;
     let glossary:ResourceRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_resource_note_create","title":"Translation glossary","text":"Stardust = 星尘"})).await?)?;
-    let translation:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"translation","title":"Source translation","settings":{"models":[{"provider":"fixture","model":"resource-translation"}],"systemPrompt":"","maxContextMessages":40}})).await?)?;
-    owned_threads.push(translation.id.clone());
+    let translation:ChatTopic=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"translation","title":"Source translation","settings":{"models":[{"provider":"fixture","model":"resource-translation"}],"systemPrompt":"","maxContextMessages":40}})).await?)?;
+    owned_topics.push(translation.id.clone());
     send(runtime,&translation.id,"Stardust",json!([{"provider":"fixture","model":"resource-translation"}]),json!({"note_refs":[reference(&glossary)],"languages":{"sourceLanguage":"en","targetLanguage":"zh"}})).await?;
     let translated = server.next().await?;
     require(
@@ -275,7 +275,7 @@ async fn run_inner(
     require(
         serde_json::to_value(&stored.exchanges[0].context_snapshot)?
             == serde_json::to_value(snapshot)?
-            && read_thread(runtime, &chat.id).await?.exchanges.len() == 2,
+            && read_topic(runtime, &chat.id).await?.exchanges.len() == 2,
         "durable resource snapshot changed",
     )?;
     let deleted:KnowledgeRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_knowledge_delete","knowledge_base_id":knowledge.id,"expected_revision":4})).await?)?;
@@ -323,17 +323,17 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         "resource fixture requires an empty owned resource store",
     )?;
     let baseline = load_runtime_config(&root.join("Config"))?;
-    let mut owned_threads = Vec::new();
+    let mut owned_topics = Vec::new();
     let mut installed_provider = None;
     let result = run_inner(
         runtime,
         &baseline,
-        &mut owned_threads,
+        &mut owned_topics,
         &mut installed_provider,
     )
     .await;
     let restore=async {
-        for id in owned_threads {runtime.stardust.workbench_chat()?.delete_thread(&id)?;}
+        for id in owned_topics {runtime.stardust.workbench_chat()?.delete_topic(&id)?;}
         if let Some(expected)=installed_provider {write(runtime,json!({"action":"upsert_provider_config","provider_id":"fixture","provider":baseline.providers["fixture"],"expected_provider":expected})).await?;}
         Ok::<(),AppError>(())
     }.await;

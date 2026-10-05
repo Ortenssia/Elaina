@@ -66,9 +66,9 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     let knowledge = sources
         .create_knowledge("selected corpus", vec![reference(&note)])
         .unwrap();
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(
+        .create_topic(
             ChatPurpose::Chat,
             "resource comparison",
             settings(&["alpha", "beta"]),
@@ -83,7 +83,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     }];
     let accepted = fixture
         .service
-        .send(&thread.id, &send, "resource-compare")
+        .send(&topic.id, &send, "resource-compare")
         .await
         .unwrap();
     let first = server.next_request().await;
@@ -118,7 +118,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
             bytes
         );
     }
-    let snapshot = &accepted.thread.exchanges[0].context_snapshot;
+    let snapshot = &accepted.topic.exchanges[0].context_snapshot;
     assert_eq!(snapshot.resources.len(), 3);
     assert_eq!(snapshot.images.len(), 1);
     assert_eq!(snapshot.retrieval_mode.as_deref(), Some("keyword"));
@@ -130,13 +130,13 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
         snapshot.excerpts.len(),
         "direct and collection citations collided"
     );
-    let finished = fixture.settled(&thread.id).await;
+    let finished = fixture.settled(&topic.id).await;
     fixture.idle().await;
     let selected = &finished.exchanges[0].responses[1];
     assert_eq!(selected.route.model, "beta");
     fixture
         .service
-        .select_response(&thread.id, &accepted.exchange_id, &selected.id)
+        .select_response(&topic.id, &accepted.exchange_id, &selected.id)
         .unwrap();
     let edited = sources
         .save_note(&note.id, 1, Some("new title"), "CHANGED_NEW_SOURCE")
@@ -149,7 +149,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("continue old selected branch", &["next"]),
             "frozen-next",
         )
@@ -161,9 +161,9 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     assert!(!next.body.to_string().contains("competing answer"));
     assert!(!next.body.to_string().contains("CHANGED_NEW_SOURCE"));
     assert!(next.body.to_string().contains("old title"));
-    fixture.settled(&thread.id).await;
+    fixture.settled(&topic.id).await;
     fixture.idle().await;
-    let reopened = fixture.store.get_topic(&thread.id).unwrap();
+    let reopened = fixture.store.get_topic(&topic.id).unwrap();
     assert_eq!(
         serde_json::to_value(&reopened.exchanges[0].context_snapshot).unwrap(),
         serde_json::to_value(snapshot).unwrap()
@@ -193,16 +193,16 @@ async fn stale_deleted_or_oversized_context_rejects_before_history_and_network()
     let large = sources
         .create_note("too much direct text", &"long source ".repeat(4000))
         .unwrap();
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "rejections", settings(&["unused"]))
+        .create_topic(ChatPurpose::Chat, "rejections", settings(&["unused"]))
         .unwrap();
     let baseline = fixture.snapshot();
     let mut stale = request("stale note", &["unused"]);
     stale.note_refs = vec![reference(&note)];
     assert!(fixture
         .service
-        .send(&thread.id, &stale, "stale-ref")
+        .send(&topic.id, &stale, "stale-ref")
         .await
         .is_err());
     let mut stale_kb = request("source", &["unused"]);
@@ -212,14 +212,14 @@ async fn stale_deleted_or_oversized_context_rejects_before_history_and_network()
     }];
     assert!(fixture
         .service
-        .send(&thread.id, &stale_kb, "stale-kb")
+        .send(&topic.id, &stale_kb, "stale-kb")
         .await
         .is_err());
     let mut oversized = request("source", &["unused"]);
     oversized.note_refs = vec![reference(&large)];
     assert!(fixture
         .service
-        .send(&thread.id, &oversized, "oversized")
+        .send(&topic.id, &oversized, "oversized")
         .await
         .is_err());
     sources.delete_resource(&note.id, 2).unwrap();
@@ -227,13 +227,13 @@ async fn stale_deleted_or_oversized_context_rejects_before_history_and_network()
     deleted.note_refs = vec![reference(&edited)];
     assert!(fixture
         .service
-        .send(&thread.id, &deleted, "deleted")
+        .send(&topic.id, &deleted, "deleted")
         .await
         .is_err());
     assert_eq!(fixture.snapshot(), baseline);
     assert!(fixture
         .service
-        .read_thread(&thread.id)
+        .read_topic(&topic.id)
         .unwrap()
         .exchanges
         .is_empty());
@@ -256,9 +256,9 @@ async fn translation_uses_real_frozen_note_context_and_language_choices() {
     let note = sources
         .create_note("glossary", "Stardust means 星尘 in this document")
         .unwrap();
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(
+        .create_topic(
             ChatPurpose::Translation,
             "grounded translation",
             settings(&["translate"]),
@@ -272,7 +272,7 @@ async fn translation_uses_real_frozen_note_context_and_language_choices() {
     });
     fixture
         .service
-        .send(&thread.id, &send, "translated-with-sources")
+        .send(&topic.id, &send, "translated-with-sources")
         .await
         .unwrap();
     let request = server.next_request().await;
@@ -282,7 +282,7 @@ async fn translation_uses_real_frozen_note_context_and_language_choices() {
         .contains("from en to zh"));
     assert!(user_text(&request.body["messages"][1]).starts_with("Stardust"));
     assert!(user_text(&request.body["messages"][1]).contains("星尘"));
-    let finished = fixture.settled(&thread.id).await;
+    let finished = fixture.settled(&topic.id).await;
     fixture.idle().await;
     assert_eq!(finished.exchanges[0].responses[0].text, "星尘");
     assert_eq!(
@@ -300,14 +300,14 @@ async fn unavailable_resource_store_leaves_plain_chat_usable() {
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
     // No resource context is attached: sources are unavailable.
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "plain survives", settings(&["plain"]))
+        .create_topic(ChatPurpose::Chat, "plain survives", settings(&["plain"]))
         .unwrap();
     fixture
         .service
         .send(
-            &thread.id,
+            &topic.id,
             &request("ordinary input", &["plain"]),
             "plain-with-bad-source-store",
         )
@@ -315,7 +315,7 @@ async fn unavailable_resource_store_leaves_plain_chat_usable() {
         .unwrap();
     let captured = server.next_request().await;
     assert_eq!(captured.body["messages"][1]["content"], "ordinary input");
-    fixture.settled(&thread.id).await;
+    fixture.settled(&topic.id).await;
     fixture.idle().await;
     let saved = fixture.snapshot();
     let mut explicit = request("cannot fabricate sources", &["plain"]);
@@ -325,7 +325,7 @@ async fn unavailable_resource_store_leaves_plain_chat_usable() {
     }];
     assert!(fixture
         .service
-        .send(&thread.id, &explicit, "reject-missing-port")
+        .send(&topic.id, &explicit, "reject-missing-port")
         .await
         .is_err());
     assert_eq!(fixture.snapshot(), saved);
@@ -349,30 +349,30 @@ impl StardustResourceContext for BudgetPort {
 }
 fn seed_selected_image(
     fixture: &WorkbenchFixture,
-    thread: &ChatThread,
+    topic: &ChatTopic,
     snapshot: ResourceContextSnapshot,
 ) {
-    let revision = fixture.store.get_topic(&thread.id).unwrap().revision;
+    let revision = fixture.store.get_topic(&topic.id).unwrap().revision;
     fixture
         .store
         .append_exchange(
-            &thread.id,
+            &topic.id,
             revision,
             &ChatExchange {
-                id: format!("{}-seed-exchange", thread.id),
+                id: format!("{}-seed-exchange", topic.id),
                 input: "old image prompt".into(),
                 parent_response_id: None,
                 context_snapshot: snapshot,
                 languages: None,
                 responses: vec![ChatResponse {
-                    id: format!("{}-seed-response", thread.id),
-                    route: thread.settings.models[0].clone(),
+                    id: format!("{}-seed-response", topic.id),
+                    route: topic.settings.models[0].clone(),
                     status: ChatResponseStatus::Completed,
                     text: "old image answer".into(),
                     error: None,
                     seq: 2,
                 }],
-                selected_response_id: Some(format!("{}-seed-response", thread.id)),
+                selected_response_id: Some(format!("{}-seed-response", topic.id)),
                 created_at: chrono::Utc::now().to_rfc3339(),
             },
         )
@@ -408,17 +408,17 @@ async fn aggregate_image_budget_rejects_and_history_pairs_are_trimmed_before_blo
         .service
         .attach_resource_context(port.clone())
         .unwrap();
-    let thread = fixture
+    let topic = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "aggregate bound", settings(&["plain"]))
+        .create_topic(ChatPurpose::Chat, "aggregate bound", settings(&["plain"]))
         .unwrap();
-    seed_selected_image(&fixture, &thread, snapshot.clone());
+    seed_selected_image(&fixture, &topic, snapshot.clone());
     let saved = fixture.snapshot();
     let mut send = request("second image", &["plain"]);
     send.attachment_refs.push(source);
     assert!(fixture
         .service
-        .send(&thread.id, &send, "aggregate-budget")
+        .send(&topic.id, &send, "aggregate-budget")
         .await
         .is_err());
     assert_eq!(fixture.snapshot(), saved);
@@ -432,7 +432,7 @@ async fn aggregate_image_budget_rejects_and_history_pairs_are_trimmed_before_blo
     short.max_context_messages = 2;
     let trimmed = fixture
         .service
-        .create_thread(ChatPurpose::Chat, "trim before load", short)
+        .create_topic(ChatPurpose::Chat, "trim before load", short)
         .unwrap();
     seed_selected_image(&fixture, &trimmed, snapshot);
     let before = port.loads.load(Ordering::SeqCst);

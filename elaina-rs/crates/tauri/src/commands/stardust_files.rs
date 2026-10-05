@@ -124,7 +124,7 @@ fn verify_export(command: &AppCommand, payload: Value) -> Result<VerifiedExport,
     let data: StardustExportData =
         serde_json::from_value(payload).map_err(|error| format!("导出响应无效：{error}"))?;
     let source_key = match settings_action(command) {
-        Some("stardust_chat_export") => "thread_id",
+        Some("stardust_chat_export") => "topic_id",
         Some("stardust_drawing_export_original") => "job_id",
         _ => return Err("导出操作无效".into()),
     };

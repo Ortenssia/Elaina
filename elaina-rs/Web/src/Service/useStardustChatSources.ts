@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { commandBus } from "./commandBus";
 import type { StardustKnowledgeRef, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 
-export function useStardustChatSources(threadId: string | undefined) {
+export function useStardustChatSources(topicId: string | undefined) {
   const [resources, setResources] = useState<StardustResourceSummary[]>([]), [collections, setCollections] = useState<StardustKnowledgeSummary[]>([]);
   const [attachmentRefs, setAttachmentRefs] = useState<StardustResourceRef[]>([]), [noteRefs, setNoteRefs] = useState<StardustResourceRef[]>([]), [knowledgeBaseRefs, setKnowledgeBaseRefs] = useState<StardustKnowledgeRef[]>([]);
   const [preview, setPreview] = useState<StardustResourceContent | null>(null), [searchPreview, setSearchPreview] = useState<StardustKnowledgeSearch | null>(null);
@@ -19,7 +19,7 @@ export function useStardustChatSources(threadId: string | undefined) {
     } catch (error) { if (alive.current && requestedGeneration === generation.current && token === listRead.current) setMessage(`引用来源读取失败：${String(error)}`); }
     finally { if (alive.current && requestedGeneration === generation.current && token === listRead.current) setLoading(false); }
   }, []);
-  useEffect(() => { alive.current = true; ++generation.current; clear(); setMessage(""); if (threadId) void reload(); return () => { alive.current = false; ++generation.current; }; }, [threadId, clear, reload]);
+  useEffect(() => { alive.current = true; ++generation.current; clear(); setMessage(""); if (topicId) void reload(); return () => { alive.current = false; ++generation.current; }; }, [topicId, clear, reload]);
   const previewResource = async (id: string, revision: number) => {
     const token = ++previewRead.current, requestedGeneration = generation.current; setPreviewing(true); setMessage(""); setPreview(null); setSearchPreview(null);
     try {

@@ -1,7 +1,7 @@
 //! Chat and translation topics: one `workbench_messages` row per user input or
 //! model response, so a streamed delta updates a single row instead of
-//! rewriting every thread. The repository keeps the service-facing
-//! `ChatThread` shape and bumps the topic revision in the same transaction as
+//! rewriting every topic. The repository keeps the service-facing
+//! `ChatTopic` shape and bumps the topic revision in the same transaction as
 //! every mutation.
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use tokio_postgres::Row;
 
 use super::{from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository};
 use crate::domain::stardust::workbench::{
-    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatThread, ChatThreadSummary,
+    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatTopic, ChatTopicSummary,
 };
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
@@ -39,7 +39,7 @@ pub enum ResponseChange {
 /// A response after a transition, with the topic fields an event needs.
 #[derive(Debug, Clone)]
 pub struct ResponseTransition {
-    pub thread_id: String,
+    pub topic_id: String,
     pub purpose: ChatPurpose,
     pub revision: u64,
     pub response: ChatResponse,
@@ -48,7 +48,7 @@ pub struct ResponseTransition {
 impl PostgresWorkbenchRepository {
     /// Inserts a topic with all of its exchanges. Topic creation and the
     /// one-shot JSON importer share this path.
-    pub fn insert_topic(&self, thread: &ChatThread) -> Result<()> {
+    pub fn insert_topic(&self, topic: &ChatTopic) -> Result<()> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         tx.execute(
@@ -56,34 +56,34 @@ impl PostgresWorkbenchRepository {
              (id,assistant_id,purpose,title,settings,revision,created_at,updated_at)
              VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
             &[
-                &thread.id,
-                &thread.workspace_id,
-                &purpose_text(thread.purpose),
-                &thread.title,
-                &to_json(&thread.settings)?,
-                &to_i64(thread.revision)?,
-                &thread.created_at,
-                &thread.updated_at,
+                &topic.id,
+                &topic.assistant_id,
+                &purpose_text(topic.purpose),
+                &topic.title,
+                &to_json(&topic.settings)?,
+                &to_i64(topic.revision)?,
+                &topic.created_at,
+                &topic.updated_at,
             ],
         )?;
-        for (position, exchange) in thread.exchanges.iter().enumerate() {
-            insert_exchange(&mut tx, &thread.id, to_i32(position)?, exchange)?;
+        for (position, exchange) in topic.exchanges.iter().enumerate() {
+            insert_exchange(&mut tx, &topic.id, to_i32(position)?, exchange)?;
         }
         tx.commit()
     }
 
-    pub fn get_topic(&self, id: &str) -> Result<ChatThread> {
+    pub fn get_topic(&self, id: &str) -> Result<ChatTopic> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         // The topic row and its messages come from one snapshot.
         tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")?;
-        let thread = load_topic(&mut tx, id)?;
+        let topic = load_topic(&mut tx, id)?;
         tx.commit()?;
-        Ok(thread)
+        Ok(topic)
     }
 
     /// Topic summaries, most recently updated first.
-    pub fn list_topics(&self) -> Result<Vec<ChatThreadSummary>> {
+    pub fn list_topics(&self) -> Result<Vec<ChatTopicSummary>> {
         self.database
             .connection()?
             .query(
@@ -97,9 +97,9 @@ impl PostgresWorkbenchRepository {
             )?
             .iter()
             .map(|row| {
-                Ok(ChatThreadSummary {
+                Ok(ChatTopicSummary {
                     id: row.get(0),
-                    workspace_id: row.get(1),
+                    assistant_id: row.get(1),
                     purpose: parse_purpose(row.get(2))?,
                     title: row.get(3),
                     revision: to_u64(row.get(4))?,
@@ -112,7 +112,7 @@ impl PostgresWorkbenchRepository {
             .collect()
     }
 
-    pub fn rename_topic(&self, id: &str, title: &str) -> Result<ChatThread> {
+    pub fn rename_topic(&self, id: &str, title: &str) -> Result<ChatTopic> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         lock_topic(&mut tx, id)?;
@@ -121,9 +121,9 @@ impl PostgresWorkbenchRepository {
             &[&id, &title],
         )?;
         bump_revision(&mut tx, id)?;
-        let thread = load_topic(&mut tx, id)?;
+        let topic = load_topic(&mut tx, id)?;
         tx.commit()?;
-        Ok(thread)
+        Ok(topic)
     }
 
     /// Deletes a topic and its messages. Returns false when it did not exist.
@@ -141,7 +141,7 @@ impl PostgresWorkbenchRepository {
         topic_id: &str,
         expected_revision: u64,
         exchange: &ChatExchange,
-    ) -> Result<ChatThread> {
+    ) -> Result<ChatTopic> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         let (_, revision) = lock_topic(&mut tx, topic_id)?;
@@ -166,9 +166,9 @@ impl PostgresWorkbenchRepository {
             .unwrap_or(0);
         insert_exchange(&mut tx, topic_id, position, exchange)?;
         bump_revision(&mut tx, topic_id)?;
-        let thread = load_topic(&mut tx, topic_id)?;
+        let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok(thread)
+        Ok(topic)
     }
 
     /// Applies one change to an active response and returns only that
@@ -234,7 +234,7 @@ impl PostgresWorkbenchRepository {
         let revision = bump_revision(&mut tx, topic_id)?;
         tx.commit()?;
         Ok(ResponseTransition {
-            thread_id: topic_id.into(),
+            topic_id: topic_id.into(),
             purpose,
             revision,
             response,
@@ -249,7 +249,7 @@ impl PostgresWorkbenchRepository {
         topic_id: &str,
         exchange_id: &str,
         response_id: Option<&str>,
-    ) -> Result<(ChatThread, Vec<String>)> {
+    ) -> Result<(ChatTopic, Vec<String>)> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         lock_topic(&mut tx, topic_id)?;
@@ -270,9 +270,9 @@ impl PostgresWorkbenchRepository {
             .collect();
         cancelled.sort();
         bump_revision(&mut tx, topic_id)?;
-        let thread = load_topic(&mut tx, topic_id)?;
+        let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok((thread, cancelled.into_iter().map(|(_, id)| id).collect()))
+        Ok((topic, cancelled.into_iter().map(|(_, id)| id).collect()))
     }
 
     /// Marks a completed response as the continuation point of its exchange.
@@ -281,7 +281,7 @@ impl PostgresWorkbenchRepository {
         topic_id: &str,
         exchange_id: &str,
         response_id: &str,
-    ) -> Result<ChatThread> {
+    ) -> Result<ChatTopic> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         lock_topic(&mut tx, topic_id)?;
@@ -297,9 +297,9 @@ impl PostgresWorkbenchRepository {
             &[&response_id, &exchange_id],
         )?;
         bump_revision(&mut tx, topic_id)?;
-        let thread = load_topic(&mut tx, topic_id)?;
+        let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok(thread)
+        Ok(topic)
     }
 
     /// Interrupts the listed responses of one topic that are still active.
@@ -308,7 +308,7 @@ impl PostgresWorkbenchRepository {
         topic_id: &str,
         response_ids: &[String],
         reason: &str,
-    ) -> Result<ChatThread> {
+    ) -> Result<ChatTopic> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         lock_topic(&mut tx, topic_id)?;
@@ -319,9 +319,9 @@ impl PostgresWorkbenchRepository {
             &[&topic_id, &response_ids, &reason],
         )?;
         bump_revision(&mut tx, topic_id)?;
-        let thread = load_topic(&mut tx, topic_id)?;
+        let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok(thread)
+        Ok(topic)
     }
 
     /// Startup recovery: no worker survives a restart, so every active
@@ -417,14 +417,14 @@ fn insert_exchange(
     Ok(())
 }
 
-fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatThread> {
+fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
     let topic = tx
         .query_opt(
             "SELECT id,assistant_id,purpose,title,settings,revision,created_at,updated_at
              FROM workbench_topics WHERE id=$1",
             &[&id],
         )?
-        .ok_or_else(|| missing("thread", id))?;
+        .ok_or_else(|| missing("topic", id))?;
     let rows = tx.query(
         &format!(
             "SELECT {MESSAGE_COLUMNS} FROM workbench_messages
@@ -473,9 +473,9 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatThread> {
             "Topic '{id}' has responses whose parent is not one of its exchanges"
         )));
     }
-    Ok(ChatThread {
+    Ok(ChatTopic {
         id: topic.get(0),
-        workspace_id: topic.get(1),
+        assistant_id: topic.get(1),
         purpose: parse_purpose(topic.get(2))?,
         title: topic.get(3),
         settings: from_json(topic.get(4))?,
@@ -492,7 +492,7 @@ fn lock_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<(ChatPurpose, u64)
             "SELECT purpose,revision FROM workbench_topics WHERE id=$1 FOR UPDATE",
             &[&id],
         )?
-        .ok_or_else(|| missing("thread", id))?;
+        .ok_or_else(|| missing("topic", id))?;
     Ok((parse_purpose(row.get(0))?, to_u64(row.get(1))?))
 }
 
@@ -503,7 +503,7 @@ fn bump_revision(tx: &mut PgTransaction<'_>, id: &str) -> Result<u64> {
              WHERE id=$1 RETURNING revision",
             &[&id, &chrono::Utc::now().to_rfc3339()],
         )?
-        .ok_or_else(|| missing("thread", id))?;
+        .ok_or_else(|| missing("topic", id))?;
     to_u64(row.get(0))
 }
 
@@ -608,7 +608,7 @@ fn parse_status(value: &str) -> Result<ChatResponseStatus> {
 mod tests {
     use super::*;
     use crate::domain::stardust::workbench::{
-        ChatModelRoute, ChatThreadSettings, ResourceContextSnapshot, TranslationLanguages,
+        ChatModelRoute, ChatSettings, ResourceContextSnapshot, TranslationLanguages,
     };
 
     const T0: &str = "2026-10-05T00:00:00+00:00";
@@ -617,7 +617,7 @@ mod tests {
     /// fixture topic belongs to.
     fn seeded() -> PostgresWorkbenchRepository {
         let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
-        repo.import_chat_catalog(&crate::domain::stardust::workspaces::ChatWorkspaceCatalog::default())
+        repo.import_assistant_catalog(&crate::domain::stardust::workspaces::AssistantCatalog::default())
             .unwrap();
         repo
     }
@@ -654,13 +654,13 @@ mod tests {
         }
     }
 
-    fn thread(id: &str, exchanges: Vec<ChatExchange>) -> ChatThread {
-        ChatThread {
+    fn topic(id: &str, exchanges: Vec<ChatExchange>) -> ChatTopic {
+        ChatTopic {
             id: id.into(),
-            workspace_id: "default".into(),
+            assistant_id: "default".into(),
             purpose: ChatPurpose::Chat,
             title: format!("Topic {id}"),
-            settings: ChatThreadSettings::default(),
+            settings: ChatSettings::default(),
             revision: 1,
             created_at: T0.into(),
             updated_at: T0.into(),
@@ -668,7 +668,7 @@ mod tests {
         }
     }
 
-    fn same(left: &ChatThread, right: &ChatThread) {
+    fn same(left: &ChatTopic, right: &ChatTopic) {
         assert_eq!(
             serde_json::to_value(left).unwrap(),
             serde_json::to_value(right).unwrap()
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn whole_threads_round_trip_including_json_fields() {
+    fn whole_topics_round_trip_including_json_fields() {
         let repo = seeded();
         let mut first = exchange(
             "ex1",
@@ -701,7 +701,7 @@ mod tests {
             source_language: "auto".into(),
             target_language: "ja".into(),
         });
-        let mut original = thread("t1", vec![first, second]);
+        let mut original = topic("t1", vec![first, second]);
         original.purpose = ChatPurpose::Translation;
         original.settings.system_prompt = "Be brief.".into();
         original.settings.models = vec![ChatModelRoute {
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn summaries_count_exchanges_and_active_responses_newest_first() {
         let repo = seeded();
-        let mut older = thread(
+        let mut older = topic(
             "older",
             vec![exchange(
                 "e1",
@@ -732,7 +732,7 @@ mod tests {
         );
         older.updated_at = "2026-10-01T00:00:00+00:00".into();
         repo.insert_topic(&older).unwrap();
-        repo.insert_topic(&thread("newer", vec![])).unwrap();
+        repo.insert_topic(&topic("newer", vec![])).unwrap();
         let summaries = repo.list_topics().unwrap();
         assert_eq!(
             summaries.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn appending_requires_the_current_revision_and_orders_exchanges() {
         let repo = seeded();
-        repo.insert_topic(&thread("t", vec![])).unwrap();
+        repo.insert_topic(&topic("t", vec![])).unwrap();
         let first = exchange(
             "e1",
             None,
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn transitions_stream_finish_and_reject_inactive_or_missing_responses() {
         let repo = seeded();
-        repo.insert_topic(&thread(
+        repo.insert_topic(&topic(
             "t",
             vec![exchange(
                 "e",
@@ -858,7 +858,7 @@ mod tests {
     #[test]
     fn cancelling_selecting_and_interrupting_follow_response_state() {
         let repo = seeded();
-        repo.insert_topic(&thread(
+        repo.insert_topic(&topic(
             "t",
             vec![exchange(
                 "e",
@@ -893,7 +893,7 @@ mod tests {
             Some("c")
         );
 
-        repo.insert_topic(&thread(
+        repo.insert_topic(&topic(
             "u",
             vec![exchange(
                 "f",
@@ -927,7 +927,7 @@ mod tests {
     #[test]
     fn rename_delete_and_insert_integrity() {
         let repo = seeded();
-        let mut original = thread(
+        let mut original = topic(
             "t",
             vec![exchange(
                 "e",

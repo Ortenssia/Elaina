@@ -46,16 +46,16 @@ let saved={providers:{Alpha:connection('https://a.invalid/v1'),Beta:connection('
 const unrelated=copy({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}});
 const records=new Map(),commands=[],callbacks=new Map(),listeners=new Map(),exports=[],downloads=[];
 let exportMode='saved',exportRelease,holdExport=false,workspaceRelease,holdWorkspace=false,directoryMode='selected';
-const exportBytes=thread=>new TextEncoder().encode('authoritative original\\n'+JSON.stringify(thread));
+const exportBytes=topic=>new TextEncoder().encode('authoritative original\\n'+JSON.stringify(topic));
 const base64=bytes=>btoa(String.fromCharCode(...bytes));
 const NativeBlob=Blob;window.Blob=class extends NativeBlob{constructor(parts=[],options){super(parts,options);this.fixtureBytes=parts.length===1&&parts[0] instanceof Uint8Array?parts[0]:null}};const blobs=new Map();let blobSerial=0;URL.createObjectURL=blob=>{const id='blob:fixture-chat-'+(++blobSerial);blobs.set(id,blob);return id};URL.revokeObjectURL=url=>blobs.delete(url);
 const anchorClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads.push({filename:this.download,blob:blobs.get(this.href)});return}return anchorClick.call(this)};
 const display={renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false};
-const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',workspaces:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
+const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',assistants:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const active=r=>r.status==='queued'||r.status==='running';
-const summary=t=>({id:t.id,workspaceId:t.workspaceId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
+const summary=t=>({id:t.id,assistantId:t.assistantId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
 const latest=t=>t.exchanges[t.exchanges.length-1];
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url,source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
@@ -73,43 +73,43 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.scope==='stardust_resources'||p.scope==='stardust_knowledgebases')return ok([]);
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:await entry(saved.providers.Alpha,['a','c']),Beta:await entry(saved.providers.Beta,['b','translate','d']),Chapter:await entry(saved.providers.Chapter,['chapter','lumos'])}});
  if(p.scope==='dialogue_history')return ok([]);
- if(p.scope==='stardust_chat_workspaces')return ok(copy(chatCatalog()));
- if(p.action==='stardust_chat_workspaces_save'){
+ if(p.scope==='stardust_assistants')return ok(copy(chatCatalog()));
+ if(p.action==='stardust_assistants_save'){
   const previous=chatCatalog();assert(p.expected_revision===previous.revision&&p.catalog.revision===previous.revision,'stale chat workspace revision');
-  const next=copy(p.catalog);assert(next.workspaces.some(w=>w.id==='default')&&next.workspaces.some(w=>w.id===next.selectedId),'selected/default workspace missing');
-  next.revision=previous.revision+1;for(const w of next.workspaces){const old=previous.workspaces.find(v=>v.id===w.id);assert(w.revision===(old?.revision??1),'stale chat workspace record');const shape=({revision,...value})=>canonical(value);w.revision=old?old.revision+(shape(old)===shape(w)?0:1):1;}
+  const next=copy(p.catalog);assert(next.assistants.some(w=>w.id==='default')&&next.assistants.some(w=>w.id===next.selectedId),'selected/default workspace missing');
+  next.revision=previous.revision+1;for(const w of next.assistants){const old=previous.assistants.find(v=>v.id===w.id);assert(w.revision===(old?.revision??1),'stale chat workspace record');const shape=({revision,...value})=>canonical(value);w.revision=old?old.revision+(shape(old)===shape(w)?0:1):1;}
   saved.stardust.workbench.chatWorkspaces=copy(next);if(holdWorkspace){holdWorkspace=false;return await new Promise(resolve=>workspaceRelease=()=>resolve(ok(copy(next))))}return ok(copy(next));
  }
  if(p.action==='stardust_choose_output_directory')return ok(directoryMode==='cancelled'?{status:'cancelled',path:null}:{status:'selected',path:'/fixture/chat-exports'});
  if(p.action==='stardust_chat_export'){
-  const thread=records.get(p.thread_id);assert(thread&&thread.revision===p.expected_revision&&p.save_as===true,'chat export source/revision mismatch');assert(!('text'in p)&&!('base64'in p),'frontend supplied chat export content');
-  if(exportMode==='error')return fail('native conversation export failed');const filename=thread.id+'.'+({markdown:'md',json:'json',html:'html'}[p.format]);
-  exports.push({threadId:thread.id,revision:thread.revision,format:p.format,source:copy(thread)});if(['unsupported','wrong-source','wrong-revision'].includes(exportMode))return ok({status:'unsupported',data:{filename,mimeType:'text/plain',base64:base64(exportBytes(thread)),sourceId:exportMode==='wrong-source'?'foreign-thread':thread.id,sourceRevision:exportMode==='wrong-revision'?thread.revision+1:thread.revision,outputDirectory:'/fixture/chat-exports'}});let result={status:exportMode==='cancelled'?'cancelled':'saved',filename,...(exportMode==='cancelled'?{}:{path:'/fixture/chat-exports/'+filename})};
+  const topic=records.get(p.topic_id);assert(topic&&topic.revision===p.expected_revision&&p.save_as===true,'chat export source/revision mismatch');assert(!('text'in p)&&!('base64'in p),'frontend supplied chat export content');
+  if(exportMode==='error')return fail('native conversation export failed');const filename=topic.id+'.'+({markdown:'md',json:'json',html:'html'}[p.format]);
+  exports.push({topicId:topic.id,revision:topic.revision,format:p.format,source:copy(topic)});if(['unsupported','wrong-source','wrong-revision'].includes(exportMode))return ok({status:'unsupported',data:{filename,mimeType:'text/plain',base64:base64(exportBytes(topic)),sourceId:exportMode==='wrong-source'?'foreign-topic':topic.id,sourceRevision:exportMode==='wrong-revision'?topic.revision+1:topic.revision,outputDirectory:'/fixture/chat-exports'}});let result={status:exportMode==='cancelled'?'cancelled':'saved',filename,...(exportMode==='cancelled'?{}:{path:'/fixture/chat-exports/'+filename})};
   if(holdExport){holdExport=false;return await new Promise(resolve=>exportRelease=()=>resolve(ok(copy(result))))}return ok(result);
  }
- if(p.scope==='stardust_chat_threads'){
+ if(p.scope==='stardust_chat_topics'){
   const snapshot=Array.from(records.values()).filter(t=>!p.purpose||t.purpose===p.purpose).map(summary).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   if(holdList){holdList=false;return await new Promise(resolve=>heldList=()=>resolve(fail('obsolete list failure')))}return ok(copy(snapshot));
  }
- if(p.scope==='stardust_chat_thread'){
-  const snapshot=copy(records.get(p.thread_id));assert(snapshot,'missing thread read');
-  if(holdRead){holdRead=false;return await new Promise(resolve=>heldRead=(failure=false)=>resolve(failure?fail('obsolete thread failure'):ok(snapshot)))}return ok(snapshot);
+ if(p.scope==='stardust_chat_topic'){
+  const snapshot=copy(records.get(p.topic_id));assert(snapshot,'missing topic read');
+  if(holdRead){holdRead=false;return await new Promise(resolve=>heldRead=(failure=false)=>resolve(failure?fail('obsolete topic failure'):ok(snapshot)))}return ok(snapshot);
  }
  if(p.action==='save_stardust_config'){
   assert(canonical(p.expected_stardust)===canonical(saved.stardust),'missing Stardust CAS');saved.stardust=copy(p.stardust);return ok({success:true,stardust:copy(saved.stardust)});
  }
  if(p.action==='stardust_chat_create'){
-  assert(!Object.hasOwn(p,'settings'),'new UI thread should capture fresh server defaults');const defaults=saved.stardust.workbench;const workspace=chatCatalog().workspaces.find(w=>w.id===(p.workspace_id??'default'));assert(workspace&&(!p.workspace_revision||p.workspace_revision===workspace.revision),'new chat workspace invalid/stale');
-  const id='thread.'+(++serial),time=stamp(),t={id,workspaceId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,exchanges:[]};
-  if(p.purpose==='chat'&&p.workspace_id)t.settings=copy(workspace.settings);
+  assert(!Object.hasOwn(p,'settings'),'new UI topic should capture fresh server defaults');const defaults=saved.stardust.workbench;const workspace=chatCatalog().assistants.find(w=>w.id===(p.assistant_id??'default'));assert(workspace&&(!p.assistant_revision||p.assistant_revision===workspace.revision),'new chat workspace invalid/stale');
+  const id='topic.'+(++serial),time=stamp(),t={id,assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,exchanges:[]};
+  if(p.purpose==='chat'&&p.assistant_id)t.settings=copy(workspace.settings);
   records.set(id,t);return ok(copy(t));
  }
- const t=records.get(p.thread_id);
+ const t=records.get(p.topic_id);
  if(p.action==='stardust_chat_rename'){
   if(failRename){failRename=false;return fail('rename failed')}t.title=p.title;t.revision++;t.updatedAt=stamp();return ok(copy(t));
  }
  if(p.action==='stardust_chat_delete'){
-  if(failDelete){failDelete=false;return ok({success:true,deleted:false})}return ok({success:true,deleted:records.delete(p.thread_id)});
+  if(failDelete){failDelete=false;return ok({success:true,deleted:false})}return ok({success:true,deleted:records.delete(p.topic_id)});
  }
  if(p.action==='stardust_chat_send'){
   if(failSend){failSend=false;return fail('provider dispatch failed')}
@@ -118,9 +118,9 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   if(last&&last.responses.length>1&&last.responses.some(r=>r.status==='completed')&&!last.selectedResponseId&&!p.parent_response_id)return fail('select a response first');
   const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};
   t.exchanges.push(e);t.revision++;t.updatedAt=stamp();
-  const accepted={threadId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,thread:copy(t)};
+  const accepted={topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)};
   if(malformedAccepted){malformedAccepted=false;accepted.responseIds.push(accepted.responseIds[0])}
-  if(wrongWorkspaceAccepted){wrongWorkspaceAccepted=false;accepted.thread.workspaceId='foreign_workspace'}
+  if(wrongWorkspaceAccepted){wrongWorkspaceAccepted=false;accepted.topic.assistantId='foreign_workspace'}
   if(holdAccepted){holdAccepted=false;return await new Promise(resolve=>acceptedRelease=()=>resolve(ok(accepted)))}return ok(accepted);
  }
  if(p.action==='stardust_chat_select_response'){
@@ -132,7 +132,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  throw Error('unexpected protocol '+JSON.stringify(p));
 };
 const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(args.event===event)await callbacks.get(args.handler)?.({event,id,payload})};
-const envelope=(t,e,r,status,text,seq,revision)=>({id:'event.'+(++serial),source:'service.stardust.chat',target:'ui.frontend',correlation_id:e.id,status:status==='completed'?'finished':status==='failed'?'failed':status==='cancelled'?'cancelled':'delta',payload:{owner:'stardust',workspace:t.purpose,event:status==='completed'?'chat_response_finished':status==='failed'?'chat_response_failed':status==='cancelled'?'chat_response_cancelled':'chat_response_delta',thread_id:t.id,exchange_id:e.id,response_id:r.id,provider:r.route.provider,model:r.route.model,text,status,seq,revision}});
+const envelope=(t,e,r,status,text,seq,revision)=>({id:'event.'+(++serial),source:'service.stardust.chat',target:'ui.frontend',correlation_id:e.id,status:status==='completed'?'finished':status==='failed'?'failed':status==='cancelled'?'cancelled':'delta',payload:{owner:'stardust',workspace:t.purpose,event:status==='completed'?'chat_response_finished':status==='failed'?'chat_response_failed':status==='cancelled'?'chat_response_cancelled':'chat_response_delta',topic_id:t.id,exchange_id:e.id,response_id:r.id,provider:r.route.provider,model:r.route.model,text,status,seq,revision}});
 const advance=async(t,e,r,status,text,seq=r.seq+1,revision=t.revision+1)=>{r.status=status;r.text=text;r.seq=seq;t.revision=Math.max(t.revision,revision);t.updatedAt=stamp();if(status==='failed')r.error='partial provider failure';if(status==='completed'&&e.responses.length===1)e.selectedResponseId=r.id;const event=envelope(t,e,r,status,text,seq,revision);if(r.error)event.payload.error=r.error;await emit('object-event',event)};
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -144,13 +144,13 @@ const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label)
 const choose=(name,value)=>pick(name,JSON.stringify(value));
 const chooseLanguage=(label,value)=>pick(field(label)??label,value);
 const card=id=>document.querySelector('[data-stardust-response-id="'+id+'"]');
-const threadButton=id=>document.querySelector('[data-stardust-thread-id="'+id+'"]');
+const topicButton=id=>document.querySelector('[data-stardust-topic-id="'+id+'"]');
 const sendCalls=()=>commands.filter(c=>c.payload.action==='stardust_chat_send');
 const cancelCalls=()=>commands.filter(c=>c.payload.action==='stardust_chat_cancel');
 const checks=[];let layout;
 (async()=>{
- await wait(()=>nav('chat'),'real App router');nav('chat').click();await wait(()=>btn('创建对话')&&!btn('创建对话').disabled);
- btn('新对话').click();await wait(()=>field('聊天消息'));
+ await wait(()=>nav('chat'),'real App router');nav('chat').click();await wait(()=>btn('创建话题')&&!btn('创建话题').disabled);
+ btn('新话题').click();await wait(()=>field('聊天消息'));
  const first=Array.from(records.values())[0];assert(first.settings.models[0].model==='a'&&first.settings.systemPrompt==='ordinary chat prompt','chat inherited chapter defaults');
  assert(first.settings.models.length===2&&first.settings.models[0].thinking_mode==='disabled','captured chat choices');
  document.querySelector('[data-stardust-request-options]').open=true;
@@ -165,7 +165,7 @@ const checks=[];let layout;
  assert(sendCalls()[0].payload.models[0].thinking_mode==='disabled'&&!Object.hasOwn(sendCalls()[0].payload.models[0],'streaming_tools'),'tools or thinking route drift');
  await advance(first,firstExchange,b,'running','B newer revision',1,10);await advance(first,firstExchange,a,'running','A independently later seq',2,9);
  await wait(()=>card(a.id).textContent.includes('A independently later seq')&&card(b.id).textContent.includes('B newer revision'),'cross-model revision suppressed text');
- for(const mutate of [e=>e.source='engine.dialogue',e=>e.target='ui.other',e=>e.payload.owner='lumos',e=>e.payload.workspace='translation',e=>e.correlation_id='wrong',e=>e.payload.thread_id='other',e=>e.payload.exchange_id='wrong',e=>e.payload.response_id='wrong',e=>e.payload.provider='Chapter',e=>e.payload.model='chapter',e=>e.status='finished']){const bad=envelope(first,firstExchange,a,'running','UNTRUSTED',99,99);mutate(bad);await emit('object-event',bad)}
+ for(const mutate of [e=>e.source='engine.dialogue',e=>e.target='ui.other',e=>e.payload.owner='lumos',e=>e.payload.workspace='translation',e=>e.correlation_id='wrong',e=>e.payload.topic_id='other',e=>e.payload.exchange_id='wrong',e=>e.payload.response_id='wrong',e=>e.payload.provider='Chapter',e=>e.payload.model='chapter',e=>e.status='finished']){const bad=envelope(first,firstExchange,a,'running','UNTRUSTED',99,99);mutate(bad);await emit('object-event',bad)}
  await pause();assert(!document.querySelector('[data-stardust-chat-workspace]').textContent.includes('UNTRUSTED'),'foreign event contaminated chat');
  await advance(first,firstExchange,a,'completed','answer A',3,11);await advance(first,firstExchange,b,'failed','partial B',2,12);
  await wait(()=>card(a.id)?.dataset.responseStatus==='completed'&&card(b.id)?.dataset.responseStatus==='failed');
@@ -184,7 +184,7 @@ const checks=[];let layout;
  assert(sendCalls()[2].payload.parent_response_id===a.id,'failed-only retry lost prior selected ancestry');
  const retry=latest(first);await advance(first,retry,retry.responses[0],'completed','retry A');await advance(first,retry,retry.responses[1],'completed','retry B');
  await wait(()=>card(retry.responses[1].id)?.dataset.responseStatus==='completed');btn('选择此回答',card(retry.responses[1].id)).click();await wait(()=>retry.selectedResponseId===retry.responses[1].id);
- checks.push('verbatim input and explicit independent model choices','pre-ack and per-response streaming sequence merge','owner/thread/exchange/response/provider event fences','comparison selection and exact continuation ancestry','partial errors, individual/all stop and failed-only retry');
+ checks.push('verbatim input and explicit independent model choices','pre-ack and per-response streaming sequence merge','owner/topic/exchange/response/provider event fences','comparison selection and exact continuation ancestry','partial errors, individual/all stop and failed-only retry');
 
  // The server keeps jobs across workspace and window lifetimes; old UI replies
  // must not clear a newly mounted composer or cancel a background request.
@@ -200,15 +200,15 @@ const checks=[];let layout;
  window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>card(background.responses[0].id)?.dataset.responseStatus==='interrupted');
  assert(card(background.responses[0].id).textContent.includes('recover partial')&&btn('发送'),'interrupted recovery discarded partial or locked composer');assert(sendCalls().length===sendsBeforeReopen,'remount replayed a provider request');
 
- // Superseded reads, including failures, cannot overwrite a fresh selected thread.
+ // Superseded reads, including failures, cannot overwrite a fresh selected topic.
  holdRead=true;holdList=true;btn('重新读取').click();await wait(()=>heldRead&&heldList);btn('重新读取').click();await pause();await pause();heldRead(true);heldRead=null;heldList();heldList=null;
- await pause();await pause();assert(!document.body.textContent.includes('obsolete thread failure')&&!document.body.textContent.includes('obsolete list failure'),'superseded read error shown');
- btn('新对话').click();await wait(()=>records.size===2&&field('聊天消息')&&!field('聊天消息').disabled);const second=Array.from(records.values())[1];
- holdRead=true;threadButton(first.id).click();await wait(()=>heldRead);threadButton(second.id).click();await wait(()=>threadButton(second.id)?.getAttribute('aria-current')==='page');heldRead();heldRead=null;await pause();assert(threadButton(second.id).getAttribute('aria-current')==='page','late thread read selected old thread');
- btn('重命名').click();await wait(()=>field('会话名称'));await input('会话名称','renamed ordinary');failRename=true;btn('保存名称').click();await wait(()=>document.body.textContent.includes('rename failed'));assert(field('会话名称').value==='renamed ordinary','rename failure lost draft');
- btn('保存名称').click();await wait(()=>second.title==='renamed ordinary'&&!field('会话名称'));
- btn('删除会话').click();await wait(()=>btn('确认删除'));failDelete=true;btn('确认删除').click();await wait(()=>document.body.textContent.includes('会话未删除'));assert(threadButton(second.id),'false deletion removed thread locally');
- btn('确认删除').click();await wait(()=>!records.has(second.id)&&!threadButton(second.id));
+ await pause();await pause();assert(!document.body.textContent.includes('obsolete topic failure')&&!document.body.textContent.includes('obsolete list failure'),'superseded read error shown');
+ btn('新话题').click();await wait(()=>records.size===2&&field('聊天消息')&&!field('聊天消息').disabled);const second=Array.from(records.values())[1];
+ holdRead=true;topicButton(first.id).click();await wait(()=>heldRead);topicButton(second.id).click();await wait(()=>topicButton(second.id)?.getAttribute('aria-current')==='page');heldRead();heldRead=null;await pause();assert(topicButton(second.id).getAttribute('aria-current')==='page','late topic read selected old topic');
+ btn('重命名').click();await wait(()=>field('话题名称'));await input('话题名称','renamed ordinary');failRename=true;btn('保存名称').click();await wait(()=>document.body.textContent.includes('rename failed'));assert(field('话题名称').value==='renamed ordinary','rename failure lost draft');
+ btn('保存名称').click();await wait(()=>second.title==='renamed ordinary'&&!field('话题名称'));
+ btn('删除话题').click();await wait(()=>btn('确认删除'));failDelete=true;btn('确认删除').click();await wait(()=>document.body.textContent.includes('话题未删除'));assert(topicButton(second.id),'false deletion removed topic locally');
+ btn('确认删除').click();await wait(()=>!records.has(second.id)&&!topicButton(second.id));
  checks.push('workspace/window background jobs and old-mount acknowledgement fence','interrupted readback retains partial text without replay','stale read success/error fences','rename failure retry and delete acknowledgement');
 
  nav('settings').click();await wait(()=>field('聊天系统提示词'));
@@ -218,7 +218,7 @@ const checks=[];let layout;
  assert(saved.stardust.workbench.future==='preserved'&&saved.stardust.workbench.chat.future==='chat additive'&&saved.stardust.workbench.translation.future==='translation additive','additive workbench fields lost');
  assert(canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'chapter/Lumos owner changed');
  nav('chat').click();await wait(()=>field('聊天消息'));assert(first.settings.systemPrompt==='ordinary chat prompt','global save mutated existing captured defaults');
- btn('新对话').click();await wait(()=>records.size===2);const fresh=Array.from(records.values()).find(t=>t.id!==first.id);await wait(()=>threadButton(fresh.id)?.getAttribute('aria-current')==='page');
+ btn('新话题').click();await wait(()=>records.size===2);const fresh=Array.from(records.values()).find(t=>t.id!==first.id);await wait(()=>topicButton(fresh.id)?.getAttribute('aria-current')==='page');
  assert(fresh.settings.systemPrompt==='ordinary chat prompt'&&fresh.settings.maxContextMessages===40,'global defaults overwrote migrated workspace defaults');
  document.querySelector('[data-stardust-request-options]').open=true;
  const picker=document.querySelector('[data-stardust-model-set="stardust-chat-model"]');btn('添加模型',picker).click();await pause();btn('添加模型',picker).click();await pause();assert(btn('添加模型',picker).disabled,'more than four choices permitted');
@@ -230,7 +230,7 @@ const checks=[];let layout;
  btn('添加模型',picker).click();await pause();await choose('stardust-chat-model-0',['Alpha','a']);failSend=true;btn('发送').click();await wait(()=>document.body.textContent.includes('provider dispatch failed')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='no implicit route','send failure lost draft');
  malformedAccepted=true;btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='no implicit route','malformed ack cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
  wrongWorkspaceAccepted=true;await input('聊天消息','retain wrong owner draft');btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='retain wrong owner draft','wrong workspace acknowledgement cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
- checks.push('wrong workspace acknowledgement rejected without clearing draft','global defaults CAS preserves migrated workspace and existing thread settings','four-model controls and empty-choice rejection','failed send and malformed acknowledgement preserve draft');
+ checks.push('wrong workspace acknowledgement rejected without clearing draft','global defaults CAS preserves migrated workspace and existing topic settings','four-model controls and empty-choice rejection','failed send and malformed acknowledgement preserve draft');
 
  nav('translation').click();await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
  const translation=Array.from(records.values()).find(t=>t.purpose==='translation');assert(translation.settings.models.length===1&&translation.settings.models[0].model==='translate'&&translation.settings.systemPrompt==='','translation inherited chat/chapter prompt or model');
@@ -244,39 +244,39 @@ const checks=[];let layout;
  checks.push('translation raw text, independent model/prompt, languages and persisted result');
 
  // Export commands identify authoritative durable records, never rendered UI text.
- nav('chat').click();await wait(()=>threadButton(first.id));threadButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);
- for(const format of ['markdown','json','html']){await chooseLanguage('对话导出格式',format);const before=exports.length;btn('导出对话').click();await wait(()=>exports.length===before+1&&document.body.textContent.includes('已保存：'));assert(exports.at(-1).threadId===first.id&&exports.at(-1).revision===first.revision&&exports.at(-1).format===format,'authoritative export source lost');}
+ nav('chat').click();await wait(()=>topicButton(first.id));topicButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);
+ for(const format of ['markdown','json','html']){await chooseLanguage('话题导出格式',format);const before=exports.length;btn('导出话题').click();await wait(()=>exports.length===before+1&&document.body.textContent.includes('已保存：'));assert(exports.at(-1).topicId===first.id&&exports.at(-1).revision===first.revision&&exports.at(-1).format===format,'authoritative export source lost');}
  assert(downloads.length===0,'native save also downloaded');
- exportMode='cancelled';btn('导出对话').click();await wait(()=>document.body.textContent.includes('已取消导出。'));assert(downloads.length===0,'native cancel triggered download');
- exportMode='error';btn('导出对话').click();await wait(()=>document.body.textContent.includes('native conversation export failed')&&!btn('导出对话').disabled);assert(downloads.length===0,'native failure triggered fallback');
- exportMode='saved';holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);assert(close().disabled,'export did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]'),'pending export navigated away');exportRelease();exportRelease=null;await wait(()=>!close().disabled&&btn('导出对话')&&!btn('导出对话').disabled);
- holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);const oldExportRelease=exportRelease;exportRelease=null;window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>threadButton(first.id));threadButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);holdExport=true;btn('导出对话').click();await wait(()=>exportRelease);const freshExportRelease=exportRelease;exportRelease=null;oldExportRelease();await pause();await pause();assert(close().disabled,'old export finally cleared new close guard');freshExportRelease();await wait(()=>!close().disabled&&btn('导出对话')&&!btn('导出对话').disabled);
- for(const format of ['markdown','json','html']){await chooseLanguage('对话导出格式',format);exportMode='unsupported';const before=downloads.length;btn('导出对话').click();await wait(()=>downloads.length===before+1&&document.body.textContent.includes('已发起浏览器下载：'));assert(canonical(Array.from(downloads.at(-1).blob.fixtureBytes??[]))===canonical(Array.from(exportBytes(first))),'browser export bytes came from preview');assert(downloads.at(-1).filename.endsWith('.'+({markdown:'md',json:'json',html:'html'}[format])),'export format filename wrong');}
- for(const mode of ['wrong-source','wrong-revision']){exportMode=mode;const before=downloads.length;btn('导出对话').click();await wait(()=>document.body.textContent.includes('导出来源或版本不匹配')&&!btn('导出对话').disabled);assert(downloads.length===before,'mismatched export created download');}
+ exportMode='cancelled';btn('导出话题').click();await wait(()=>document.body.textContent.includes('已取消导出。'));assert(downloads.length===0,'native cancel triggered download');
+ exportMode='error';btn('导出话题').click();await wait(()=>document.body.textContent.includes('native conversation export failed')&&!btn('导出话题').disabled);assert(downloads.length===0,'native failure triggered fallback');
+ exportMode='saved';holdExport=true;btn('导出话题').click();await wait(()=>exportRelease);assert(close().disabled,'export did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]'),'pending export navigated away');exportRelease();exportRelease=null;await wait(()=>!close().disabled&&btn('导出话题')&&!btn('导出话题').disabled);
+ holdExport=true;btn('导出话题').click();await wait(()=>exportRelease);const oldExportRelease=exportRelease;exportRelease=null;window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>topicButton(first.id));topicButton(first.id).click();await wait(()=>card(background.responses[0].id)&&!field('聊天消息').disabled);holdExport=true;btn('导出话题').click();await wait(()=>exportRelease);const freshExportRelease=exportRelease;exportRelease=null;oldExportRelease();await pause();await pause();assert(close().disabled,'old export finally cleared new close guard');freshExportRelease();await wait(()=>!close().disabled&&btn('导出话题')&&!btn('导出话题').disabled);
+ for(const format of ['markdown','json','html']){await chooseLanguage('话题导出格式',format);exportMode='unsupported';const before=downloads.length;btn('导出话题').click();await wait(()=>downloads.length===before+1&&document.body.textContent.includes('已发起浏览器下载：'));assert(canonical(Array.from(downloads.at(-1).blob.fixtureBytes??[]))===canonical(Array.from(exportBytes(first))),'browser export bytes came from preview');assert(downloads.at(-1).filename.endsWith('.'+({markdown:'md',json:'json',html:'html'}[format])),'export format filename wrong');}
+ for(const mode of ['wrong-source','wrong-revision']){exportMode=mode;const before=downloads.length;btn('导出话题').click();await wait(()=>document.body.textContent.includes('导出来源或版本不匹配')&&!btn('导出话题').disabled);assert(downloads.length===before,'mismatched export created download');}
  exportMode='saved';checks.push('three native export formats bind authoritative source revision','native export cancel/error never starts browser fallback','pending export protects close/navigation','old export completion cannot clear new mount operation guard','browser fallback downloads exact authoritative bytes in all formats','wrong source/revision rejected before browser download');
 
  // Named workspace settings are durable metadata. Existing conversations retain
  // their original settings and memberships across preference edits/removal.
- document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','研究与摘录');await input('聊天区系统提示词','  workspace prompt <literal>  ');await input('聊天上下文消息上限','18');
- const defaultsPicker=document.querySelector('[data-stardust-model-set="stardust-workspace-default-model"]');defaultsPicker.querySelector('[aria-label="移除模型 2"]').click();await pause();await choose('stardust-workspace-default-model-0',['Beta','b']);
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('助手名称','研究与摘录');await input('助手系统提示词','  workspace prompt <literal>  ');await input('聊天上下文消息上限','18');
+ const defaultsPicker=document.querySelector('[data-stardust-model-set="stardust-assistant-default-model"]');defaultsPicker.querySelector('[aria-label="移除模型 2"]').click();await pause();await choose('stardust-assistant-default-model-0',['Beta','b']);
  await chooseLanguage('聊天内容格式','plain');await input('聊天字体大小','20');await chooseLanguage('聊天字体','mono');await input('聊天行距','1.9');await chooseLanguage('聊天内容宽度','full');
  for(const label of ['数学公式','代码高亮','代码自动换行','代码行号']){const element=field(label);const enabled=['代码自动换行','代码行号'].includes(label);if(isChecked(element)!==enabled)element.click();await pause()}
- btn('选择文件夹').click();await wait(()=>field('聊天导出目录').value==='/fixture/chat-exports');btn('新建聊天区').click();await wait(()=>chatCatalog().workspaces.length===2&&field('聊天区').dataset.value===chatCatalog().selectedId&&!close().disabled);
- const named=chatCatalog().workspaces.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');assert(!threadButton(first.id)&&!threadButton(fresh.id),'other workspace conversations visible');
- btn('新对话').click();await wait(()=>Array.from(records.values()).some(t=>t.workspaceId===named.id)&&field('聊天消息')&&!field('聊天消息').disabled);const namedThread=Array.from(records.values()).find(t=>t.workspaceId===named.id);
- assert(canonical(namedThread.settings)===canonical(named.settings)&&namedThread.workspaceId===named.id,'new conversation did not capture workspace defaults');const createCommand=commands.filter(c=>c.payload.action==='stardust_chat_create').at(-1).payload;assert(createCommand.workspace_id===named.id&&createCommand.workspace_revision===named.revision&&!Object.hasOwn(createCommand,'settings'),'workspace create payload not bound');
+ btn('选择文件夹').click();await wait(()=>field('聊天导出目录').value==='/fixture/chat-exports');btn('新建助手').click();await wait(()=>chatCatalog().assistants.length===2&&field('助手').dataset.value===chatCatalog().selectedId&&!close().disabled);
+ const named=chatCatalog().assistants.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');assert(!topicButton(first.id)&&!topicButton(fresh.id),'other workspace conversations visible');
+ btn('新话题').click();await wait(()=>Array.from(records.values()).some(t=>t.assistantId===named.id)&&field('聊天消息')&&!field('聊天消息').disabled);const namedThread=Array.from(records.values()).find(t=>t.assistantId===named.id);
+ assert(canonical(namedThread.settings)===canonical(named.settings)&&namedThread.assistantId===named.id,'new conversation did not capture workspace defaults');const createCommand=commands.filter(c=>c.payload.action==='stardust_chat_create').at(-1).payload;assert(createCommand.assistant_id===named.id&&createCommand.assistant_revision===named.revision&&!Object.hasOwn(createCommand,'settings'),'workspace create payload not bound');
  await input('聊天消息','**exact raw** <tag>');btn('发送').click();await wait(()=>namedThread.exchanges.length===1&&!field('聊天消息').disabled);const namedExchange=latest(namedThread);assert(namedExchange.responses.length===1&&namedExchange.responses[0].route.provider==='Beta','workspace default route lost');
  await advance(namedThread,namedExchange,namedExchange.responses[0],'completed','**literal reply** <tag>');await wait(()=>card(namedExchange.responses[0].id)?.dataset.responseStatus==='completed');const rendered=card(namedExchange.responses[0].id).querySelector('[data-stardust-message-format]');assert(rendered.dataset.stardustMessageFormat==='plain'&&rendered.textContent==='**literal reply** <tag>'&&!rendered.querySelector('strong'),'workspace render mode not applied');assert(getComputedStyle(rendered).fontSize==='20px'&&getComputedStyle(rendered).lineHeight==='38px'&&document.querySelector('[data-stardust-chat-width]').dataset.stardustChatWidth==='full','workspace display styles not applied');
- window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>field('聊天区')?.dataset.value===named.id&&card(namedExchange.responses[0].id));assert(field('聊天内容格式').dataset.value==='plain'&&field('聊天字体大小').value==='20'&&field('聊天字体').dataset.value==='mono'&&field('聊天导出目录').value==='/fixture/chat-exports','workspace preferences not retained after remount');
- checks.push('named workspace model/prompt/context/display/output directory persist','new thread captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
+ window.remountWorkbench();await wait(()=>nav('chat'));nav('chat').click();await wait(()=>field('助手')?.dataset.value===named.id&&card(namedExchange.responses[0].id));assert(field('聊天内容格式').dataset.value==='plain'&&field('聊天字体大小').value==='20'&&field('聊天字体').dataset.value==='mono'&&field('聊天导出目录').value==='/fixture/chat-exports','workspace preferences not retained after remount');
+ checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);
- document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','研究区已保存');holdWorkspace=true;btn('保存聊天区设置').click();await wait(()=>workspaceRelease);assert(close().disabled,'pending preference CAS did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]')&&field('聊天区').disabled,'pending preferences allowed navigation/switch');workspaceRelease();workspaceRelease=null;await wait(()=>!close().disabled&&field('聊天区名称').value==='研究区已保存');assert(canonical(namedBackground)===canonical(backgroundBefore)&&cancelCalls().length===cancelBaseline&&canonical(first.settings)===canonical(oldSettings),'preferences mutated active or existing journal');
- await chooseLanguage('聊天区','default');await wait(()=>threadButton(first.id)&&!threadButton(namedThread.id));assert(active(namedBackground.responses[0])&&cancelCalls().length===cancelBaseline,'workspace switch cancelled hidden background answer');await advance(namedThread,namedBackground,namedBackground.responses[0],'completed','completed while hidden');await pause();assert(!card(namedBackground.responses[0].id),'hidden workspace event rendered in default');await chooseLanguage('聊天区',named.id);await wait(()=>card(namedBackground.responses[0].id)?.dataset.responseStatus==='completed');
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('助手名称','研究区已保存');holdWorkspace=true;btn('保存助手设置').click();await wait(()=>workspaceRelease);assert(close().disabled,'pending preference CAS did not protect native close');nav('home').click();await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]')&&field('助手').disabled,'pending preferences allowed navigation/switch');workspaceRelease();workspaceRelease=null;await wait(()=>!close().disabled&&field('助手名称').value==='研究区已保存');assert(canonical(namedBackground)===canonical(backgroundBefore)&&cancelCalls().length===cancelBaseline&&canonical(first.settings)===canonical(oldSettings),'preferences mutated active or existing journal');
+ await chooseLanguage('助手','default');await wait(()=>topicButton(first.id)&&!topicButton(namedThread.id));assert(active(namedBackground.responses[0])&&cancelCalls().length===cancelBaseline,'workspace switch cancelled hidden background answer');await advance(namedThread,namedBackground,namedBackground.responses[0],'completed','completed while hidden');await pause();assert(!card(namedBackground.responses[0].id),'hidden workspace event rendered in default');await chooseLanguage('助手',named.id);await wait(()=>card(namedBackground.responses[0].id)?.dataset.responseStatus==='completed');
  checks.push('preference CAS protects close/navigation and leaves active journals untouched','workspace switch preserves background answer and identity filtering');
 
- document.querySelector('[data-stardust-chat-settings]').open=true;await input('聊天区名称','keep failed draft');saved.stardust.workbench.chatWorkspaces.revision++;btn('保存聊天区设置').click();await wait(()=>document.body.textContent.includes('stale chat workspace revision')&&!close().disabled);assert(field('聊天区名称').value==='keep failed draft','CAS failure discarded preference draft');btn('重新读取').click();await wait(()=>!field('聊天区').disabled);directoryMode='cancelled';btn('选择文件夹').click();await wait(()=>document.body.textContent.includes('已取消选择文件夹。'));assert(field('聊天导出目录').value==='/fixture/chat-exports','directory cancel erased setting');directoryMode='selected';
- btn('移除聊天区').click();await wait(()=>btn('确认移除聊天区'));btn('确认移除聊天区').click();await wait(()=>chatCatalog().workspaces.length===1&&field('聊天区').dataset.value==='default'&&threadButton(namedThread.id));assert(records.has(namedThread.id)&&namedThread.workspaceId===named.id&&namedBackground.responses[0].status==='completed','removing preferences deleted or changed journal');
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('助手名称','keep failed draft');saved.stardust.workbench.chatWorkspaces.revision++;btn('保存助手设置').click();await wait(()=>document.body.textContent.includes('stale chat workspace revision')&&!close().disabled);assert(field('助手名称').value==='keep failed draft','CAS failure discarded preference draft');btn('重新读取').click();await wait(()=>!field('助手').disabled);directoryMode='cancelled';btn('选择文件夹').click();await wait(()=>document.body.textContent.includes('已取消选择文件夹。'));assert(field('聊天导出目录').value==='/fixture/chat-exports','directory cancel erased setting');directoryMode='selected';
+ btn('移除助手').click();await wait(()=>btn('确认移除助手'));btn('确认移除助手').click();await wait(()=>chatCatalog().assistants.length===1&&field('助手').dataset.value==='default'&&topicButton(namedThread.id));assert(records.has(namedThread.id)&&namedThread.assistantId===named.id&&namedBackground.responses[0].status==='completed','removing preferences deleted or changed journal');
  assert(saved.stardust.workbench.chat.systemPrompt==='new independent chat prompt'&&saved.stardust.workbench.translation.targetLanguage==='ja'&&canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'workspace mutation leaked into global defaults or owners');
  checks.push('stale CAS preserves editable draft','directory cancel preserves persisted output hint','removing preferences retains orphan histories under default','workspace edits preserve independent defaults and other owners');
  const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,threadCount:records.size,sends:sendCalls().length,cancels:cancelCalls().length,layout,checks});document.body.append(evidence);

@@ -545,7 +545,7 @@ indexes and an older executable ignores them.
 
 ### 0.4 Step 1: Assistants And Topics By Name
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: the chat vocabulary follows the target design. Behavior, storage and
 the Lumos side do not change. Drawing presets and Agent Code git workspaces
@@ -586,7 +586,26 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: an older frontend cannot talk to the renamed
 scopes (frontend and backend ship together in one executable).
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: the rename map above across the Rust domain, repository, service,
+  settings commands, export, smoke harnesses and tests; the frontend types,
+  `commandBus`, events, `useStardustAssistants`, `StardustAssistantSettings`
+  and copy (助手, 话题); the assistant catalog lists `assistants`. Shared
+  catalog helpers became `DEFAULT_CATALOG_ID`, `default_catalog_id` and
+  `validate_catalog_id` because drawing presets use them too. Serde aliases
+  keep the legacy `workbench.json` (`workspaceId`) and configuration
+  (`workspaces`) import inputs readable. `BACKEND_PROTOCOL.md` section 12.3
+  names the assistant and topic commands.
+- Problems: two text-level misses showed up only in the rendered suites:
+  the fixtures quote scope names and button labels with single quotes, which
+  the first pass matched only in double quotes.
+- Verified: `cargo check --workspace --tests`; 196 Workbench, assistant,
+  chat, export, import and workspace tests; the chat and resources protocol
+  checks; Web build with all gates; the six Workbench suites; deploy; the
+  reliability smoke (`ok: true`, every flag true).
+- Startup sync result: deployed.
+- Commit: `refactor(workbench): name chat assistants and topics`.
 
 ## Friction Log
 

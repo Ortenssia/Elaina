@@ -38,7 +38,7 @@ await bus.importStardustResource("../display only.txt", "YWJj", "text/plain");
 await bus.createStardustNote("Title", "  exact\nbody  "); await bus.saveStardustNote("note", 2, "Title2", "  new body  "); await bus.deleteStardustResource("note", 3);
 await bus.getStardustKnowledgeBases(); await bus.getStardustKnowledgeBase("kb"); await bus.createStardustKnowledgeBase("Sources", [{ id: "note", revision: 1 }]);
 await bus.updateStardustKnowledgeBase("kb", 1, "Sources", [{ id: "note", revision: 2 }]); await bus.deleteStardustKnowledgeBase("kb", 2); await bus.searchStardustKnowledgeBase("kb", 2, " keyword ", 6);
-await bus.sendStardustChat({ threadId: "thread", input: "q", models: [{ provider: "Alpha", model: "a" }], attachmentRefs: [{ id: "image", revision: 1 }], noteRefs: [{ id: "note", revision: 2 }], knowledgeBaseRefs: [{ id: "kb", expectedRevision: 2 }] });
+await bus.sendStardustChat({ topicId: "topic", input: "q", models: [{ provider: "Alpha", model: "a" }], attachmentRefs: [{ id: "image", revision: 1 }], noteRefs: [{ id: "note", revision: 2 }], knowledgeBaseRefs: [{ id: "kb", expectedRevision: 2 }] });
 assert.ok(calls.every((command) => command.source === "ui.frontend" && command.target === "runtime.elaina"));
 assert.deepEqual(calls[2].payload, { scope: "stardust_resource_content", resource_id: "image", revision: 1, include_original: true });
 assert.deepEqual(calls[3].payload, { action: "stardust_resource_import", display_name: "../display only.txt", file_base64: "YWJj", mime_type: "text/plain" });
