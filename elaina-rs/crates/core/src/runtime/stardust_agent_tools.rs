@@ -522,9 +522,8 @@ mod tests {
     }
     #[test]
     fn owned_resource_tools_use_paging_immutable_revision_and_real_lexical_citations() {
-        let root = std::env::temp_dir().join(new_protocol_id("elaina-agent-resource-test"));
         let store = crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new_for_tests().unwrap();
-        let resources = StardustResourcesService::new(Arc::new(store), &root).unwrap();
+        let resources = StardustResourcesService::new(Arc::new(store));
         let note = resources
             .create_note("Test source", "alpha first\nbeta second\ngamma third")
             .unwrap();
@@ -585,6 +584,5 @@ mod tests {
         assert!(found["search"]["excerpts"].as_array().unwrap().len() > 0);
         assert!(parse::<ReadSource>(&json!({"resourceId":note.id,"path":"C:/secret"})).is_err());
         drop(resources);
-        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -266,10 +266,7 @@ async fn run_inner(
         settled(runtime, &translation.id).await?.exchanges[0].responses[0].text == "星尘",
         "translation output changed",
     )?;
-    let reopened = StardustResourcesService::new(
-        runtime.stardust.workbench_store()?,
-        &root.join("Data").join("Runtime").join("Stardust").join("blobs"),
-    )?;
+    let reopened = StardustResourcesService::new(runtime.stardust.workbench_store()?);
     require(
         reopened.read_content(&note.id, Some(1), false)?.text == original_note.text
             && reopened.image_bytes(&snapshot.images[0])? == pixels,

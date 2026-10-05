@@ -39,9 +39,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    let sources =
-        StardustResourcesService::new(fixture.store.clone(), &fixture.root.0.join("blobs"))
-            .unwrap();
+    let sources = StardustResourcesService::new(fixture.store.clone());
     fixture
         .service
         .attach_resource_context(sources.clone())
@@ -177,9 +175,7 @@ async fn comparison_freezes_same_real_sources_and_selected_history_after_edit_de
 async fn stale_deleted_or_oversized_context_rejects_before_history_and_network() {
     let server = HttpFixture::new("reject-key", &[]).await;
     let fixture = WorkbenchFixture::new(&server.provider);
-    let sources =
-        StardustResourcesService::new(fixture.store.clone(), &fixture.root.0.join("blobs"))
-            .unwrap();
+    let sources = StardustResourcesService::new(fixture.store.clone());
     fixture
         .service
         .attach_resource_context(sources.clone())
@@ -252,9 +248,7 @@ async fn translation_uses_real_frozen_note_context_and_language_choices() {
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    let sources =
-        StardustResourcesService::new(fixture.store.clone(), &fixture.root.0.join("blobs"))
-            .unwrap();
+    let sources = StardustResourcesService::new(fixture.store.clone());
     fixture
         .service
         .attach_resource_context(sources.clone())
@@ -305,12 +299,7 @@ async fn unavailable_resource_store_leaves_plain_chat_usable() {
     )
     .await;
     let mut fixture = WorkbenchFixture::new(&server.provider);
-    // A file where the blob directory belongs makes the resource store
-    // unavailable.
-    let blobs = fixture.root.0.join("blobs");
-    std::fs::create_dir_all(&fixture.root.0).unwrap();
-    std::fs::write(&blobs, b"not a directory").unwrap();
-    assert!(StardustResourcesService::new(fixture.store.clone(), &blobs).is_err());
+    // No resource context is attached: sources are unavailable.
     let thread = fixture
         .service
         .create_thread(ChatPurpose::Chat, "plain survives", settings(&["plain"]))
@@ -340,7 +329,6 @@ async fn unavailable_resource_store_leaves_plain_chat_usable() {
         .await
         .is_err());
     assert_eq!(fixture.snapshot(), saved);
-    assert_eq!(std::fs::read(&blobs).unwrap(), b"not a directory");
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
 }
 

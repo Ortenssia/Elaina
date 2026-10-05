@@ -55,17 +55,33 @@ impl PostgresWorkbenchRepository {
     }
 
     /// Inserts a resource with its first revision, extracted content and
-    /// keyword chunks.
+    /// keyword chunks. Documents and images pass their `original` bytes, which
+    /// are registered in the blob store; a note's original is its text.
     pub fn create_resource(
         &self,
         record: &ResourceRecord,
         extracted: &ExtractedResource,
+        original: Option<&[u8]>,
     ) -> Result<()> {
         let [revision] = record.revisions.as_slice() else {
             return Err(invalid("A new resource has exactly one revision"));
         };
+        if (record.kind == ResourceKind::Note) != original.is_none() {
+            return Err(invalid(
+                "Documents and images need their original bytes; notes have none",
+            ));
+        }
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
+        let blob_hash = original
+            .map(|bytes| self.retain_blob(&mut tx, bytes))
+            .transpose()?;
+        if blob_hash
+            .as_ref()
+            .is_some_and(|hash| *hash != revision.content_hash)
+        {
+            return Err(invalid("Original bytes do not match the revision hash"));
+        }
         tx.execute(
             "INSERT INTO workbench_resources
              (id,kind,display_name,current_revision,deleted,created_at,updated_at)
@@ -80,7 +96,7 @@ impl PostgresWorkbenchRepository {
                 &record.updated_at,
             ],
         )?;
-        insert_revision(&mut tx, revision, extracted)?;
+        insert_revision(&mut tx, revision, extracted, blob_hash.as_deref())?;
         tx.commit()
     }
 
@@ -105,7 +121,7 @@ impl PostgresWorkbenchRepository {
         {
             return Err(invalid("Note revision does not follow the expected revision"));
         }
-        insert_revision(&mut tx, revision, extracted)?;
+        insert_revision(&mut tx, revision, extracted, None)?;
         tx.execute(
             "UPDATE workbench_resources
              SET display_name=$2,current_revision=$3,updated_at=$4 WHERE id=$1",
@@ -425,6 +441,7 @@ fn insert_revision(
     tx: &mut PgTransaction<'_>,
     revision: &ResourceRevision,
     extracted: &ExtractedResource,
+    blob_hash: Option<&str>,
 ) -> Result<()> {
     let (text, pages) = if extracted.kind == ResourceKind::Image {
         (None, None)
@@ -434,8 +451,8 @@ fn insert_revision(
     tx.execute(
         "INSERT INTO workbench_resource_revisions
          (resource_id,revision,display_name,mime_type,content_hash,byte_len,text_hash,
-          text_chars,page_count,image,extracted_text,pages,created_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+          text_chars,page_count,image,extracted_text,pages,created_at,blob_hash)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
         &[
             &revision.resource_id,
             &to_i64(revision.revision)?,
@@ -450,6 +467,7 @@ fn insert_revision(
             &text,
             &pages,
             &revision.created_at,
+            &blob_hash,
         ],
     )?;
     if text.is_none() {
@@ -788,7 +806,7 @@ mod tests {
         let long = format!("{}\nneedle_% here", "x".repeat(600));
         for (id, text) in [("a", long.as_str()), ("b", "ΣΟΦΙΑ needle"), ("c", "unrelated")] {
             let (record, extracted) = note(id, text);
-            repository.create_resource(&record, &extracted).unwrap();
+            repository.create_resource(&record, &extracted, None).unwrap();
         }
         let members = vec![reference("a"), reference("b"), reference("c")];
         let corpus = repository
@@ -815,7 +833,7 @@ mod tests {
         let repository = repository();
         for id in ["kept", "removed"] {
             let (record, extracted) = note(id, id);
-            repository.create_resource(&record, &extracted).unwrap();
+            repository.create_resource(&record, &extracted, None).unwrap();
         }
         repository
             .create_knowledge(&knowledge("live", vec![reference("kept"), reference("removed")]))

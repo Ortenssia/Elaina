@@ -7,25 +7,22 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// An isolated database schema plus a temporary blob directory. A new
+/// An isolated database schema with its temporary blob directory. A new
 /// service over the same store stands for an application restart.
 struct Fixture {
-    root: PathBuf,
     store: Arc<PostgresWorkbenchRepository>,
 }
 impl Fixture {
     fn new() -> Self {
         Self {
-            root: std::env::temp_dir()
-                .join(crate::interface::new_protocol_id("stardust-resources-test")),
             store: Arc::new(PostgresWorkbenchRepository::new_for_tests().unwrap()),
         }
     }
     fn service(&self) -> Arc<StardustResourcesService> {
-        StardustResourcesService::new(self.store.clone(), &self.blob_dir()).unwrap()
+        StardustResourcesService::new(self.store.clone())
     }
     fn blob_dir(&self) -> PathBuf {
-        self.root.join("blobs")
+        self.store.blob_root_for_tests().to_path_buf()
     }
     fn blobs(&self) -> usize {
         std::fs::read_dir(self.blob_dir()).unwrap().count()
@@ -56,11 +53,6 @@ impl Fixture {
                  DROP FUNCTION reject_revisions();"
             })
             .unwrap();
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 fn reference(record: &ResourceRecord) -> ResourceRef {
@@ -192,13 +184,16 @@ async fn failed_database_writes_leave_records_and_content_unchanged() {
     assert_eq!(retained.text, "unchanged source");
     assert_eq!(retained.resource.display_name, "durable");
     fixture.reject_revisions(false);
-    // The failed import left its content-addressed blob; a retry reuses it.
-    let blobs = fixture.blobs();
+    // The failed import left an unregistered file; recovery removes it and a
+    // retry writes it again.
+    assert_eq!(fixture.blobs(), 1);
+    assert_eq!(fixture.store.recover_blobs().unwrap().removed, 1);
+    assert_eq!(fixture.blobs(), 0);
     let retried = service
         .import_file("retried.txt", Some("text/plain"), b"orphan bytes".to_vec())
         .await
         .unwrap();
-    assert_eq!(fixture.blobs(), blobs);
+    assert_eq!(fixture.blobs(), 1);
     assert_eq!(
         fixture
             .service()
@@ -509,7 +504,8 @@ async fn image_originals_are_real_and_historical_refs_survive_tombstones() {
     let mut forged = snapshot.images[0].clone();
     forged.blob_hash = "0".repeat(64);
     assert!(reopened.image_bytes(&forged).is_err());
-    assert!(!fixture.root.join("display-name.png").exists());
+    assert!(!fixture.blob_dir().join("display-name.png").exists());
+    assert!(!fixture.blob_dir().with_file_name("display-name.png").exists());
 }
 fn base64_of(bytes: &[u8]) -> String {
     use base64::{engine::general_purpose::STANDARD, Engine};

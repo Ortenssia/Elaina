@@ -1,30 +1,26 @@
 use super::extractors::extract_file;
 use crate::domain::stardust::resources::*;
-use crate::infra::blob_store::{content_hash, BlobStore};
+use crate::infra::blob_store::content_hash;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::interface::new_protocol_id;
 use crate::{AppError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 /// Files, notes and knowledge bases. Records live in PostgreSQL; original
-/// bytes of documents and images live in the blob store. A note's original is
-/// its text, so notes write no blob.
+/// bytes of documents and images live in the repository's blob store. A note's
+/// original is its text, so notes write no blob.
 pub struct StardustResourcesService {
     pub(super) store: Arc<PostgresWorkbenchRepository>,
-    pub(super) blobs: BlobStore,
     extraction_slots: Arc<Semaphore>,
 }
 impl StardustResourcesService {
-    /// `blob_root` is the shared Stardust blob directory.
-    pub fn new(store: Arc<PostgresWorkbenchRepository>, blob_root: &Path) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self {
+    pub fn new(store: Arc<PostgresWorkbenchRepository>) -> Arc<Self> {
+        Arc::new(Self {
             store,
-            blobs: BlobStore::open(blob_root)?,
             extraction_slots: Arc::new(Semaphore::new(2)),
-        }))
+        })
     }
     pub async fn import_file(
         &self,
@@ -71,11 +67,6 @@ impl StardustResourcesService {
         let id = new_protocol_id("source");
         let now = now();
         let revision = new_revision(&id, 1, display_name, &now, &bytes, &extracted)?;
-        if extracted.kind != ResourceKind::Note {
-            // A failed insert leaves the blob unreferenced; the same content may
-            // be referenced concurrently, so it is not removed here.
-            self.blobs.put(&bytes)?;
-        }
         let resource = ResourceRecord {
             id,
             kind: extracted.kind,
@@ -86,7 +77,8 @@ impl StardustResourcesService {
             updated_at: now,
             revisions: vec![revision],
         };
-        self.store.create_resource(&resource, &extracted)?;
+        let original = (extracted.kind != ResourceKind::Note).then_some(bytes.as_slice());
+        self.store.create_resource(&resource, &extracted, original)?;
         Ok(resource)
     }
     pub fn save_note(
@@ -235,7 +227,7 @@ impl StardustResourcesService {
             }
             bytes
         } else {
-            self.blobs.get(&revision.content_hash, MAX_DOCUMENT_BYTES)?
+            self.store.read_blob(&revision.content_hash, MAX_DOCUMENT_BYTES)?
         };
         if bytes.len() != revision.byte_len {
             return Err(invalid(

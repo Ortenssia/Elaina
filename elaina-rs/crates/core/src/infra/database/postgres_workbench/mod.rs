@@ -1,33 +1,62 @@
 //! PostgreSQL persistence for the Stardust Workbench. `chat` stores topics and
 //! messages; `assistants` stores the chat workspace catalog; `resources`
-//! stores files, notes and knowledge bases. Every mutation runs in one
+//! stores files, notes and knowledge bases; `blobs` registers the files of the
+//! shared blob store, which this repository owns. Every mutation runs in one
 //! transaction together with its revision bump.
 
 pub mod assistants;
+pub mod blobs;
 pub mod chat;
 pub mod import;
 pub mod resources;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
+use crate::infra::blob_store::BlobStore;
 use crate::infra::database::postgres::PostgresDatabase;
 use crate::{AppError, Result};
 
 pub struct PostgresWorkbenchRepository {
     database: Arc<PostgresDatabase>,
+    blobs: BlobStore,
 }
 
 impl PostgresWorkbenchRepository {
-    pub fn new(database: Arc<PostgresDatabase>) -> Self {
-        Self { database }
+    pub fn new(database: Arc<PostgresDatabase>, blobs: BlobStore) -> Self {
+        Self { database, blobs }
+    }
+
+    /// The repository for a runtime root; blobs live in
+    /// `Data/Runtime/Stardust/blobs/`.
+    pub fn open(database: Arc<PostgresDatabase>, project_root: &Path) -> Result<Self> {
+        Ok(Self::new(
+            database,
+            BlobStore::open(
+                project_root
+                    .join("Data")
+                    .join("Runtime")
+                    .join("Stardust")
+                    .join("blobs"),
+            )?,
+        ))
+    }
+
+    /// An isolated schema and a temporary blob directory, both removed on drop.
+    #[cfg(test)]
+    pub fn new_for_tests() -> Result<Self> {
+        Ok(Self::new(
+            Arc::new(PostgresDatabase::isolated_from_env()?),
+            BlobStore::ephemeral()?,
+        ))
     }
 
     #[cfg(test)]
-    pub fn new_for_tests() -> Result<Self> {
-        Ok(Self::new(Arc::new(PostgresDatabase::isolated_from_env()?)))
+    pub fn blob_root_for_tests(&self) -> &Path {
+        self.blobs.root()
     }
 
     /// Runs SQL against a test schema, for example to simulate unwritable

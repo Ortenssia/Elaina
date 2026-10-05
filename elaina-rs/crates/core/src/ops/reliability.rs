@@ -178,9 +178,10 @@ pub async fn run(quick: bool) -> Result<Value> {
             ));
             runtime.attach_stardust_workbench_store(
                 Arc::new(
-                    crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new(
+                    crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::open(
                         database.clone(),
-                    ),
+                        &_root.path,
+                    )?,
                 ),
                 &_root.path,
             )?;

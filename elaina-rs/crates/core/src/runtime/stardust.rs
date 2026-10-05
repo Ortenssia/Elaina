@@ -284,6 +284,24 @@ impl super::AppRuntime {
                 history.display()
             ),
         }
+        match store.recover_blobs() {
+            Ok(report) => {
+                if report.restored + report.removed > 0 {
+                    tracing::info!(
+                        restored = report.restored,
+                        removed = report.removed,
+                        "Settled the Stardust blob store after restart"
+                    );
+                }
+                if !report.missing.is_empty() {
+                    tracing::warn!(
+                        missing = ?report.missing,
+                        "Registered Stardust blobs have no file"
+                    );
+                }
+            }
+            Err(error) => tracing::error!("Stardust blob recovery failed: {error}"),
+        }
         let config = self.config.clone();
         self.stardust
             .compose_workbench_chat(WorkbenchChatService::new(
@@ -296,14 +314,8 @@ impl super::AppRuntime {
                 }),
                 self.event_bus.clone(),
             ));
-        self.stardust.compose_resources(StardustResourcesService::new(
-            store.clone(),
-            &project_root
-                .join("Data")
-                .join("Runtime")
-                .join("Stardust")
-                .join("blobs"),
-        ));
+        self.stardust
+            .compose_resources(Ok(StardustResourcesService::new(store.clone())));
         if let (Ok(chat), Ok(resources)) =
             (self.stardust.workbench_chat(), self.stardust.resources())
         {

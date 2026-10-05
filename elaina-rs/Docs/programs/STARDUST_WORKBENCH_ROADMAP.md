@@ -897,7 +897,20 @@ Rollback/follow-up risks: the import keeps `drawing.imported/` intact, so
 rollback is renaming it back and running the previous executable. Resource
 tables are empty, so adding `blob_hash` needs no backfill.
 
-Result: pending.
+Result (in progress):
+
+- Sub-step 1 (2026-10-05): migration 0007 adds `workbench_blobs` and
+  `workbench_resource_revisions.blob_hash`; `postgres_workbench/blobs.rs`
+  registers a blob inside the referencing transaction and settles the
+  directory at attach (interrupted writes, staged releases, unregistered
+  files; registered blobs without a file are logged). The repository owns the
+  blob store (`PostgresWorkbenchRepository::open`); the resources service no
+  longer holds a blob path. Release (delete when unreferenced) lands with its
+  first user, drawing, in sub-step 2. Verified: `cargo check --workspace
+  --tests`; 63 tests (blob store, registry recovery including a writer held
+  open across recovery, resources, workbench, agent tools, bootstrap); Web
+  build. The bootstrap test applied 0007 to the live database. Commit:
+  `feat(workbench): register shared blobs in PostgreSQL`.
 
 ## Friction Log
 
