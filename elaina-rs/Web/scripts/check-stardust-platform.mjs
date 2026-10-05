@@ -21,6 +21,7 @@ const files = {
   managedWindow: src("Service", "useManagedWindowController.ts"),
   objectRuntime: src("Service", "objectRuntimeState.ts"),
   platform: src("UI", "DialoguePlatform.tsx"),
+  registry: src("UI", "stardust", "moduleRegistry.tsx"),
   stardust: src("UI", "StardustConversation.tsx"),
   stardustSettings: src("UI", "ConversationSettings.tsx"),
   stardustAudio: src("Service", "stardustAudioEvents.ts"),
@@ -205,7 +206,7 @@ if (
   || !/const busy = sending \|\| cancelling/.test(files.stardust)
   || !/onBusyChange\?\.\(busy\)/.test(files.stardust)
   || !/onBusyChange\?\.\(false\)/.test(files.stardust)
-  || !/onBusyChange=\{handleStardustBusyChange\}/.test(files.platform)
+  || !/<Conversation sessionId=\{DEFAULT_STARDUST_SESSION_ID\} onBusyChange=\{onBusyChange\} \/>/.test(files.registry)
 ) {
   violations.push("the Stardust child must report active/cancelling state to its platform owner and clear it on unmount");
 }
@@ -355,17 +356,17 @@ const escapeHandlerEnd = files.platform.indexOf("window.addEventListener", escap
 const escapeHandlerSource = escapeHandlerStart >= 0
   ? files.platform.slice(escapeHandlerStart, escapeHandlerEnd >= 0 ? escapeHandlerEnd : undefined)
   : "";
-const lockedNavigationButtons = files.platform.match(/disabled=\{stardustNavigationLocked\}/g) ?? [];
+const lockedNavigationControls = files.platform.match(/disabled=\{navigationLocked\}/g) ?? [];
 if (
-  !/const \[stardustBusy, setStardustBusy\] = useState\(false\)/.test(files.platform)
-  || !/const stardustNavigationLocked = view === "conversation" && stardustBusy/.test(files.platform)
-  || !/if \(stardustNavigationLocked \|\| stardustBusyRef\.current \|\| settingsBusyRef\.current \|\| resourcesBusyRef\.current \|\| drawingBusyRef\.current \|\| agentBusyRef\.current \|\| codeBusyRef\.current \|\| chatBusyRef\.current \|\| translationBusyRef\.current\)[\s\S]*event\.preventDefault\(\)[\s\S]*return/.test(escapeHandlerSource)
-  || !/if \(stardustNavigationLocked\) return/.test(files.platform)
-  || lockedNavigationButtons.length < 2
-  || !/const closeLocked = stardustNavigationLocked \|\| stardustBusy \|\| settingsBusy \|\| resourcesBusy \|\| drawingBusy \|\| agentBusy \|\| codeBusy \|\| chatBusy \|\| translationBusy/.test(files.platform)
+  !/id: "conversation"[^\n]*lockNavigationWhileBusy: true/.test(files.registry)
+  || !/const navigationLocked = locksNavigation\(busyViews\)/.test(files.platform)
+  || !/if \(locksNavigation\(busyRef\.current\)\) return/.test(files.platform)
+  || !/if \(busyRef\.current\.size > 0\) \{ event\.stopImmediatePropagation\(\); return; \}/.test(escapeHandlerSource)
+  || lockedNavigationControls.length < 4
+  || !/const closeLocked = busyViews\.size > 0/.test(files.platform)
   || !/closeDisabled=\{closeLocked\}/.test(files.platform)
-  || !/data-stardust-navigation=\{tool\.id\}/.test(files.platform)
-  || !/stardustNavigationLocked \|\| stardustBusyRef\.current/.test(files.platform)
+  || !/data-stardust-navigation=\{module\.id\}/.test(files.platform)
+  || !/const closePlatform = async \(\) => \{\s*if \(busyRef\.current\.size > 0\) return;/.test(files.platform)
 ) {
   violations.push("an active Stardust turn must block area/menu, back, close, and Escape navigation so the listener cannot unmount mid-turn");
 }
@@ -376,12 +377,32 @@ const nativeCloseGuardSource = nativeCloseGuardStart >= 0
   ? files.platform.slice(nativeCloseGuardStart, nativeCloseGuardEnd >= 0 ? nativeCloseGuardEnd : undefined)
   : "";
 if (
-  !/const stardustBusyRef = useRef\(false\)/.test(files.platform)
-  || !/stardustBusyRef\.current = busy/.test(files.platform)
-  || !/if \(!stardustBusyRef\.current && !settingsBusyRef\.current && !resourcesBusyRef\.current && !drawingBusyRef\.current && !agentBusyRef\.current && !codeBusyRef\.current && !chatBusyRef\.current && !translationBusyRef\.current\) return/.test(nativeCloseGuardSource)
+  !/if \(busyRef\.current\.size === 0\) return;/.test(nativeCloseGuardSource)
   || !/event\.preventDefault\(\)/.test(nativeCloseGuardSource)
+  || !/busyRef\.current = next;/.test(files.platform)
 ) {
   violations.push("native WebView close must be prevented during Stardust chapter execution or an owned settings/resource write");
+}
+
+// The shell renders only from the module registry, and every view is a lazily
+// imported chunk.
+const moduleRows = [...files.registry.matchAll(/\{ id: "([a-z]+)", area: "(workshop|turbulence)"[^\n]*\}/g)];
+const moduleIds = moduleRows.map((row) => row[1]);
+const viewDefinitions = files.registry.match(/^const \w+View = view\("[a-z]+", \(\) => import\("\.\.\/Stardust\w+"\)/gm) ?? [];
+const workspaceImport = /^import (?!type )[^;]*from "\.\.?\/(Stardust(?:Chat|Resource|Drawing|Agent|Code|Activities)Workspace|StardustGlobalSettings|StardustConversation)"/m;
+if (
+  moduleIds.length !== 11
+  || new Set(moduleIds).size !== moduleIds.length
+  || moduleRows.filter((row) => row[2] === "workshop").length !== 9
+  || moduleRows.filter((row) => row[2] === "turbulence").length !== 2
+  || viewDefinitions.length !== 9
+  || workspaceImport.test(files.registry)
+  || workspaceImport.test(files.platform)
+  || /"(chat|translation|drawing|agent|code|files|knowledge|notes|settings|conversation|activities)"/.test(files.platform)
+  || !/STARDUST_VIEWS\.map\(/.test(files.platform)
+  || !/<Suspense fallback=/.test(files.platform)
+) {
+  violations.push("the Stardust shell must render areas, tools and lazily imported views only from the module registry");
 }
 
 const navigationAllowed = (view, busy) => !(view === "conversation" && busy);
@@ -394,13 +415,15 @@ if (
   violations.push("Stardust navigation policy must unlock after the matching terminal settlement clears busy state");
 }
 
-if (/getDialogueHistory|normalizeHistory|日常回忆|view === "history"/.test(files.platform)
-  || !/data-stardust-area-card/.test(files.platform) || !/魔女工坊/.test(files.platform) || !/时空乱流/.test(files.platform)
+if (/getDialogueHistory|normalizeHistory|日常回忆|view === "history"/.test(files.platform + files.registry)
+  || !/data-stardust-area-card/.test(files.platform) || !/魔女工坊/.test(files.registry) || !/时空乱流/.test(files.registry)
   || /aria-label="Stardust 工作区"/.test(files.platform) || !/data-stardust-tool-menu/.test(files.platform)) {
   violations.push("Stardust must own centered two-area cards and compact tool switching, without reading or exposing Lumos daily history or a permanent product sidebar");
 }
-if (!/chatVisited &&/.test(files.platform) || !/translationVisited &&/.test(files.platform)
-  || !/purpose="chat" onBusyChange=\{handleChatBusyChange\}/.test(files.platform) || !/purpose="translation" onBusyChange=\{handleTranslationBusyChange\}/.test(files.platform)) {
+if (!/id: "chat"[^\n]*view: chatView, \.\.\.kept/.test(files.registry) || !/id: "translation"[^\n]*view: translationView, \.\.\.kept/.test(files.registry)
+  || !/const kept = \{ keepAlive: true, lockNavigationWhileBusy: false \}/.test(files.registry)
+  || !/keptAliveViews\.has\(key\) && visited\.has\(key\)/.test(files.platform)
+  || !/<Chat purpose="chat" onBusyChange=\{onBusyChange\} \/>/.test(files.registry) || !/<Chat purpose="translation" onBusyChange=\{onBusyChange\} \/>/.test(files.registry)) {
   violations.push("ordinary chat/translation controllers and pending write guards must survive navigation between product areas");
 }
 if (!/appWindow\.minimize\(\)/.test(files.windowControls) || !/appWindow\.toggleMaximize\(\)/.test(files.windowControls)
@@ -486,7 +509,7 @@ if (
 ) {
   violations.push("Stardust watchdog must request targeted zero-impact cancellation and await the real terminal event");
 }
-if (!/view === "conversation"/.test(files.platform) || !/StardustConversation/.test(files.platform)) {
+if (!/const conversationView = view\("conversation", \(\) => import\("\.\.\/StardustConversation"\)/.test(files.registry)) {
   violations.push("Stardust Memories must own a dedicated Stardust child view");
 }
 

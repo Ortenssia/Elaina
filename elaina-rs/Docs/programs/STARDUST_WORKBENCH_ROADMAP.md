@@ -1038,7 +1038,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 7: Frontend Module Registry
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: the Stardust shell (`Web/src/UI/DialoguePlatform.tsx`) renders its
 areas, tool menu, area cards and module views only from a module registry, and
@@ -1094,7 +1094,30 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: rollback is the previous commit. A module view now
 loads on first open, so the first visit shows a short loading state.
 
-Result: pending.
+Result (2026-10-05):
+
+- Changed: `UI/stardust/moduleRegistry.tsx` declares the areas, 11 modules
+  and 9 lazily imported views; `DialoguePlatform.tsx` renders the menu, cards
+  and views from it with one visited set and one busy set keyed by view;
+  `StardustActivitiesWorkspace.tsx` holds the games picker and running game.
+  `check-stardust-platform.mjs` asserts registry invariants (negative-tested
+  with a static workspace import) and tolerates CRLF checkouts.
+- Bundle: `DialoguePlatform` 929.74 kB → 17.67 kB (269.17 → 6.02 kB gzip);
+  views load on first open: chat 656.86 kB (Markdown, KaTeX, highlighting),
+  code 50.46, games 50.03, chapter 38.19, Agent 33.91, drawing 30.85,
+  settings 23.80, materials 21.41 kB; `index` unchanged (568.90 kB).
+- Problems: the workbench suite located the chapter textarea through the
+  shared workspace container; with the kept-alive settings view now earlier in
+  DOM order it found a settings textarea while the chapter chunk was loading.
+  The selector now targets `[data-stardust-module-view="conversation"]`.
+  Rendered suites then began stalling intermittently in headless Edge for
+  every suite, including the unchanged shell (3/3), so the stall is
+  environmental.
+- Verified: Web build with all gates; all six rendered suites passed on the
+  final registry code (workbench twice after the selector fix); deploy; the
+  reliability smoke (`ok: true`, 79 embedded assets).
+- Startup sync result: deployed.
+- Commit: `refactor(stardust): render the shell from a module registry`.
 
 ## Friction Log
 

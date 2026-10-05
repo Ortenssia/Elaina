@@ -159,8 +159,8 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
 
  failClose=true;close().click();await wait(()=>document.querySelector('[data-stardust-close-error]')?.textContent.includes('fixture close failure'));assert(closeCalls===0,'failed close claimed success');close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');
  nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert(field('已保存的连接').querySelector('option[value="Added"]'),'provider missing after remount');
- nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-workspace="conversation"] textarea:not(:disabled)'));
- const text=document.querySelector('[data-stardust-workspace="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
+ nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-module-view="conversation"] textarea:not(:disabled)'));
+ const text=document.querySelector('[data-stardust-module-view="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
  await wait(()=>document.querySelector('[data-stardust-frame]').dataset.conversationNavigationLocked==='true');
  assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled)&&field('Stardust 分区').disabled,'busy menu/area/close bypass');
  await emit('tauri://close-requested',null);assert(destroyCalls===0,'busy chapter native close bypass');
