@@ -1119,6 +1119,80 @@ Result (2026-10-05):
 - Startup sync result: deployed.
 - Commit: `refactor(stardust): render the shell from a module registry`.
 
+### 0.3 Step 8: Design Tokens And Primitives
+
+Status: in progress (2026-10-05).
+
+Scope: the 魔女工坊 views (chat, translation, materials, drawing, Agent, Agent
+Code, global settings), their shared controls (`ModelRouteSelect`,
+`StardustModelSetPicker`, `StardustChatSources`) and the shell's area select
+move onto design tokens and repository-owned primitives in `Web/src/UI/ui/`;
+`StardustSelect.tsx` and the per-view `button`/`primary`/`input` class
+constants are deleted. 时空乱流 views (演绎篇章 `ConversationSettings`, the
+games panel) are paused work and keep their controls.
+
+Baseline (checked 2026-10-05): 23 `StardustSelect` uses (a custom menu that
+keeps a hidden native `<select>` so tests can set `.value`), 2 native selects
+in `ModelRouteSelect`, 10 native checkboxes, no range inputs; every view
+defines its own button and input class strings in two slightly different
+style families. The rendered suites drive selects through those hidden
+elements (32 `choose()` calls, 14 option-list reads) and read checkboxes
+through `.checked` (15 reads).
+
+Design:
+
+- Tokens: Tailwind v4 `@theme` in `Web/src/index.css` for the current dark
+  palette (surface, raised surface, field, line, accent, gold, ink, muted,
+  danger), control and panel radius, popover elevation and motion durations.
+- Dependencies: `@radix-ui/react-select`, `@radix-ui/react-checkbox`,
+  `@radix-ui/react-switch`, `clsx` and `tailwind-merge`.
+- Primitives (shadcn style, source in the repository): `cn`, `Button`
+  (primary, secondary, ghost, danger; two sizes), `Input`, `Textarea`,
+  `Select` (Radix; the trigger keeps `aria-label` and exposes `data-name`,
+  items expose `data-value`), `Checkbox` for item lists and `Switch` for
+  settings toggles. Primitives the roadmap lists without a current user
+  (combobox, menus, dialog, popover, tooltip, tabs, slider, toast, scroll
+  area, command palette, virtual lists) arrive with their first user in 0.4,
+  so no component or dependency ships unused.
+- Tests drive the new controls like a user: open the select trigger with
+  pointer events, pick `[role="option"][data-value]`, and read checkboxes
+  through `aria-checked` or `data-state`.
+- `check-stardust-platform.mjs` fails on a native select, checkbox or range
+  input, `StardustSelect` or a per-view class-constant control in the
+  Workbench view files.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Tokens, dependencies, primitives; migrate `ModelRouteSelect`,
+   `StardustModelSetPicker`, the shell select and `StardustGlobalSettings`;
+   update the workbench suite.
+2. Chat and translation (`StardustChatWorkspace`,
+   `StardustChatWorkspaceSettings`, `StardustChatSources`); chat and message
+   suites.
+3. Materials and drawing; resources and drawing suites.
+4. Agent and Agent Code (`StardustAgentWorkspace`, `StardustCodeWorkspace`,
+   `StardustCodePluginSettings`, `StardustCodeDefaultPlugin`); agent and code
+   suites; delete `StardustSelect.tsx`; add the static check; deploy.
+
+Verification: Web build with all gates per sub-step; the affected rendered
+suites (rerun when the headless Edge stall described in step 7 occurs, and
+compare with unchanged code before blaming a change); bundle sizes; deploy and
+the reliability smoke after sub-step 4.
+
+Affected surfaces: `Web/package.json` and lock file; `Web/src/index.css`; new
+`Web/src/UI/ui/`; the views and shared controls named above; deleted
+`Web/src/UI/StardustSelect.tsx`; `Web/scripts/check-stardust-{platform,workbench,chat,message,resources,drawing,agent,code}.mjs`.
+
+Path/OS compatibility check: frontend only.
+
+Startup sync plan: deploy after sub-step 4.
+
+Rollback/follow-up risks: the Workbench controls change look slightly where
+the two style families are unified. Lumos settings using `ModelRouteSelect`
+get the new select too.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
