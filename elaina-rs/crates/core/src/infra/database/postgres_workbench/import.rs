@@ -141,7 +141,8 @@ fn interrupt_active(thread: &mut ChatThread) {
     }
 }
 
-fn imported_path(path: &Path) -> PathBuf {
+/// `<name>.imported`, or a timestamped variant when that already exists.
+pub(super) fn imported_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())

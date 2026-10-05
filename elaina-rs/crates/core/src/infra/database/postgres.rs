@@ -502,6 +502,10 @@ impl PostgresDatabase {
                 "0007_workbench_blobs",
                 include_str!("../../../migrations/postgres/0007_workbench_blobs.sql"),
             ),
+            (
+                "0008_workbench_drawing",
+                include_str!("../../../migrations/postgres/0008_workbench_drawing.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction

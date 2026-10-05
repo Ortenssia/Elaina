@@ -71,6 +71,10 @@ pub struct DrawingImage {
     pub original_base64: String,
 }
 
+/// Error of a job that was active when the application stopped.
+pub const DRAWING_RESTART_INTERRUPTED: &str =
+    "The application stopped before this drawing completed. Retry explicitly to create a new job.";
+
 fn default_workspace_id() -> String {
     "default".into()
 }

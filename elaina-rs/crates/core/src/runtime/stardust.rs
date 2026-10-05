@@ -250,8 +250,9 @@ impl Drop for ActivityControllerTurn<'_> {
 }
 
 impl super::AppRuntime {
-    /// Attaches PostgreSQL Workbench storage and composes chat over it. A chat
-    /// workspace catalog and a `workbench.json` history found under
+    /// Attaches PostgreSQL Workbench storage and composes chat, resources and
+    /// drawing over it. Workspace catalogs from configuration, a
+    /// `workbench.json` history and a `drawing/` directory found under
     /// `project_root` are imported first when not yet stored.
     pub fn attach_stardust_workbench_store(
         &self,
@@ -266,11 +267,18 @@ impl super::AppRuntime {
         if store.import_chat_catalog(&legacy)? {
             tracing::info!("Imported the chat workspace catalog into PostgreSQL");
         }
-        let history = project_root
-            .join("Data")
-            .join("Runtime")
-            .join("Stardust")
-            .join("workbench.json");
+        let legacy_drawing = self
+            .current_runtime_config()
+            .stardust
+            .workbench
+            .legacy_drawing_workspace_catalog();
+        match store.import_drawing_catalog(&legacy_drawing) {
+            Ok(true) => tracing::info!("Imported the drawing workspace catalog into PostgreSQL"),
+            Ok(false) => {}
+            Err(error) => tracing::error!("The drawing workspace catalog was not imported: {error}"),
+        }
+        let stardust_data = project_root.join("Data").join("Runtime").join("Stardust");
+        let history = stardust_data.join("workbench.json");
         match store.import_legacy_chat_file(&history) {
             Ok(report) if report.renamed_to.is_some() => tracing::info!(
                 imported = report.imported,
@@ -282,6 +290,21 @@ impl super::AppRuntime {
             Err(error) => tracing::error!(
                 "Chat history in {} was not imported: {error}",
                 history.display()
+            ),
+        }
+        let drawings = stardust_data.join("drawing");
+        match store.import_legacy_drawing_dir(&drawings) {
+            Ok(report) if report.renamed_to.is_some() => tracing::info!(
+                imported = report.imported,
+                skipped = report.skipped,
+                archived_owners = report.archived_owners,
+                images = report.images,
+                "Imported drawing jobs and images into PostgreSQL"
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::error!(
+                "Drawing jobs in {} were not imported: {error}",
+                drawings.display()
             ),
         }
         match store.recover_blobs() {
@@ -316,6 +339,16 @@ impl super::AppRuntime {
             ));
         self.stardust
             .compose_resources(Ok(StardustResourcesService::new(store.clone())));
+        let config = self.config.clone();
+        self.stardust.compose_drawing(StardustDrawingService::new(
+            store.clone(),
+            Arc::new(move || {
+                config
+                    .read()
+                    .map(|config| config.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+            }),
+        ));
         if let (Ok(chat), Ok(resources)) =
             (self.stardust.workbench_chat(), self.stardust.resources())
         {

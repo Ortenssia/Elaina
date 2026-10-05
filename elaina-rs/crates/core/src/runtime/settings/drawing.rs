@@ -86,12 +86,7 @@ impl super::super::AppRuntime {
                         workspace_id,
                         workspace_revision,
                     } => {
-                        let catalog = self
-                            .current_runtime_config()
-                            .stardust
-                            .workbench
-                            .drawing_workspace_catalog();
-                        catalog.validate()?;
+                        let catalog = self.stardust_drawing_catalog()?;
                         let workspace_id = workspace_id.as_deref().unwrap_or(&catalog.selected_id);
                         let workspace = catalog.find(workspace_id)?;
                         if workspace_revision.is_some_and(|revision| revision != workspace.revision)

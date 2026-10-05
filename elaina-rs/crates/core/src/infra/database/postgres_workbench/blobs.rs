@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use super::{to_i64, PostgresWorkbenchRepository};
-use crate::infra::blob_store::{content_hash, BlobEntry};
+use crate::infra::blob_store::{content_hash, BlobEntry, StagedRemoval};
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::Result;
 
@@ -46,6 +46,64 @@ impl PostgresWorkbenchRepository {
         )?;
         self.blobs.put(bytes)?;
         Ok(hash)
+    }
+
+    /// Unregisters `hash` when nothing references it any more and stages its
+    /// file. Call it in the transaction that removed a reference, then pass the
+    /// result to `commit_release`. A writer of the same hash waits for the row.
+    pub(super) fn release_blob(
+        &self,
+        tx: &mut PgTransaction<'_>,
+        hash: &str,
+    ) -> Result<Option<StagedRemoval>> {
+        if tx
+            .query_opt(
+                "SELECT 1 FROM workbench_blobs WHERE hash=$1 FOR UPDATE",
+                &[&hash],
+            )?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        // Every table referencing workbench_blobs is listed here; the foreign
+        // keys reject the delete if one is missed.
+        let referenced = tx
+            .query_opt(
+                "SELECT 1 FROM workbench_resource_revisions WHERE blob_hash=$1
+                 UNION ALL
+                 SELECT 1 FROM workbench_drawing_jobs WHERE artifact_hash=$1
+                 LIMIT 1",
+                &[&hash],
+            )?
+            .is_some();
+        if referenced {
+            return Ok(None);
+        }
+        tx.execute("DELETE FROM workbench_blobs WHERE hash=$1", &[&hash])?;
+        self.blobs.stage_removal(hash)
+    }
+
+    /// Commits `tx`, then deletes the staged file, or puts it back when the
+    /// commit fails. A file left staged is settled by `recover_blobs`.
+    pub(super) fn commit_release(
+        &self,
+        tx: PgTransaction<'_>,
+        staged: Option<StagedRemoval>,
+    ) -> Result<()> {
+        match tx.commit() {
+            Ok(()) => {
+                if let Some(Err(error)) = staged.map(StagedRemoval::finish) {
+                    tracing::warn!("A released blob stays staged until the next start: {error}");
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(staged) = staged {
+                    staged.restore()?;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Settles the blob directory after a restart: interrupted writes are

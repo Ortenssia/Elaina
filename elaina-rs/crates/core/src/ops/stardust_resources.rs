@@ -58,7 +58,6 @@ async fn source(
 }
 async fn run_inner(
     runtime: &AppRuntime,
-    root: &Path,
     baseline: &RuntimeConfig,
     owned_threads: &mut Vec<String>,
     installed_provider: &mut Option<Value>,
@@ -328,7 +327,6 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
     let mut installed_provider = None;
     let result = run_inner(
         runtime,
-        root,
         &baseline,
         &mut owned_threads,
         &mut installed_provider,

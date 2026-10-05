@@ -1,15 +1,19 @@
 use crate::infra::{
-    database::json_stardust_drawing::{hash, JsonStardustDrawingStore},
+    blob_store::content_hash,
+    database::postgres_workbench::{
+        drawing::{DrawingChange, MAX_DRAWING_IMAGE_BYTES},
+        PostgresWorkbenchRepository,
+    },
     loader::config::RuntimeConfig,
     providers::image_generation::{generate_for_route, validate_request},
 };
 use crate::interface::{new_protocol_id, stardust_drawing::*};
 use crate::{AppError, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::{
     collections::HashMap,
     io::Cursor,
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -17,6 +21,9 @@ use std::{
 };
 use tokio::sync::{Notify, Semaphore};
 type Configuration = Arc<dyn Fn() -> RuntimeConfig + Send + Sync>;
+/// Error of a job whose worker is gone although the application kept running.
+const LOST_WORKER: &str =
+    "Drawing stopped before its final result could be saved. Retry explicitly to create a new job.";
 struct Cancellation {
     flag: AtomicBool,
     notify: Notify,
@@ -36,21 +43,22 @@ impl Cancellation {
         }
     }
 }
+/// Drawing jobs stored in PostgreSQL; images live in the repository's blob
+/// store. Constructing the service interrupts jobs a previous run left active.
 pub struct StardustDrawingService {
-    pub store: Arc<JsonStardustDrawingStore>,
+    store: Arc<PostgresWorkbenchRepository>,
     config: Configuration,
     operations: Mutex<HashMap<String, Arc<Cancellation>>>,
     decode_slots: Arc<Semaphore>,
 }
 impl StardustDrawingService {
-    pub fn new(root: &Path, config: Configuration) -> Result<Arc<Self>> {
+    pub fn new(store: Arc<PostgresWorkbenchRepository>, config: Configuration) -> Result<Arc<Self>> {
+        let interrupted = store.interrupt_active_drawing_jobs(DRAWING_RESTART_INTERRUPTED)?;
+        if interrupted > 0 {
+            tracing::info!(interrupted, "Interrupted drawing jobs left active by the last run");
+        }
         Ok(Arc::new(Self {
-            store: Arc::new(JsonStardustDrawingStore::open(
-                root.join("Data")
-                    .join("Runtime")
-                    .join("Stardust")
-                    .join("drawing"),
-            )?),
+            store,
             config,
             operations: Mutex::new(HashMap::new()),
             decode_slots: Arc::new(Semaphore::new(2)),
@@ -58,10 +66,17 @@ impl StardustDrawingService {
     }
     pub fn list_jobs(&self) -> Result<Vec<DrawingJob>> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        for job in self.store.list()? {
+        let jobs = self.store.list_drawing_jobs()?;
+        if !jobs
+            .iter()
+            .any(|job| job.status.is_active() && !operations.contains_key(&job.id))
+        {
+            return Ok(jobs);
+        }
+        for job in &jobs {
             self.reconcile(&job.id, &operations)?;
         }
-        self.store.list()
+        self.store.list_drawing_jobs()
     }
     pub fn read_job(&self, id: &str) -> Result<DrawingJob> {
         let operations = self.operations.lock().map_err(lock_error)?;
@@ -69,20 +84,46 @@ impl StardustDrawingService {
     }
     pub fn read_image(&self, id: &str) -> Result<DrawingImage> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        self.reconcile(id, &operations)?;
-        self.store.read_image(id)
+        let job = self.reconcile(id, &operations)?;
+        if job.status != DrawingStatus::Completed {
+            return Err(AppError::Config(
+                "Drawing image is available only for a completed job".into(),
+            ));
+        }
+        let artifact = job
+            .artifact
+            .as_ref()
+            .ok_or_else(|| AppError::Config("Drawing image metadata missing".into()))?;
+        let bytes = self
+            .store
+            .read_blob(&artifact.content_hash, MAX_DRAWING_IMAGE_BYTES)?;
+        if bytes.len() != artifact.byte_len {
+            return Err(AppError::Config("Drawing image size mismatch".into()));
+        }
+        Ok(DrawingImage {
+            job,
+            original_base64: STANDARD.encode(bytes),
+        })
     }
+    /// The stored job; an active job without a worker in this service is
+    /// interrupted first.
     fn reconcile(
         &self,
         id: &str,
         operations: &HashMap<String, Arc<Cancellation>>,
     ) -> Result<DrawingJob> {
-        let job = self.store.get(id)?;
+        let job = self.job(id)?;
         if job.status.is_active() && !operations.contains_key(id) {
-            self.store.update(id,|job|{job.status=DrawingStatus::Interrupted;job.error=Some("Drawing stopped before its final result could be saved. Retry explicitly to create a new job.".into());Ok(())})
+            self.store
+                .transition_drawing_job(id, DrawingChange::Interrupt(LOST_WORKER.into()))
         } else {
             Ok(job)
         }
+    }
+    fn job(&self, id: &str) -> Result<DrawingJob> {
+        self.store
+            .drawing_job(id)?
+            .ok_or_else(|| AppError::NotFound(format!("Drawing job '{id}' not found")))
     }
     pub async fn start(self: &Arc<Self>, request: &DrawingRequest) -> Result<DrawingJob> {
         self.start_in_workspace(request, crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
@@ -97,10 +138,6 @@ impl StardustDrawingService {
         let config = (self.config)();
         validate_request(&config, &request.route, &request.options, &request.prompt)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
-        // Reconcile failed disk publications before admitting another job.
-        for job in self.store.list()? {
-            self.reconcile(&job.id, &operations)?;
-        }
         if operations.len() >= 4 {
             return Err(AppError::Other(
                 "Four drawing jobs are already active; cancel or wait before starting another."
@@ -108,7 +145,7 @@ impl StardustDrawingService {
             ));
         }
         let now = chrono::Utc::now().to_rfc3339();
-        let job = self.store.create(DrawingJob {
+        let job = DrawingJob {
             id: new_protocol_id("drawing"),
             workspace_id: workspace_id.into(),
             prompt: request.prompt.clone(),
@@ -121,7 +158,8 @@ impl StardustDrawingService {
             artifact: None,
             created_at: now.clone(),
             updated_at: now,
-        })?;
+        };
+        self.store.insert_drawing_job(&job)?;
         let token = Arc::new(Cancellation {
             flag: AtomicBool::new(false),
             notify: Notify::new(),
@@ -146,15 +184,13 @@ impl StardustDrawingService {
     }
     pub fn cancel(&self, id: &str) -> Result<DrawingJob> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        let job = self.store.get(id)?;
+        let job = self.job(id)?;
         if !job.status.is_active() {
             return Ok(job);
         }
-        let job = self.store.update(id, |job| {
-            job.status = DrawingStatus::Cancelled;
-            job.error = None;
-            Ok(())
-        })?;
+        let job = self
+            .store
+            .transition_drawing_job(id, DrawingChange::Cancel)?;
         if let Some(token) = operations.get(id) {
             token.cancel();
         }
@@ -162,7 +198,7 @@ impl StardustDrawingService {
     }
     pub fn delete(&self, id: &str) -> Result<bool> {
         let operations = self.operations.lock().map_err(lock_error)?;
-        let deleted = self.store.delete(id)?;
+        let deleted = self.store.delete_drawing_job(id)?;
         if deleted {
             if let Some(token) = operations.get(id) {
                 token.cancel();
@@ -185,10 +221,8 @@ impl StardustDrawingService {
             if token.flag.load(Ordering::Acquire) {
                 return Err(AppError::Other("Drawing cancelled".into()));
             }
-            self.store.update(id, |job| {
-                job.status = DrawingStatus::Running;
-                Ok(())
-            })?;
+            self.store
+                .transition_drawing_job(id, DrawingChange::Start)?;
             Ok(())
         })();
         if started.is_err() {
@@ -201,25 +235,14 @@ impl StardustDrawingService {
         if token.flag.load(Ordering::Acquire) {
             return;
         }
-        match result {
-            Ok((bytes, artifact)) => {
-                if let Err(error) = self.store.complete(id, &bytes, artifact) {
-                    let message = error.to_string().chars().take(2000).collect();
-                    let _ = self.store.update(id, |job| {
-                        job.status = DrawingStatus::Failed;
-                        job.error = Some(message);
-                        Ok(())
-                    });
-                }
-            }
-            Err(error) => {
-                let message = error.to_string().chars().take(2000).collect();
-                let _ = self.store.update(id, |job| {
-                    job.status = DrawingStatus::Failed;
-                    job.error = Some(message);
-                    Ok(())
-                });
-            }
+        let outcome = result.and_then(|(bytes, artifact)| {
+            self.store.complete_drawing_job(id, &bytes, artifact)
+        });
+        if let Err(error) = outcome {
+            let message = error.to_string().chars().take(2000).collect();
+            let _ = self
+                .store
+                .transition_drawing_job(id, DrawingChange::Fail(message));
         }
     }
     async fn generate(
@@ -289,7 +312,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<DrawingArtifact> {
         mime_type: mime.into(),
         width,
         height,
-        content_hash: hash(bytes),
+        content_hash: content_hash(bytes),
         byte_len: bytes.len(),
     })
 }

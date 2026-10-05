@@ -1,69 +1,10 @@
 use super::*;
-use crate::domain::stardust::workbench::ChatPurpose;
 use crate::infra::loader::config::StardustWorkbenchConfig;
-use crate::infra::vfs::LocalFsBackend;
 use serde_json::json;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
 
-// Chat catalog storage, CAS and archiving are covered by the PostgreSQL
-// repository tests (`infra::database::postgres_workbench::assistants`). These
-// tests cover the configuration-backed drawing catalog and the command shape.
-
-struct Fixture {
-    root: std::path::PathBuf,
-    vfs: VfsMount,
-}
-impl Fixture {
-    async fn new() -> Self {
-        let root = std::env::temp_dir().join(crate::interface::new_protocol_id("workspace-cas"));
-        let vfs = VfsMount::new();
-        vfs.mount("/sys", Arc::new(LocalFsBackend::new(root.clone())));
-        let mut config = RuntimeConfig::default();
-        config.traveler.name = "untouched traveler".into();
-        config.stardust.persona = "untouched creative profile".into();
-        config.stardust.workbench.agent.default_model =
-            Some(crate::interface::stardust_agent::AgentModelRoute {
-                provider: "independent".into(),
-                model: "agent".into(),
-                thinking_mode: None,
-            });
-        save_runtime_config_vfs(&vfs, &config).await.unwrap();
-        Self { root, vfs }
-    }
-    fn load(&self) -> RuntimeConfig {
-        load_runtime_config(&self.root).unwrap()
-    }
-    fn bytes(&self) -> Vec<u8> {
-        std::fs::read(self.root.join("setting.yaml")).unwrap()
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-fn other_domains(config: &RuntimeConfig) -> Value {
-    let mut value = serde_json::to_value(config).unwrap();
-    value["stardust"]["workbench"]
-        .as_object_mut()
-        .unwrap()
-        .remove("drawingWorkspaces");
-    value
-}
-fn edited_drawing(config: &RuntimeConfig, name: &str) -> DrawingWorkspaceCatalog {
-    let mut catalog = config.stardust.workbench.drawing_workspace_catalog();
-    let mut workspace = catalog.workspaces[0].clone();
-    workspace.id = "named-gallery".into();
-    workspace.name = name.into();
-    workspace.revision = 1;
-    workspace.options.quality = Some("high".into());
-    catalog.workspaces.push(workspace);
-    catalog.selected_id = "named-gallery".into();
-    catalog
-}
+// Catalog storage, CAS and archiving are covered by the PostgreSQL repository
+// tests (`infra::database::postgres_workbench::{assistants,drawing}`). These
+// tests cover the configuration import input and catalog validation.
 
 #[test]
 fn legacy_catalogs_seed_only_absent_fields_and_explicit_empty_preferences_survive() {
@@ -73,18 +14,17 @@ fn legacy_catalogs_seed_only_absent_fields_and_explicit_empty_preferences_surviv
     assert_eq!(chat.workspaces[0].settings.models[0].model, "legacy-chat");
     assert_eq!(chat.workspaces[0].settings.system_prompt, "old prompt");
     assert_eq!(
-        migrated.drawing_workspaces.workspaces[0]
+        migrated.legacy_drawing_workspace_catalog().workspaces[0]
             .default_model
             .as_ref()
             .unwrap()
             .model,
         "legacy-image"
     );
-    // The chat catalog is import input only and is never written back.
-    assert!(serde_json::to_value(&migrated)
-        .unwrap()
-        .get("chatWorkspaces")
-        .is_none());
+    // Both catalogs are import input only and are never written back.
+    let written = serde_json::to_value(&migrated).unwrap();
+    assert!(written.get("chatWorkspaces").is_none());
+    assert!(written.get("drawingWorkspaces").is_none());
     let mut explicit = legacy;
     explicit["chatWorkspaces"] = serde_json::to_value(ChatWorkspaceCatalog::default()).unwrap();
     explicit["drawingWorkspaces"] =
@@ -94,7 +34,7 @@ fn legacy_catalogs_seed_only_absent_fields_and_explicit_empty_preferences_surviv
         .settings
         .models
         .is_empty());
-    assert!(config.drawing_workspace_catalog().workspaces[0]
+    assert!(config.legacy_drawing_workspace_catalog().workspaces[0]
         .default_model
         .is_none());
     explicit["drawingWorkspaces"] = Value::Null;
@@ -135,129 +75,4 @@ fn workspace_validation_rejects_invalid_display_ids_models_and_paths() {
         too_many.workspaces.push(item);
     }
     assert!(too_many.validate().is_err());
-}
-
-#[tokio::test]
-async fn drawing_catalog_cas_reopens_preferences_preserves_other_domains_and_stale_bytes() {
-    let fixture = Fixture::new().await;
-    let before = fixture.load();
-    let catalog = edited_drawing(&before, "插画");
-    let published = AtomicBool::new(false);
-    let result = persist_drawing(&fixture.root, &fixture.vfs, catalog.clone(), 1, |_| {
-        published.store(true, Ordering::SeqCst)
-    })
-    .await
-    .unwrap();
-    assert!(published.load(Ordering::SeqCst));
-    assert_eq!(result["revision"], 2);
-    assert_eq!(result["selectedId"], "named-gallery");
-    let reopened = fixture.load();
-    assert_eq!(other_domains(&before), other_domains(&reopened));
-    assert_eq!(
-        reopened.stardust.workbench.drawing_workspaces.workspaces[1]
-            .options
-            .quality
-            .as_deref(),
-        Some("high")
-    );
-    assert!(!String::from_utf8(fixture.bytes())
-        .unwrap()
-        .contains("chatWorkspaces"));
-    let bytes = fixture.bytes();
-    assert!(
-        persist_drawing(&fixture.root, &fixture.vfs, catalog, 1, |_| panic!(
-            "stale published"
-        ))
-        .await
-        .is_err()
-    );
-    assert_eq!(fixture.bytes(), bytes);
-    let mut changed = reopened.stardust.workbench.drawing_workspace_catalog();
-    changed.workspaces[1].name = "重命名".into();
-    let result = persist_drawing(&fixture.root, &fixture.vfs, changed, 2, |_| {})
-        .await
-        .unwrap();
-    assert_eq!(result["workspaces"][0]["revision"], 1);
-    assert_eq!(result["workspaces"][1]["revision"], 2);
-}
-
-#[tokio::test]
-async fn same_owner_drawing_cas_has_one_winner() {
-    let fixture = Fixture::new().await;
-    let config = fixture.load();
-    let one = edited_drawing(&config, "winner-one");
-    let two = edited_drawing(&config, "winner-two");
-    let (one, two) = tokio::join!(
-        persist_drawing(&fixture.root, &fixture.vfs, one, 1, |_| {}),
-        persist_drawing(&fixture.root, &fixture.vfs, two, 1, |_| {})
-    );
-    assert_eq!(usize::from(one.is_ok()) + usize::from(two.is_ok()), 1);
-    assert_eq!(
-        fixture
-            .load()
-            .stardust
-            .workbench
-            .drawing_workspaces
-            .revision,
-        2
-    );
-}
-
-#[tokio::test]
-async fn failed_persistence_does_not_publish_or_change_authoritative_catalog() {
-    let fixture = Fixture::new().await;
-    let before = fixture.bytes();
-    let broken = fixture.root.join("blocked-vfs");
-    std::fs::create_dir_all(broken.join("setting.yaml")).unwrap();
-    let vfs = VfsMount::new();
-    vfs.mount("/sys", Arc::new(LocalFsBackend::new(broken)));
-    let published = AtomicBool::new(false);
-    let catalog = edited_drawing(&fixture.load(), "cannot save");
-    assert!(
-        persist_drawing(&fixture.root, &vfs, catalog, 1, |_| published
-            .store(true, Ordering::SeqCst))
-        .await
-        .is_err()
-    );
-    assert!(!published.load(Ordering::SeqCst));
-    assert_eq!(fixture.bytes(), before);
-    assert_eq!(
-        fixture
-            .load()
-            .stardust
-            .workbench
-            .drawing_workspaces
-            .revision,
-        1
-    );
-}
-
-#[test]
-fn workspace_removal_retains_owned_topics_and_legacy_default_membership() {
-    // Archiving with stored topics is covered by the assistants repository
-    // tests. Here: a legacy thread without an owner belongs to the default
-    // workspace, and a removed owner falls back to the default for display.
-    let legacy = json!({"id":"t","purpose":"chat","title":"kept","settings":{},"revision":1,
-        "createdAt":"2026-10-05T00:00:00+00:00","updatedAt":"2026-10-05T00:00:00+00:00","exchanges":[]});
-    let legacy: crate::domain::stardust::workbench::ChatThread =
-        serde_json::from_value(legacy).unwrap();
-    assert_eq!(legacy.workspace_id, "default");
-    assert_eq!(legacy.purpose, ChatPurpose::Chat);
-    let catalog = ChatWorkspaceCatalog::default();
-    assert!(catalog.find("deleted-workspace").is_err());
-    assert!(catalog.find("default").is_ok());
-}
-
-#[test]
-fn strict_workspace_actions_require_cas_and_reject_wrong_owner_schema() {
-    let catalog = ChatWorkspaceCatalog::default();
-    assert!(serde_json::from_value::<Write>(
-        json!({"action":"stardust_chat_workspaces_save","catalog":catalog})
-    )
-    .is_err());
-    assert!(serde_json::from_value::<Write>(
-        json!({"action":"stardust_drawing_workspaces_save","catalog":catalog,"expected_revision":1})
-    )
-    .is_err());
-    assert!(serde_json::from_value::<Write>(json!({"action":"stardust_chat_workspaces_save","catalog":catalog,"expected_revision":1,"providers":{}})).is_err());
 }

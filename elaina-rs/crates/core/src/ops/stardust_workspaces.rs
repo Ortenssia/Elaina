@@ -1,5 +1,5 @@
 //! Actual settings-command acceptance, confined to the reliability fixture root.
-use crate::infra::database::json_stardust_drawing::hash;
+use crate::infra::blob_store::content_hash as hash;
 use crate::infra::loader::config::{load_runtime_config, save_runtime_config_vfs};
 use crate::interface::{
     command::{AppCommand, CommandKind},
@@ -157,8 +157,9 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         require(reopened==after,"settings reopen differs from authoritative publication")?;
         let mut global=after["stardust"].clone();global["workbench"]["chatWorkspaces"]=original_chat;global["workbench"]["drawingWorkspaces"]=original_drawing;
         let global=write(runtime,json!({"action":"save_stardust_config","stardust":global,"expected_stardust":after["stardust"]})).await?;
-        require(global["stardust"]["workbench"].get("chatWorkspaces").is_none() && global["stardust"]["workbench"]["drawingWorkspaces"]==saved_drawing && read(runtime,"stardust_chat_workspaces").await?==saved_chat,"global editor overwrote catalog owner preferences")?;
-        require(!std::fs::read_to_string(root.join("Config/setting.yaml"))?.contains("chatWorkspaces"),"settings file still carries the chat catalog")?;
+        require(global["stardust"]["workbench"].get("chatWorkspaces").is_none() && global["stardust"]["workbench"].get("drawingWorkspaces").is_none() && read(runtime,"stardust_chat_workspaces").await?==saved_chat && read(runtime,"stardust_drawing_workspaces").await?==saved_drawing,"global editor overwrote catalog owner preferences")?;
+        let settings_file=std::fs::read_to_string(root.join("Config/setting.yaml"))?;
+        require(!settings_file.contains("chatWorkspaces") && !settings_file.contains("drawingWorkspaces"),"settings file still carries a workspace catalog")?;
         let thread=write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"原始导出 <script>alert(1)</script>","workspace_id":"native-chat-workspace","workspace_revision":1})).await?;
         let id=thread["id"].as_str().ok_or_else(||AppError::Other("missing thread id".into()))?.to_string();thread_id=Some(id.clone());
         require(thread["workspaceId"]=="native-chat-workspace" && thread["settings"]["systemPrompt"]=="  workspace prompt literal\n","chat admission did not capture workspace/default snapshot")?;
@@ -172,10 +173,10 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
             if format=="html" {let html=std::str::from_utf8(&bytes).map_err(|e|AppError::Parse(e.to_string()))?;require(!html.contains("<script>") && html.contains("&lt;script&gt;"),"HTML export allowed active source markup")?;}
         }
         let now=chrono::Utc::now().to_rfc3339();let id=new_protocol_id("workspace-drawing");job_id=Some(id.clone());
-        let service=runtime.stardust.drawing()?;
-        service.store.create(DrawingJob {id:id.clone(),workspace_id:"native-drawing-workspace".into(),prompt:"owned fixture original".into(),route:DrawingRoute {provider:"local-fixture".into(),model:"fixture-image".into()},options:DrawingOptions::default(),status:DrawingStatus::Queued,seq:0,revision:1,error:None,artifact:None,created_at:now.clone(),updated_at:now})?;
+        let store=runtime.stardust.workbench_store()?;
+        store.insert_drawing_job(&DrawingJob {id:id.clone(),workspace_id:"native-drawing-workspace".into(),prompt:"owned fixture original".into(),route:DrawingRoute {provider:"local-fixture".into(),model:"fixture-image".into()},options:DrawingOptions::default(),status:DrawingStatus::Queued,seq:0,revision:1,error:None,artifact:None,created_at:now.clone(),updated_at:now})?;
         let mut bytes=Cursor::new(Vec::new());image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2,1,image::Rgba([40,80,160,255]))).write_to(&mut bytes,image::ImageFormat::Png).map_err(|e|AppError::Other(e.to_string()))?;
-        let bytes=bytes.into_inner();let artifact=DrawingArtifact {mime_type:"image/png".into(),width:2,height:1,content_hash:hash(&bytes),byte_len:bytes.len()};service.store.complete(&id,&bytes,artifact)?;
+        let bytes=bytes.into_inner();let artifact=DrawingArtifact {mime_type:"image/png".into(),width:2,height:1,content_hash:hash(&bytes),byte_len:bytes.len()};store.complete_drawing_job(&id,&bytes,artifact)?;
         let original_job=command(runtime,CommandKind::SettingsRead,json!({"scope":"stardust_drawing_job","job_id":id})).await?;
         let export=write(runtime,json!({"action":"stardust_drawing_export_original","job_id":id,"workspace_id":"native-drawing-workspace","expected_revision":original_job["revision"]})).await?;
         require(decoded(&export)?==bytes && export["mimeType"]=="image/png" && export["sourceId"]==id && export["sourceRevision"]==original_job["revision"],"image export changed original encoded bytes/source")?;
@@ -201,7 +202,7 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         // transport Value may order JSON object keys differently from ChatThread.
         let original_json_export=original_json_export.ok_or_else(||AppError::Other("workspace fixture did not capture original JSON export".into()))?;
         require(decoded(&orphan_export)?==original_json_export,"orphan workspace JSON export changed after preference removal")?;
-        Ok::<Value,AppError>(json!({"named_workspaces_persisted":true,"catalog_cas_stale_byte_identical":true,"display_validation":true,"owner_isolation":true,"authoritative_reopen":true,"global_editor_preserves_catalogs":true,"chat_catalog_in_postgres":true,"chat_workspace_snapshot":true,"chat_exports_all_formats":true,"html_escaped":true,"original_png_bytes":true,"cross_workspace_export_rejected":true,"removed_workspace_retains_history":true,"removed_drawing_workspace_exports_original":true}))
+        Ok::<Value,AppError>(json!({"named_workspaces_persisted":true,"catalog_cas_stale_byte_identical":true,"display_validation":true,"owner_isolation":true,"authoritative_reopen":true,"global_editor_preserves_catalogs":true,"chat_catalog_in_postgres":true,"drawing_catalog_in_postgres":true,"chat_workspace_snapshot":true,"chat_exports_all_formats":true,"html_escaped":true,"original_png_bytes":true,"cross_workspace_export_rejected":true,"removed_workspace_retains_history":true,"removed_drawing_workspace_exports_original":true}))
     }.await;
     let restored = async {
         if let Some(id) = thread_id {

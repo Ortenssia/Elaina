@@ -16,11 +16,12 @@ pub struct StardustWorkbenchConfig {
     pub drawing: StardustDrawingDefaults,
     pub agent: StardustAgentDefaults,
     pub code: StardustCodeDefaults,
-    /// Import input for the PostgreSQL chat workspace catalog. Read from older
+    /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
     pub legacy_chat_workspaces: super::ChatWorkspaceCatalog,
-    pub drawing_workspaces: super::DrawingWorkspaceCatalog,
+    #[serde(skip_serializing)]
+    pub legacy_drawing_workspaces: super::DrawingWorkspaceCatalog,
 }
 
 impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
@@ -56,7 +57,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             };
             catalog
         });
-        let drawing_workspaces = wire.drawing_workspaces.unwrap_or_else(|| {
+        let legacy_drawing_workspaces = wire.drawing_workspaces.unwrap_or_else(|| {
             let mut catalog = super::DrawingWorkspaceCatalog::default();
             catalog.workspaces[0].default_model = wire.drawing.default_model.clone();
             catalog
@@ -68,7 +69,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             agent: wire.agent,
             code: wire.code,
             legacy_chat_workspaces,
-            drawing_workspaces,
+            legacy_drawing_workspaces,
         })
     }
 }
@@ -134,8 +135,10 @@ impl StardustWorkbenchConfig {
     pub fn legacy_chat_workspace_catalog(&self) -> super::ChatWorkspaceCatalog {
         self.legacy_chat_workspaces.clone()
     }
-    pub fn drawing_workspace_catalog(&self) -> super::DrawingWorkspaceCatalog {
-        self.drawing_workspaces.clone()
+    /// The drawing catalog to import into PostgreSQL when none is stored yet,
+    /// seeded from `drawing.defaultModel` when the settings file has none.
+    pub fn legacy_drawing_workspace_catalog(&self) -> super::DrawingWorkspaceCatalog {
+        self.legacy_drawing_workspaces.clone()
     }
     pub fn thread_settings(&self, purpose: ChatPurpose) -> ChatThreadSettings {
         match purpose {
@@ -155,7 +158,6 @@ impl StardustWorkbenchConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
-        self.drawing_workspaces.validate()?;
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
         if let Some(route) = &self.agent.default_model {

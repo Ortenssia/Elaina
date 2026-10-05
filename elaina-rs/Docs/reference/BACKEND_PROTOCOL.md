@@ -815,7 +815,7 @@ compare-and-swap.
 |---|---|---|
 | `settings_read` scope `stardust_chat_workspaces` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, workspaces:[{id, name, revision, settings, display, outputDirectory}]}` |
 | `settings_write` action `stardust_chat_workspaces_save` with `catalog` and `expected_revision` | same | the saved catalog |
-| `settings_read` scope `stardust_drawing_workspaces`, `settings_write` action `stardust_drawing_workspaces_save` | `Config/setting.yaml` until Workbench 0.3 step 5 | drawing catalog of the same shape |
+| `settings_read` scope `stardust_drawing_workspaces`, `settings_write` action `stardust_drawing_workspaces_save` | PostgreSQL (`workbench_drawing_presets`, `workbench_drawing_preset_catalog`) | drawing catalog of the same shape: `{revision, selectedId, workspaces:[{id, name, revision, defaultModel, options, outputDirectory}]}` |
 
 Rules:
 
@@ -825,14 +825,15 @@ Rules:
   edited, and must arrive with revision 1 when new.
 - The catalog keeps the `default` workspace, selects an existing workspace and
   holds at most 32.
-- Removing a chat workspace archives it: its topics keep their owner id and are
-  shown under the default workspace. Adding the same id again restores it with
-  a revision above the archived one.
-- The global Stardust settings payload (`save_stardust_config`) no longer
-  carries `chatWorkspaces`; a value sent there is ignored.
-- On the first start after upgrading, the catalog in `setting.yaml` (or one
-  seeded from the legacy chat defaults) is imported once; the file stops
-  carrying it at its next save.
+- Removing a workspace archives it: its topics or drawing jobs keep their owner
+  id and are shown under the default workspace. Adding the same id again
+  restores it with a revision above the archived one.
+- The global Stardust settings payload (`save_stardust_config`) carries
+  neither `chatWorkspaces` nor `drawingWorkspaces`; a value sent there is
+  ignored.
+- On the first start after upgrading, each catalog in `setting.yaml` (or one
+  seeded from the legacy chat or drawing defaults) is imported once; the file
+  stops carrying it at its next save.
 
 ## 13. Plugin Descriptors
 

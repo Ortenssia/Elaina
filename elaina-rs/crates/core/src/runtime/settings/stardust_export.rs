@@ -198,7 +198,6 @@ impl super::super::AppRuntime {
         Some((|| {
             let request: Request = serde_json::from_value(command.payload.clone())
                 .map_err(|e| AppError::Parse(format!("无效的导出参数：{e}")))?;
-            let config = self.current_runtime_config();
             let export = match request {
                 Request::Chat {
                     thread_id,
@@ -236,7 +235,7 @@ impl super::super::AppRuntime {
                     if expected_revision.is_some_and(|revision| revision != image.job.revision) {
                         return Err(AppError::Config("绘图记录已更新，请刷新后再保存。".into()));
                     }
-                    let catalog = config.stardust.workbench.drawing_workspace_catalog();
+                    let catalog = self.stardust_drawing_catalog()?;
                     let workspace = catalog.find(&image.job.workspace_id).or_else(|_| {
                         catalog.find(crate::infra::loader::config::DEFAULT_WORKSPACE_ID)
                     })?;

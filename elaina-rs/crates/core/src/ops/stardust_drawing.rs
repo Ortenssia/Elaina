@@ -1,7 +1,9 @@
 //! Real drawing commands, restricted to the disposable reliability root.
 use super::stardust_resources::stored_resources;
-use super::stardust_workbench::{command, memory_domain_snapshot, rejected, stored_chat, write};
-use crate::infra::database::json_stardust_drawing::{hash, JsonStardustDrawingStore};
+use super::stardust_workbench::{
+    command, memory_domain_snapshot, rejected_unchanged, stored_chat, write,
+};
+use crate::infra::blob_store::content_hash as hash;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::{command::CommandKind, new_protocol_id, stardust_drawing::*};
 use crate::runtime::AppRuntime;
@@ -153,6 +155,12 @@ async fn answer(request: Captured, bytes: &[u8]) -> Result<()> {
         .map_err(|_| AppError::Other("Drawing reply delivery timed out".into()))?
         .map_err(|_| AppError::Other("Drawing delivery channel closed".into()))
 }
+/// Every stored drawing job, for "a rejected command changed nothing" checks.
+fn stored_drawing(runtime: &AppRuntime) -> Result<Value> {
+    Ok(serde_json::to_value(
+        runtime.stardust.workbench_store()?.list_drawing_jobs()?,
+    )?)
+}
 async fn read(runtime: &AppRuntime, id: &str) -> Result<DrawingJob> {
     Ok(serde_json::from_value(
         command(
@@ -220,11 +228,11 @@ async fn run_inner(
             && first.prompt == prompt,
         "queued acceptance changed input or IDs",
     )?;
-    let job_root = root.join("Data/Runtime/Stardust/drawing");
-    let catalog = job_root.join("jobs.json");
-    let persisted: Value = serde_json::from_slice(&std::fs::read(&catalog)?)?;
+    let store = runtime.stardust.workbench_store()?;
     require(
-        persisted["jobs"][&first.id]["prompt"] == prompt,
+        store
+            .drawing_job(&first.id)?
+            .is_some_and(|job| job.prompt == prompt),
         "input not durable before provider result",
     )?;
     let request = server.next().await?;
@@ -270,18 +278,17 @@ async fn run_inner(
             && artifact.content_hash == hash(&pixels),
         "original image/hash/dimensions preview mismatch",
     )?;
-    let reopened = JsonStardustDrawingStore::open(&job_root)?;
     require(
-        reopened.get(&first.id)? == complete && reopened.read_image(&first.id)?.job == complete,
-        "reopen changed completed image",
+        store.drawing_job(&first.id)? == Some(complete.clone())
+            && store.read_blob(&artifact.content_hash, pixels.len())? == pixels,
+        "stored record changed completed image",
     )?;
-    drop(reopened);
     for invalid in [
         json!({"action":"stardust_drawing_start","prompt":"","route":{"provider":"fixture","model":"native-image"}}),
         json!({"action":"stardust_drawing_start","prompt":"bad","route":{"provider":"missing","model":"native-image"}}),
         json!({"action":"stardust_drawing_start","prompt":"bad","route":{"provider":"fixture","model":"native-image"},"options":{"size":"4096x4096"}}),
     ] {
-        rejected(runtime, &catalog, invalid).await?;
+        rejected_unchanged(runtime, invalid, stored_drawing).await?;
     }
     require(
         server.count.load(Ordering::SeqCst) == 1,
@@ -365,16 +372,14 @@ async fn run_inner(
         runtime.stardust.drawing()?.read_job(&removed.id).is_err(),
         "late result resurrected deleted job",
     )?;
-    // Simulate a crash in a separate owned ledger; reopening never executes it.
-    let recovery_root = root.join("drawing-restart-proof");
-    let recovery = JsonStardustDrawingStore::open(&recovery_root)?;
+    // A stored active job without a worker, as a crash leaves it, is
+    // interrupted when read and never executed again.
     let mut orphan = first.clone();
     orphan.id = new_protocol_id("drawing-crash");
-    recovery.create(orphan.clone())?;
-    drop(recovery);
+    store.insert_drawing_job(&orphan)?;
+    owned.push(orphan.id.clone());
     let before = server.count.load(Ordering::SeqCst);
-    let recovery = JsonStardustDrawingStore::open(&recovery_root)?;
-    let interrupted = recovery.get(&orphan.id)?;
+    let interrupted = read(runtime, &orphan.id).await?;
     require(
         interrupted.status == DrawingStatus::Interrupted
             && interrupted.seq == 1
@@ -383,7 +388,6 @@ async fn run_inner(
             && server.count.load(Ordering::SeqCst) == before,
         "restart replayed generation or left active job",
     )?;
-    drop(recovery);
     let jobs: Vec<DrawingJob> = serde_json::from_value(
         command(
             runtime,
@@ -416,10 +420,11 @@ async fn run_inner(
     )
     .await?;
     require(
-        !job_root
-            .join("artifacts")
+        !root
+            .join("Data/Runtime/Stardust/blobs")
             .join(format!("{}.blob", hash(&pixels)))
-            .exists(),
+            .exists()
+            && store.read_blob(&hash(&pixels), pixels.len()).is_err(),
         "last owned image not reclaimed",
     )?;
     let memory_after = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
@@ -499,7 +504,9 @@ fn png() -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     chunk(&mut out, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(&[0, 1, 2, 3, 255]).unwrap();
+    // Blobs are shared with materials; a pixel no other fixture stores lets the
+    // reclamation check see this fixture's references only.
+    z.write_all(&[0, 4, 3, 2, 255]).unwrap();
     chunk(&mut out, b"IDAT", &z.finish().unwrap());
     chunk(&mut out, b"IEND", &[]);
     out

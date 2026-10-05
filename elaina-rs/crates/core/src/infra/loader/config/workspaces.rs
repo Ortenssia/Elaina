@@ -231,10 +231,38 @@ pub fn without_revision<T: Serialize>(value: &T) -> Result<serde_json::Value> {
         .remove("revision");
     Ok(value)
 }
+/// Per-workspace revisions of a save: an unchanged workspace keeps its
+/// revision, an edited one gets the next, a new one must arrive as 1, and a
+/// workspace saved against an older revision is stale.
+fn rebase_revisions<W: Serialize>(
+    current: &[W],
+    incoming: &mut [W],
+    identity: impl Fn(&W) -> (&str, u64),
+    set_revision: impl Fn(&mut W, u64),
+) -> Result<()> {
+    for workspace in incoming.iter_mut() {
+        let (id, revision) = identity(workspace);
+        let id = id.to_owned();
+        if let Some(old) = current.iter().find(|old| identity(old).0 == id) {
+            let old_revision = identity(old).1;
+            if revision != old_revision {
+                return Err(catalog_stale());
+            }
+            let next = if without_revision(workspace)? == without_revision(old)? {
+                old_revision
+            } else {
+                next_catalog_revision(old_revision)?
+            };
+            set_revision(workspace, next);
+        } else if revision != 1 {
+            return Err(AppError::Config("新工作区版本须为 1".into()));
+        }
+    }
+    Ok(())
+}
 impl ChatWorkspaceCatalog {
-    /// Applies a client save to this (current) catalog: catalog CAS, the old
-    /// revision for unchanged workspaces, a bumped one for edited workspaces,
-    /// and revision 1 for new ones.
+    /// Applies a client save to this (current) catalog: catalog CAS plus
+    /// per-workspace revisions (`rebase_revisions`).
     pub fn apply_save(
         &self,
         mut incoming: ChatWorkspaceCatalog,
@@ -244,20 +272,33 @@ impl ChatWorkspaceCatalog {
             return Err(catalog_stale());
         }
         incoming.validate()?;
-        for workspace in &mut incoming.workspaces {
-            if let Some(old) = self.workspaces.iter().find(|old| old.id == workspace.id) {
-                if workspace.revision != old.revision {
-                    return Err(catalog_stale());
-                }
-                workspace.revision = if without_revision(workspace)? == without_revision(old)? {
-                    old.revision
-                } else {
-                    next_catalog_revision(old.revision)?
-                };
-            } else if workspace.revision != 1 {
-                return Err(AppError::Config("新工作区版本须为 1".into()));
-            }
+        rebase_revisions(
+            &self.workspaces,
+            &mut incoming.workspaces,
+            |w| (w.id.as_str(), w.revision),
+            |w, revision| w.revision = revision,
+        )?;
+        incoming.revision = next_catalog_revision(self.revision)?;
+        Ok(incoming)
+    }
+}
+impl DrawingWorkspaceCatalog {
+    /// Applies a client save to this (current) catalog, as for chat.
+    pub fn apply_save(
+        &self,
+        mut incoming: DrawingWorkspaceCatalog,
+        expected_revision: u64,
+    ) -> Result<DrawingWorkspaceCatalog> {
+        if self.revision != expected_revision || incoming.revision != expected_revision {
+            return Err(catalog_stale());
         }
+        incoming.validate()?;
+        rebase_revisions(
+            &self.workspaces,
+            &mut incoming.workspaces,
+            |w| (w.id.as_str(), w.revision),
+            |w, revision| w.revision = revision,
+        )?;
         incoming.revision = next_catalog_revision(self.revision)?;
         Ok(incoming)
     }

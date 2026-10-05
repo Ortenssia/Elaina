@@ -1,12 +1,14 @@
 //! PostgreSQL persistence for the Stardust Workbench. `chat` stores topics and
 //! messages; `assistants` stores the chat workspace catalog; `resources`
-//! stores files, notes and knowledge bases; `blobs` registers the files of the
-//! shared blob store, which this repository owns. Every mutation runs in one
-//! transaction together with its revision bump.
+//! stores files, notes and knowledge bases; `drawing` stores drawing presets
+//! and jobs; `blobs` registers the files of the shared blob store, which this
+//! repository owns. Every mutation runs in one transaction together with its
+//! revision bump.
 
 pub mod assistants;
 pub mod blobs;
 pub mod chat;
+pub mod drawing;
 pub mod import;
 pub mod resources;
 
