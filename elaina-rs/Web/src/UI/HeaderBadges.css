@@ -17,7 +17,7 @@
   backdrop-filter: blur(14px) saturate(1.25);
   -webkit-backdrop-filter: blur(14px) saturate(1.25);
   color: var(--elaina-text-main);
-  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif;
+  font-family: var(--font-serif);
   font-size: 11px;
   line-height: 1;
   white-space: nowrap;
@@ -176,7 +176,7 @@
   padding-bottom: 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid rgba(196, 168, 245, 0.14);
-  font-family: 'Noto Serif SC', Georgia, serif;
+  font-family: var(--font-serif);
 }
 .lumos-telemetry__title { color: var(--elaina-gold); letter-spacing: 0.16em; font-weight: 600; }
 .lumos-telemetry__pin {

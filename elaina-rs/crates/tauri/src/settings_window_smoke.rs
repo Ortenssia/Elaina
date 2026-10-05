@@ -12,7 +12,7 @@ pub(crate) fn run() -> i32 {
         std::env::temp_dir().join(format!("elaina-settings-smoke-{}", std::process::id()));
     let previous = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER");
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &profile);
-    let mut context = tauri::generate_context!();
+    let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
     let result = tauri::Builder::default()
         .register_uri_scheme_protocol("settings-fixture", |_, _| {

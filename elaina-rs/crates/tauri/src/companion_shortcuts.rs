@@ -193,7 +193,7 @@ mod tests {
 #[cfg(all(debug_assertions, target_os = "windows"))]
 pub(crate) fn smoke() -> i32 {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
-    let mut context = tauri::generate_context!();
+    let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
     let result = tauri::Builder::default().setup(|app| {
         setup(app, |_| {});

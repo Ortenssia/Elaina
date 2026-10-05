@@ -361,6 +361,28 @@ if (!files.commandBus.includes('confirmation: "RESET_LIFE_STATE"') || !files.lif
   violations.push("Lumos: ResetState must require the backend confirmation token");
 }
 
+// --- UI typeface -------------------------------------------------------------
+
+// The typeface ships with the app; no UI source may load fonts from the network.
+const remoteFontHost = /fonts\.(?:googleapis|gstatic)\.com/;
+const uiSources = [join(webRoot, "index.html")];
+const collectUiSources = (directory) => {
+  for (const entry of readdirSync(directory)) {
+    const path = join(directory, entry);
+    if (statSync(path).isDirectory()) collectUiSources(path);
+    else if (/\.(css|ts|tsx|html)$/.test(entry)) uiSources.push(path);
+  }
+};
+collectUiSources(join(webRoot, "src"));
+for (const path of uiSources) {
+  if (remoteFontHost.test(readFileSync(path, "utf8"))) {
+    violations.push(`UI typeface: ${relative(repoRoot, path)} loads a font from the network`);
+  }
+}
+if (!read("Web", "src", "index.css").includes('@import "@fontsource-variable/noto-serif-sc";')) {
+  violations.push("UI typeface: index.css must import the bundled Noto Serif SC");
+}
+
 if (violations.length > 0) {
   console.error("Release gate check failed:");
   for (const violation of violations) {

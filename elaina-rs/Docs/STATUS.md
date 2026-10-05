@@ -88,9 +88,6 @@ Open items from archived plans that are not on the current route.
   are judged by the user; background verification does not prove them.
 - The main frontend JavaScript chunk is about 569 KB; Workbench views load as
   separate chunks.
-- The app loads Noto Serif SC from Google Fonts at runtime; offline it falls
-  back to system serif fonts. Self-hosting would add the font files to the
-  bundle. All check scripts run with external hosts unresolvable.
 - `cargo check --workspace --tests` reports about 90 unused imports in
   emptied test modules, and a non-test build warns that
   `ExplicitAgentOutcome` fields are read only in tests.

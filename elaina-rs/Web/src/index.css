@@ -1,4 +1,5 @@
-@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap');
+/* The UI typeface ships with the app (unicode-range subsets load on demand). */
+@import "@fontsource-variable/noto-serif-sc";
 @import "tailwindcss";
 
 /* Workbench design tokens: the dark mystical palette as Tailwind utilities
@@ -18,6 +19,7 @@
   --color-ink: #f4f4f5;
   --color-ink-muted: #d4d4d8;
   --color-ink-subtle: #71717a;
+  --font-serif: "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
   --color-danger: #f43f5e;
   --color-warning: #f59e0b;
   --radius-control: 0.75rem;
@@ -56,7 +58,7 @@ html, body, #root {
   height: 100vh;
   overflow: hidden;
   /* Use an elegant serif font for the fantasy travel vibe, with safe CJK fallbacks */
-  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, system-ui, -apple-system, sans-serif;
+  font-family: var(--font-serif);
   user-select: none;
 }
 

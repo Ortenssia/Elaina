@@ -35,7 +35,7 @@ impl Drop for BrowserFixtureProfile {
 pub fn run() -> i32 {
     #[cfg(target_os = "windows")]
     let _profile = BrowserFixtureProfile::new();
-    let mut context = tauri::generate_context!();
+    let mut context = elaina_tauri::app_context();
     context.config_mut().app.windows.clear();
     let names: std::collections::HashSet<_> = context
         .assets()

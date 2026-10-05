@@ -635,6 +635,74 @@ Result (2026-10-06):
   `refactor(lumos): give the simulation and acceptance evidence stable names`,
   `test(lumos): revive the companion browser checks`.
 
+### 0.3 Follow-Up: Self-Hosted UI Font
+
+Status: complete (2026-10-06).
+
+Scope: the app stops loading Noto Serif SC from Google Fonts at runtime and
+bundles it, so the UI looks the same offline and makes no network request
+for its typeface (decided by the user 2026-10-06).
+
+Baseline: `Web/src/index.css` imports Noto Serif SC 400/600/700 from
+`fonts.googleapis.com`; eleven font stacks in `index.css`, `HeaderBadges.css`,
+`LumosHandbook.css` and `LoadingScreen.tsx` name `Noto Serif SC`. Tauri sets
+no CSP. `@fontsource/noto-serif-sc` is 87 MB unpacked (every weight, woff and
+woff2); `@fontsource-variable/noto-serif-sc` is 6.4 MB and covers weights
+200-900 in unicode-range woff2 subsets, so the browser loads only the
+subsets a page uses.
+
+Design: add `@fontsource-variable/noto-serif-sc` and import it in
+`index.css`; add a `--font-serif` theme token (`Noto Serif SC Variable`, then
+an installed `Noto Serif SC` and the existing system fallbacks), and point
+every stack at the token; drop the Google import and the remote-import
+stripping in `check-window-controls-ui.mjs`. The diary HTML written by
+`runtime/diary.rs` is a standalone artifact and keeps naming system fonts.
+The first deploy grew the debug binary by 35 MB, not 6 MB: `generate_context!`
+expands in `run()` and five smoke harnesses, embedding the bundle six times
+(KaTeX fonts were already in six copies). `app_context()` in the Tauri crate
+becomes the single expansion that every caller uses.
+
+Verification: Web build with all gates; `dist` references no Google host;
+bundle and embedded-asset growth recorded; a headless check (external hosts
+unresolvable) confirms `document.fonts` loads the bundled face; the rendered
+Workbench and Lumos suites; deploy and the reliability smoke. Glyph quality
+is judged by the user.
+
+Affected surfaces: `Web/package.json` and lock file, `Web/src/index.css`,
+`Web/src/UI/HeaderBadges.css`, `Web/src/UI/LumosHandbook.css`,
+`Web/src/UI/LoadingScreen.tsx`, `Web/scripts/check-window-controls-ui.mjs`,
+`Web/scripts/check-release-gate.mjs` (no remote font host in the UI sources),
+`crates/tauri/src/{lib,main-side smoke}` context callers, `Docs/STATUS.md`.
+
+Path/OS compatibility check: no paths; the font ships inside the bundle on
+every platform.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the binary grows by the woff2 subsets (about
+6 MB); a page using rare characters loads more subsets on first use.
+
+Result (2026-10-06):
+
+- Changed: `@fontsource-variable/noto-serif-sc` 5.3.0 is imported by
+  `index.css`; the `--font-serif` token feeds every stack; the Google import
+  is gone and `check-release-gate.mjs` rejects a remote font host in the UI
+  sources (negative-tested). `app_context()` is the only
+  `generate_context!` expansion; `run()` and the five smoke harnesses call it.
+- Verified: Web build with all gates; `dist` has no Google font reference and
+  100 Noto subsets (6.03 MB of 9.32 MB); an offline Playwright page over the
+  built `dist` loaded the face (5 subsets, all `loaded`, no failed request);
+  the six Workbench suites and `check:lumos-ui`; deploy; the reliability smoke
+  (`ok: true`, 184 embedded assets); the settings-window and native
+  companion-layout harnesses.
+- Real-run result: the debug binary went from 83.8 MB to 78.3 MB with the font
+  (one embedded copy of each asset instead of six; 118 woff2 headers).
+- Problems: the first deploy measured 118.5 MB, which exposed the six-fold
+  embedding.
+- Remaining risks: glyph rendering is judged by the user in the app.
+- Startup sync result: deployed.
+- Commit: `feat(ui): bundle the Noto Serif SC typeface`.
+
 ## Friction Log
 
 Empty until daily use begins.

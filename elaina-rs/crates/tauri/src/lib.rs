@@ -739,6 +739,12 @@ async fn close_window_cmd(
     }
 }
 
+/// The application context. `generate_context!` embeds the whole frontend
+/// bundle, so it expands only here; each call returns a fresh context.
+pub fn app_context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The guard owns its COM worker until the desktop event loop exits.
@@ -750,7 +756,7 @@ pub fn run() {
     configure_webview2_user_data_folder();
 
     let low_memory_boot = low_memory_sleep_requested();
-    let mut tauri_context = tauri::generate_context!();
+    let mut tauri_context = app_context();
     if low_memory_boot {
         // A configured window is created before `setup` runs. Remove it from
         // the boot context so low-memory mode can initialize Lumos and the

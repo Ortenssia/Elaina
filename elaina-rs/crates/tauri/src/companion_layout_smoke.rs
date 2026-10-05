@@ -21,7 +21,7 @@ pub(crate) fn run() -> i32 {
     };
     let profile = std::env::temp_dir().join(format!("elaina-layout-smoke-{}", std::process::id()));
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &profile);
-    let mut context = tauri::generate_context!();
+    let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
     let done = Arc::new(AtomicBool::new(false));
     let result = tauri::Builder::default()

@@ -38,8 +38,7 @@ try {
   await page.setContent('<div id="root"></div>');
   const cssFile=readFileSync(join(web,'dist/index.html'),'utf8').match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
   assert.ok(cssFile,'build Web first');
-  // Checks run offline, so the remote font import would fail the style tag.
-  await page.addStyleTag({content:readFileSync(join(web,'dist/assets',cssFile),'utf8').replace(/@import\s*(?:url\()?(["'])https?:.*?\1\)?;/g,'')});
+  await page.addStyleTag({content:readFileSync(join(web,'dist/assets',cssFile),'utf8')});
   await page.addScriptTag({content:readFileSync(join(fixture,'app.js'),'utf8')});
   const controls=page.locator('[aria-label="窗口控制"]');await controls.waitFor({state:'attached'});
   assert.equal(await page.locator('[data-native-interactive]').count(),1,'controls added a separate native surface');

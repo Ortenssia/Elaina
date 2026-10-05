@@ -256,7 +256,7 @@ export default function LoadingScreen({ actions, model }: Props) {
 
         {/* Title */}
         <div style={{
-          fontFamily: "'Noto Serif SC', 'LXGW WenKai', serif",
+          fontFamily: "var(--font-serif)",
           fontSize: 22, fontWeight: 700, letterSpacing: "0.12em",
           background: "linear-gradient(90deg, #c4a8f5, #e8d5ff, #a78bda, #c4a8f5)",
           backgroundSize: "200% auto",
@@ -287,7 +287,7 @@ export default function LoadingScreen({ actions, model }: Props) {
             fontSize: 13,
             lineHeight: 1.8,
             color: "rgba(232,213,255,0.88)",
-            fontFamily: "'Noto Serif SC', 'Source Han Serif SC', serif",
+            fontFamily: "var(--font-serif)",
             marginBottom: 32,
             textAlign: "center",
             letterSpacing: "0.06em",
@@ -366,7 +366,7 @@ export default function LoadingScreen({ actions, model }: Props) {
               fontWeight: 500,
               letterSpacing: "0.05em",
               marginBottom: 16,
-              fontFamily: "'Noto Serif SC', 'Source Han Serif SC', serif",
+              fontFamily: "var(--font-serif)",
               height: 20,
               textAlign: "center",
             }}>

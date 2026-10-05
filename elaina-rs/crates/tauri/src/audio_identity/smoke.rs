@@ -114,7 +114,7 @@ pub(crate) fn run() -> i32 {
     }
     let previous = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER");
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &root);
-    let mut context = tauri::generate_context!();
+    let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
     let profile = root.clone();
     let app = tauri::Builder::default()
