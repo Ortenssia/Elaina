@@ -63,7 +63,7 @@ export function Select({ value, onChange, options, groups, "aria-label": ariaLab
         data-value={value}
         title={title}
         className={cn(
-          "flex w-full min-w-0 items-center justify-between gap-2 rounded-control border border-line bg-surface-raised/90 px-3 py-1.5 text-xs font-medium text-violet-200 shadow-inner transition duration-150 ease-standard hover:border-line-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-35 data-[placeholder]:text-ink-subtle",
+          "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-control border border-line bg-surface-raised/90 px-3 text-xs font-medium text-violet-200 shadow-inner transition duration-150 ease-standard hover:border-line-strong focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-35 data-[placeholder]:text-ink-subtle",
           className,
         )}
       >

@@ -5,10 +5,10 @@ import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
 import { Select } from "./ui/select";
 import { Checkbox } from "./ui/checkbox";
+import { Button } from "./ui/button";
+import { Input, Textarea } from "./ui/input";
 
 export type StardustResourceWorkspaceMode = "files" | "notes" | "knowledge";
-const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
-const input = "w-full min-w-0 rounded-xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-purple-400/50 focus:bg-black/60 focus:ring-1 focus:ring-purple-400/30 disabled:opacity-40";
 
 export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode: StardustResourceWorkspaceMode; onBusyChange?: (busy: boolean) => void }) {
   const data = useStardustResources(onBusyChange);
@@ -23,8 +23,8 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
 
   return <div data-stardust-resource-workspace={mode} className="flex h-full min-h-0 min-w-0 font-sans bg-gradient-to-b from-purple-950/10 via-black/20 to-black/40">
     <aside className="flex w-60 shrink-0 flex-col border-r border-white/10 bg-black/25 p-3.5 backdrop-blur-md" aria-label={knowledge ? "知识库列表" : notes ? "笔记列表" : "文件列表"}>
-      {notes && <button type="button" disabled={data.busy} onClick={data.newNote} className={`${button} mb-2 border-purple-400/30 bg-purple-600/20 text-purple-200 hover:bg-purple-600/30`}>新建笔记</button>}
-      {knowledge && <button type="button" disabled={data.busy} onClick={data.newKnowledge} className={`${button} mb-2 border-purple-400/30 bg-purple-600/20 text-purple-200 hover:bg-purple-600/30`}>新建知识库</button>}
+      {notes && <Button variant="accent" className="mb-2" disabled={data.busy} onClick={data.newNote}>新建笔记</Button>}
+      {knowledge && <Button variant="accent" className="mb-2" disabled={data.busy} onClick={data.newKnowledge}>新建知识库</Button>}
       <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
         {(knowledge ? data.collections : list).map((item) => <button type="button" key={item.id} data-stardust-source-id={item.id} disabled={data.busy}
           aria-current={selectedId === item.id ? "page" : undefined} onClick={() => void (knowledge ? data.selectKnowledge(item.id) : notes ? data.selectNote(item.id) : data.selectFile(item.id))}
@@ -35,7 +35,7 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
         {data.loading && <p className="p-3 text-center text-xs text-zinc-500">正在读取…</p>}
       </div>
       <div className="pt-2 border-t border-white/5">
-        <button type="button" disabled={data.busy} onClick={() => void data.reloadLists()} className={`${button} w-full`}>刷新来源列表</button>
+        <Button className="w-full" disabled={data.busy} onClick={() => void data.reloadLists()}>刷新来源列表</Button>
       </div>
     </aside>
     <main className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5 sm:p-6">
@@ -49,10 +49,10 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           <input aria-label="选择导入文件" type="file" accept=".txt,.md,.markdown,.pdf,.docx,.png,.jpg,.jpeg,.webp,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/png,image/jpeg,image/webp"
             onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) data.selectUpload(file); event.currentTarget.value = ""; }} className="block max-w-full text-xs text-zinc-400 file:mr-3 file:rounded-xl file:border file:border-white/10 file:bg-white/[0.06] file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-200 file:hover:bg-white/[0.1] file:cursor-pointer" />
           {data.file && <p className="break-all rounded-lg border border-purple-500/20 bg-purple-950/20 px-3 py-2 text-xs text-purple-200">已选择 {data.file.name} · {stardustResourceSizeLabel(data.file.size)}</p>}
-          <input aria-label="文件显示名称" maxLength={200} value={data.fileName} onChange={(event) => data.setFileName(event.target.value)} placeholder="文件显示名称" className={input} />
+          <Input aria-label="文件显示名称" maxLength={200} value={data.fileName} onChange={(event) => data.setFileName(event.target.value)} placeholder="文件显示名称" />
           <div className="flex gap-2.5 pt-1">
-            <button type="button" disabled={!data.file || !data.fileName.trim()} onClick={() => void data.importFile()} className={`${button} border-purple-400/40 bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-medium hover:from-purple-500 hover:to-indigo-500`}>{data.busy ? "正在保存…" : "导入文件"}</button>
-            {data.file && <button type="button" onClick={() => data.selectUpload(null)} className={button}>清除选择</button>}
+            <Button variant="primary" disabled={!data.file || !data.fileName.trim()} onClick={() => void data.importFile()}>{data.busy ? "正在保存…" : "导入文件"}</Button>
+            {data.file && <Button onClick={() => data.selectUpload(null)}>清除选择</Button>}
           </div>
         </fieldset>
       </section>}
@@ -62,7 +62,7 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           <h2 className="flex items-center gap-2 text-base font-semibold tracking-wide text-zinc-100">
             <span className="text-purple-400">✦</span> {data.noteContent ? "编辑笔记" : "新建笔记"}
           </h2>
-          {data.noteContent && <button type="button" disabled={data.busy} onClick={() => void data.selectNote(data.noteContent!.resource.id)} className={button}>重新读取笔记</button>}
+          {data.noteContent && <Button disabled={data.busy} onClick={() => void data.selectNote(data.noteContent!.resource.id)}>重新读取笔记</Button>}
         </div>
         {data.noteContent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
           <span>笔记版本</span>
@@ -77,9 +77,9 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           {historicalNote && <span className="text-amber-300">历史版本只读，重新读取最新版本后可编辑。</span>}
         </div>}
         <fieldset disabled={locked || historicalNote} className="space-y-3.5">
-          <input aria-label="笔记标题" maxLength={200} value={data.noteTitle} onChange={(event) => data.setNoteTitle(event.target.value)} placeholder="笔记标题" className={input} />
-          <textarea aria-label="笔记正文" rows={18} value={data.noteText} onChange={(event) => data.setNoteText(event.target.value)} placeholder="写下需要保存的内容" className={`${input} resize-y leading-7`} />
-          <button type="button" disabled={!data.noteTitle.trim() || !data.noteText.trim()} onClick={() => void data.saveNote()} className={`${button} border-purple-400/40 bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-medium hover:from-purple-500 hover:to-indigo-500`}>{data.busy ? "正在保存…" : "保存笔记"}</button>
+          <Input aria-label="笔记标题" maxLength={200} value={data.noteTitle} onChange={(event) => data.setNoteTitle(event.target.value)} placeholder="笔记标题" />
+          <Textarea className="resize-y leading-7" aria-label="笔记正文" rows={18} value={data.noteText} onChange={(event) => data.setNoteText(event.target.value)} placeholder="写下需要保存的内容" />
+          <Button variant="primary" disabled={!data.noteTitle.trim() || !data.noteText.trim()} onClick={() => void data.saveNote()}>{data.busy ? "正在保存…" : "保存笔记"}</Button>
         </fieldset>
         {data.noteContent && <p className="break-all font-mono text-[10px] text-zinc-500">{data.noteContent.resource.id} · v{data.noteContent.revision.revision} · {data.noteContent.revision.contentHash}</p>}
       </section>}
@@ -89,28 +89,28 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           <h2 className="flex items-center gap-2 text-base font-semibold tracking-wide text-zinc-100">
             <span className="text-purple-400">✦</span> {data.knowledge ? data.knowledge.name : "新建知识库"}
           </h2>
-          {data.knowledge && <button type="button" disabled={data.busy} onClick={() => void data.selectKnowledge(data.knowledge!.id)} className={button}>重新读取知识库</button>}
+          {data.knowledge && <Button disabled={data.busy} onClick={() => void data.selectKnowledge(data.knowledge!.id)}>重新读取知识库</Button>}
         </div>
         <p className="text-xs leading-6 text-zinc-400">按关键词检索已选文档与笔记。成员固定到所选版本；笔记编辑后，可明确更新成员版本。</p>
         <fieldset disabled={locked} className="space-y-4">
-          <input aria-label="知识库名称" maxLength={200} value={data.knowledgeName} onChange={(event) => data.setKnowledgeName(event.target.value)} placeholder="知识库名称" className={input} />
+          <Input aria-label="知识库名称" maxLength={200} value={data.knowledgeName} onChange={(event) => data.setKnowledgeName(event.target.value)} placeholder="知识库名称" />
           <div aria-label="知识库成员" className="max-h-72 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-3.5 shadow-inner">
             {data.resources.filter((item) => item.kind !== "image").map((item) => { const pinned = data.members.find((member) => member.id === item.id); return <div key={item.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/5 bg-white/[0.02] p-2.5 text-xs text-zinc-300 transition hover:border-white/15">
               <label className="flex min-w-0 flex-1 items-center gap-2.5 cursor-pointer"><Checkbox aria-label={`知识库成员 ${item.id}`} checked={!!pinned} disabled={!pinned && data.members.length >= 128}
                 onCheckedChange={(checked) => data.setMembers(checked ? [...data.members, { id: item.id, revision: item.currentRevision }] : data.members.filter((member) => member.id !== item.id))} />
                 <span className="break-all font-medium">{item.displayName} · <span className="text-zinc-500">{stardustResourceKindLabel(item.kind)} · v{pinned?.revision ?? item.currentRevision}</span></span></label>
-              {pinned && pinned.revision !== item.currentRevision && <button type="button" onClick={() => data.setMembers(data.members.map((member) => member.id === item.id ? { id: item.id, revision: item.currentRevision } : member))} className={`${button} border-amber-400/30 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20`}>更新到 v{item.currentRevision}</button>}
+              {pinned && pinned.revision !== item.currentRevision && <Button variant="warning" onClick={() => data.setMembers(data.members.map((member) => member.id === item.id ? { id: item.id, revision: item.currentRevision } : member))}>更新到 v{item.currentRevision}</Button>}
             </div>; })}
-            {data.members.filter((member) => !data.resources.some((item) => item.id === member.id)).map((member) => <div key={member.id} className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/20 p-2.5 text-xs text-amber-200"><span className="break-all">成员 {member.id} · v{member.revision} 不在当前来源列表中</span><button type="button" onClick={() => data.setMembers(data.members.filter((item) => item.id !== member.id))} className={button}>移除成员</button></div>)}
+            {data.members.filter((member) => !data.resources.some((item) => item.id === member.id)).map((member) => <div key={member.id} className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/20 p-2.5 text-xs text-amber-200"><span className="break-all">成员 {member.id} · v{member.revision} 不在当前来源列表中</span><Button onClick={() => data.setMembers(data.members.filter((item) => item.id !== member.id))}>移除成员</Button></div>)}
           </div>
-          <button type="button" disabled={!data.knowledgeName.trim()} onClick={() => void data.saveKnowledge()} className={`${button} border-purple-400/40 bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-medium hover:from-purple-500 hover:to-indigo-500`}>{data.busy ? "正在保存…" : "保存知识库"}</button>
+          <Button variant="primary" disabled={!data.knowledgeName.trim()} onClick={() => void data.saveKnowledge()}>{data.busy ? "正在保存…" : "保存知识库"}</Button>
         </fieldset>
         {data.knowledge && <section className="space-y-3.5 border-t border-white/10 pt-5.5">
           <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
             <span className="text-purple-400">✦</span> 本地关键词检索 · v{data.knowledge.revision}
           </h3>
-          <div className="flex gap-3"><input aria-label="知识库检索词" maxLength={4096} value={data.query} onChange={(event) => data.setQuery(event.target.value)} placeholder="输入关键词" className={input} />
-            <button type="button" disabled={locked || data.searching || !data.query.trim()} onClick={() => void data.search()} className={`${button} shrink-0 border-purple-400/30 bg-purple-600/20 text-purple-200 hover:bg-purple-600/30`}>{data.searching ? "正在检索…" : "检索"}</button></div>
+          <div className="flex gap-3"><Input aria-label="知识库检索词" maxLength={4096} value={data.query} onChange={(event) => data.setQuery(event.target.value)} placeholder="输入关键词" />
+            <Button variant="accent" disabled={locked || data.searching || !data.query.trim()} onClick={() => void data.search()}>{data.searching ? "正在检索…" : "检索"}</Button></div>
           {data.searchResult && <div data-stardust-knowledge-search className="space-y-3"><p className="break-words text-xs text-zinc-400">关键词“{data.searchedQuery}” · {data.searchResult.excerpts.length} 条结果 · 知识库 v{data.searchResult.collection.expectedRevision}</p>
             <StardustSourceExcerpts excerpts={data.searchResult.excerpts} />{!data.searchResult.excerpts.length && <p className="text-xs text-zinc-500">没有匹配的内容，请尝试其他关键词。</p>}</div>}
         </section>}
@@ -127,15 +127,15 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
             className="w-auto"
             options={data.fileContent.resource.revisions.map((revision) => ({ value: String(revision.revision), label: `v${revision.revision} · ${revision.displayName}` }))}
           />
-          <button type="button" disabled={data.busy} onClick={() => void data.selectFile(data.fileContent!.resource.id)} className={button}>重新读取文件</button>
+          <Button disabled={data.busy} onClick={() => void data.selectFile(data.fileContent!.resource.id)}>重新读取文件</Button>
         </div>
         <StardustResourcePreview content={data.fileContent} />
       </div>}
       {(knowledge ? !!data.knowledge : !!selectedContent) && <div className="mt-8 border-t border-white/10 pt-4.5">
         {deleting ? <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-rose-500/30 bg-rose-950/25 p-3.5 text-xs text-rose-200"><span>删除{knowledge ? "此知识库" : "此来源"}？已有对话的引用快照仍会保留。</span>
-          <button type="button" disabled={locked} onClick={() => void (knowledge ? data.deleteKnowledge() : data.deleteResource(selectedContent!)).then((ok) => { if (ok) setDeleting(false); })} className={`${button} border-rose-500/40 bg-rose-500/20 text-rose-200`}>确认删除来源</button>
-          <button type="button" disabled={data.busy} onClick={() => setDeleting(false)} className={button}>保留来源</button></div>
-          : <button type="button" disabled={locked} onClick={() => setDeleting(true)} className={`${button} border-rose-500/30 text-rose-300 hover:bg-rose-500/10`}>{knowledge ? "删除知识库" : notes ? "删除笔记" : "删除文件"}</button>}
+          <Button variant="danger" disabled={locked} onClick={() => void (knowledge ? data.deleteKnowledge() : data.deleteResource(selectedContent!)).then((ok) => { if (ok) setDeleting(false); })}>确认删除来源</Button>
+          <Button disabled={data.busy} onClick={() => setDeleting(false)}>保留来源</Button></div>
+          : <Button variant="danger" disabled={locked} onClick={() => setDeleting(true)}>{knowledge ? "删除知识库" : notes ? "删除笔记" : "删除文件"}</Button>}
       </div>}
     </main>
   </div>;

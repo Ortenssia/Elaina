@@ -3,7 +3,8 @@
 
 /* Workbench design tokens: the dark mystical palette as Tailwind utilities
    (bg-surface, border-line, text-ink, rounded-control, shadow-popover, ...).
-   Primitives in UI/ui/ are built only from these. */
+   Primitives in UI/ui/ are built only from these; a new radius, shadow or
+   easing name must also be added to `cn` in UI/ui/cn.ts. */
 @theme {
   --color-surface: #140b24;
   --color-surface-raised: #160b2b;
@@ -12,11 +13,13 @@
   --color-line-strong: rgb(196 168 245 / 0.42);
   --color-accent: #7c3aed;
   --color-accent-soft: rgb(124 58 237 / 0.3);
+  --color-accent-deep: #4f46e5;
   --color-gold: #f8d87a;
   --color-ink: #f4f4f5;
   --color-ink-muted: #d4d4d8;
   --color-ink-subtle: #71717a;
   --color-danger: #f43f5e;
+  --color-warning: #f59e0b;
   --radius-control: 0.75rem;
   --radius-panel: 1rem;
   --shadow-glow: 0 0 10px rgb(124 58 237 / 0.3);

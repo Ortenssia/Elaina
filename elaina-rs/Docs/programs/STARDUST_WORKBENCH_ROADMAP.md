@@ -1236,6 +1236,27 @@ Sub-step 2 result (2026-10-05):
   nothing new. All JS +8 KB, CSS -2 KB.
 - Commit: `refactor(workbench): move checkboxes onto Checkbox and Switch`.
 
+Sub-step 3 result (2026-10-05):
+
+- Changed: `Button`, `Input` and `Textarea` replace the per-view `button`,
+  `primary`, `input`, `field`, `control`, `inputClass` and `codeButton`/
+  `codeInput`/`codePrimary` constants in ten Workbench files, plus the
+  drawing submit, the plugin-catalog refresh and the shell's back button.
+  Button gained `accent` (highlighted secondary or chosen item) and `warning`
+  (permission answers, stale-member updates) beyond the planned four, with
+  tokens `accent-deep` and `warning`, so no call site keeps palette classes;
+  only layout classes remain as overrides. Buttons, inputs and select
+  triggers share one 36 px height. `cn` registers the custom radius, shadow
+  and easing names, which tailwind-merge otherwise does not merge. List rows,
+  chat context-menu items, home cards and tool-menu entries stay bespoke
+  `<button>`s until lists and menus get primitives in 0.4.
+- Problems: headless screenshots showed the full-width select trigger
+  squeezing the shell header; the area select is now `w-auto`.
+- Verified: Web build with all gates; the six Workbench suites; the Lumos
+  checks; headless screenshots of settings, chat, Agent Code, drawing and
+  files; knip reports nothing new. All JS -8 KB, CSS -2 KB.
+- Commit: `refactor(workbench): move buttons and fields onto the primitives`.
+
 Result: pending.
 
 ## Friction Log

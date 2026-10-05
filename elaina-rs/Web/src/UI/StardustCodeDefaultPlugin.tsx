@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { commandBus } from "../Service/commandBus";
 import { Select } from "./ui/select";
+import { Button } from "./ui/button";
 
 export default function StardustCodeDefaultPlugin({ value, disabled, onChange }: { value: string; disabled: boolean; onChange: (value: string) => void }) {
   const [items, setItems] = useState<{ id: string; name: string }[]>([]), [error, setError] = useState("");
@@ -16,6 +17,6 @@ export default function StardustCodeDefaultPlugin({ value, disabled, onChange }:
   };
   useEffect(() => { ++generation.current; void load(); return () => { ++generation.current; }; }, []);
   return <div className="space-y-2"><label className="block space-y-1"><span className="text-xs">默认编码插件</span><Select aria-label="默认编码插件" disabled={disabled} value={value} onChange={(val) => onChange(val)} options={[{ value: "", label: "准备会话时选择插件" }, ...items.map((item) => ({ value: item.id, label: item.name })), ...(value && !items.some((item) => item.id === value) ? [{ value, label: "已保存的插件暂未出现在目录中", disabled: true }] : [])]} /></label>
-    <button type="button" disabled={disabled} onClick={() => void load()} className="text-xs text-violet-300">刷新编码插件目录</button>{error && <p className="text-xs text-rose-300">{error}</p>}
+    <Button variant="ghost" size="sm" disabled={disabled} onClick={() => void load()}>刷新编码插件目录</Button>{error && <p className="text-xs text-rose-300">{error}</p>}
   </div>;
 }

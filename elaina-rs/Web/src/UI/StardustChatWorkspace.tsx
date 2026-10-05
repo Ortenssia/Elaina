@@ -11,9 +11,9 @@ import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "..
 import StardustChatWorkspaceSettings from "./StardustChatWorkspaceSettings";
 import StardustMessage from "./StardustMessage";
 import { Select } from "./ui/select";
+import { Button } from "./ui/button";
+import { Input, Textarea } from "./ui/input";
 
-const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
-const inputClass = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
 const statusLabels: Record<StardustChatResponseStatus, string> = {
   queued: "等待回答", running: "正在回答", completed: "已完成", failed: "回答失败", cancelled: "已停止", interrupted: "运行中断",
 };
@@ -98,7 +98,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
           options={spaces.catalog ? spaces.catalog.workspaces.map((space) => ({ value: space.id, label: space.name })) : []}
         />
       </div>
-      <button type="button" disabled={busy || !spaces.catalog} onClick={() => void chat.create()} className={`${button} bg-gradient-to-r from-violet-600/80 to-fuchsia-600/80 border-violet-400/30 text-white font-semibold hover:brightness-110 shadow-[0_4px_16px_rgba(124,58,237,0.25)]`}>{translation ? "新翻译" : "新对话"}</button>
+      <Button variant="primary" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "新翻译" : "新对话"}</Button>
       <div className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {chat.threads.map((thread) => <button type="button" key={thread.id} data-stardust-thread-id={thread.id}
           disabled={busy || !spaces.catalog} aria-current={chat.thread?.id === thread.id ? "page" : undefined} onClick={() => chat.selectThread(thread.id)}
@@ -114,7 +114,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         </button>)}
         {!chat.loading && chat.threads.length === 0 && <p className="px-3 py-5 text-xs leading-6 text-zinc-500">{translation ? "译文会与原文一起保存。" : "新建对话后，消息和各模型回答会在这里保存。"}</p>}
       </div>
-      <button type="button" disabled={busy} onClick={() => { chat.reload(); void spaces.reread(); }} className={`${button} mt-3`}>重新读取</button>
+      <Button className="mt-3" disabled={busy} onClick={() => { chat.reload(); void spaces.reread(); }}>重新读取</Button>
     </aside>
 
     {threadMenu && (
@@ -164,22 +164,22 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             {renaming ? <form className="flex min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); void chat.rename(titleDraft).then((ok) => { if (ok) setRenaming(false); }); }}>
-              <input aria-label="会话名称" value={titleDraft} maxLength={120} onChange={(event) => setTitleDraft(event.target.value)} className={inputClass} />
-              <button type="submit" disabled={busy || !titleDraft.trim()} className={`${button} shrink-0`}>保存名称</button>
-              <button type="button" disabled={busy || !spaces.catalog} onClick={() => setRenaming(false)} className={button}>取消</button>
+              <Input aria-label="会话名称" value={titleDraft} maxLength={120} onChange={(event) => setTitleDraft(event.target.value)} />
+              <Button type="submit" disabled={busy || !titleDraft.trim()}>保存名称</Button>
+              <Button disabled={busy || !spaces.catalog} onClick={() => setRenaming(false)}>取消</Button>
             </form> : <h2 className="truncate font-serif text-base font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">{chat.thread?.title ?? (translation ? "翻译" : spaces.selected?.name ?? "聊天")}</h2>}
           </div>
           {chat.thread && !renaming && <div className="flex shrink-0 items-center gap-2">
             <Select aria-label="对话导出格式" value={exportFormat} disabled={busy} onChange={(val) => setExportFormat(val as StardustChatExportFormat)} className="w-28" options={[{ value: "markdown", label: "Markdown" }, { value: "json", label: "JSON" }, { value: "html", label: "HTML" }]} />
-            <button type="button" disabled={busy || chat.activeResponses.length > 0} onClick={() => void exportThread()} className={button}>{exportBusy ? "正在导出…" : "导出对话"}</button>
-            <button type="button" disabled={busy || !spaces.catalog} onClick={() => setRenaming(true)} className={button}>重命名</button>
-            <button type="button" disabled={busy || chat.activeResponses.length > 0} title={chat.activeResponses.length ? "请先停止当前回答" : undefined} onClick={() => setConfirmDelete(true)} className={`${button} hover:border-rose-400/40 hover:text-rose-200`}>删除会话</button>
+            <Button disabled={busy || chat.activeResponses.length > 0} onClick={() => void exportThread()}>{exportBusy ? "正在导出…" : "导出对话"}</Button>
+            <Button disabled={busy || !spaces.catalog} onClick={() => setRenaming(true)}>重命名</Button>
+            <Button variant="danger" disabled={busy || chat.activeResponses.length > 0} title={chat.activeResponses.length ? "请先停止当前回答" : undefined} onClick={() => setConfirmDelete(true)}>删除会话</Button>
           </div>}
         </div>
         {confirmDelete && <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-rose-400/25 bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-200">
           <span>删除这个会话及其所有记录？</span>
-          <button type="button" disabled={busy || chat.activeResponses.length > 0} onClick={() => void chat.remove().then((ok) => { if (ok) setConfirmDelete(false); })} className={button}>确认删除</button>
-          <button type="button" disabled={busy || !spaces.catalog} onClick={() => setConfirmDelete(false)} className={button}>保留</button>
+          <Button disabled={busy || chat.activeResponses.length > 0} onClick={() => void chat.remove().then((ok) => { if (ok) setConfirmDelete(false); })}>确认删除</Button>
+          <Button disabled={busy || !spaces.catalog} onClick={() => setConfirmDelete(false)}>保留</Button>
         </div>}
         {chat.thread && <details className="mt-3 rounded-xl border border-violet-300/10 bg-black/20 p-2.5" data-stardust-request-options>
           <summary className="cursor-pointer text-xs font-medium text-violet-200/80 hover:text-violet-100 transition-colors">{translation ? "翻译模型与语言" : "下一次回答使用的模型"} · {chat.models.length} 个模型</summary>
@@ -198,7 +198,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
           <div className="text-3xl text-violet-300/70">{translation ? "文" : "✦"}</div>
           <h3 className="mt-5 font-serif text-lg font-semibold text-zinc-200">{translation ? "保存原文与每个模型的译文" : "开始一段新的对话"}</h3>
           <p className="mt-3 text-xs leading-6 text-zinc-500">{translation ? "选择源语言、目标语言和翻译模型。各模型的结果独立显示。" : "可以同时向多个模型提问，比较回答后选择一个继续。"}</p>
-          <button type="button" disabled={busy || !spaces.catalog} onClick={() => void chat.create()} className={`${button} mt-5 bg-violet-600/30 border-violet-400/30 text-white font-medium`}>{translation ? "创建翻译记录" : "创建对话"}</button>
+          <Button variant="primary" className="mt-5" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "创建翻译记录" : "创建对话"}</Button>
         </div>}
         {chat.thread && chat.thread.exchanges.length === 0 && !chat.loading && <p className="mx-auto mt-12 max-w-md text-center text-xs leading-7 text-zinc-500">{translation ? "在下方输入需要翻译的文本。" : "在下方输入你的问题。"}{chat.models.length === 0 && "请先展开模型设置，选择要使用的模型。"}</p>}
         <div className={`mx-auto space-y-8 ${display.contentWidth === "comfortable" ? "max-w-[760px]" : display.contentWidth === "wide" ? "max-w-6xl" : "w-full"}`} data-stardust-chat-width={display.contentWidth}>
@@ -223,9 +223,9 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
                   {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
                   {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。重新提交可再次请求模型。</p>}
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {active && <button type="button" disabled={stopping} onClick={() => void chat.cancel(exchange.id, response.id)} className={button}>{stopping ? "正在停止…" : "停止此回答"}</button>}
-                    {response.status === "completed" && <button type="button" aria-pressed={selected} disabled={busy || chat.activeResponses.length > 0}
-                      onClick={() => void chat.selectResponse(exchange.id, response.id)} className={`${button} ${selected ? "border-violet-400/40 bg-violet-600/30 text-white font-semibold shadow-[0_0_8px_rgba(168,85,247,0.25)]" : ""}`}>{selected ? "已选择此回答" : "选择此回答"}</button>}
+                    {active && <Button disabled={stopping} onClick={() => void chat.cancel(exchange.id, response.id)}>{stopping ? "正在停止…" : "停止此回答"}</Button>}
+                    {response.status === "completed" && <Button variant={selected ? "accent" : "secondary"} aria-pressed={selected} disabled={busy || chat.activeResponses.length > 0}
+                      onClick={() => void chat.selectResponse(exchange.id, response.id)}>{selected ? "已选择此回答" : "选择此回答"}</Button>}
                   </div>
                 </section>;
               })}
@@ -238,11 +238,11 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         <p role="status" className="mb-2 min-h-4 text-xs leading-6 text-violet-200">{exportMessage || chat.message || spaces.message || (chat.selectionRequired ? "请选择一个已完成的回答，再继续对话。" : "")}</p>
         {chat.thread && <>
           <div className="flex items-end gap-3">
-            <textarea aria-label={translation ? "翻译原文" : "聊天消息"} rows={3} value={chat.input} disabled={busy || chat.loading} onChange={(event) => chat.setInput(event.target.value)}
+            <Textarea className="resize-none" aria-label={translation ? "翻译原文" : "聊天消息"} rows={3} value={chat.input} disabled={busy || chat.loading} onChange={(event) => chat.setInput(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void chat.send(); } }}
-              placeholder={translation ? "输入需要翻译的文本" : "输入消息，Shift + Enter 换行"} className={`${inputClass} resize-none`} />
-            {chat.activeResponses.length > 0 ? <button type="button" disabled={chat.cancelling.length > 0} onClick={() => void chat.cancelAll()} className={`${button} shrink-0`}>停止全部</button>
-              : <button type="button" disabled={busy || chat.loading || !chat.listenerReady || !chat.input.trim() || chat.selectionRequired} onClick={() => void chat.send()} className={`${button} shrink-0 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-bold hover:brightness-110 shadow-[0_4px_16px_rgba(124,58,237,0.3)]`}>{translation ? "翻译" : "发送"}</button>}
+              placeholder={translation ? "输入需要翻译的文本" : "输入消息，Shift + Enter 换行"} />
+            {chat.activeResponses.length > 0 ? <Button disabled={chat.cancelling.length > 0} onClick={() => void chat.cancelAll()}>停止全部</Button>
+              : <Button variant="primary" disabled={busy || chat.loading || !chat.listenerReady || !chat.input.trim() || chat.selectionRequired} onClick={() => void chat.send()}>{translation ? "翻译" : "发送"}</Button>}
           </div>
           <p className="mt-2 text-[10px] leading-5 text-zinc-500">{chat.activeResponses.length ? "回答由后台继续生成，切换工作区后可回来查看。" : "每个回答保留独立的模型、状态和文本。"}</p>
         </>}
