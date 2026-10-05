@@ -925,6 +925,93 @@ Result (2026-10-05):
   move drawing to PostgreSQL`, `refactor(workbench): move workspace catalogs to
   the domain layer`.
 
+### 0.3 Step 6: Detach Coding From The Companion
+
+Status: in progress (2026-10-05).
+
+Scope: the 2026-06 coding-agent stack (Codex, Claude Code, MCP bridge and fake
+adapters, worktrees, approvals, restart recovery) and every surface that only
+serves it are removed. Coding returns in 0.6 as Coding Hub plugins. Stardust
+Code (Pi and DeepSeek harness sessions) is not touched.
+
+Baseline (checked 2026-10-05): `service/coding_agent` and `infra/coding_agent`
+hold about 7,100 lines plus `interface/coding_adapter.rs`; `.elaina/coding_sessions`
+holds 52 test sessions (37 MB, gitignored, last used 2026-08-10); no saved
+settings, agent profile or social policy references a coding capability,
+category or rate limit; no git worktree belongs to it.
+
+Removed:
+
+- Core: both modules, the adapter interface, `AppRuntime.adapter_registry`,
+  the bootstrap registrations (`service.coding_agent`, nine capabilities and
+  the prepare capability, four adapters, restart recovery) and the settings
+  read scopes `coding_agent_sessions`, `coding_agent_session` and
+  `coding_agent_recovery_status`.
+- Companion: the prompt-contract lines for `coding_agent_prepare_session`, the
+  pending-approval check in the fast-reply route, the coding intent acceptance
+  cases and the capability in the seeded default agent profile.
+- Mobile and social: the `capability.coding_agent_*` mobile route; the social
+  slash commands `/coding`, `/status`, `/approve`, `/reject`, `/cancel` and
+  `/diff` (only `/elaina` and `/help` remain), the `Coding*` command
+  categories, the `social_send_coding_reply` approval kind and the
+  `coding_commands_per_hour` rate limit, in Rust and in `social-connector`.
+- Frontend: the 编程代理 settings tab, its hook and section types, the
+  `commandBus` coding types and methods, capability labels, and the
+  `coding_agent_plan_pending` companion notice.
+- Docs: `BACKEND_PROTOCOL.md` §12.2 becomes the mobile and social command
+  envelope section; the coding scope rows, `CAPABILITY_INVENTORY.md` coding
+  section, coding lines in `LINUX_COMPATIBILITY_PLAN.md`, `Config/README.md`
+  and both READMEs go.
+
+Kept and moved: `find_command` (used by media, platform compatibility, agent
+tools and the Tauri shell) moves to `infra/tool_discovery.rs`;
+`command_invocation` goes with its only users. The Linux check's process-group
+guard moves to `infra/stardust_code/process.rs`. The settings-isolation
+script keeps its registry-level latest-request checks and drops the coding
+hook block. The generic `pending_approval` tool status stays.
+
+Left on disk: `.elaina/coding_sessions` is no longer read; deleting it is the
+user's choice.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Backend, relay and docs: Rust removal, `find_command` move, mobile and
+   social surfaces, `social-connector`, reference docs.
+   - Verification: `cargo check --workspace --tests` with no new warnings;
+     companion dialogue, agent runtime (intent acceptance), tool outcome,
+     mobile command, social account, platform compatibility and bootstrap
+     tests; `npm run check` and `npm test` in `social-connector`; doc links.
+2. Frontend: tab, hook, types, labels, notice and Web scripts.
+   - Verification: Web build with all gates; a search shows no remaining
+     coding-agent command, scope, capability ID or label outside archives and
+     history records; deploy; reliability smoke.
+
+Affected surfaces: `crates/core/src/{service,infra,interface}/mod.rs`;
+deleted `service/coding_agent/`, `infra/coding_agent/` (except the moved
+`tool_discovery.rs`), `interface/coding_adapter.rs`,
+`runtime/settings/coding_agent.rs`; `infra/loader/bootstrap.rs`;
+`infra/agent_profile_store.rs`; `runtime/{mod,settings/mod,settings/read,settings/platform_compatibility}.rs`;
+`service/{media,agent/tools,agent/tool_outcome,agent/runtime,agent/runtime/intent_acceptance}.rs`;
+`service/dialogue/{prompt_contract,service}.rs`; `interface/{command,social_account}.rs`;
+`service/social_account/tests.rs`; `crates/tauri/src/lib.rs`;
+`social-connector/src/{connector-base,policy-engine,policy-engine.test,types}.ts`;
+`Web/src/Service/{commandBus,capabilityLabels,useCompanionEventBridge,useSettingsController,useSettingsPanelBinding,settingsTypes}.ts`;
+`Web/src/Service/settings/{codingAgentSettings,settingsSectionTypes}.ts`;
+`Web/src/UI/{SettingsPanel.tsx,Settings/SettingsTabCodingAgent.tsx,Settings/settingsNavigation.ts,Settings/capabilityPresentation.ts}`;
+`Web/scripts/{check-linux-compatibility,check-settings-isolation,check-stardust-code,check-stardust-code-protocol}.mjs`;
+the docs above.
+
+Path/OS compatibility check: code is only removed; `find_command` moves
+unchanged, keeping its Windows `PATHEXT` and Unix executable-bit paths.
+
+Startup sync plan: deploy after sub-step 2.
+
+Rollback/follow-up risks: rollback is the previous executable and commits;
+no stored data is migrated. A social connector built from older sources would
+send removed commands, which the runtime now rejects.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
