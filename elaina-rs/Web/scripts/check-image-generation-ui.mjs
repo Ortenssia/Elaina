@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-image-ui-'));
@@ -48,7 +47,7 @@ try {
     }
     createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
-  browser=await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER?{executablePath:process.env.ELAINA_TEST_BROWSER}:{})});
+  browser=await launchTestBrowser();
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.route('http://elaina.test/**',route=>route.fulfill({contentType:'text/html',body:'<html><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>'}));
@@ -56,11 +55,15 @@ try {
   await page.addStyleTag({content:readFileSync(join(fixture,'app.css'),'utf8')});
   await page.addScriptTag({content:readFileSync(join(fixture,'app.js'),'utf8')});
   await page.waitForFunction(()=>window.fixture.listeners.size===1);
-  const select=page.locator('select[name=image_primary]');
-  assert.deepEqual(await select.locator('optgroup').evaluateAll(groups=>groups.map(g=>g.label)),['Studio A','Studio B']);
-  await select.selectOption(JSON.stringify(['Studio B','same-image']));
+  // ModelRouteSelect is a Radix select: open the trigger, read the provider groups, pick options.
+  const trigger=page.locator('[data-name="image_primary"]');
+  const choose=async value=>{await trigger.click();await page.locator(`[role="option"][data-value='${value}']`).click();};
+  await trigger.click();
+  assert.deepEqual(await page.locator('[role="listbox"] [role="group"]').evaluateAll(groups=>groups.map(g=>document.getElementById(g.getAttribute('aria-labelledby'))?.textContent)),['Studio A','Studio B']);
+  await page.keyboard.press('Escape');
+  await choose(JSON.stringify(['Studio B','same-image']));
   assert.deepEqual(await page.evaluate(()=>window.fixture.route),{provider:'Studio B',model:'same-image'});
-  await select.selectOption('');assert.deepEqual(await page.evaluate(()=>window.fixture.route),{provider:'',model:''});
+  await choose('');assert.deepEqual(await page.evaluate(()=>window.fixture.route),{provider:'',model:''});
   await page.evaluate(()=>window.fixture.emit('fake','other.source'));assert.equal(await page.locator('.journey-reminder').count(),0);
   await page.evaluate(()=>window.fixture.emit('one'));
   const reminder=page.locator('.journey-reminder'),reader=page.locator('.journey-reader');

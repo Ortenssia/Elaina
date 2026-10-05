@@ -485,7 +485,7 @@ when this file nears its 800-line cap; 0.3 steps 1-8 are there.
 
 ### 0.3 Step 9: Retire Legacy Release-Evidence Code
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: delete code that only proves retired phases and give what still
 guards live behavior stable names; revive the browser checks that stopped
@@ -600,7 +600,40 @@ Sub-step 2 result (2026-10-06):
   tests; both smokes through npm (`ready=true`); release gate and docs checks.
 - Commit: `refactor(lumos): give the simulation and acceptance evidence stable names`.
 
-Result: pending.
+Sub-step 3 result (2026-10-06):
+
+- Changed: `playwright` 1.63.0 and `esbuild` (already used through Vite) are
+  dev dependencies; `scripts/lib/playwright-browser.mjs` owns the Playwright
+  launch (system browser, local hosts only) and is a knip entry. Ported to
+  current components: `check-image-generation-ui` (Radix select),
+  `check-offline-journey-ui` (journey page API), `check-window-controls-ui`
+  (entry stylesheet without the remote font import; maximize-state reads),
+  `check-loading-readiness` (window size, serialized window operations).
+  npm `check:lumos` (offline-journey and voice-runtime-mode logic) joins the
+  build gates; `check:lumos-ui` runs the 13 browser-based Lumos checks.
+- Verified: `check:lumos-ui` (13 passed, 75 s); Web build with all gates;
+  knip reports nothing new.
+- Commit: `test(lumos): revive the companion browser checks`.
+
+Result (2026-10-06):
+
+- Changed: the v3/v4 release gates, transition framework, their scopes,
+  write actions, smoke binary and Lumos card are gone; the readiness gate has
+  a stable name and only live checks; the Lumos simulation and acceptance
+  evidence have stable names; every check script that had stopped running
+  runs again and is reachable from an npm script.
+- Verified: see the sub-step records; final deploy (binary SHA-256
+  `394A277E…D084D`, verified in Startup) and the reliability smoke (`ok: true`,
+  84 embedded assets, no false flag).
+- Problems: the dead browser checks had drifted from three component changes,
+  one of them step 8's select; nothing ran them, so nothing noticed.
+- Remaining risks: recorded in `STATUS.md`: the runtime Google Fonts
+  dependency, test-module unused-import warnings and the
+  `ExplicitAgentOutcome` warning, and the repeated headless-Edge launch setup.
+- Startup sync result: deployed.
+- Commits: `refactor(release): retire the v3 and v4 release gates`,
+  `refactor(lumos): give the simulation and acceptance evidence stable names`,
+  `test(lumos): revive the companion browser checks`.
 
 ## Friction Log
 

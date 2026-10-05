@@ -1,13 +1,12 @@
 // Persistent offline-journey reminder: survives remounts (restarts) until the
 // page is opened and closed; the page itself stays in the handbook archive.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-journey-reminder-'));
@@ -37,7 +36,7 @@ try {
       onRead={id=>{void j.markRead(id);}} onOpenArchive={id=>requestHandbook({page:'journey',journeyId:id})}/>;}
     let root;window.mount=()=>{root?.unmount();root=createRoot(document.getElementById('root'));root.render(<Stage/>);};window.mount();
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
-  browser=await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER?{executablePath:process.env.ELAINA_TEST_BROWSER}:process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await launchTestBrowser();
   const page=await browser.newPage({viewport:{width:1100,height:760}});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.route('http://elaina.test/**',r=>r.fulfill({contentType:'text/html',body:'<html><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>'}));

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = name => JSON.stringify(join(web, 'src', name).replaceAll('\\', '/'));
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-shortcuts-'));
@@ -47,7 +46,7 @@ try {
     function Fixture(){const[key,setKey]=useState(0);test.remount=()=>setKey(k=>k+1);return <Main key={key}/>;}
     createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
-  browser=await chromium.launch({headless:true});
+  browser=await launchTestBrowser();
   const page=await browser.newPage();
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   // HTTP origin is needed for actual localStorage persistence tests.

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
-import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
-const {chromium}=createRequire(import.meta.url)('playwright');
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 const web=join(dirname(fileURLToPath(import.meta.url)),'..');
 const source=name=>JSON.stringify(join(web,'src',name).replaceAll('\\','/'));
 const fixture=mkdtempSync(join(tmpdir(),'elaina-window-controls-'));
@@ -33,13 +32,14 @@ try {
     }
     createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
-  browser=await chromium.launch({headless:true});
+  browser=await launchTestBrowser();
   const page=await browser.newPage({viewport:{width:850,height:650}});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.setContent('<div id="root"></div>');
-  const cssFile=readdirSync(join(web,'dist/assets')).find(name=>name.endsWith('.css'));
+  const cssFile=readFileSync(join(web,'dist/index.html'),'utf8').match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
   assert.ok(cssFile,'build Web first');
-  await page.addStyleTag({content:readFileSync(join(web,'dist/assets',cssFile),'utf8')});
+  // Checks run offline, so the remote font import would fail the style tag.
+  await page.addStyleTag({content:readFileSync(join(web,'dist/assets',cssFile),'utf8').replace(/@import\s*(?:url\()?(["'])https?:.*?\1\)?;/g,'')});
   await page.addScriptTag({content:readFileSync(join(fixture,'app.js'),'utf8')});
   const controls=page.locator('[aria-label="窗口控制"]');await controls.waitFor({state:'attached'});
   assert.equal(await page.locator('[data-native-interactive]').count(),1,'controls added a separate native surface');
@@ -59,7 +59,10 @@ try {
     await button.click();
   };
   for(const name of ['最小化窗口','最大化或还原窗口','退出应用']) await click(name);
-  assert.deepEqual(await page.evaluate(()=>window.testControls.commands),['plugin:window|minimize','plugin:window|toggle_maximize']);
+  // The controls also read the maximized state; the buttons must send exactly these actions.
+  const commands=await page.evaluate(()=>window.testControls.commands);
+  assert.ok(commands.includes('plugin:window|is_maximized'),'controls did not observe the maximized state');
+  assert.deepEqual(commands.filter(command=>command!=='plugin:window|is_maximized'),['plugin:window|minimize','plugin:window|toggle_maximize']);
   assert.equal(await page.evaluate(()=>window.testControls.quit),1);
   const outer=await page.locator('[data-native-interactive]').boundingBox();
   for(const button of await controls.locator('button').all()){

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
@@ -76,8 +76,7 @@ try {
   if (nativeOutput) {
     console.log(JSON.stringify({nativeFixture: nativeOutput}));
   } else {
-    const { chromium } = createRequire(import.meta.url)('playwright');
-    browser = await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER ? {executablePath:process.env.ELAINA_TEST_BROWSER} : process.platform==='win32' ? {channel:'msedge'} : {})});
+    browser = await launchTestBrowser();
     const page = await browser.newPage();
     const errors = []; page.on('pageerror', error => errors.push(String(error)));
     await page.setContent('<html><meta charset="utf-8"><body></body></html>');

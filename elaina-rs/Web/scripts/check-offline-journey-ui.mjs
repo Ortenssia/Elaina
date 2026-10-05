@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 
 // Real React DOM and command bus; only the receiving Tauri IPC endpoint is mocked.
 // Headless only. Playwright can be supplied via NODE_PATH without changing app dependencies.
-const { chromium } = createRequire(import.meta.url)('playwright');
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-journey-ui-'));
@@ -22,9 +21,10 @@ try {
       import { useToolbarRenderSync } from ${source('Renderer/useToolbarRenderSync.ts')};
       import InteractiveSurface from ${source('Renderer/InteractiveSurface.tsx')};
       import { HitRegionRegistry } from ${source('Renderer/HitRegionRegistry.ts')};
-      const bridge = { last_observed_at:'2026-09-25T00:00:00Z', resumed_at:'2026-09-26T00:00:00Z', scene:'travel',
-        story:{premise:'路边的小镇',beats:['风吹歪了路牌，她用魔法扶正。','在面包店遇见了朋友。'],lingering_thought:'下次还会回来。'} };
-      window.testJourney = { regions:[],questions:[],outcome:'success',pending:null,registry:()=>HitRegionRegistry.getAll() };
+      const page = { id:'2026-09-26T00:00:00Z', scene:'travel', scene_label:'旅途', last_observed_at:'2026-09-25T00:00:00Z',
+        resumed_at:'2026-09-26T00:00:00Z', premise:'路边的小镇', beats:['风吹歪了路牌，她用魔法扶正。','在面包店遇见了朋友。'],
+        lingering_thought:'下次还会回来。', archived_at:'2026-09-26T00:00:00Z', read_at:null };
+      window.testJourney = { regions:[],questions:[],reads:[],archives:[],outcome:'success',pending:null,registry:()=>HitRegionRegistry.getAll() };
       window.__TAURI_INTERNALS__ = { invoke:async(name,args)=>{
         if(name!=='dispatch_app_command') throw Error(name);
         window.testJourney.regions=args.command.payload.hit_regions;
@@ -48,7 +48,8 @@ try {
         });
         return <main style={{pointerEvents:'none'}}>
           <div id="mascot" style={{position:'fixed',...mascot,background:'#b68bd41c',borderRadius:80}}/>
-          {visible&&<OfflineJourneyCard bridge={bridge} mascotRect={mascot} viewport={viewport} onAsk={ask}/>}
+          {visible&&<OfflineJourneyCard page={page} unreadCount={1} mascotRect={mascot} viewport={viewport} onAsk={ask}
+            onRead={id=>window.testJourney.reads.push(id)} onOpenArchive={id=>window.testJourney.archives.push(id)}/>}
           {surface.show&&<InteractiveSurface regionId="fixture_surface" active={surface.active} hidden={surface.hidden} style={{position:'fixed',left:30,top:100,width:160,height:60}}>
             <button onClick={()=>window.testJourney.clicks++}>Shared control</button>
           </InteractiveSurface>}
@@ -60,7 +61,7 @@ try {
     bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},
     outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'},
   });
-  browser=await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER?{executablePath:process.env.ELAINA_TEST_BROWSER}:{})});
+  browser=await launchTestBrowser();
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   const errors=[]; page.on('pageerror',error=>errors.push(String(error)));
   await page.setContent('<html><head><meta charset="utf-8"></head><body style="margin:0;background:#15111e;font-family:serif"><div id="root"></div></body></html>');

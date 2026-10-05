@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:render-sync && npm run check:speech-lifecycle && npm run check:stardust-platform && npm run check:mouth-signal && npm run check:release-gate && npm run check:docs && npm run check:linux-compat && npm run check:core-boundaries && npm run check:settings-boundary && npm run check:model-catalog && npm run check:media-routing && vite build",
+    "build": "tsc && npm run check:protocol && npm run check:window-shell && npm run check:render-sync && npm run check:speech-lifecycle && npm run check:stardust-platform && npm run check:mouth-signal && npm run check:release-gate && npm run check:docs && npm run check:linux-compat && npm run check:core-boundaries && npm run check:settings-boundary && npm run check:model-catalog && npm run check:media-routing && npm run check:lumos && vite build",
     "check:protocol": "node scripts/check-protocol-boundary.mjs",
     "check:window-shell": "node scripts/check-window-shell.mjs",
     "check:render-sync": "node scripts/check-render-object-sync.mjs",
@@ -27,6 +27,8 @@
     "check:settings-boundary": "node scripts/check-settings-lumos-boundary.mjs && node scripts/check-settings-autosave.mjs && node scripts/check-settings-isolation.mjs",
     "check:provider-setup": "node scripts/check-provider-setup.mjs",
     "check:media-routing": "node scripts/check-media-provider-routing.mjs",
+    "check:lumos": "node scripts/check-offline-journey.mjs && node scripts/check-voice-runtime-mode.mjs",
+    "check:lumos-ui": "node scripts/check-companion-window.mjs && node scripts/check-companion-paragraphs.mjs && node scripts/check-companion-shortcuts.mjs && node scripts/check-emotion-decoration.mjs && node scripts/check-window-controls-ui.mjs && node scripts/check-loading-readiness.mjs && node scripts/check-journey-reminder.mjs && node scripts/check-offline-journey-ui.mjs && node scripts/check-lumos-handbook-ui.mjs && node scripts/check-image-generation-ui.mjs && node scripts/check-settings-budgets.mjs && node scripts/check-tts-selection.mjs && node scripts/check-tts-export.mjs",
     "check:knip": "knip",
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:tts-provider": "cargo run -p elaina-core --bin tts_provider_smoke --",
@@ -58,7 +60,9 @@
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^4.6.0",
+    "esbuild": "^0.27.7",
     "knip": "^6.16.1",
+    "playwright": "1.63.0",
     "tailwindcss": "^4.3.0",
     "typescript": "~5.8.3",
     "vite": "^7.0.4"

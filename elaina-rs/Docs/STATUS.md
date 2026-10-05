@@ -44,8 +44,10 @@ This table is the authoritative list. A plan not listed here is historical.
 ## Now And Next
 
 - **Released**: 0.2.0, documentation and version cleanup (2026-10-05).
-- **Next**: Workbench 0.3.0 foundation (PostgreSQL storage, module registry,
-  design system, detaching coding from the companion).
+- **Done on main, release pending**: Workbench 0.3.0 foundation, steps 1-9
+  (PostgreSQL storage, module registry, design system, coding detached from
+  the companion, legacy release evidence retired).
+- **Next**: release 0.3.0, then Workbench 0.4.0 conversation core.
 
 ## Paused
 
@@ -84,11 +86,16 @@ Open items from archived plans that are not on the current route.
 
 - Visual layout, animation quality, audible output and live-provider quality
   are judged by the user; background verification does not prove them.
-- The main frontend JavaScript chunk is about 778 KB (Workbench 0.3 step 7
-  introduces lazy-loaded modules).
-- Legacy release-evidence modules (`ops/v3_release.rs`, `ops/v4_release.rs`,
-  `ops/lumos_release.rs`, `ops/release_gate.rs`) and their readiness checks
-  remain until Workbench 0.3 step 9.
+- The main frontend JavaScript chunk is about 569 KB; Workbench views load as
+  separate chunks.
+- The app loads Noto Serif SC from Google Fonts at runtime; offline it falls
+  back to system serif fonts. Self-hosting would add the font files to the
+  bundle. All check scripts run with external hosts unresolvable.
+- `cargo check --workspace --tests` reports about 90 unused imports in
+  emptied test modules, and a non-test build warns that
+  `ExplicitAgentOutcome` fields are read only in tests.
+- The 13 headless-Edge check scripts each repeat their browser launch setup;
+  the Playwright checks share `Web/scripts/lib/playwright-browser.mjs`.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
 - The reliability smoke's DeepSeek harness acceptance intermittently exceeds

@@ -13,7 +13,8 @@
 
   "$schema": "https://unpkg.com/knip@6/schema.json",
 
-  "entry": ["index.html"],
+  // Shared helpers for the check scripts.
+  "entry": ["index.html", "scripts/lib/*.mjs"],
 
   "project": ["src/**/*.{ts,tsx}"]
 }

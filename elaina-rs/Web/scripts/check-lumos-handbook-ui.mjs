@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-const { chromium } = createRequire(import.meta.url)('playwright');
+import { launchTestBrowser } from './lib/playwright-browser.mjs';
 const web = join(dirname(fileURLToPath(import.meta.url)), '..');
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-handbook-ui-'));
@@ -84,7 +83,7 @@ try {
     }
     createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);
   `},bundle:true,format:'iife',jsx:'automatic',tsconfigRaw:{},outfile:join(fixture,'app.js'),define:{'process.env.NODE_ENV':'"development"'}});
-  browser=await chromium.launch({headless:true,...(process.env.ELAINA_TEST_BROWSER?{executablePath:process.env.ELAINA_TEST_BROWSER}:process.platform==='win32'?{channel:'msedge'}:{})});
+  browser=await launchTestBrowser();
   const page=await browser.newPage({viewport:{width:1280,height:920}});
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));
   await page.route('http://elaina.test/**',route=>route.fulfill({contentType:'text/html',body:'<html><head><meta charset="utf-8"></head><body style="margin:0;background:#d8d5dd"><div id="root"></div></body></html>'}));

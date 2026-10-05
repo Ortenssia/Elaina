@@ -37,6 +37,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  invoke:async(name,args)=>{
   if(name==='plugin:event|listen')return ++id;
   if(name==='plugin:event|unlisten')return;
+  if(name==='plugin:window|is_maximized')return false;
   if(name==='plugin:window|minimize'){minimizes++;return;}
   if(name==='plugin:window|toggle_maximize'){maximizes++;return;}
   if(name==='plugin:window|start_dragging'){drags++;return;}
@@ -94,8 +95,11 @@ function Fixture(){
  let root=createRoot(document.getElementById('root'));root.render(<Fixture/>);
  await wait(()=>probes.length===1&&overlay());await pause(100);
  assert(innerWidth>=480&&innerHeight>=360,'Fixture smaller than supported minimum');
- for(const label of ['最小化窗口','最大化或还原窗口','退出应用']){
-  const button=document.querySelector('button[aria-label="'+label+'"]');reachable(button);button.dispatchEvent(new MouseEvent('mousedown',{button:0,bubbles:true,cancelable:true}));button.click();
+ // The maximize button's label follows the window state, so it is found by its state attribute.
+ for(const selector of ['button[aria-label="最小化窗口"]','button[data-window-maximized]','button[aria-label="退出应用"]']){
+  const button=document.querySelector(selector);reachable(button);button.dispatchEvent(new MouseEvent('mousedown',{button:0,bubbles:true,cancelable:true}));button.click();
+  // Window operations are serialized; let each settle as separate user clicks would.
+  await pause(30);
  }
  await pause(30);assert(minimizes===1&&maximizes===1&&quits===1&&drags===0,'Loading window controls dispatched incorrectly');reachable(skip());fits();
  const actualWidth=innerWidth;Object.defineProperty(window,'innerWidth',{configurable:true,value:1920});window.dispatchEvent(new Event('resize'));await pause(30);
@@ -148,7 +152,7 @@ try {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   let output = '', errors = '';
   await new Promise((done, fail) => {
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size='+(process.env.ELAINA_TEST_WINDOW_SIZE||'520,480'), '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size='+(process.env.ELAINA_TEST_WINDOW_SIZE||'520,520'), '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
     const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
     child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });
