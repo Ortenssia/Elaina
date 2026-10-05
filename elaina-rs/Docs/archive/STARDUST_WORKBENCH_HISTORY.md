@@ -1,0 +1,821 @@
+# Stardust Workbench History
+
+Step records moved from `programs/STARDUST_WORKBENCH_ROADMAP.md` when it
+passed the 800-line cap (2026-10-06). Historical context only; the
+roadmap holds the route and the open records.
+
+## Step Records
+
+### 0.3 Step 1: Chat Schema And Repository
+
+Status: complete (2026-10-05).
+
+Scope: migration `0004_workbench_chat.sql` and
+`infra/database/postgres_workbench.rs`, a repository over the existing domain
+types (`ChatThread`, `ChatExchange`, `ChatResponse`, `ChatThreadSummary`),
+with tests on isolated schemas. No service, protocol, UI or bootstrap change;
+`JsonWorkbenchStore` remains the live store until step 3.
+
+Design:
+
+- `workbench_topics`: id, `assistant_id` (today's workspace id; its foreign
+  key arrives with `workbench_assistants` in step 2), purpose, title, settings
+  (JSONB), revision, created_at, updated_at.
+- `workbench_messages`: one row per user input or model response. `parent_id`
+  links a response to its user row and a user row to the response it
+  continues; `position` orders exchanges and the responses of one exchange.
+  User rows carry context, languages and the selected response; response rows
+  carry route, status, error and seq. Deleting a topic cascades.
+- Operations mirror the service's current mutations at row level: insert a
+  topic with its exchanges (also the step 3 importer path), get, list
+  summaries, rename, delete, append an exchange with a revision check,
+  response transitions (start, append text, finish, cancel, interrupt) that
+  return only the changed response and the new revision, select a response,
+  and startup recovery of active responses. Every mutation bumps the topic
+  revision in the same transaction. Storage has no count caps; per-message
+  bounds stay in the service.
+- Timestamps stay RFC 3339 TEXT like the existing domain fields.
+
+Affected surfaces: `crates/core/migrations/postgres/0004_workbench_chat.sql`;
+`infra/database/postgres.rs` (migration list); `infra/database/mod.rs`; new
+`infra/database/postgres_workbench.rs`.
+
+Path/OS compatibility check: SQL and Rust only; no paths, processes or
+platform behavior.
+
+Verification: `cargo check --workspace`; `cargo test -p elaina-core --lib
+postgres_workbench` on isolated schemas; the existing workbench tests still
+pass; the deployed app applies the migration at startup (reliability smoke).
+
+Startup sync plan: deploy with `scripts/deploy-debug.ps1`; the migration runs
+when the app next starts.
+
+Rollback/follow-up risks: the migration only adds two empty tables; an older
+executable ignores them. JSONB must round-trip the `deny_unknown_fields`
+domain types exactly, so tests compare whole threads.
+
+Result (2026-10-05):
+
+- Changed: `0004_workbench_chat.sql` adds `workbench_topics` and
+  `workbench_messages` (role-shape CHECK, ordering indexes, an index of active
+  responses). `infra/database/postgres_workbench.rs` implements the repository
+  over the existing chat domain types; a stale append returns
+  `AppError::Conflict` with code `WORKBENCH_TOPIC_REVISION_CONFLICT`, and the
+  service's `WORKBENCH_RESPONSE_INACTIVE` text is kept. Text containing NUL is
+  rejected because PostgreSQL TEXT cannot store it.
+- Verified: `cargo check --workspace --tests`; rustfmt on the new file;
+  `cargo test -p elaina-core --lib postgres_workbench`: 6 passed (whole-thread
+  round trip with JSON fields, summaries, revision conflict, streaming
+  transitions, cancel/select/interrupt/recovery, delete cascade and insert
+  integrity); workbench and bootstrap filters: 24 passed.
+- Real-run result: the bootstrap test started the runtime against the live
+  database and applied `0004_workbench_chat` (`schema_migrations` lists
+  0001-0004; `workbench_topics` is empty). The deployed exe's hidden
+  `--reliability-smoke` first failed in the Code harness acceptance
+  (DeepSeek ACP `initialize` timed out, the intermittent handshake noted in
+  the V6 record; that adapter goes in 0.6). An immediate rerun of the same
+  exe passed with `ok: true` and 69 embedded assets.
+- Startup sync result: deployed.
+- Observation: three `elaina_test_33312_*` schemas left by an earlier test
+  process remain in the live database; none contains the new tables. They are
+  left for the user to remove.
+- Commit: `feat(workbench): add PostgreSQL chat schema and repository`.
+
+### 0.3 Step 2: Assistants Replace The Chat Workspace Catalog
+
+Status: complete (2026-10-05).
+
+Scope: move the chat workspace catalog from `Config/setting.yaml` into
+PostgreSQL (`workbench_assistants` plus a one-row catalog state). The frontend
+protocol is unchanged: `settings_read stardust_chat_workspaces` and
+`settings_write stardust_chat_workspaces_save` keep their payloads, catalog
+CAS and per-workspace revisions. Renaming the UI to assistants belongs to 0.4;
+the drawing catalog stays in configuration until step 5.
+
+Decisions:
+
+- Removing a workspace from the catalog archives its assistant row, so topics
+  keep a valid owner and still appear under the default workspace as today
+  (confirmed by the user). Re-adding an archived id restores it with a higher
+  revision.
+- `workbench_topics.assistant_id` gains its foreign key (the table is empty).
+- Import: when the runtime attaches the workbench store and no catalog exists,
+  it imports the effective catalog from configuration (an explicit
+  `chatWorkspaces`, or the one seeded from the legacy chat defaults).
+  Configuration still reads `chatWorkspaces` as import input only and never
+  writes it again, so the key disappears at the next settings save.
+- The catalog types and validation stay in `infra/loader/config/workspaces.rs`
+  until the drawing catalog leaves configuration in step 5; the module then
+  moves out of config in one change.
+
+Affected surfaces: migration `0005_workbench_assistants.sql`;
+`infra/database/postgres_workbench/` (split into `mod.rs`, `chat.rs`,
+`assistants.rs`); `infra/loader/config/{workbench,workspaces}.rs`;
+`runtime/stardust.rs`; `runtime/settings/{workspaces,workbench,stardust_export,config}.rs`
+and the workspace tests; `infra/loader/bootstrap.rs`; `ops/reliability.rs` and
+`ops/stardust_workspaces.rs`; `Web/src/Service/tts.ts` (drop the unused
+`chatWorkspaces` field); `Docs/reference/BACKEND_PROTOCOL.md` (new Stardust
+workspace subsection).
+
+Path/OS compatibility check: SQL and Rust only; no path or platform change.
+
+Verification: repository tests for idempotent import, CAS and stale
+rejection, per-workspace revisions, archive and restore, and the topic foreign
+key; updated settings tests; `cargo check --workspace --tests`; Web build and
+gates; the bootstrap test against the live database (imports the real
+catalog); the deployed exe's reliability smoke, whose workspace acceptance
+also checks that rejected writes leave the stored catalog unchanged.
+
+Startup sync plan: deploy; the migration and import run at the next start.
+
+Rollback/follow-up risks: an older executable would read the catalog from
+`setting.yaml`, which stops receiving updates after the next save. Step 3
+must create archived assistant rows for threads whose workspace no longer
+exists before importing them.
+
+Result (2026-10-05):
+
+- Changed: `0005_workbench_assistants.sql` adds `workbench_assistants`, the
+  one-row `workbench_assistant_catalog` and the topic foreign key. The
+  repository became `infra/database/postgres_workbench/` (`mod.rs`, `chat.rs`,
+  `assistants.rs`). `ChatWorkspaceCatalog::apply_save` now owns the save rules
+  shared with the repository; the drawing branch in
+  `runtime/settings/workspaces.rs` reuses its helpers. Configuration keeps the
+  chat catalog only as `legacy_chat_workspaces` (import input, never
+  serialized). Topic creation, export and the workspace scopes read the stored
+  catalog through `AppRuntime::stardust_chat_catalog`; bootstrap and the
+  reliability runtime call `attach_stardust_workbench_store`, which imports
+  the catalog when none is stored. `BACKEND_PROTOCOL.md` gained section 12.3;
+  the unused `chatWorkspaces` field left `Web/src/Service/tts.ts`.
+- Verified: `cargo check --workspace --tests` (no new warnings); rustfmt on new
+  and previously clean files; 38 tests passed (5 new assistant repository
+  tests: idempotent import, CAS and stale rejection, per-workspace revisions,
+  archive and restore with topics kept, topic foreign key, one winner of two
+  concurrent saves; reworked drawing CAS tests; chat repository, workbench,
+  global-settings and bootstrap tests); `npm --prefix Web run build` with all
+  gates.
+- Real-run result: the bootstrap test applied `0005_workbench_assistants` to
+  the live database and imported the catalog seeded from the legacy chat
+  defaults (`setting.yaml` held no explicit catalog): revision 1, `default`
+  only. The deployed exe's hidden `--reliability-smoke` first failed in the
+  Code harness acceptance (DeepSeek ACP `initialize` exceeded its 45-second
+  handshake, as in step 1); the workspace acceptance before it had passed. A
+  rerun passed with `ok: true`, 69 embedded assets and the new
+  `chat_catalog_in_postgres` flag (stored catalog unchanged by rejected writes,
+  global settings without `chatWorkspaces`, settings file without the key).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store the chat workspace catalog in PostgreSQL`.
+
+### 0.3 Step 3: Chat And Translation Cutover
+
+Status: complete (2026-10-05).
+
+Scope: `WorkbenchChatService` stores topics through
+`PostgresWorkbenchRepository`, and `infra/database/json_workbench.rs` is
+deleted. Frontend commands and events are unchanged (same payloads, including
+the full text on each delta).
+
+Design:
+
+- Composition: attaching the workbench store (bootstrap and the reliability
+  runtime) also imports `Data/Runtime/Stardust/workbench.json`, recovers
+  responses a previous run left active, and composes the chat service with its
+  resource context. `AppRuntime::new_with_root` no longer composes chat.
+- Importer (`postgres_workbench/import.rs`): parses the v1 JSON catalog, marks
+  active responses interrupted (as the JSON store did on open), creates an
+  archived assistant for any workspace id the catalog no longer holds, inserts
+  each topic not already stored, then renames the file to
+  `workbench.json.imported`. A re-run after a partial failure skips stored
+  topics; an unreadable file is left in place and reported.
+- Service: row-level repository calls replace whole-thread closures; response
+  events are built from the returned response; a stale send returns the
+  repository's revision conflict with the same message. Streaming batches
+  flush at most every 100 ms or 1 KiB (was 50 ms); the 1 MiB response bound
+  is tracked in the stream. The 128-thread and 256-exchange caps are removed.
+- Tests run on isolated schemas; "a rejected operation changed nothing"
+  compares a full serialized snapshot of stored topics instead of file bytes.
+
+Affected surfaces: `service/stardust/workbench/{chat,tests,resource_tests}.rs`;
+`infra/database/postgres_workbench/{mod,import}.rs`; deleted
+`infra/database/json_workbench.rs`; `runtime/{mod,stardust}.rs`;
+`infra/loader/bootstrap.rs`; `ops/{reliability,stardust_workbench,stardust_resources}.rs`;
+`runtime/settings/workspaces/tests.rs`.
+
+Path/OS compatibility check: the importer reads one file below the runtime
+root and renames it in the same directory; no new platform behavior.
+
+Verification: importer tests (normal, active-response recovery, missing
+workspace, re-run, malformed file left untouched); reworked service and
+resource tests; `cargo check --workspace --tests`; Web build; the bootstrap
+test against the live database, which performs the real import (one empty
+translation topic); deploy and the reliability smoke, whose workbench
+acceptance covers create, send, stream, cancel, select, reopen and delete.
+
+Startup sync plan: deploy right after the live import, because an older
+executable would find no `workbench.json`.
+
+Rollback/follow-up risks: the original file stays as
+`workbench.json.imported`; rolling back means renaming it back. Streaming
+writes share the two-connection production pool.
+
+Result (2026-10-05):
+
+- Changed: `WorkbenchChatService` stores topics through the repository;
+  `json_workbench.rs` is deleted. Attaching the workbench store now imports
+  `workbench.json` (`postgres_workbench/import.rs`), interrupts responses left
+  active by the previous run, and composes chat with its resource context.
+  Response events come from the repository's returned response; streamed text
+  flushes every 100 ms or 1 KiB; the thread and exchange caps are gone.
+  `AppError::from(tokio_postgres::Error)` now keeps the SQLSTATE and server
+  message (it was only "db error"). Acceptance chat rejections compare the
+  stored topics (`rejected_chat`) instead of file bytes.
+- Test changes: the fixture runs on an isolated schema; "nothing changed"
+  checks compare a full topic snapshot; restart is a new service over the same
+  store; unwritable storage is simulated with a trigger that rejects message
+  updates. Two fixes surfaced: a test that relied on the JSON store creating
+  `Data/Runtime/Stardust/`, and a test that reused fixed message ids across two
+  topics (message ids are now globally unique, as production protocol ids
+  already are).
+- Verified: `cargo check --workspace --tests` (no new warnings); 38 tests
+  passed (3 importer tests; chat service and resource suites; assistants and
+  chat repository; settings and global-settings tests).
+- Real-run result: the bootstrap test imported the live `workbench.json` (one
+  empty translation topic, owner `default`) and renamed it to
+  `workbench.json.imported`. The deployed exe's hidden `--reliability-smoke`
+  passed on the first run with `ok: true`, 69 embedded assets and the
+  workbench acceptance (create, send, stream, compare, cancel, select,
+  rename, reopen and delete) through the PostgreSQL store.
+- Startup sync result: deployed right after the import.
+- Commit: `feat(workbench): move chat history to PostgreSQL`.
+
+### 0.3 Step 4: Materials Cutover
+
+Status: complete (2026-10-05).
+
+Scope: files, notes and knowledge bases move from
+`infra/database/json_stardust_resources.rs` to PostgreSQL plus a shared
+content-addressed blob store; the JSON store is deleted. Frontend commands and
+events are unchanged, and so are the extractors.
+
+Design:
+
+- Blob store (`infra/blob_store.rs`): original bytes under
+  `Data/Runtime/Stardust/blobs/<sha256>`, created atomically, verified by hash
+  on every read, never overwritten. Step 5 reuses it for drawing artifacts.
+- Migration `0006_workbench_resources.sql`: resources, immutable resource
+  revisions (metadata, extracted text and pages), revision text chunks with a
+  trigram index on `lower(text)`, knowledge bases, knowledge revisions and
+  pinned members. Revisions stay immutable; deletes stay tombstones; deleting
+  a source still advances every live knowledge base that contained it.
+- Repository (`postgres_workbench/resources.rs`): row-level operations whose
+  revision checks run inside one transaction; the pure checks move to
+  `domain/stardust/resources.rs` so service and repository share them.
+- Search keeps the current keyword ranking exactly. SQL selects only member
+  chunks containing a query term (trigram index) and returns the corpus size;
+  Rust scores those candidates as before, so results are identical while a
+  search no longer reads every extraction. Ranking itself (trigram similarity,
+  vectors, fusion) is redesigned in 0.7. The 8192-chunk corpus limit becomes a
+  candidate limit.
+- Removed caps: resource, revision, knowledge base, member and blob-quota
+  counts. Per-file limits (16 MiB documents, 8 MiB images, 2 MiB text) stay.
+- No importer: the live `Data/Runtime/Stardust/resources` holds no catalog and
+  an empty `blobs/` directory (checked 2026-10-05).
+- Composition: the resources service is composed with chat when the workbench
+  store is attached.
+
+Affected surfaces: migration 0006; new `infra/blob_store.rs` and
+`infra/database/postgres_workbench/resources.rs`; deleted
+`infra/database/json_stardust_resources.rs`;
+`domain/stardust/resources.rs`; `service/stardust/resources/{service,resolver,tests}.rs`;
+`runtime/{mod,stardust}.rs`; `ops/stardust_resources.rs`.
+
+Path/OS compatibility check: blob paths derive from the runtime root; writes
+use create-new temp files and rename; no platform-specific calls are added.
+
+Verification: blob store tests (atomic create, hash-verified read, tamper
+detection); repository and service tests on isolated schemas (note CAS,
+immutable history, tombstones and knowledge advancement, concurrent saves,
+failed writes leaving state unchanged, keyword ranking and provenance, context
+budgets, image originals); `cargo check --workspace --tests`; Web build;
+deploy and the reliability smoke's resource acceptance.
+
+Startup sync plan: deploy.
+
+Rollback/follow-up risks: no live resource data exists, so rollback is the
+previous executable. A failed database write after new blobs were created
+removes those blobs; unreferenced blobs from crashes are collected later.
+
+Result (2026-10-05):
+
+- Changed: migration 0006 and `postgres_workbench/resources.rs` replace
+  `json_stardust_resources.rs`; `infra/blob_store.rs` keeps document and image
+  originals in `Data/Runtime/Stardust/blobs/`; pure rules and the tokenizer
+  live in `domain/stardust/resources.rs`. Content, search and chat context read
+  one repeatable-read snapshot. Count and quota caps are gone; a query matching
+  more than 8192 chunks is rejected.
+- Deviations: chunks store `search_text`, lowercased by the tokenizer's own
+  mapping, because PostgreSQL `lower()` differs for some characters; the
+  trigram index is on that column. A failed database write does not remove a
+  blob it created (another resource may hold the same content); a retry reuses
+  it. Notes write no blob: their original is their text, checked by hash.
+- Acceptance: rejections and the drawing isolation check compare stored state.
+- Verified: `cargo check --workspace --tests` (no new warnings); 60 tests
+  (blob store, domain, repository, resources service including a test that
+  pre-filtered search ranks exactly like a full scan, workbench chat and
+  resource suites, agent resource tools, bootstrap); Web build with all gates.
+- Real-run result: the bootstrap test applied `0006_workbench_resources` to the
+  live database (tables empty). The deployed exe's `--reliability-smoke` passed
+  on the first run (`ok: true`; all 16 resource checks). The empty legacy
+  `Data/Runtime/Stardust/resources/` directory was removed.
+- Startup sync result: deployed before the smoke.
+- Commit: `feat(workbench): move materials to PostgreSQL and a blob store`.
+
+### 0.3 Step 5: Drawing Cutover
+
+Status: complete (2026-10-05).
+
+Scope: drawing jobs and the drawing workspace catalog move from
+`infra/database/json_stardust_drawing.rs` and runtime configuration to
+PostgreSQL; drawing images join the shared blob store, which gains a reference
+registry so a delete can reclaim bytes safely; the JSON drawing store is
+deleted and the workspace catalog module leaves configuration. Frontend
+commands, scopes and payloads are unchanged (`stardust_drawing_*`,
+`stardust_drawing_workspaces[_save]`, job `workspaceId`); renaming workspaces
+to presets in the UI belongs to 0.4.
+
+Baseline (checked 2026-10-05): one completed job in
+`Data/Runtime/Stardust/drawing/jobs.json` (no `workspaceId`, so `default`) with
+one 2,201,168-byte PNG, SHA-256 `a8cbb129…c4b1`; `Config/setting.yaml` has no
+`drawingWorkspaces`, so the effective catalog is the default one seeded from
+`drawing.defaultModel`.
+
+Decisions:
+
+- Blob registry: `workbench_blobs(hash, byte_len)`; resource revisions
+  (`blob_hash`, NULL for notes) and drawing jobs (`artifact_hash`) reference it
+  by foreign key. A writer upserts and locks the registry row inside the
+  transaction that adds its reference, then writes or verifies the file. A
+  release (drawing delete) locks the row, checks that nothing references it,
+  deletes the row and stages the file before commit; the staged file is
+  removed after commit or restored on failure. Attach-time recovery restores
+  or drops staged files by registry state and removes unregistered files
+  (holding the registry slot so a concurrent writer waits). This replaces the
+  step 4 note that orphans wait for a later collector.
+- The repository owns the blob store (`PostgresWorkbenchRepository::new`
+  takes the database and the blob root); services no longer handle blob paths.
+- Drawing presets: `workbench_drawing_presets` plus a one-row catalog state,
+  with the assistant semantics of step 2 (catalog CAS, per-preset revisions,
+  removal archives the row, re-adding restores it with a higher revision).
+  Attaching the store imports the effective configuration catalog when none is
+  stored; configuration then reads `drawingWorkspaces` only as import input.
+- Jobs: `workbench_drawing_jobs`, one row per job; status transitions bump
+  `seq` and `revision` in the transaction that applies them; jobs left active
+  by a previous run become interrupted at attach. The 256-job and 256 MiB
+  caps go; at most four active jobs and the 16 MiB per-image bound stay.
+- Importer: `drawing/jobs.json` jobs are inserted with their ids, revisions
+  and timestamps; each artifact is verified (hash and size) and registered in
+  the shared blob store; a job whose workspace is missing gets an archived
+  preset. On success `drawing/` is renamed to `drawing.imported/` (the backup,
+  including the original artifact files).
+- `infra/loader/config/workspaces.rs` and `validate_models` move to
+  `domain/stardust/workspaces.rs`; configuration keeps only legacy import
+  input.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Blob registry. Migration `0007_workbench_blobs.sql`; `postgres_workbench/blobs.rs`
+   (retain, release, recovery); `infra/blob_store.rs` gains staging and
+   listing; the resources path writes through the registry.
+   - Verification: registry tests (retain/release interleavings on two
+     connections, staged-file recovery, unregistered-file sweep, foreign keys);
+     resources, workbench and agent-tool suites; `cargo check --workspace --tests`.
+2. Drawing. Migration `0008_workbench_drawing.sql`; `postgres_workbench/drawing.rs`
+   (presets, jobs, importer); `StardustDrawingService` over the repository;
+   `runtime/settings/{workspaces,drawing,stardust_export}.rs`;
+   `infra/loader/config/workbench.rs` (legacy import input); `runtime/stardust.rs`
+   composition at attach; `ops/{stardust_drawing,stardust_workspaces}.rs`;
+   delete `json_stardust_drawing.rs`.
+   - Verification: drawing service tests on isolated schemas (route and
+     options, cancel/delete fencing, failure, active limit, restart
+     interruption, shared-artifact delete, decoder limits), preset catalog
+     tests, importer test on a copy of the real `drawing/` directory; Web
+     build; deploy; reliability smoke; the live job and image survive with an
+     identical SHA-256 and `stardust_drawing_export_original` still writes it.
+3. Workspaces module out of configuration (pure move plus imports).
+   - Verification: `cargo check --workspace --tests`; settings, workspace,
+     chat and drawing suites; Web build; deploy.
+
+Affected surfaces: migrations 0007 and 0008; `infra/blob_store.rs`;
+`infra/database/postgres_workbench/{mod,blobs,resources,drawing}.rs`;
+deleted `infra/database/json_stardust_drawing.rs`;
+`service/stardust/{resources,drawing}/`; `infra/loader/{bootstrap,config}`;
+`runtime/{mod,stardust}.rs`; `runtime/settings/{workspaces,drawing,stardust_export,config}.rs`;
+`ops/{reliability,stardust_drawing,stardust_workspaces,stardust_resources}.rs`;
+new `domain/stardust/workspaces.rs`.
+
+Path/OS compatibility check: paths derive from the runtime root; staging uses
+rename within one directory; no platform-specific calls are added (the Windows
+`ReplaceFileW` path leaves with the JSON store).
+
+Startup sync plan: deploy after sub-steps 2 and 3; the import runs on first
+attach.
+
+Rollback/follow-up risks: the import keeps `drawing.imported/` intact, so
+rollback is renaming it back and running the previous executable. Resource
+tables are empty, so adding `blob_hash` needs no backfill.
+
+Result (2026-10-05):
+
+- Changed: migrations 0007 (`workbench_blobs`, resource `blob_hash`) and 0008
+  (drawing presets, preset catalog, jobs). The repository owns the shared blob
+  store: writers register a blob in the referencing transaction, a delete
+  releases it once nothing references it, and attach settles interrupted
+  writes, staged releases and unregistered files. Drawing runs over
+  `postgres_workbench/drawing.rs` and is composed at attach; the drawing
+  catalog is stored like assistants (`drawingWorkspaces` in configuration is
+  import input only); `json_stardust_drawing.rs` is deleted; the catalogs and
+  `validate_models` moved to `domain/stardust/workspaces.rs`. Release came in
+  sub-step 2 with its first user.
+- Problems: the smoke first failed "last owned image not reclaimed": the
+  resources fixture stores the same PNG bytes and correctly keeps the shared
+  blob, so the drawing fixture now uses its own pixel. Sub-step 1 left an
+  unused `root` parameter; removed.
+- Verified: `cargo check --workspace --tests` (no new warnings); 120 tests;
+  importer on a copy of the live `drawing/`; Web build. Startup sync result:
+  deployed after sub-steps 2 and 3.
+- Real-run result: the bootstrap test applied 0007 and 0008 and imported the
+  live job (`default`, completed, revision 3) with its image (identical SHA-256
+  `a8cbb129…c4b1`), renaming `drawing/` to `drawing.imported/`; the real
+  `stardust_drawing_export_original` command returned identical bytes;
+  `--reliability-smoke` passed (`ok: true`; drawing 16/16, workspaces 15/15).
+- Commits: `feat(workbench): register shared blobs in PostgreSQL`, `feat(workbench):
+  move drawing to PostgreSQL`, `refactor(workbench): move workspace catalogs to
+  the domain layer`.
+
+### 0.3 Step 6: Detach Coding From The Companion
+
+Status: complete (2026-10-05).
+
+Scope: the 2026-06 coding-agent stack (Codex, Claude Code, MCP bridge and fake
+adapters, worktrees, approvals, restart recovery) and every surface that only
+serves it are removed. Coding returns in 0.6 as Coding Hub plugins. Stardust
+Code (Pi and DeepSeek harness sessions) is not touched.
+
+Baseline (checked 2026-10-05): `service/coding_agent` and `infra/coding_agent`
+hold about 7,100 lines plus `interface/coding_adapter.rs`; `.elaina/coding_sessions`
+holds 52 test sessions (37 MB, gitignored, last used 2026-08-10); no saved
+settings, agent profile or social policy references a coding capability,
+category or rate limit; no git worktree belongs to it.
+
+Removed:
+
+- Core: both modules, the adapter interface, `AppRuntime.adapter_registry`,
+  the bootstrap registrations (`service.coding_agent`, nine capabilities and
+  the prepare capability, four adapters, restart recovery) and the settings
+  read scopes `coding_agent_sessions`, `coding_agent_session` and
+  `coding_agent_recovery_status`.
+- Companion: the prompt-contract lines for `coding_agent_prepare_session`, the
+  pending-approval check in the fast-reply route, the coding intent acceptance
+  cases and the capability in the seeded default agent profile.
+- Mobile and social: the `capability.coding_agent_*` mobile route; the social
+  slash commands `/coding`, `/status`, `/approve`, `/reject`, `/cancel` and
+  `/diff` (only `/elaina` and `/help` remain), the `Coding*` command
+  categories, the `social_send_coding_reply` approval kind and the
+  `coding_commands_per_hour` rate limit, in Rust and in `social-connector`.
+- Frontend: the 编程代理 settings tab, its hook and section types, the
+  `commandBus` coding types and methods, capability labels, and the
+  `coding_agent_plan_pending` companion notice.
+- Docs: `BACKEND_PROTOCOL.md` §12.2 becomes the mobile and social command
+  envelope section; the coding scope rows, `CAPABILITY_INVENTORY.md` coding
+  section, coding lines in `LINUX_COMPATIBILITY_PLAN.md`, `Config/README.md`
+  and both READMEs go.
+
+Kept and moved: `find_command` (used by media, platform compatibility, agent
+tools and the Tauri shell) moves to `infra/tool_discovery.rs`;
+`command_invocation` goes with its only users. The Linux check's process-group
+guard moves to `infra/stardust_code/process.rs`. The settings-isolation
+script keeps its registry-level latest-request checks and drops the coding
+hook block. The generic `pending_approval` tool status stays.
+
+Left on disk: `.elaina/coding_sessions` is no longer read; deleting it is the
+user's choice.
+
+Sub-steps (each: verify, update this record, commit):
+
+1. Backend, relay and docs: Rust removal, `find_command` move, mobile and
+   social surfaces, `social-connector`, reference docs.
+   - Verification: `cargo check --workspace --tests` with no new warnings;
+     companion dialogue, agent runtime (intent acceptance), tool outcome,
+     mobile command, social account, platform compatibility and bootstrap
+     tests; `npm run check` and `npm test` in `social-connector`; doc links.
+2. Frontend: tab, hook, types, labels, notice and Web scripts.
+   - Verification: Web build with all gates; a search shows no remaining
+     coding-agent command, scope, capability ID or label outside archives and
+     history records; deploy; reliability smoke.
+
+Affected surfaces: `crates/core/src/{service,infra,interface}/mod.rs`;
+deleted `service/coding_agent/`, `infra/coding_agent/` (except the moved
+`tool_discovery.rs`), `interface/coding_adapter.rs`,
+`runtime/settings/coding_agent.rs`; `infra/loader/bootstrap.rs`;
+`infra/agent_profile_store.rs`; `runtime/{mod,settings/mod,settings/read,settings/platform_compatibility}.rs`;
+`service/{media,agent/tools,agent/tool_outcome,agent/runtime,agent/runtime/intent_acceptance}.rs`;
+`service/dialogue/{prompt_contract,service}.rs`; `interface/{command,social_account}.rs`;
+`service/social_account/tests.rs`; `crates/tauri/src/lib.rs`;
+`social-connector/src/{connector-base,policy-engine,policy-engine.test,types}.ts`;
+`Web/src/Service/{commandBus,capabilityLabels,useCompanionEventBridge,useSettingsController,useSettingsPanelBinding,settingsTypes}.ts`;
+`Web/src/Service/settings/{codingAgentSettings,settingsSectionTypes}.ts`;
+`Web/src/UI/{SettingsPanel.tsx,Settings/SettingsTabCodingAgent.tsx,Settings/settingsNavigation.ts,Settings/capabilityPresentation.ts}`;
+`Web/scripts/{check-linux-compatibility,check-settings-isolation,check-stardust-code,check-stardust-code-protocol}.mjs`;
+the docs above.
+
+Path/OS compatibility check: code is only removed; `find_command` moves
+unchanged, keeping its Windows `PATHEXT` and Unix executable-bit paths.
+
+Startup sync plan: deploy after sub-step 2.
+
+Rollback/follow-up risks: rollback is the previous executable and commits;
+no stored data is migrated. A social connector built from older sources would
+send removed commands, which the runtime now rejects.
+
+Result (2026-10-05):
+
+- Changed: about 9,900 lines (8,600 backend, relay and docs; 1,300 frontend)
+  left with the coding-agent stack: both modules,
+  the adapter interface, registrations, settings scopes, companion prompt,
+  fast-reply and profile hooks, the mobile route, social coding commands, the
+  编程代理 settings tab, its hook, `commandBus` types, labels and notice.
+  `find_command` lives in `infra/tool_discovery.rs`; protocol §12.2 is the
+  mobile and social envelope section; the inventory, Linux plan, READMEs and
+  `Config/README.md` no longer describe the stack.
+- Deviations: the Linux check retarget (to `infra/stardust_code/process.rs`)
+  and two renumbered test-only boundary baseline lines moved into sub-step 1
+  so every commit builds. The generic `coding` capability category stays; the
+  Stardust Code authorization capability is tagged with it.
+- Verified: `cargo check --workspace --tests` (lib-test warnings 103 → 97);
+  671 core tests; relay check, 4/4 tests and build; Web build with all gates;
+  a search finds coding-agent names only in removal notes, history records,
+  archives and Pi's own package and environment names.
+- Real-run result: no saved settings, profile, social policy or draft used a
+  removed value; `--reliability-smoke` passed (`ok: true`; Stardust Code and
+  Agent unchanged). `.elaina/coding_sessions` (52 test sessions, 37 MB) is
+  left on disk for the user to delete.
+- Startup sync result: deployed after sub-step 2.
+- Commits: `refactor(companion): remove the coding-agent stack`,
+  `refactor(settings): remove the coding-agent tab and client`.
+
+### 0.3 Step 7: Frontend Module Registry
+
+Status: complete (2026-10-05).
+
+Scope: the Stardust shell (`Web/src/UI/DialoguePlatform.tsx`) renders its
+areas, tool menu, area cards and module views only from a module registry, and
+each module view is a lazily imported chunk. The visible UI and its
+`data-stardust-*` hooks stay as they are; the 魔女工坊 icon rail is 0.4 work.
+
+Baseline (checked 2026-10-05): the shell hard-codes 11 modules (9 in 魔女工坊,
+2 in 时空乱流), keeps seven visited/busy state pairs plus three hand-written
+"any busy" conditions (close guard, Escape, close button), renders the games
+picker and running game inline, and statically imports every workspace. The
+`DialoguePlatform` chunk is 929.74 kB (269.17 kB gzip); `index` is 568.99 kB.
+All six rendered suites (`check:stardust-{workbench,chat,resources,drawing,agent,code}`)
+pass.
+
+Design:
+
+- `Web/src/UI/stardust/moduleRegistry.tsx` declares the two areas and every
+  module: id, area, name, icon, description, its view, `keepAlive` and
+  `lockNavigationWhileBusy`. A view is a lazily imported component receiving
+  `{ moduleId, onBusyChange }`; modules that share a view (files, knowledge,
+  notes) share one mounted instance, so the resource mode switches without
+  losing state, as today. Command-palette commands and per-module settings
+  sections join the entry when their consumers land (0.4), so no field is
+  declared without a user.
+- Policies stay as today: chat, translation, resources, drawing, Agent, Agent
+  Code and global settings mount on first visit and stay mounted (hidden);
+  演绎篇章 and 游戏 mount only while open; a busy 演绎篇章 blocks every
+  navigation; any busy view blocks closing, the native close and Escape.
+- The shell keeps one visited set and one busy set keyed by view, with stable
+  per-view busy callbacks, and wraps views in `Suspense`.
+- The games picker and running game move into `StardustActivitiesWorkspace.tsx`;
+  its "back to games" is an in-view button. Leaving 游戏 now returns to
+  时空乱流 in one Escape instead of first passing through the picker.
+- `scripts/check-stardust-platform.mjs` asserts registry invariants (unique
+  ids, area membership, lazily imported views only, keep-alive and
+  navigation-lock policies, no workspace import or module id literal in the
+  shell) in place of the per-tool regexes.
+
+Affected surfaces: new `Web/src/UI/stardust/moduleRegistry.tsx` and
+`Web/src/UI/StardustActivitiesWorkspace.tsx`; `Web/src/UI/DialoguePlatform.tsx`;
+`Web/scripts/check-stardust-platform.mjs`.
+
+Path/OS compatibility check: frontend only; no path or platform code.
+
+Verification: Web build with all gates; the six rendered suites; bundle sizes
+before and after; deploy to Startup and the reliability smoke (embedded assets).
+
+Commit cadence: one commit (`refactor(stardust): render the shell from a
+module registry`) after verification and this record's result.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: rollback is the previous commit. A module view now
+loads on first open, so the first visit shows a short loading state.
+
+Result (2026-10-05):
+
+- Changed: `UI/stardust/moduleRegistry.tsx` declares the areas, 11 modules
+  and 9 lazily imported views; `DialoguePlatform.tsx` renders the menu, cards
+  and views from it with one visited set and one busy set keyed by view;
+  `StardustActivitiesWorkspace.tsx` holds the games picker and running game.
+  `check-stardust-platform.mjs` asserts registry invariants (negative-tested
+  with a static workspace import) and tolerates CRLF checkouts.
+- Bundle: `DialoguePlatform` 929.74 kB → 17.67 kB (269.17 → 6.02 kB gzip);
+  views load on first open: chat 656.86 kB (Markdown, KaTeX, highlighting),
+  code 50.46, games 50.03, chapter 38.19, Agent 33.91, drawing 30.85,
+  settings 23.80, materials 21.41 kB; `index` unchanged (568.90 kB).
+- Problems: the workbench suite located the chapter textarea through the
+  shared workspace container; with the kept-alive settings view now earlier in
+  DOM order it found a settings textarea while the chapter chunk was loading.
+  The selector now targets `[data-stardust-module-view="conversation"]`.
+  Rendered suites then began stalling intermittently in headless Edge for
+  every suite, including the unchanged shell (3/3), so the stall is
+  environmental.
+- Verified: Web build with all gates; all six rendered suites passed on the
+  final registry code (workbench twice after the selector fix); deploy; the
+  reliability smoke (`ok: true`, 79 embedded assets).
+- Startup sync result: deployed.
+- Commit: `refactor(stardust): render the shell from a module registry`.
+
+### 0.3 Step 8: Design Tokens And Primitives
+
+Status: complete (2026-10-05).
+
+Scope: the 魔女工坊 views (chat, translation, materials, drawing, Agent, Agent
+Code, global settings), their shared controls (`ModelRouteSelect`,
+`StardustModelSetPicker`, `StardustChatSources`) and the shell's area select
+move onto design tokens and repository-owned primitives in `Web/src/UI/ui/`;
+`StardustSelect.tsx` and the per-view `button`/`primary`/`input` class
+constants are deleted. 时空乱流 views (演绎篇章 `ConversationSettings`, the
+games panel) are paused work and keep their controls.
+
+Baseline (checked 2026-10-05): 23 `StardustSelect` uses (a custom menu that
+keeps a hidden native `<select>` so tests can set `.value`), 2 native selects
+in `ModelRouteSelect`, 10 native checkboxes, no range inputs; every view
+defines its own button and input class strings in two slightly different
+style families. The rendered suites drive selects through those hidden
+elements (32 `choose()` calls, 14 option-list reads) and read checkboxes
+through `.checked` (15 reads).
+
+Design:
+
+- Tokens: Tailwind v4 `@theme` in `Web/src/index.css` for the current dark
+  palette (surface, raised surface, field, line, accent, gold, ink, muted,
+  danger), control and panel radius, popover elevation and motion durations.
+- Dependencies: `@radix-ui/react-select`, `@radix-ui/react-checkbox`,
+  `@radix-ui/react-switch`, `clsx` and `tailwind-merge`.
+- Primitives (shadcn style, source in the repository): `cn`, `Button`
+  (primary, secondary, ghost, danger; two sizes), `Input`, `Textarea`,
+  `Select` (Radix; the trigger keeps `aria-label` and exposes `data-name`,
+  items expose `data-value`), `Checkbox` for item lists and `Switch` for
+  settings toggles. Primitives the roadmap lists without a current user
+  (combobox, menus, dialog, popover, tooltip, tabs, slider, toast, scroll
+  area, command palette, virtual lists) arrive with their first user in 0.4,
+  so no component or dependency ships unused.
+- Tests drive the new controls like a user: click the select trigger, pick
+  `[role="option"][data-value]`, read the trigger's `data-value`, and read
+  checkboxes through `aria-checked` or `data-state`.
+- `check-stardust-platform.mjs` fails on a native select, checkbox or range
+  input, `StardustSelect` or a per-view class-constant control in the
+  Workbench view files.
+
+Sub-steps (each: verify, update this record, commit). Re-sequenced by
+control type on 2026-10-05: `ModelRouteSelect` and the shell select are shared
+by every view and by Lumos settings, so selects cannot move view by view
+without a mixed state in which suites drive two select implementations.
+
+1. Tokens, dependencies, primitives; every select in the Workbench views,
+   their shared controls, `ProviderApiField` and the shell; delete
+   `StardustSelect.tsx`; every suite that drives a select (the six Workbench
+   suites plus `check-model-catalog`, `check-provider-setup` and
+   `check-tts-selection`, which cover `ModelRouteSelect` in Lumos settings).
+2. Checkboxes onto `Checkbox` (item lists) and `Switch` (settings toggles);
+   suites read `aria-checked` or `data-state`.
+3. Buttons, inputs and textareas onto the primitives; delete the per-view
+   `button`/`primary`/`input` class constants.
+4. The static check in `check-stardust-platform.mjs`; deploy; reliability
+   smoke.
+
+Verification: Web build with all gates per sub-step; the affected rendered
+suites (offline since sub-step 1, so a timeout is a real hang); bundle
+sizes; deploy and the reliability smoke after sub-step 4.
+
+Affected surfaces: `Web/package.json` and lock file; `Web/src/index.css`; new
+`Web/src/UI/ui/`; the views and shared controls named above;
+`Web/src/UI/Settings/{ModelRouteSelect,ProviderApiField}.tsx`; deleted
+`Web/src/UI/StardustSelect.tsx`; `Web/scripts/check-stardust-{platform,workbench,chat,message,resources,drawing,agent,code}.mjs`,
+`check-model-catalog.mjs`, `check-provider-setup.mjs`,
+`check-tts-selection.mjs`; the headless DNS rule and entry-stylesheet lookup
+also touch `check-{companion-window,loading-readiness,settings-budgets,tts-export}.mjs`.
+
+Path/OS compatibility check: frontend only.
+
+Startup sync plan: deploy after sub-step 4.
+
+Rollback/follow-up risks: the Workbench controls change look slightly where
+the two style families are unified. Lumos settings using `ModelRouteSelect`
+get the new select too.
+
+Sub-step 1 result (2026-10-05):
+
+- Changed: `@theme` tokens; `cn` and the Radix `Select` (dependencies
+  `@radix-ui/react-select`, `clsx`, `tailwind-merge`); every select in the
+  Workbench views, `ModelRouteSelect`, `ProviderApiField` and the shell;
+  `StardustSelect.tsx` deleted; the shell's Escape handler ignores events an
+  open menu already handled. `Button`, `Input`, `Checkbox` and `Switch` and
+  their packages arrive with their first users in sub-steps 2 and 3.
+- Problems: the step 7 "Edge stall" was not environmental: `index.css` loads
+  Noto Serif SC from Google Fonts, a pending font fetch pauses virtual time,
+  and real menus render new glyphs (code suite: 11 s on HEAD, 5 min after the
+  change). The 13 headless scripts now resolve only 127.0.0.1. Chat and
+  drawing awaited blob reads, letting virtual time jump to the 60 s revoke
+  timer; their fixtures keep the bytes synchronously. Six Lumos/shell checks
+  took the first CSS file in directory order (a lazy chunk since step 7) and
+  now read the entry stylesheet from `dist/index.html`.
+- Verified: Web build with all gates; the six Workbench suites twice (7-12 s
+  each, 0.3-4.5 s of a 10-40 s virtual budget); `check-provider-setup`,
+  `-tts-selection`, `-tts-export`, `-settings-budgets`, `-companion-window`;
+  knip reports nothing new. Main JS +0.5 KB, all JS +108 KB, CSS +6 KB.
+- Remaining risks: `check-loading-readiness` fails on HEAD too (headless window
+  below its minimum); `check-window-controls-ui` needs the uninstalled
+  Playwright; both go to step 9. The app still loads the font from Google.
+- Commit: `refactor(workbench): move selects onto the Radix Select primitive`.
+
+Sub-step 2 result (2026-10-05):
+
+- Changed: `Checkbox` (its `onCheckedChange` takes a boolean, so callers never
+  see Radix's indeterminate state) for the item lists: assistant and run
+  tools, chat attachments, notes and knowledge bases, knowledge-base members.
+  `Switch` for the settings toggles: chat display flags, plugin enable and
+  project resources, chapter voice and low-risk user actions. Dependencies
+  `@radix-ui/react-checkbox` and `@radix-ui/react-switch`. The suites read
+  state through `aria-checked`.
+- Verified: Web build with all gates; the six Workbench suites; knip reports
+  nothing new. All JS +8 KB, CSS -2 KB.
+- Commit: `refactor(workbench): move checkboxes onto Checkbox and Switch`.
+
+Sub-step 3 result (2026-10-05):
+
+- Changed: `Button`, `Input` and `Textarea` replace the per-view `button`,
+  `primary`, `input`, `field`, `control`, `inputClass` and `codeButton`/
+  `codeInput`/`codePrimary` constants in ten Workbench files, plus the
+  drawing submit, the plugin-catalog refresh and the shell's back button.
+  Button gained `accent` (highlighted secondary or chosen item) and `warning`
+  (permission answers, stale-member updates) beyond the planned four, with
+  tokens `accent-deep` and `warning`, so no call site keeps palette classes;
+  only layout classes remain as overrides. Buttons, inputs and select
+  triggers share one 36 px height. `cn` registers the custom radius, shadow
+  and easing names, which tailwind-merge otherwise does not merge. List rows,
+  chat context-menu items, home cards and tool-menu entries stay bespoke
+  `<button>`s until lists and menus get primitives in 0.4.
+- Problems: headless screenshots showed the full-width select trigger
+  squeezing the shell header; the area select is now `w-auto`.
+- Verified: Web build with all gates; the six Workbench suites; the Lumos
+  checks; headless screenshots of settings, chat, Agent Code, drawing and
+  files; knip reports nothing new. All JS -8 KB, CSS -2 KB.
+- Commit: `refactor(workbench): move buttons and fields onto the primitives`.
+
+Sub-step 4 result (2026-10-05):
+
+- Changed: `check-stardust-platform.mjs` scans `DialoguePlatform.tsx`, every
+  `UI/Stardust*.tsx` and `UI/stardust/*.tsx` except the three paused 时空乱流
+  views, so new Workbench files are covered by default. It fails on a native
+  select, checkbox or range input, `StardustSelect`, a raw `<input>` other
+  than a file picker or a raw `<textarea>`, and a module-level class-string
+  constant. Each rule was negative-tested by appending a violation to a view.
+- Commit: `test(workbench): check that Workbench views use the primitives`.
+
+Result (2026-10-05):
+
+- Changed: the Workbench views, their shared controls and the shell use
+  `@theme` tokens and the primitives in `Web/src/UI/ui/` (`cn`, `Select`,
+  `Checkbox`, `Switch`, `Button`, `Input`, `Textarea`); `StardustSelect.tsx`
+  and every per-view control class constant are gone, and the platform check
+  keeps it that way. The rendered suites drive controls through roles and
+  `data-`/`aria-` state, and no longer reach the network.
+- Bundle: main JS +0.5 kB (569.43 kB); all JS +109 kB raw, mostly Radix
+  and Popper in the view chunks; CSS +2 kB.
+- Problems: see the sub-step records; the largest was that the step 7 "Edge
+  stall" came from Google Fonts fetches, not the machine.
+- Verified: Web build with all gates; the six Workbench suites after every
+  sub-step; Lumos checks; headless screenshots; deploy (binary SHA-256
+  `69CC95B8…E970C`, verified in Startup); the reliability smoke (`ok: true`,
+  84 embedded assets, every Stardust section true).
+- Remaining risks: the app still loads Noto Serif SC from Google at runtime;
+  a non-test build warns that `ExplicitAgentOutcome` fields are unused (they
+  are read only in tests; predates this step). Both, plus the dead or failing
+  scripts named in sub-step 1, are candidates for step 9.
+- Startup sync result: deployed.
+- Commits: `refactor(workbench): move selects onto the Radix Select primitive`,
+  `refactor(workbench): move checkboxes onto Checkbox and Switch`,
+  `refactor(workbench): move buttons and fields onto the primitives`,
+  `test(workbench): check that Workbench views use the primitives`.
