@@ -1,4 +1,4 @@
-import {readFileSync,readdirSync,writeFileSync,mkdtempSync,existsSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,existsSync,rmSync} from 'node:fs';
 import {resolve,join,sep,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
@@ -15,7 +15,7 @@ const browser=process.env.ELAINA_TEST_BROWSER||(process.platform==='win32'
 const screenshot=process.env.ELAINA_TTS_EXPORT_SCREENSHOT;
 // Use the real production stylesheet; fixture roots change Tailwind discovery.
 const assets=join(web,'dist/assets');
-const css=readFileSync(join(assets,readdirSync(assets).find(name=>name.endsWith('.css'))));
+const css=readFileSync(join(assets,readFileSync(join(web,'dist/index.html'),'utf8').match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)[1]));
 writeFileSync(join(fixture,'index.html'),'<html><head><meta charset="utf-8"><link rel="stylesheet" href="/settings.css"></head><body><div id="root"></div><script type="module" src="/entry.tsx"></script></body></html>');
 writeFileSync(join(fixture,'entry.tsx'),`
 import React,{useState} from 'react';import{createRoot}from'react-dom/client';
@@ -71,7 +71,7 @@ try {
  const out=join(fixture,'dist');await build({root:fixture,configFile:join(web,'vite.config.ts'),logLevel:'warn',build:{outDir:out,emptyOutDir:true,rollupOptions:{input:{index:join(fixture,'index.html')}}}});
  server=createServer((req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname==='/settings.css'){res.setHeader('Content-Type','text/css');return res.end(css);}const file=resolve(out,'.'+(url.pathname==='/'?'/index.html':url.pathname));if(!file.startsWith(out+sep)||!existsSync(file)){res.writeHead(404);return res.end();}res.setHeader('Content-Type',file.endsWith('.js')?'application/javascript':file.endsWith('.css')?'text/css':'text/html');res.end(readFileSync(file));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));let output='',errors='';
- await new Promise((done,fail)=>{const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking','--user-data-dir='+profile,'--virtual-time-budget=12000','--window-size=1000,1100',...(screenshot?['--screenshot='+screenshot]:[]),'--dump-dom',`http://127.0.0.1:${server.address().port}/`],{windowsHide:true,stdio:['ignore','pipe','pipe']});child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>errors+=b);child.on('error',fail);const timer=setTimeout(()=>{child.kill();fail(Error('browser timeout'));},45000);child.on('close',code=>{clearTimeout(timer);code===0?done():fail(Error('browser exit '+code));});});
+ await new Promise((done,fail)=>{const child=spawn(browser,['--headless=new','--disable-gpu','--no-first-run','--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+profile,'--virtual-time-budget=12000','--window-size=1000,1100',...(screenshot?['--screenshot='+screenshot]:[]),'--dump-dom',`http://127.0.0.1:${server.address().port}/`],{windowsHide:true,stdio:['ignore','pipe','pipe']});child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>errors+=b);child.on('error',fail);const timer=setTimeout(()=>{child.kill();fail(Error('browser timeout'));},45000);child.on('close',code=>{clearTimeout(timer);code===0?done():fail(Error('browser exit '+code));});});
  const match=output.match(/<pre id="evidence">([^<]+)<\/pre>/);if(!match)throw Error('No browser evidence: '+errors.slice(-1000));
  const result=JSON.parse(match[1].replaceAll('&amp;','&').replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<'));console.log(JSON.stringify(result,null,2));if(!result.passed)throw Error(result.error);
 } finally {

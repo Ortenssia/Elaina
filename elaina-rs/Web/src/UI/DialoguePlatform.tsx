@@ -1,7 +1,7 @@
 import { isDismissKey } from "../Service/companionKeys";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import StardustSelect from "./StardustSelect";
+import { Select } from "./ui/select";
 import WindowControls from "./WindowControls";
 import {
   STARDUST_AREAS,
@@ -59,7 +59,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
   useEffect(() => {
     if (!model.show) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isDismissKey(event)) return;
+      // An open menu or popover handles its own Escape first.
+      if (event.defaultPrevented || !isDismissKey(event)) return;
       event.preventDefault();
       if (busyRef.current.size > 0) { event.stopImmediatePropagation(); return; }
       if (toolMenu.current?.open) { toolMenu.current.open = false; return; }
@@ -107,7 +108,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
       </div>
       <div className="flex shrink-0 items-center gap-2" data-no-drag>
         {view !== "home" && <button type="button" data-conversation-navigation="back" disabled={navigationLocked} onClick={() => navigate(parentOfView(view))} className="rounded-xl border border-violet-300/20 bg-violet-950/40 px-3 py-1.5 text-xs text-violet-200 transition-all hover:bg-violet-800/30 hover:border-violet-300/40 hover:shadow-[0_0_10px_rgba(196,168,245,0.25)] disabled:opacity-35">↩ {activeModule ? `返回${findStardustArea(activeModule.area)?.name}` : "返回首页"}</button>}
-        <StardustSelect aria-label="Stardust 分区" value={area ?? "home"} disabled={navigationLocked} onChange={(nextVal) => navigate(nextVal)} className="max-w-36" options={[{ value: "home", label: "Stardust 首页" }, ...STARDUST_AREAS.map((item) => ({ value: item.id, label: item.name }))]} />
+        <Select aria-label="Stardust 分区" value={area ?? "home"} disabled={navigationLocked} onChange={(nextVal) => navigate(nextVal)} className="max-w-36" options={[{ value: "home", label: "Stardust 首页" }, ...STARDUST_AREAS.map((item) => ({ value: item.id, label: item.name }))]} />
         <details ref={toolMenu} data-stardust-tool-menu className="relative">
           <summary className="cursor-pointer list-none rounded-xl border border-violet-300/20 bg-violet-950/40 px-3 py-1.5 text-xs font-medium text-violet-200 transition-all hover:bg-violet-800/30 hover:border-violet-300/40 hover:shadow-[0_0_10px_rgba(196,168,245,0.2)]">切换工具</summary>
           <nav aria-label="Stardust 工具菜单" className="absolute right-0 top-full z-30 mt-3 max-h-[70vh] w-72 space-y-4 overflow-y-auto rounded-2xl border border-[var(--elaina-border-glass)] bg-[#140b24]/95 p-4 shadow-[0_20px_50px_rgba(0,0,0,0.8),0_0_24px_rgba(124,58,237,0.25)] backdrop-blur-2xl">

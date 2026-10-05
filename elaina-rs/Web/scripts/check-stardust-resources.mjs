@@ -28,6 +28,10 @@ import React,{useState}from'react';import{createRoot}from'react-dom/client';
 import App from ${source("App.tsx")};import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts")};
 const copy=v=>structuredClone(v),assert=(v,m)=>{if(!v)throw Error(m)},pause=()=>new Promise(r=>setTimeout(r,20));
 const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
+const selectTrigger=target=>typeof target==='string'?Array.from(document.querySelectorAll('[data-name="'+target+'"],[role="combobox"][aria-label="'+target+'"]')).find(e=>!e.closest('[hidden]'))??null:target;
+const optionsOf=async target=>{const t=selectTrigger(target);if(!t||t.disabled)return[];if(t.dataset.state!=='open'){t.click();await pause()}const list=Array.from(document.querySelectorAll('[role="option"]')).map(o=>({value:o.dataset.value,disabled:o.hasAttribute('data-disabled'),text:o.textContent,textContent:o.textContent}));(document.activeElement??document.body).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause();return list};
+const waitOptions=async(target,test,message='option condition timeout')=>{for(let i=0;i<90;i++){if(test(await optionsOf(target)))return;await pause()}throw Error(message+' '+String(test))};
+const pick=async(target,value)=>{const t=selectTrigger(target);if(!t)throw Error('missing select '+target);if(t.dataset.state!=='open')t.click();let option;for(let i=0;i<90&&!option;i++){await pause();option=Array.from(document.querySelectorAll('[role="option"]')).find(o=>o.dataset.value===value)}if(!option)throw Error('missing option '+value+' in '+target);option.click();await pause()};
 const callbacks=new Map(),listeners=new Map(),resources=new Map(),contents=new Map(),collections=new Map(),threads=new Map(),commands=[];
 let serial=0,nextId=0,clock=0,closeCalls=0,writeRelease,holdWrite=false,failWrite=false,readFail=false,heldRead,holdRead=false,searchRelease,holdSearch=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
@@ -107,7 +111,7 @@ createRoot(document.getElementById('root')).render(<Fixture/>);
 const nav=id=>(()=>{const element=document.querySelector('[data-stardust-navigation="'+id+'"]');const menu=element?.closest('[data-stardust-tool-menu]');if(menu)menu.open=true;return element})(),close=()=>document.querySelector('[data-conversation-navigation="close"]'),field=label=>document.querySelector('[aria-label="'+label+'"]');
 const btn=(text,root=document)=>Array.from(root.querySelectorAll('button')).find(b=>b.textContent.trim()===text),sourceButton=id=>document.querySelector('[data-stardust-source-id="'+id+'"]');
 const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label);const type=e.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;Object.getOwnPropertyDescriptor(type.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));await pause()};
-const chooseVersion=async(label,value)=>{const e=field(label);e.value=String(value);e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
+const chooseVersion=(label,value)=>pick(field(label)??label,String(value));
 const chooseFile=async(file)=>{const e=field('选择导入文件'),transfer=new DataTransfer();if(file)transfer.items.add(file);e.files=transfer.files;e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
 const checked=async(label)=>{field(label).click();await pause()};
 const actions=name=>commands.filter(c=>c.payload.action===name);
@@ -178,7 +182,7 @@ try {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let output = "", errors = "";
   await new Promise((done, fail) => {
-    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile,
+    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--user-data-dir=" + profile,
       "--virtual-time-budget=24000", "--window-size=1280,1000", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
     child.on("error", fail);

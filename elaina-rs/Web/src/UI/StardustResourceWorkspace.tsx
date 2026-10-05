@@ -3,7 +3,7 @@ import { useStardustResources } from "../Service/useStardustResources";
 import { stardustResourceKindLabel, stardustResourceSizeLabel } from "../Service/stardustResourceTypes";
 import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
-import StardustSelect from "./StardustSelect";
+import { Select } from "./ui/select";
 
 export type StardustResourceWorkspaceMode = "files" | "notes" | "knowledge";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -65,7 +65,7 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
         </div>
         {data.noteContent && <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
           <span>笔记版本</span>
-          <StardustSelect
+          <Select
             aria-label="笔记版本"
             disabled={data.busy}
             value={String(data.noteContent.revision.revision)}
@@ -118,7 +118,7 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
       {!notes && !knowledge && data.reading.file && <p className="text-xs text-zinc-400 animate-pulse">正在读取内容…</p>}
       {!notes && !knowledge && data.fileContent && <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-3">
-          <StardustSelect
+          <Select
             aria-label="文件版本"
             value={String(data.fileContent.revision.revision)}
             disabled={data.busy}

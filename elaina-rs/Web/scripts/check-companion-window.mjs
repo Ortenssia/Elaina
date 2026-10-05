@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { resolve, join, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -14,7 +14,7 @@ const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/
 const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === 'win32'
   ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : 'chromium');
 const assets = join(web, 'dist/assets');
-const css = readFileSync(join(assets, readdirSync(assets).find(name => name.endsWith('.css'))));
+const css = readFileSync(join(assets, readFileSync(join(web,'dist/index.html'),'utf8').match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)[1]));
 writeFileSync(join(fixture, 'index.html'), '<html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><style>*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root"></div><script type="module" src="/entry.tsx"></script></body></html>');
 writeFileSync(join(fixture, 'entry.tsx'), `
 import React,{useRef,useState} from 'react';
@@ -180,7 +180,7 @@ try {
   await new Promise((done, fail) => {
     // The actual browser viewport must contain the simulated desktop, otherwise
     // IntersectionObserver correctly suspends the off-screen character canvas.
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=3840,1600', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size=3840,1600', '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
     const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
     child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });

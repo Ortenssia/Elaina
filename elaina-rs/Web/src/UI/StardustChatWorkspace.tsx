@@ -10,7 +10,7 @@ import { commandBus } from "../Service/commandBus";
 import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "../Service/stardustWorkspaceTypes";
 import StardustChatWorkspaceSettings from "./StardustChatWorkspaceSettings";
 import StardustMessage from "./StardustMessage";
-import StardustSelect from "./StardustSelect";
+import { Select } from "./ui/select";
 
 const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
 const inputClass = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
@@ -80,7 +80,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     ];
     return <div className="min-w-0 space-y-1">
       <span className="text-[10px] text-zinc-400">{source ? "源语言" : "目标语言"}</span>
-      <StardustSelect aria-label={source ? "源语言" : "目标语言"} value={value} disabled={busy || !spaces.catalog} onChange={(val) => source ? chat.setSourceLanguage(val) : chat.setTargetLanguage(val)} options={opts} className="w-full" />
+      <Select aria-label={source ? "源语言" : "目标语言"} value={value} disabled={busy || !spaces.catalog} onChange={(val) => source ? chat.setSourceLanguage(val) : chat.setTargetLanguage(val)} options={opts} className="w-full" />
     </div>;
   };
 
@@ -88,7 +88,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     <aside aria-label={translation ? "翻译记录" : "聊天记录"} className="flex w-52 shrink-0 flex-col border-r border-violet-300/15 bg-gradient-to-b from-[#140b24]/90 to-[#0e071c]/95 p-3.5 xl:w-60 backdrop-blur-md">
       <div className="mb-3 space-y-1">
         <span className="text-xs text-zinc-400">聊天区</span>
-        <StardustSelect
+        <Select
           aria-label="聊天区"
           value={spaces.catalog?.selectedId ?? ""}
           disabled={busy || !spaces.catalog}
@@ -170,7 +170,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
             </form> : <h2 className="truncate font-serif text-base font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">{chat.thread?.title ?? (translation ? "翻译" : spaces.selected?.name ?? "聊天")}</h2>}
           </div>
           {chat.thread && !renaming && <div className="flex shrink-0 items-center gap-2">
-            <StardustSelect aria-label="对话导出格式" value={exportFormat} disabled={busy} onChange={(val) => setExportFormat(val as StardustChatExportFormat)} className="w-28" options={[{ value: "markdown", label: "Markdown" }, { value: "json", label: "JSON" }, { value: "html", label: "HTML" }]} />
+            <Select aria-label="对话导出格式" value={exportFormat} disabled={busy} onChange={(val) => setExportFormat(val as StardustChatExportFormat)} className="w-28" options={[{ value: "markdown", label: "Markdown" }, { value: "json", label: "JSON" }, { value: "html", label: "HTML" }]} />
             <button type="button" disabled={busy || chat.activeResponses.length > 0} onClick={() => void exportThread()} className={button}>{exportBusy ? "正在导出…" : "导出对话"}</button>
             <button type="button" disabled={busy || !spaces.catalog} onClick={() => setRenaming(true)} className={button}>重命名</button>
             <button type="button" disabled={busy || chat.activeResponses.length > 0} title={chat.activeResponses.length ? "请先停止当前回答" : undefined} onClick={() => setConfirmDelete(true)} className={`${button} hover:border-rose-400/40 hover:text-rose-200`}>删除会话</button>

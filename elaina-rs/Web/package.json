@@ -38,7 +38,9 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@radix-ui/react-select": "^2.3.7",
     "@tauri-apps/api": "^2",
+    "clsx": "^2.1.1",
     "katex": "0.19.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -46,7 +48,8 @@
     "rehype-highlight": "7.0.2",
     "rehype-katex": "7.0.1",
     "remark-gfm": "4.0.1",
-    "remark-math": "6.0.0"
+    "remark-math": "6.0.0",
+    "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.0",

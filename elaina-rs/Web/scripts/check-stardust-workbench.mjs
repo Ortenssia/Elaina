@@ -31,6 +31,10 @@ import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts
 const copy=v=>structuredClone(v);const assert=(v,m)=>{if(!v)throw Error(m)};
 const pause=()=>new Promise(r=>setTimeout(r,20));
 const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
+const selectTrigger=target=>typeof target==='string'?Array.from(document.querySelectorAll('[data-name="'+target+'"],[role="combobox"][aria-label="'+target+'"]')).find(e=>!e.closest('[hidden]'))??null:target;
+const optionsOf=async target=>{const t=selectTrigger(target);if(!t||t.disabled)return[];if(t.dataset.state!=='open'){t.click();await pause()}const list=Array.from(document.querySelectorAll('[role="option"]')).map(o=>({value:o.dataset.value,disabled:o.hasAttribute('data-disabled'),text:o.textContent,textContent:o.textContent}));(document.activeElement??document.body).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause();return list};
+const waitOptions=async(target,test,message='option condition timeout')=>{for(let i=0;i<90;i++){if(test(await optionsOf(target)))return;await pause()}throw Error(message+' '+String(test))};
+const pick=async(target,value)=>{const t=selectTrigger(target);if(!t)throw Error('missing select '+target);if(t.dataset.state!=='open')t.click();let option;for(let i=0;i<90&&!option;i++){await pause();option=Array.from(document.querySelectorAll('[role="option"]')).find(o=>o.dataset.value===value)}if(!option)throw Error('missing option '+value+' in '+target);option.click();await pause()};
 const canonical=value=>JSON.stringify((function sort(v){return Array.isArray(v)?v.map(sort):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sort(v[k])])):v})(value));
 const originalProvider={api_type:'openai_chat',base_url:'https://a.invalid/v1',api_key:'fixture-key',timeout_seconds:60,max_tokens:3000,temperature:0.5,model_parameters:{retained:{max_tokens:1234}}};
 let saved={providers:{Alpha:copy(originalProvider),Other:{...originalProvider,base_url:'https://other.invalid/v1'}},
@@ -101,7 +105,7 @@ const close=()=>document.querySelector('[data-conversation-navigation="close"]')
 const field=label=>document.querySelector('[aria-label="'+label+'"]');
 const btn=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
 const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label);const type=e.tagName==='TEXTAREA'?HTMLTextAreaElement:HTMLInputElement;Object.getOwnPropertyDescriptor(type.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));await pause()};
-const choose=async(name,value)=>{const e=document.querySelector('select[name="'+name+'"]');assert(e,'missing select '+name);e.value=value;e.dispatchEvent(new Event('change',{bubbles:true}));await pause()};
+const choose=pick;
 const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接口模型"] span')).some(e=>e.textContent===id);
 (async()=>{
  await wait(()=>nav('settings'),'real App platform routing');
@@ -119,7 +123,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(!nav('history')&&!document.querySelector('[data-stardust-navigation="memories"]')&&historyReads===0,'Lumos daily-history route/read remains');
  const areaCards=Array.from(document.querySelectorAll('[data-stardust-area-card]')).map(e=>e.getBoundingClientRect());assert(Math.abs((areaCards[0].left+areaCards[1].right)/2-(rect.left+rect.right)/2)<2,'area cards are not centered');
  nav('workshop').click();await wait(()=>document.querySelector('[data-stardust-area-grid="workshop"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===9,'workshop real tool cards missing');
- const areaSelect=field('Stardust 分区');areaSelect.value='turbulence';areaSelect.dispatchEvent(new Event('change',{bubbles:true}));await wait(()=>document.querySelector('[data-stardust-area-grid="turbulence"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===2&&document.querySelector('[data-stardust-tool-card="activities"]').textContent.includes('游戏'),'roleplay/game cards missing');nav('home').click();await wait(()=>document.querySelector('[data-stardust-area-card]'));
+ await pick('Stardust 分区','turbulence');await wait(()=>document.querySelector('[data-stardust-area-grid="turbulence"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===2&&document.querySelector('[data-stardust-tool-card="activities"]').textContent.includes('游戏'),'roleplay/game cards missing');nav('home').click();await wait(()=>document.querySelector('[data-stardust-area-card]'));
  const maximum=()=>document.querySelector('[data-window-maximized]'),minimum=()=>field('最小化窗口');await wait(()=>maximum()?.dataset.windowMaximized==='false');failMinimize=true;minimum().click();await wait(()=>document.querySelector('[data-window-control-error]')?.textContent.includes('fixture minimize failure'));assert(minimizeCalls===0,'failed minimize claimed success');minimum().click();await wait(()=>minimizeCalls===1&&!minimum().disabled);assert(!document.querySelector('[data-window-control-error]'),'minimize retry retained old error');ignoreMaximize=true;maximum().click();await wait(()=>maximizeCalls===1&&!maximum().disabled);assert(maximum().dataset.windowMaximized==='false','maximize ACK invented observed state');maximum().click();await wait(()=>maximum().dataset.windowMaximized==='true'&&!maximum().disabled);assert(maximum().getAttribute('aria-label')==='还原窗口','actual maximized state not reflected');holdMaximumRead=true;maximized=false;await emit('tauri://resize',{});await wait(()=>maximumReadRelease);maximized=true;await emit('tauri://resize',{});await pause();maximumReadRelease();maximumReadRelease=null;await pause();assert(maximum().dataset.windowMaximized==='true','late read reset observed maximized state');maximized=false;await emit('tauri://resize',{});await wait(()=>maximum().getAttribute('aria-label')==='最大化窗口');
 
  nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
@@ -128,7 +132,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  await input('接口地址','https://c.invalid/v1');refreshRelease();await wait(()=>!btn('正在读取模型…'));
  assert(!modelSpan('model-b'),'stale endpoint refresh shown');btn('刷新此连接模型').click();await wait(()=>modelSpan('model-c'));
  initialCatalogRelease();await pause();await pause();assert(modelSpan('model-c'),'late initial catalog overwrote refresh');
- assert(!Array.from(document.querySelector('[name="stardust-model-primary"]').options).some(o=>!o.disabled&&o.textContent.includes('model-a')),'stale endpoint model selectable');
+ assert(!(await optionsOf('stardust-model-primary')).some(o=>!o.disabled&&o.text.includes('model-a')),'stale endpoint model selectable');
 
  failProvider=true;providerRelease=true;btn('保存连接').click();close().click();await wait(()=>typeof providerRelease==='function');
  assert(close().disabled,'close enabled during save');const escaped=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escaped);assert(escaped.defaultPrevented,'Escape escaped pending save');
@@ -143,7 +147,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(writes.find(p=>p.provider_id==='Added')?.expected_provider===null,'new provider expected snapshot');
  await input('新连接标识','constructor');btn('添加连接').click();await input('接口地址','https://constructor.invalid/v1');btn('保存连接').click();await wait(()=>Object.prototype.hasOwnProperty.call(saved.providers,'constructor')&&!close().disabled);
  assert(writes.find(p=>p.provider_id==='constructor')?.expected_provider===null,'inherited property became expected snapshot');
- const providerSelect=field('已保存的连接');providerSelect.value='Alpha';providerSelect.dispatchEvent(new Event('change',{bubbles:true}));await pause();await wait(()=>modelSpan('manual-c'),'Alpha catalog restore');
+ await pick('已保存的连接','Alpha');await pause();await wait(()=>modelSpan('manual-c'),'Alpha catalog restore');
  await choose('stardust-model-primary',JSON.stringify(['Alpha','manual-c']));
  document.querySelector('[data-stardust-global-settings] details').open=true;
  await input('默认角色设定','edited chapter draft');await input('每轮最大段数','8');
@@ -158,7 +162,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(writes.every(p=>['upsert_provider_config','save_stardust_config'].includes(p.action)),'full-runtime or profile write');
 
  failClose=true;close().click();await wait(()=>document.querySelector('[data-stardust-close-error]')?.textContent.includes('fixture close failure'));assert(closeCalls===0,'failed close claimed success');close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');
- nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert(field('已保存的连接').querySelector('option[value="Added"]'),'provider missing after remount');
+ nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert((await optionsOf('已保存的连接')).some(o=>o.value==='Added'),'provider missing after remount');
  nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-module-view="conversation"] textarea:not(:disabled)'));
  const text=document.querySelector('[data-stardust-module-view="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
  await wait(()=>document.querySelector('[data-stardust-frame]').dataset.conversationNavigationLocked==='true');
@@ -186,7 +190,7 @@ try {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   let output = "", errors = "";
   await new Promise((done, fail) => {
-    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--user-data-dir=" + profile,
+    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--user-data-dir=" + profile,
       "--virtual-time-budget=16000", "--window-size=1200,950", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
     child.on("error", fail);

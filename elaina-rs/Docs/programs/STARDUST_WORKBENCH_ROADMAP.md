@@ -1154,34 +1154,41 @@ Design:
   (combobox, menus, dialog, popover, tooltip, tabs, slider, toast, scroll
   area, command palette, virtual lists) arrive with their first user in 0.4,
   so no component or dependency ships unused.
-- Tests drive the new controls like a user: open the select trigger with
-  pointer events, pick `[role="option"][data-value]`, and read checkboxes
-  through `aria-checked` or `data-state`.
+- Tests drive the new controls like a user: click the select trigger, pick
+  `[role="option"][data-value]`, read the trigger's `data-value`, and read
+  checkboxes through `aria-checked` or `data-state`.
 - `check-stardust-platform.mjs` fails on a native select, checkbox or range
   input, `StardustSelect` or a per-view class-constant control in the
   Workbench view files.
 
-Sub-steps (each: verify, update this record, commit):
+Sub-steps (each: verify, update this record, commit). Re-sequenced by
+control type on 2026-10-05: `ModelRouteSelect` and the shell select are shared
+by every view and by Lumos settings, so selects cannot move view by view
+without a mixed state in which suites drive two select implementations.
 
-1. Tokens, dependencies, primitives; migrate `ModelRouteSelect`,
-   `StardustModelSetPicker`, the shell select and `StardustGlobalSettings`;
-   update the workbench suite.
-2. Chat and translation (`StardustChatWorkspace`,
-   `StardustChatWorkspaceSettings`, `StardustChatSources`); chat and message
-   suites.
-3. Materials and drawing; resources and drawing suites.
-4. Agent and Agent Code (`StardustAgentWorkspace`, `StardustCodeWorkspace`,
-   `StardustCodePluginSettings`, `StardustCodeDefaultPlugin`); agent and code
-   suites; delete `StardustSelect.tsx`; add the static check; deploy.
+1. Tokens, dependencies, primitives; every select in the Workbench views,
+   their shared controls, `ProviderApiField` and the shell; delete
+   `StardustSelect.tsx`; every suite that drives a select (the six Workbench
+   suites plus `check-model-catalog`, `check-provider-setup` and
+   `check-tts-selection`, which cover `ModelRouteSelect` in Lumos settings).
+2. Checkboxes onto `Checkbox` (item lists) and `Switch` (settings toggles);
+   suites read `aria-checked` or `data-state`.
+3. Buttons, inputs and textareas onto the primitives; delete the per-view
+   `button`/`primary`/`input` class constants.
+4. The static check in `check-stardust-platform.mjs`; deploy; reliability
+   smoke.
 
 Verification: Web build with all gates per sub-step; the affected rendered
-suites (rerun when the headless Edge stall described in step 7 occurs, and
-compare with unchanged code before blaming a change); bundle sizes; deploy and
-the reliability smoke after sub-step 4.
+suites (offline since sub-step 1, so a timeout is a real hang); bundle
+sizes; deploy and the reliability smoke after sub-step 4.
 
 Affected surfaces: `Web/package.json` and lock file; `Web/src/index.css`; new
-`Web/src/UI/ui/`; the views and shared controls named above; deleted
-`Web/src/UI/StardustSelect.tsx`; `Web/scripts/check-stardust-{platform,workbench,chat,message,resources,drawing,agent,code}.mjs`.
+`Web/src/UI/ui/`; the views and shared controls named above;
+`Web/src/UI/Settings/{ModelRouteSelect,ProviderApiField}.tsx`; deleted
+`Web/src/UI/StardustSelect.tsx`; `Web/scripts/check-stardust-{platform,workbench,chat,message,resources,drawing,agent,code}.mjs`,
+`check-model-catalog.mjs`, `check-provider-setup.mjs`,
+`check-tts-selection.mjs`; the headless DNS rule and entry-stylesheet lookup
+also touch `check-{companion-window,loading-readiness,settings-budgets,tts-export}.mjs`.
 
 Path/OS compatibility check: frontend only.
 
@@ -1190,6 +1197,31 @@ Startup sync plan: deploy after sub-step 4.
 Rollback/follow-up risks: the Workbench controls change look slightly where
 the two style families are unified. Lumos settings using `ModelRouteSelect`
 get the new select too.
+
+Sub-step 1 result (2026-10-05):
+
+- Changed: `@theme` tokens; `cn` and the Radix `Select` (dependencies
+  `@radix-ui/react-select`, `clsx`, `tailwind-merge`); every select in the
+  Workbench views, `ModelRouteSelect`, `ProviderApiField` and the shell;
+  `StardustSelect.tsx` deleted; the shell's Escape handler ignores events an
+  open menu already handled. `Button`, `Input`, `Checkbox` and `Switch` and
+  their packages arrive with their first users in sub-steps 2 and 3.
+- Problems: the step 7 "Edge stall" was not environmental: `index.css` loads
+  Noto Serif SC from Google Fonts, a pending font fetch pauses virtual time,
+  and real menus render new glyphs (code suite: 11 s on HEAD, 5 min after the
+  change). The 13 headless scripts now resolve only 127.0.0.1. Chat and
+  drawing awaited blob reads, letting virtual time jump to the 60 s revoke
+  timer; their fixtures keep the bytes synchronously. Six Lumos/shell checks
+  took the first CSS file in directory order (a lazy chunk since step 7) and
+  now read the entry stylesheet from `dist/index.html`.
+- Verified: Web build with all gates; the six Workbench suites twice (7-12 s
+  each, 0.3-4.5 s of a 10-40 s virtual budget); `check-provider-setup`,
+  `-tts-selection`, `-tts-export`, `-settings-budgets`, `-companion-window`;
+  knip reports nothing new. Main JS +0.5 KB, all JS +108 KB, CSS +6 KB.
+- Remaining risks: `check-loading-readiness` fails on HEAD too (headless window
+  below its minimum); `check-window-controls-ui` needs the uninstalled
+  Playwright; both go to step 9. The app still loads the font from Google.
+- Commit: `refactor(workbench): move selects onto the Radix Select primitive`.
 
 Result: pending.
 

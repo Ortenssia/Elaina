@@ -6,7 +6,7 @@ import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
-import StardustSelect from "./StardustSelect";
+import { Select } from "./ui/select";
 
 const input = "w-full min-w-0 rounded-xl border border-violet-300/20 bg-black/40 px-3.5 py-2 text-xs text-zinc-100 outline-none transition-all focus:border-violet-400/50 focus:ring-2 focus:ring-violet-500/15 disabled:opacity-50 placeholder:text-zinc-600";
 const button = "rounded-xl border border-violet-300/20 bg-violet-950/40 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-violet-800/30 hover:border-violet-300/35 hover:text-white transition-all disabled:cursor-not-allowed disabled:opacity-40 shadow-sm";
@@ -38,7 +38,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
   const directorSelect = <K extends keyof Pick<ConversationDirectorSettings, "initiative" | "pace" | "narration" | "perspective">>(key: K, label: string, options: [ConversationDirectorSettings[K], string][]) => (
     <div className="space-y-1.5" key={key}>
       <span className="text-xs text-zinc-300">{label}</span>
-      <StardustSelect
+      <Select
         aria-label={label}
         name={`stardust-default-${key}`}
         value={draft?.director[key] ?? ""}
@@ -73,12 +73,11 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
           <p className="mt-1.5 text-xs leading-6 text-zinc-400">连接凭据和请求参数属于共享服务。修改已有连接会影响所有选择该连接的工作区，包括 Lumos。</p>
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <label className="min-w-48 flex-1 space-y-1"><span className="text-xs">已保存的连接</span>
-              <StardustSelect
+              <Select
                 aria-label="已保存的连接"
                 value={providerSaved ? settings.providerId : ""}
                 disabled={settings.loading || settings.saving}
                 onChange={(val) => settings.selectProvider(val)}
-                buttonClassName={input}
                 placeholder="选择连接"
                 options={[
                   { value: "", label: "选择连接", disabled: true },
@@ -151,7 +150,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
                 return (
                   <div key={key} className="block space-y-1.5">
                     <span className="text-xs text-zinc-300">{label}</span>
-                    <StardustSelect
+                    <Select
                       aria-label={label}
                       value={current}
                       disabled={locked}
@@ -180,7 +179,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
             </div>
             <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
               <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>⌘</span> Agent Code</h4>
-              <StardustCodeDefaultPlugin value={draft.workbench.code.defaultPluginId} disabled={locked} className={input}
+              <StardustCodeDefaultPlugin value={draft.workbench.code.defaultPluginId} disabled={locked}
                 onChange={(defaultPluginId) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultPluginId } } })} />
               <ModelRouteSelect name="stardust-default-code-model" route={draft.workbench.code.defaultModel ?? { provider: "", model: "" }}
                 groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useStardustDrawing } from "../Service/useStardustDrawing";
 import { isStardustDrawingActive, STARDUST_DRAWING_QUALITIES, STARDUST_DRAWING_SIZES, type StardustDrawingStatus } from "../Service/stardustDrawingTypes";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
-import StardustSelect from "./StardustSelect";
+import { Select } from "./ui/select";
 
 const input = "w-full min-w-0 rounded-xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 shadow-inner outline-none transition focus:border-purple-400/50 focus:bg-black/60 focus:ring-1 focus:ring-purple-400/30 disabled:opacity-40";
 const button = "inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-zinc-200 shadow-sm backdrop-blur-sm transition hover:border-purple-400/30 hover:bg-white/[0.08] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";
@@ -40,7 +40,7 @@ export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChang
           <span className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
             <span className="text-purple-400">✦</span> 绘图工作区
           </span>
-          <StardustSelect aria-label="绘图工作区" data-drawing-workspace value={drawing.workspaceCatalog?.selectedId ?? ""} disabled={drawing.busy || drawing.workspaceLoading || !drawing.workspaceCatalog}
+          <Select aria-label="绘图工作区" data-drawing-workspace value={drawing.workspaceCatalog?.selectedId ?? ""} disabled={drawing.busy || drawing.workspaceLoading || !drawing.workspaceCatalog}
             onChange={(val) => { setDeleteId(""); setRemoveWorkspaceId(""); void drawing.changeWorkspace(val); }}
             placeholder="正在读取工作区…"
             className="w-full"
@@ -55,8 +55,8 @@ export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChang
       {settingsOpen && <fieldset disabled={drawing.busy || drawing.workspaceLoading} data-drawing-workspace-settings className="grid gap-3 rounded-2xl border border-purple-500/20 bg-purple-950/15 p-4.5 shadow-xl backdrop-blur-md sm:grid-cols-2">
         <label className="space-y-1"><span className="text-xs font-medium text-zinc-300">工作区名称</span><input aria-label="绘图工作区名称" value={drawing.workspaceName} onChange={(event) => drawing.setWorkspaceName(event.target.value)} className={input} maxLength={160} /></label>
         <ModelRouteSelect name="stardust-drawing-workspace-model" route={drawing.workspaceModel} groups={drawing.groups} className={input} optional emptyLabel="不设置默认模型" emptyHint="每次绘图时明确选择模型。" onChange={drawing.setWorkspaceModel} />
-        <div className="space-y-1"><span className="text-xs font-medium text-zinc-300">默认图片尺寸</span><StardustSelect aria-label="工作区图片尺寸" value={drawing.workspaceSize} onChange={(val) => drawing.setWorkspaceSize(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_SIZES.map((size) => ({ value: size, label: size.replace("x", " × ") }))]} /></div>
-        <div className="space-y-1"><span className="text-xs font-medium text-zinc-300">默认图片质量</span><StardustSelect aria-label="工作区图片质量" value={drawing.workspaceQuality} onChange={(val) => drawing.setWorkspaceQuality(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_QUALITIES.map((quality) => ({ value: quality, label: quality }))]} /></div>
+        <div className="space-y-1"><span className="text-xs font-medium text-zinc-300">默认图片尺寸</span><Select aria-label="工作区图片尺寸" value={drawing.workspaceSize} onChange={(val) => drawing.setWorkspaceSize(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_SIZES.map((size) => ({ value: size, label: size.replace("x", " × ") }))]} /></div>
+        <div className="space-y-1"><span className="text-xs font-medium text-zinc-300">默认图片质量</span><Select aria-label="工作区图片质量" value={drawing.workspaceQuality} onChange={(val) => drawing.setWorkspaceQuality(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_QUALITIES.map((quality) => ({ value: quality, label: quality }))]} /></div>
         <label className="space-y-1 sm:col-span-2"><span className="text-xs font-medium text-zinc-300">默认输出目录</span><div className="flex gap-2"><input aria-label="绘图输出目录" value={drawing.outputDirectory} onChange={(event) => drawing.setOutputDirectory(event.target.value)} placeholder="留空则保存时选择位置" className={input} />
           <button type="button" className={`${button} shrink-0`} onClick={() => void drawing.pickDirectory()}>选择目录</button></div>
           <span className="block text-xs leading-5 text-zinc-400">目录用于图片保存窗口的初始位置。图片完成后点击“保存图片”选择文件；不会自动写入。浏览器下载位置由浏览器决定。</span>
@@ -104,8 +104,8 @@ export default function StardustDrawingWorkspace({ onBusyChange }: { onBusyChang
               <ModelRouteSelect name="stardust-drawing-model" route={drawing.route} groups={drawing.groups} className={input} onChange={drawing.setRoute} />
               <p className="text-xs leading-6 text-zinc-400">所选连接须支持 OpenAI 兼容 Images API。模型和尺寸、质量选项是否可用取决于服务商，可在全局设置刷新或登记模型。</p>
               <div className="grid gap-3.5 sm:grid-cols-2">
-                <div className="space-y-1.5"><span className="text-xs font-medium text-zinc-300">图片尺寸</span><StardustSelect aria-label="图片尺寸" value={drawing.size} onChange={(val) => drawing.setSize(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_SIZES.map((size) => ({ value: size, label: size.replace("x", " × ") }))]} /></div>
-                <div className="space-y-1.5"><span className="text-xs font-medium text-zinc-300">图片质量</span><StardustSelect aria-label="图片质量" value={drawing.quality} onChange={(val) => drawing.setQuality(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_QUALITIES.map((quality) => ({ value: quality, label: quality }))]} /></div>
+                <div className="space-y-1.5"><span className="text-xs font-medium text-zinc-300">图片尺寸</span><Select aria-label="图片尺寸" value={drawing.size} onChange={(val) => drawing.setSize(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_SIZES.map((size) => ({ value: size, label: size.replace("x", " × ") }))]} /></div>
+                <div className="space-y-1.5"><span className="text-xs font-medium text-zinc-300">图片质量</span><Select aria-label="图片质量" value={drawing.quality} onChange={(val) => drawing.setQuality(val)} className="w-full" placeholder="自动（服务商默认）" options={[{ value: "", label: "自动（服务商默认）" }, ...STARDUST_DRAWING_QUALITIES.map((quality) => ({ value: quality, label: quality }))]} /></div>
               </div>
               <label className="block space-y-1.5"><span className="text-xs font-medium text-zinc-300">绘图描述</span><textarea aria-label="绘图描述" value={drawing.prompt} onChange={(event) => drawing.setPrompt(event.target.value)} rows={4} placeholder="描述你想生成的画面…" className={input} /></label>
               <div className="flex items-center justify-between gap-3 pt-1">

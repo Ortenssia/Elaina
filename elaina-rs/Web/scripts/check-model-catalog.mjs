@@ -188,22 +188,22 @@ for (const deadline = Date.now() + 3000; Date.now() < deadline && !render().cata
 let groups = render().routeModelGroups("vision_primary");
 assert.deepEqual(groups.filter((group) => group.models.length).map((group) => group.provider), ["Unsaved", 'Second:"[]"']);
 const { ModelRouteSelect, modelChoiceValue } = pure("src/UI/Settings/ModelRouteSelect.tsx");
-const selectFor = (props) => React.Children.toArray(ModelRouteSelect(props).props.children).find((child) => child.type === "select");
+const selectFor = (props) => React.Children.toArray(ModelRouteSelect(props).props.children).find((child) => child.type?.name === "Select");
 const chooser = (key, optional = true) => ({
   name: `${key}_model`, route: runtimeConfig[key], groups: render().routeModelGroups(key), optional,
   onChange: (patch) => render().updateRoute(key, patch),
 });
 runtimeConfig.vision_primary = { provider: "Unsaved", model: "brand-new-model", thinking_mode: "enabled", streaming_tools: true };
-selectFor(chooser("vision_primary")).props.onChange({ target: { value: modelChoiceValue('Second:"[]"', "brand-new-model") } });
+selectFor(chooser("vision_primary")).props.onChange(modelChoiceValue('Second:"[]"', "brand-new-model"));
 assert.deepEqual(runtimeConfig.vision_primary, { provider: 'Second:"[]"', model: "brand-new-model" });
-selectFor(chooser("vision_primary")).props.onChange({ target: { value: "" } });
+selectFor(chooser("vision_primary")).props.onChange("");
 assert.deepEqual(runtimeConfig.vision_primary, { provider: "", model: "" });
 assert.equal(selectFor(chooser("vision_primary")).props.value, "");
-selectFor(chooser("vision_primary")).props.onChange({ target: { value: modelChoiceValue("Unsaved", "brand-new-model") } });
+selectFor(chooser("vision_primary")).props.onChange(modelChoiceValue("Unsaved", "brand-new-model"));
 assert.equal(runtimeConfig.vision_primary.provider, "Unsaved", "disabled features can be re-enabled from any provider");
 runtimeConfig.asr_primary = { provider: "", model: "" };
 const previousPrimary = runtimeConfig.reason_primary;
-selectFor(chooser("reason_primary", false)).props.onChange({ target: { value: "" } });
+selectFor(chooser("reason_primary", false)).props.onChange("");
 assert.equal(runtimeConfig.reason_primary, previousPrimary, "required reasoning route cannot be disabled accidentally");
 runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: oldConnection } };
 assert.deepEqual(render().routeModelGroups("vision_primary").find((group) => group.provider === "Unsaved").models, [], "grouped choices must drop old-source models immediately");
@@ -217,14 +217,14 @@ const voiceHtml = renderToStaticMarkup(React.createElement(ModelRouteSelect, voi
 assert.match(voiceHtml, /模型大类/);
 assert(!voiceHtml.includes("Elaina/ready") && !voiceHtml.includes("voice.ckpt"));
 assert.equal(selectFor(voiceProps).props.value, "Style-Bert-VITS2-JPEXTRA");
-selectFor(voiceProps).props.onChange({ target: { value: "GPT-SoVITS-V2ProPlus" } });
+selectFor(voiceProps).props.onChange("GPT-SoVITS-V2ProPlus");
 assert.deepEqual(voiceSelection, { provider: "GPT-SoVITS-V2ProPlus", model: "voice.ckpt | voice.pth" });
-selectFor(voiceProps).props.onChange({ target: { value: "Style-Bert-VITS2-JPEXTRA" } });
+selectFor(voiceProps).props.onChange("Style-Bert-VITS2-JPEXTRA");
 assert.equal(voiceSelection.model, "Elaina/stale", "rendering/reselecting must not silently replace saved weights");
 
 const unavailable = renderToStaticMarkup(React.createElement(ModelRouteSelect, chooser("vision_primary")));
 assert.match(unavailable, /当前绑定，未在列表中/);
-assert.match(unavailable, /selected=""/);
+assert(unavailable.includes(`data-value="${modelChoiceValue("Unsaved", "brand-new-model").replaceAll('"', "&quot;")}"`), "the unavailable bound route stays the selected value");
 runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: newConnection } };
 render();
 await tick();
@@ -250,24 +250,24 @@ const html = renderToStaticMarkup(React.createElement(SettingsTabGeneral, {
 assert.match(html, /接口地址/);
 assert.match(html, /主推理核心/);
 assert.match(html, /绘图模型/);
-assert.match(html, /<select name="image_primary_model"/);
+assert.match(html, /data-name="image_primary_model"/);
 render().updateRoute("image_primary", { provider: "Unsaved", model: "drawing-model" });
 assert.deepEqual(runtimeConfig.image_primary, { provider: "Unsaved", model: "drawing-model" });
 render().updateRoute("image_primary", { provider: "", model: "" });
 assert.deepEqual(runtimeConfig.image_primary, { provider: "", model: "" });
 assert.match(html, /https:\/\/api.deepseek.com\/models/);
 assert.match(html, /type="password"/);
-assert.match(html, /<select name="vision_primary_model"/);
-assert.match(html, /<optgroup label="Unsaved"/);
-assert.match(html, />不启用<\/option>/);
+assert.match(html, /data-name="vision_primary_model"/);
+assert(render().routeModelGroups("vision_primary").some((group) => group.provider === "Unsaved"), "the route select offers the unsaved connection");
+assert.match(html, />不启用</, "a disabled optional route shows its empty choice");
 assert.doesNotMatch(html, /name="(?:vision_primary|asr_primary|tts_primary)_provider"|<datalist/);
 
 // Lumos roles: unassigned roles follow the chat model and say so.
 assert.match(html, /Lumos 模型分工/);
 for (const key of ["agent_primary", "memory_primary", "narrative_primary"]) {
-  assert.match(html, new RegExp(`<select name="${key}_model"`), `${key} is editable`);
+  assert.match(html, new RegExp(`data-name="${key}_model"`), `${key} is editable`);
 }
-assert.equal((html.match(/>跟随主推理核心<\/option>/g) ?? []).length, 3, "each role offers following the chat model");
+assert.equal((html.match(/>跟随主推理核心</g) ?? []).length, 3, "each unassigned role shows that it follows the chat model");
 assert.equal((html.match(/>跟随主模型</g) ?? []).length, 3, "unassigned roles are labelled, not 未启用");
 assert.match(html, /在线 · 影响回复速度/);
 assert.match(html, /后台 · 可选经济模型/);
