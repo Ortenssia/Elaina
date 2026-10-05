@@ -1,6 +1,6 @@
 # Stardust Workbench Roadmap
 
-Status: planned 2026-10-05; no implementation has started.
+Status: 0.3 complete on main (2026-10-06, release deferred); 0.4 in progress.
 
 Route: Stardust Workbench (魔女工坊) from product version `0.2.0` to `1.0.0`.
 
@@ -702,6 +702,66 @@ Result (2026-10-06):
 - Remaining risks: glyph rendering is judged by the user in the app.
 - Startup sync result: deployed.
 - Commit: `feat(ui): bundle the Noto Serif SC typeface`.
+
+### 0.4 Plan: Conversation Core
+
+Status: planned (2026-10-06); 0.3.0 is complete on main and not released yet
+(the user deferred the release).
+
+Baseline (inspected 2026-10-06):
+
+- Storage is already a tree: `workbench_messages` rows link through
+  `parent_id`; an exchange continues one response through
+  `parent_response_id`, and the responses of one exchange are siblings (one per
+  model). `workbench_assistants` holds settings, display preferences and the
+  output directory; every topic has an assistant.
+- The protocol and UI still speak of chat workspaces (`stardust_chat_workspaces`,
+  `ChatWorkspace`, "聊天区") and threads; 0.3 step 2 deferred the rename.
+- The conversation view renders every exchange of a topic in order and
+  continues from the last exchange's selected response. There is no branch
+  view, regenerate, edit-and-resend, message delete, topic pin or order, draft
+  restore, search, command palette, list virtualization or token usage.
+- Navigation inside 魔女工坊 is the header area select and tool menu.
+
+Steps (each: plan record, verify, update the record, commit; deploy and the
+reliability smoke after every step that changes the app):
+
+1. **Assistants by name.** `ChatWorkspace` becomes `Assistant` in the domain,
+   service, protocol (`BACKEND_PROTOCOL.md`), frontend types, hooks and copy;
+   threads become topics. Behavior does not change.
+2. **Workshop layout.** Inside 魔女工坊 a narrow icon rail (from the module
+   registry) replaces the header select and tool menu; the chat view becomes
+   assistant and topic sidebar | conversation | collapsible right panel
+   (assistant parameters). Radix tooltip, dropdown and dialog primitives
+   arrive with their first users.
+3. **Topic management.** Migration: topic pin and order and a saved draft;
+   create, rename, delete, pin and reorder topics under an assistant; reopen
+   the last topic per assistant and restore unsent drafts after a restart.
+4. **Message tree operations.** Regenerate (a new sibling response), edit and
+   resend (a new sibling exchange under the same parent), choose the active
+   child of a response, delete a message with its subtree; the topic carries
+   its active path. Repository, service and protocol, with tests.
+5. **Branch view.** The conversation renders the active path with a branch
+   switcher and the step 4 actions; `react-virtuoso` virtualizes the list;
+   streaming appends without layout jumps.
+6. **`@` models.** A `cmdk` combobox in the composer picks the models of one
+   turn; their answers arrive as siblings and one is chosen explicitly.
+7. **Search and command palette.** A trigram index over message text, a
+   search scope and `Ctrl+K` (`cmdk`): registry commands, topics and message
+   hits; opening a hit switches to its branch and scrolls to it.
+8. **Token usage and shortcuts.** Provider-reported usage is stored per
+   response and shown; keyboard shortcuts for new topic, palette, composer
+   focus, regenerate and stop. Acceptance pass over 0.4.
+
+Verification: `cargo check --workspace --tests`; focused `elaina-core` tests on
+isolated schemas; Web build with all gates; the chat, message and workbench
+suites updated as the UI changes (plus `check:lumos-ui` where shared controls
+change); deploy; the reliability smoke with Workbench flags extended per step.
+Visual layout and ergonomics are judged by the user.
+
+Rollback/follow-up risks: steps 2 and 5 rewrite most of the chat view, so the
+rendered chat suite is rewritten with them; migrations only add columns or
+indexes and an older executable ignores them.
 
 ## Friction Log
 
