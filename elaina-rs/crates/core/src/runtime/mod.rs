@@ -242,10 +242,8 @@ impl AppRuntime {
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
         };
-        // Chat is composed when PostgreSQL Workbench storage is attached.
-        runtime.stardust.compose_resources(
-            crate::service::stardust::resources::StardustResourcesService::new(project_root),
-        );
+        // Chat and resources are composed when PostgreSQL Workbench storage is
+        // attached.
         let drawing_config = runtime.config.clone();
         runtime.stardust.compose_drawing(
             crate::service::stardust::drawing::StardustDrawingService::new(

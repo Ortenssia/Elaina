@@ -1,5 +1,6 @@
 //! Real drawing commands, restricted to the disposable reliability root.
-use super::stardust_workbench::{command, memory_domain_snapshot, rejected, write};
+use super::stardust_resources::stored_resources;
+use super::stardust_workbench::{command, memory_domain_snapshot, rejected, stored_chat, write};
 use crate::infra::database::json_stardust_drawing::{hash, JsonStardustDrawingStore};
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::{command::CommandKind, new_protocol_id, stardust_drawing::*};
@@ -186,13 +187,6 @@ async fn start(
     owned.push(job.id.clone());
     Ok(job)
 }
-fn optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
 async fn run_inner(
     runtime: &AppRuntime,
     root: &Path,
@@ -202,9 +196,7 @@ async fn run_inner(
 ) -> Result<Value> {
     let memory_before = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
     let characters_before = serde_json::to_value(runtime.repo.get_all_character_states()?)?;
-    let workbench = root.join("Data/Runtime/Stardust/workbench.json");
-    let resources = root.join("Data/Runtime/Stardust/resources/catalog.json");
-    let unrelated_before = (optional_bytes(&workbench)?, optional_bytes(&resources)?);
+    let unrelated_before = (stored_chat(runtime)?, stored_resources(runtime)?);
     let mut server = Server::new().await?;
     let old = baseline
         .providers
@@ -443,7 +435,7 @@ async fn run_inner(
     require(
         memory_domain_snapshot(memory_after) == memory_domain_snapshot(memory_before)
             && serde_json::to_value(runtime.repo.get_all_character_states()?)? == characters_before
-            && unrelated_before == (optional_bytes(&workbench)?, optional_bytes(&resources)?),
+            && unrelated_before == (stored_chat(runtime)?, stored_resources(runtime)?),
         "drawing changed other owner/workspace records",
     )?;
     let mut current = serde_json::to_value(runtime.current_runtime_config())?;

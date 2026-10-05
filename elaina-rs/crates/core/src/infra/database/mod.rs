@@ -4,7 +4,6 @@ pub mod json_conversation;
 pub mod json_stardust_agent;
 pub mod json_stardust_code;
 pub mod json_stardust_drawing;
-pub mod json_stardust_resources;
 pub mod models;
 pub mod postgres;
 pub mod postgres_activity;

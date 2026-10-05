@@ -523,8 +523,8 @@ mod tests {
     #[test]
     fn owned_resource_tools_use_paging_immutable_revision_and_real_lexical_citations() {
         let root = std::env::temp_dir().join(new_protocol_id("elaina-agent-resource-test"));
-        std::fs::create_dir(&root).unwrap();
-        let resources = StardustResourcesService::new(&root).unwrap();
+        let store = crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new_for_tests().unwrap();
+        let resources = StardustResourcesService::new(Arc::new(store), &root).unwrap();
         let note = resources
             .create_note("Test source", "alpha first\nbeta second\ngamma third")
             .unwrap();

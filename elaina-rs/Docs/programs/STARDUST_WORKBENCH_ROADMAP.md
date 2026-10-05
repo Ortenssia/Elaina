@@ -723,7 +723,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 4: Materials Cutover
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: files, notes and knowledge bases move from
 `infra/database/json_stardust_resources.rs` to PostgreSQL plus a shared
@@ -778,7 +778,30 @@ Rollback/follow-up risks: no live resource data exists, so rollback is the
 previous executable. A failed database write after new blobs were created
 removes those blobs; unreferenced blobs from crashes are collected later.
 
-Result: pending.
+Result (2026-10-05):
+
+- Changed: migration 0006 and `postgres_workbench/resources.rs` replace
+  `json_stardust_resources.rs`; `infra/blob_store.rs` keeps document and image
+  originals in `Data/Runtime/Stardust/blobs/`; pure rules and the tokenizer
+  live in `domain/stardust/resources.rs`. Content, search and chat context read
+  one repeatable-read snapshot. Count and quota caps are gone; a query matching
+  more than 8192 chunks is rejected.
+- Deviations: chunks store `search_text`, lowercased by the tokenizer's own
+  mapping, because PostgreSQL `lower()` differs for some characters; the
+  trigram index is on that column. A failed database write does not remove a
+  blob it created (another resource may hold the same content); a retry reuses
+  it. Notes write no blob: their original is their text, checked by hash.
+- Acceptance: rejections and the drawing isolation check compare stored state.
+- Verified: `cargo check --workspace --tests` (no new warnings); 60 tests
+  (blob store, domain, repository, resources service including a test that
+  pre-filtered search ranks exactly like a full scan, workbench chat and
+  resource suites, agent resource tools, bootstrap); Web build with all gates.
+- Real-run result: the bootstrap test applied `0006_workbench_resources` to the
+  live database (tables empty). The deployed exe's `--reliability-smoke` passed
+  on the first run (`ok: true`; all 16 resource checks). The empty legacy
+  `Data/Runtime/Stardust/resources/` directory was removed.
+- Startup sync result: deployed before the smoke.
+- Commit: `feat(workbench): move materials to PostgreSQL and a blob store`.
 
 ## Friction Log
 

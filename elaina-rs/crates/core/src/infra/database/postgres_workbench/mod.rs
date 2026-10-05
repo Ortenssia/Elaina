@@ -1,10 +1,12 @@
 //! PostgreSQL persistence for the Stardust Workbench. `chat` stores topics and
-//! messages; `assistants` stores the chat workspace catalog. Every mutation
-//! runs in one transaction together with its revision bump.
+//! messages; `assistants` stores the chat workspace catalog; `resources`
+//! stores files, notes and knowledge bases. Every mutation runs in one
+//! transaction together with its revision bump.
 
 pub mod assistants;
 pub mod chat;
 pub mod import;
+pub mod resources;
 
 use std::sync::Arc;
 

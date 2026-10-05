@@ -296,6 +296,14 @@ impl super::AppRuntime {
                 }),
                 self.event_bus.clone(),
             ));
+        self.stardust.compose_resources(StardustResourcesService::new(
+            store.clone(),
+            &project_root
+                .join("Data")
+                .join("Runtime")
+                .join("Stardust")
+                .join("blobs"),
+        ));
         if let (Ok(chat), Ok(resources)) =
             (self.stardust.workbench_chat(), self.stardust.resources())
         {

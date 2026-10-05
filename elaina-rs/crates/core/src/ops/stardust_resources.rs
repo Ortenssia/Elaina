@@ -1,7 +1,7 @@
 //! Resource acceptance only inside the reliability harness's disposable root.
 use super::stardust_workbench::{
-    answer, command, memory_domain_snapshot, read_thread, rejected, rejected_chat, send, settled,
-    write, Server,
+    answer, command, memory_domain_snapshot, read_thread, rejected_chat, rejected_unchanged, send,
+    settled, write, Server,
 };
 use crate::domain::stardust::resources::*;
 use crate::domain::stardust::workbench::ChatThread;
@@ -29,6 +29,15 @@ fn reference(record: &ResourceRecord) -> ResourceRef {
         id: record.id.clone(),
         revision: record.current_revision,
     }
+}
+/// Live resources and knowledge bases, for "a rejected command changed
+/// nothing" checks.
+pub(super) fn stored_resources(runtime: &AppRuntime) -> Result<Value> {
+    let resources = runtime.stardust.resources()?;
+    Ok(json!({
+        "resources": resources.list_resources()?,
+        "knowledge": resources.list_knowledge()?,
+    }))
 }
 fn text(message: &Value) -> &str {
     message["content"]
@@ -110,14 +119,8 @@ async fn run_inner(
             }),
         "keyword result lacked explicit membership/provenance",
     )?;
-    let catalog = root
-        .join("Data")
-        .join("Runtime")
-        .join("Stardust")
-        .join("resources")
-        .join("catalog.json");
-    rejected(runtime,&catalog,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":"!"})).await?;
-    rejected(runtime,&catalog,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":STANDARD.encode(b"not a PNG")})).await?;
+    rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":"!"}),stored_resources).await?;
+    rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":STANDARD.encode(b"not a PNG")}),stored_resources).await?;
     let models = json!([{"provider":"fixture","model":"resource-a"},{"provider":"fixture","model":"resource-b"}]);
     let chat:ChatThread=serde_json::from_value(write(runtime,json!({"action":"stardust_chat_create","purpose":"chat","title":"Native source comparison","settings":{"models":models,"systemPrompt":"RESOURCE_ONLY_SYSTEM","maxContextMessages":40}})).await?)?;
     owned_threads.push(chat.id.clone());
@@ -190,7 +193,7 @@ async fn run_inner(
         changed.current_revision == 2 && changed.revisions[0].display_name == "Original note title",
         "old note title changed after save",
     )?;
-    rejected(runtime,&catalog,json!({"action":"stardust_resource_note_save","resource_id":note.id,"expected_revision":1,"text":"STALE_MUST_NOT_SAVE"})).await?;
+    rejected_unchanged(runtime,json!({"action":"stardust_resource_note_save","resource_id":note.id,"expected_revision":1,"text":"STALE_MUST_NOT_SAVE"}),stored_resources).await?;
     let pinned:KnowledgeSearchResult=serde_json::from_value(read(runtime,json!({"scope":"stardust_knowledge_search","knowledge_base_id":knowledge.id,"expected_revision":1,"query":"NATIVE_NOTE_ORIGINAL","limit":6})).await?)?;
     require(
         pinned
@@ -205,7 +208,7 @@ async fn run_inner(
         updated.revision == 2,
         "membership update did not create revision",
     )?;
-    rejected(runtime,&catalog,json!({"action":"stardust_knowledge_update","knowledge_base_id":knowledge.id,"expected_revision":1,"name":"stale corpus","members":[]})).await?;
+    rejected_unchanged(runtime,json!({"action":"stardust_knowledge_update","knowledge_base_id":knowledge.id,"expected_revision":1,"name":"stale corpus","members":[]}),stored_resources).await?;
     for resource in [&document, &changed, &image] {
         let deleted:ResourceRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_resource_delete","resource_id":resource.id,"expected_revision":resource.current_revision})).await?)?;
         require(
@@ -263,7 +266,10 @@ async fn run_inner(
         settled(runtime, &translation.id).await?.exchanges[0].responses[0].text == "星尘",
         "translation output changed",
     )?;
-    let reopened = StardustResourcesService::new(root)?;
+    let reopened = StardustResourcesService::new(
+        runtime.stardust.workbench_store()?,
+        &root.join("Data").join("Runtime").join("Stardust").join("blobs"),
+    )?;
     require(
         reopened.read_content(&note.id, Some(1), false)?.text == original_note.text
             && reopened.image_bytes(&snapshot.images[0])? == pixels,
@@ -318,7 +324,7 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
     require(
         runtime.stardust.resources()?.list_resources()?.is_empty()
             && runtime.stardust.resources()?.list_knowledge()?.is_empty(),
-        "resource fixture requires an empty owned catalog",
+        "resource fixture requires an empty owned resource store",
     )?;
     let baseline = load_runtime_config(&root.join("Config"))?;
     let mut owned_threads = Vec::new();

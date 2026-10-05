@@ -243,7 +243,16 @@ pub(super) fn stored_chat(runtime: &AppRuntime) -> Result<Value> {
     Ok(Value::Array(topics))
 }
 pub(super) async fn rejected_chat(runtime: &AppRuntime, payload: Value) -> Result<()> {
-    let before = stored_chat(runtime)?;
+    rejected_unchanged(runtime, payload, stored_chat).await
+}
+/// Dispatches a write that must fail and checks that `stored` reads the same
+/// state before and after it.
+pub(super) async fn rejected_unchanged(
+    runtime: &AppRuntime,
+    payload: Value,
+    stored: fn(&AppRuntime) -> Result<Value>,
+) -> Result<()> {
+    let before = stored(runtime)?;
     let result = runtime
         .dispatch(
             AppCommand::new(
@@ -260,8 +269,8 @@ pub(super) async fn rejected_chat(runtime: &AppRuntime, payload: Value) -> Resul
         "invalid send succeeded",
     )?;
     require(
-        stored_chat(runtime)? == before,
-        "rejected send mutated stored history",
+        stored(runtime)? == before,
+        "rejected command mutated stored state",
     )
 }
 

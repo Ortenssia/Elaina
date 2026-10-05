@@ -1,38 +1,66 @@
 use super::StardustResourcesService;
 use crate::domain::stardust::resources::*;
+use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::interface::stardust_resources::StardustResourceContext;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-struct Fixture(PathBuf);
+/// An isolated database schema plus a temporary blob directory. A new
+/// service over the same store stands for an application restart.
+struct Fixture {
+    root: PathBuf,
+    store: Arc<PostgresWorkbenchRepository>,
+}
 impl Fixture {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(crate::interface::new_protocol_id("stardust-resources-test"));
-        std::fs::create_dir_all(&root).unwrap();
-        Self(root)
+        Self {
+            root: std::env::temp_dir()
+                .join(crate::interface::new_protocol_id("stardust-resources-test")),
+            store: Arc::new(PostgresWorkbenchRepository::new_for_tests().unwrap()),
+        }
     }
-    fn service(&self) -> std::sync::Arc<StardustResourcesService> {
-        StardustResourcesService::new(&self.0).unwrap()
+    fn service(&self) -> Arc<StardustResourcesService> {
+        StardustResourcesService::new(self.store.clone(), &self.blob_dir()).unwrap()
     }
-    fn resources(&self) -> PathBuf {
-        self.0
-            .join("Data")
-            .join("Runtime")
-            .join("Stardust")
-            .join("resources")
-    }
-    fn catalog(&self) -> PathBuf {
-        self.resources().join("catalog.json")
+    fn blob_dir(&self) -> PathBuf {
+        self.root.join("blobs")
     }
     fn blobs(&self) -> usize {
-        std::fs::read_dir(self.resources().join("blobs"))
-            .unwrap()
-            .count()
+        std::fs::read_dir(self.blob_dir()).unwrap().count()
+    }
+    /// Every live record in full, for "nothing changed" checks.
+    fn stored(&self, service: &StardustResourcesService) -> Value {
+        let resources = service.list_resources().unwrap();
+        let records: Vec<_> = resources
+            .iter()
+            .map(|summary| service.read_resource(&summary.id).unwrap())
+            .collect();
+        json!({
+            "resources": resources,
+            "records": records,
+            "knowledge": service.list_knowledge().unwrap(),
+        })
+    }
+    /// Makes every new resource revision fail inside the database.
+    fn reject_revisions(&self, rejected: bool) {
+        self.store
+            .execute_for_tests(if rejected {
+                "CREATE FUNCTION reject_revisions() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ BEGIN RAISE EXCEPTION 'resource storage unavailable'; END $$;
+                 CREATE TRIGGER reject_revisions BEFORE INSERT ON workbench_resource_revisions
+                 FOR EACH ROW EXECUTE FUNCTION reject_revisions();"
+            } else {
+                "DROP TRIGGER reject_revisions ON workbench_resource_revisions;
+                 DROP FUNCTION reject_revisions();"
+            })
+            .unwrap();
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 fn reference(record: &ResourceRecord) -> ResourceRef {
@@ -63,15 +91,18 @@ fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete()
         .save_note(&first.id, 1, Some("new title"), "edited green pulsar")
         .unwrap();
     assert_eq!(second.current_revision, 2);
-    let before = std::fs::read(fixture.catalog()).unwrap();
-    let blobs = fixture.blobs();
+    let before = fixture.stored(&service);
     assert!(service
         .save_note(&first.id, 1, None, "stale write")
         .is_err());
-    assert_eq!(std::fs::read(fixture.catalog()).unwrap(), before);
-    assert_eq!(fixture.blobs(), blobs);
+    assert_eq!(fixture.stored(&service), before);
+    assert_eq!(fixture.blobs(), 0, "notes wrote blobs");
     let old = service.read_content(&first.id, Some(1), true).unwrap();
     assert_eq!(old.text, "  amber quantum\n银河观测记录\n ");
+    assert_eq!(
+        old.original_base64.as_deref(),
+        Some(base64_of(old.text.as_bytes()).as_str())
+    );
     assert_eq!(old.revision.display_name, "original title");
     assert_eq!(old.resource.display_name, "new title");
     let search = service
@@ -138,57 +169,78 @@ fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete()
     assert!(reopened.list_knowledge().unwrap().is_empty());
 }
 
-#[test]
-fn failed_catalog_replace_preserves_cache_blobs_and_original_bytes() {
+#[tokio::test]
+async fn failed_database_writes_leave_records_and_content_unchanged() {
     let fixture = Fixture::new();
     let service = fixture.service();
     let note = service.create_note("durable", "unchanged source").unwrap();
-    let saved = std::fs::read(fixture.catalog()).unwrap();
-    let blobs = fixture.blobs();
-    let backup = fixture.resources().join("catalog-backup.json");
-    std::fs::rename(fixture.catalog(), &backup).unwrap();
-    std::fs::create_dir(fixture.catalog()).unwrap();
+    let before = fixture.stored(&service);
+    fixture.reject_revisions(true);
     assert!(service
         .save_note(&note.id, 1, Some("unpublished"), "new uncommitted bytes")
         .is_err());
-    assert_eq!(std::fs::read(&backup).unwrap(), saved);
-    assert_eq!(fixture.blobs(), blobs);
+    assert!(service
+        .create_note("rejected", "never stored")
+        .is_err());
+    assert!(service
+        .import_file("rejected.txt", Some("text/plain"), b"orphan bytes".to_vec())
+        .await
+        .is_err());
+    assert_eq!(fixture.stored(&service), before);
     let retained = service.read_content(&note.id, None, false).unwrap();
     assert_eq!(retained.revision.revision, 1);
     assert_eq!(retained.text, "unchanged source");
     assert_eq!(retained.resource.display_name, "durable");
-    std::fs::remove_dir(fixture.catalog()).unwrap();
-    std::fs::rename(backup, fixture.catalog()).unwrap();
-    let reopened = fixture.service();
+    fixture.reject_revisions(false);
+    // The failed import left its content-addressed blob; a retry reuses it.
+    let blobs = fixture.blobs();
+    let retried = service
+        .import_file("retried.txt", Some("text/plain"), b"orphan bytes".to_vec())
+        .await
+        .unwrap();
+    assert_eq!(fixture.blobs(), blobs);
     assert_eq!(
-        reopened.read_content(&note.id, None, false).unwrap().text,
+        fixture
+            .service()
+            .read_content(&retried.id, None, true)
+            .unwrap()
+            .original_base64,
+        Some(base64_of(b"orphan bytes"))
+    );
+    assert_eq!(
+        fixture
+            .service()
+            .read_content(&note.id, None, false)
+            .unwrap()
+            .text,
         "unchanged source"
     );
 }
 
-#[test]
-fn corrupt_catalog_or_blob_is_an_error_without_empty_reset() {
+#[tokio::test]
+async fn tampered_original_is_an_error_without_losing_records_or_text() {
     let fixture = Fixture::new();
     let service = fixture.service();
-    let note = service
-        .create_note("corruption", "retained content")
+    let document = service
+        .import_file("source.txt", Some("text/plain"), b"retained content".to_vec())
+        .await
         .unwrap();
-    let catalog = std::fs::read(fixture.catalog()).unwrap();
-    std::fs::write(fixture.catalog(), b"{not valid json").unwrap();
-    assert!(StardustResourcesService::new(&fixture.0).is_err());
+    let blob = fixture
+        .blob_dir()
+        .join(format!("{}.blob", document.revisions[0].content_hash));
+    std::fs::write(&blob, b"tampered content").unwrap();
+    assert!(service.read_content(&document.id, None, true).is_err());
     assert_eq!(
-        std::fs::read(fixture.catalog()).unwrap(),
-        b"{not valid json"
+        service
+            .read_content(&document.id, None, false)
+            .unwrap()
+            .text,
+        "retained content"
     );
-    std::fs::write(fixture.catalog(), &catalog).unwrap();
-    let blob = fixture.resources().join("blobs").join(format!(
-        "{}.blob",
-        note.revisions[0].text_hash.as_ref().unwrap()
-    ));
-    std::fs::write(&blob, b"tampered").unwrap();
-    assert!(service.read_content(&note.id, None, false).is_err());
-    assert_eq!(std::fs::read(fixture.catalog()).unwrap(), catalog);
-    assert_eq!(service.read_resource(&note.id).unwrap().current_revision, 1);
+    assert_eq!(
+        service.read_resource(&document.id).unwrap().current_revision,
+        1
+    );
 }
 
 #[test]
@@ -221,48 +273,14 @@ fn concurrent_note_saves_admit_one_revision_and_preserve_loser_bytes() {
         .read_content(&note.id, None, false)
         .unwrap();
     assert_eq!(current.revision.revision, 2);
+    assert_eq!(current.resource.revisions.len(), 2);
     assert!(matches!(
         current.text.as_str(),
         "first contender" | "second contender"
     ));
-    assert_eq!(fixture.blobs(), 4, "the rejected CAS contender wrote blobs");
     assert_eq!(
         service.read_content(&note.id, Some(1), false).unwrap().text,
         "starting text"
-    );
-}
-
-#[test]
-fn blob_quota_failure_keeps_catalog_and_existing_content() {
-    let fixture = Fixture::new();
-    let service = fixture.service();
-    let note = service.create_note("quota", "existing source").unwrap();
-    let catalog = std::fs::read(fixture.catalog()).unwrap();
-    let large = fixture
-        .resources()
-        .join("blobs")
-        .join("owned-quota-fixture.blob");
-    std::fs::File::create(&large)
-        .unwrap()
-        .set_len(256 * 1024 * 1024 + 1)
-        .unwrap();
-    assert!(service
-        .create_note("rejected", "would exceed quota")
-        .is_err());
-    assert_eq!(std::fs::read(fixture.catalog()).unwrap(), catalog);
-    assert_eq!(
-        service.read_content(&note.id, None, false).unwrap().text,
-        "existing source"
-    );
-    assert!(StardustResourcesService::new(&fixture.0).is_err());
-    std::fs::remove_file(large).unwrap();
-    assert_eq!(
-        fixture
-            .service()
-            .read_content(&note.id, None, false)
-            .unwrap()
-            .text,
-        "existing source"
     );
 }
 
@@ -317,6 +335,100 @@ fn real_keyword_ranking_has_stable_provenance_and_no_semantic_claim() {
     assert_eq!(snapshot.resources, vec![reference(&astronomy)]);
 }
 
+/// The ranking before candidate pre-filtering: every chunk of every member is
+/// tokenized and scored.
+fn full_scan_ranking(
+    service: &StardustResourcesService,
+    members: &[ResourceRef],
+    collection: (&str, u64),
+    query: &str,
+    limit: usize,
+) -> Vec<(String, String)> {
+    let terms: HashSet<_> = tokens(query).into_iter().collect();
+    let mut chunks = Vec::new();
+    let mut frequency: HashMap<String, usize> = HashMap::new();
+    for member in members {
+        let content = service
+            .read_content(&member.id, Some(member.revision), false)
+            .unwrap();
+        for (index, chunk) in chunk_pages(&content.pages).into_iter().enumerate() {
+            let mut hits: HashMap<String, usize> = HashMap::new();
+            for token in tokens(&chunk.text) {
+                if terms.contains(&token) {
+                    *hits.entry(token).or_insert(0) += 1;
+                }
+            }
+            for term in hits.keys() {
+                *frequency.entry(term.clone()).or_insert(0) += 1;
+            }
+            let citation = format!(
+                "{}-r{}-p{}-{}-r{}-c{}",
+                member.id,
+                member.revision,
+                chunk.page.unwrap_or(0),
+                collection.0,
+                collection.1,
+                index
+            );
+            chunks.push((citation, hits));
+        }
+    }
+    let count = chunks.len() as f64;
+    let mut ranked: Vec<(f64, String)> = chunks
+        .into_iter()
+        .filter(|(_, hits)| !hits.is_empty())
+        .map(|(citation, hits)| {
+            let score = hits
+                .iter()
+                .map(|(term, hits)| {
+                    let rarity = ((count + 1.0) / (frequency[term] as f64 + 1.0)).ln() + 1.0;
+                    rarity * (1.0 + ((*hits).min(8) as f64).ln())
+                })
+                .sum();
+            (score, citation)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    ranked.truncate(limit);
+    ranked
+        .into_iter()
+        .map(|(score, citation)| (format!("{score:.12}"), citation))
+        .collect()
+}
+
+#[test]
+fn prefiltered_search_ranks_exactly_like_a_full_scan() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    let texts = [
+        format!("cat category\n{}\ncat cat dog", "filler words ".repeat(120)),
+        "Category theory has no feline; concatenate strings.".to_string(),
+        "银河观测站记录银河与恒星。CAT and DOG sleep.".to_string(),
+        format!("{}\nΣΟΦΙΑ dog dog dog", "unrelated text ".repeat(90)),
+        "nothing relevant here at all".to_string(),
+    ];
+    let members: Vec<ResourceRef> = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            reference(&service.create_note(&format!("note {index}"), text).unwrap())
+        })
+        .collect();
+    let kb = service.create_knowledge("corpus", members.clone()).unwrap();
+    for query in ["cat dog", "银河 恒星", "category", "σοφια dog", "absent", "cat"] {
+        let expected = full_scan_ranking(&service, &members, (&kb.id, 1), query, 12);
+        let actual: Vec<String> = service
+            .search(&kb.id, Some(1), query, 12)
+            .unwrap()
+            .excerpts
+            .into_iter()
+            .map(|excerpt| excerpt.citation_id)
+            .collect();
+        let expected: Vec<String> = expected.into_iter().map(|(_, citation)| citation).collect();
+        assert_eq!(actual, expected, "ranking differs for {query:?}");
+    }
+}
+
 #[test]
 fn direct_context_budget_rejects_without_truncation_and_keyword_retrieval_still_works() {
     let fixture = Fixture::new();
@@ -351,14 +463,14 @@ fn direct_context_budget_rejects_without_truncation_and_keyword_retrieval_still_
     assert!(context.excerpts[0].text.starts_with("rareword"));
     assert!(context.excerpts[0].text.chars().count() <= 1024);
     assert!(service.search(&kb.id, None, &"x".repeat(4097), 6).is_err());
-    let saved = std::fs::read(fixture.catalog()).unwrap();
+    let saved = fixture.stored(&service);
     assert!(service
         .create_note("oversized", &"x".repeat(MAX_TEXT_BYTES + 1))
         .is_err());
-    assert_eq!(std::fs::read(fixture.catalog()).unwrap(), saved);
     assert!(service
         .create_knowledge("duplicate", vec![reference(&note), reference(&note)])
         .is_err());
+    assert_eq!(fixture.stored(&service), saved);
 }
 
 #[tokio::test]
@@ -397,7 +509,11 @@ async fn image_originals_are_real_and_historical_refs_survive_tombstones() {
     let mut forged = snapshot.images[0].clone();
     forged.blob_hash = "0".repeat(64);
     assert!(reopened.image_bytes(&forged).is_err());
-    assert!(!fixture.0.join("display-name.png").exists());
+    assert!(!fixture.root.join("display-name.png").exists());
+}
+fn base64_of(bytes: &[u8]) -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.encode(bytes)
 }
 fn png() -> Vec<u8> {
     use std::io::Write;
