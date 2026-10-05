@@ -1036,6 +1036,66 @@ Result (2026-10-05):
 - Commits: `refactor(companion): remove the coding-agent stack`,
   `refactor(settings): remove the coding-agent tab and client`.
 
+### 0.3 Step 7: Frontend Module Registry
+
+Status: in progress (2026-10-05).
+
+Scope: the Stardust shell (`Web/src/UI/DialoguePlatform.tsx`) renders its
+areas, tool menu, area cards and module views only from a module registry, and
+each module view is a lazily imported chunk. The visible UI and its
+`data-stardust-*` hooks stay as they are; the 魔女工坊 icon rail is 0.4 work.
+
+Baseline (checked 2026-10-05): the shell hard-codes 11 modules (9 in 魔女工坊,
+2 in 时空乱流), keeps seven visited/busy state pairs plus three hand-written
+"any busy" conditions (close guard, Escape, close button), renders the games
+picker and running game inline, and statically imports every workspace. The
+`DialoguePlatform` chunk is 929.74 kB (269.17 kB gzip); `index` is 568.99 kB.
+All six rendered suites (`check:stardust-{workbench,chat,resources,drawing,agent,code}`)
+pass.
+
+Design:
+
+- `Web/src/UI/stardust/moduleRegistry.tsx` declares the two areas and every
+  module: id, area, name, icon, description, its view, `keepAlive` and
+  `lockNavigationWhileBusy`. A view is a lazily imported component receiving
+  `{ moduleId, onBusyChange }`; modules that share a view (files, knowledge,
+  notes) share one mounted instance, so the resource mode switches without
+  losing state, as today. Command-palette commands and per-module settings
+  sections join the entry when their consumers land (0.4), so no field is
+  declared without a user.
+- Policies stay as today: chat, translation, resources, drawing, Agent, Agent
+  Code and global settings mount on first visit and stay mounted (hidden);
+  演绎篇章 and 游戏 mount only while open; a busy 演绎篇章 blocks every
+  navigation; any busy view blocks closing, the native close and Escape.
+- The shell keeps one visited set and one busy set keyed by view, with stable
+  per-view busy callbacks, and wraps views in `Suspense`.
+- The games picker and running game move into `StardustActivitiesWorkspace.tsx`;
+  its "back to games" is an in-view button. Leaving 游戏 now returns to
+  时空乱流 in one Escape instead of first passing through the picker.
+- `scripts/check-stardust-platform.mjs` asserts registry invariants (unique
+  ids, area membership, lazily imported views only, keep-alive and
+  navigation-lock policies, no workspace import or module id literal in the
+  shell) in place of the per-tool regexes.
+
+Affected surfaces: new `Web/src/UI/stardust/moduleRegistry.tsx` and
+`Web/src/UI/StardustActivitiesWorkspace.tsx`; `Web/src/UI/DialoguePlatform.tsx`;
+`Web/scripts/check-stardust-platform.mjs`.
+
+Path/OS compatibility check: frontend only; no path or platform code.
+
+Verification: Web build with all gates; the six rendered suites; bundle sizes
+before and after; deploy to Startup and the reliability smoke (embedded assets).
+
+Commit cadence: one commit (`refactor(stardust): render the shell from a
+module registry`) after verification and this record's result.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: rollback is the previous commit. A module view now
+loads on first open, so the first visit shows a short loading state.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
