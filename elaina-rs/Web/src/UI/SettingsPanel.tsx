@@ -18,7 +18,6 @@ import type {
   SettingsMemorySection,
   SettingsSecuritySection,
   SettingsAppearanceSection,
-  SettingsCodingAgentSection,
   SettingsSystemSection,
   SettingsLumosSection,
 } from "../Service/settings/settingsSectionTypes";
@@ -26,7 +25,6 @@ import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
 import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
-import { SettingsTabCodingAgent } from "./Settings/SettingsTabCodingAgent";
 import { SettingsTabLumosHub } from "./Settings/SettingsTabLumosHub";
 import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
 import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
@@ -73,7 +71,6 @@ export interface SettingsSections {
   memory: SettingsMemorySection;
   security: SettingsSecuritySection;
   appearance: SettingsAppearanceSection;
-  codingAgent: SettingsCodingAgentSection;
   system: SettingsSystemSection;
   lumos: SettingsLumosSection;
 }
@@ -145,39 +142,10 @@ function renderTabContent(
 
   const {
     models, providers, tts, memory, security, appearance,
-    codingAgent, system, lumos,
+    system, lumos,
   } = sections;
 
   switch (tab) {
-    case "coding":
-      return (
-        <SettingsTabCodingAgent
-          developerMode={developerMode}
-          codingAgentSessions={codingAgent.codingAgentSessions}
-          codingAgentSessionsStatus={codingAgent.codingAgentSessionsStatus}
-          codingAgentSessionsError={codingAgent.codingAgentSessionsError}
-          codingAgentSessionDetail={codingAgent.codingAgentSessionDetail}
-          codingAgentDiff={codingAgent.codingAgentDiff}
-          codingAgentArtifacts={codingAgent.codingAgentArtifacts}
-          startSessionForm={codingAgent.startSessionForm}
-          sendMessageForm={codingAgent.sendMessageForm}
-          approveStepForm={codingAgent.approveStepForm}
-          onRefreshCodingAgentSessions={codingAgent.refreshCodingAgentSessions}
-          onInspectCodingAgentSession={codingAgent.inspectCodingAgentSession}
-          onStartCodingAgentSession={codingAgent.openStartSessionForm}
-          onCancelCodingAgentSession={codingAgent.cancelCodingAgentSession}
-          onDiscardCodingAgentSession={codingAgent.discardCodingAgentSession}
-          onSendCodingAgentMessage={codingAgent.openSendMessageForm}
-          onApproveCodingAgentStep={codingAgent.openApproveStepForm}
-          onSubmitStartSession={codingAgent.submitStartSession}
-          onCloseStartSessionForm={codingAgent.closeStartSessionForm}
-          onSubmitSendMessage={codingAgent.submitSendMessage}
-          onCloseSendMessageForm={codingAgent.closeSendMessageForm}
-          onSubmitApproveStep={codingAgent.submitApproveStep}
-          onCloseApproveStepForm={codingAgent.closeApproveStepForm}
-        />
-      );
-
     case "life":
       return runtimeConfig ? (
         <SettingsTabLumosHub

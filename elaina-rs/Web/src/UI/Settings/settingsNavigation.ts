@@ -108,15 +108,6 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
     subtitle: "统一管理 Elaina 的心智状态、主动行为、演绎风格、关系与声音。",
     visibility: "default",
   },
-  coding: {
-    key: "coding",
-    label: "编程代理",
-    hint: "代码助手、会话与规划",
-    sigil: "💻",
-    title: "编程代理",
-    subtitle: "管理自动编程会话、审查操作与代码差异。",
-    visibility: "advanced",
-  },
 };
 
 // ── Chapter definitions ─────────────────────────────────────────────
@@ -141,6 +132,6 @@ export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
 
 export const ADVANCED_CHAPTER: ChapterDefinition = {
   title: "高级 / 开发者",
-  hint: "系统、Lumos 与编程",
-  tabs: ["system", "coding"],
+  hint: "系统与诊断",
+  tabs: ["system"],
 };

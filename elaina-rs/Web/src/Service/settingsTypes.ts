@@ -1,7 +1,6 @@
 import type { ClearMemoryPayload } from "./commandBus";
 
 export const SETTINGS_TAB_KEYS = [
-  "coding",
   "life",
   "system",
   "models",

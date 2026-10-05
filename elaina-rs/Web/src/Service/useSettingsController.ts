@@ -9,7 +9,6 @@ import {
 import type { SettingsTab } from "./settingsTypes";
 import { normalizeRuntimeConfig, type TtsProviderMatrixEntry } from "./tts";
 import { useAppearanceSettings } from "./settings/appearanceSettings";
-import { useCodingAgentSettings } from "./settings/codingAgentSettings";
 import { useLumosSettings } from "./settings/lumosSettings";
 import { useSettingsAutosave } from "./settings/useSettingsAutosave";
 import { useMemorySettings } from "./settings/memorySettings";
@@ -106,12 +105,6 @@ export const useSettingsController = ({
     showSystemNotice,
   });
 
-  const codingAgent = useCodingAgentSettings({
-    platformCompatibility,
-    showSystemNotice,
-    confirmAction,
-  });
-
   const system = useSystemSettings({
     showSystemNotice,
   });
@@ -128,7 +121,6 @@ export const useSettingsController = ({
     { name: "安全审计", refresh: () => settingsReads.read("安全审计", () => commandBus.getSecurityAuditLog(), security.setSecurityAuditLog) },
     { name: "安全授权", refresh: () => settingsReads.read("安全授权", () => commandBus.getSecurityGrants(), security.setSecurityGrants) },
     { name: "记忆统计", refresh: () => settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)) },
-    { name: "Coding Agents", refresh: codingAgent.loadCodingAgentSessions },
   ]);
 
   const refreshAll = async () => {
@@ -270,7 +262,6 @@ export const useSettingsController = ({
     memory,
     security,
     appearance,
-    codingAgent,
     system,
     lumos,
 

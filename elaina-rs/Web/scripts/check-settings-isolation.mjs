@@ -66,61 +66,7 @@ staleSuccess.resolve("stale-lumos");
 await firstLoad;
 assert.deepEqual(applied, ["current-lumos", "current-stardust", "newest-lumos"]);
 
-// Exercise the production hook's own status and snapshot updates.
-let cursor = 0;
-const slots = [];
-const react = {
-  useState(initial) {
-    const index = cursor++;
-    if (!(index in slots)) slots[index] = initial;
-    return [slots[index], (value) => { slots[index] = typeof value === "function" ? value(slots[index]) : value; }];
-  },
-  useRef(initial) {
-    const index = cursor++;
-    return slots[index] ??= { current: initial };
-  },
-};
-const codingRequests = [];
-const hookModule = { exports: {} };
-const hookSource = readFileSync(fileURLToPath(new URL("../src/Service/settings/codingAgentSettings.ts", import.meta.url)), "utf8");
-const hookOutput = ts.transpileModule(hookSource, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-new Function("require", "module", "exports", hookOutput)((id) => {
-  if (id === "react") return react;
-  assert.equal(id, "../commandBus");
-  return { commandBus: { readCodingAgentSessions: () => {
-    const request = deferred();
-    codingRequests.push(request);
-    return request.promise;
-  } } };
-}, hookModule, hookModule.exports);
-const renderHook = () => {
-  cursor = 0;
-  return hookModule.exports.useCodingAgentSettings({ platformCompatibility: null, showSystemNotice: () => {}, confirmAction: async () => true });
-};
-let hook = renderHook();
-const earlier = hook.loadCodingAgentSessions();
-const later = hook.loadCodingAgentSessions();
-codingRequests[1].resolve({ enabled: true, total: 1, sessions: [{ session_id: "current" }] });
-await later;
-codingRequests[0].reject(new Error("older unavailable"));
-await earlier;
-hook = renderHook();
-assert.equal(hook.codingAgentSessionsStatus, "ready");
-assert.equal(hook.codingAgentSessions.sessions[0].session_id, "current");
-assert.equal(hook.codingAgentSessionsError, "");
-const oldSuccess = hook.loadCodingAgentSessions();
-const latestFailure = hook.loadCodingAgentSessions();
-codingRequests[3].reject(new Error("current read unavailable"));
-await assert.rejects(latestFailure, /current read unavailable/);
-codingRequests[2].resolve({ enabled: false, total: 0, sessions: [] });
-await oldSuccess;
-hook = renderHook();
-assert.equal(hook.codingAgentSessionsStatus, "error");
-assert.equal(hook.codingAgentSessions.sessions[0].session_id, "current", "a stale empty snapshot must not erase the last successful state");
-assert.match(hook.codingAgentSessionsError, /current read unavailable/);
-console.log("Overlapping per-owner snapshots and production coding health preserve the latest request result.");
+console.log("Overlapping per-owner snapshots preserve the latest request result.");
 
 const beforeMutation = deferred();
 const lateRead = registry.read("environment", () => beforeMutation.promise, (value) => applied.push(value));

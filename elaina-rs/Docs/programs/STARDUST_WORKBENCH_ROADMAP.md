@@ -927,7 +927,7 @@ Result (2026-10-05):
 
 ### 0.3 Step 6: Detach Coding From The Companion
 
-Status: in progress (2026-10-05).
+Status: complete (2026-10-05).
 
 Scope: the 2026-06 coding-agent stack (Codex, Claude Code, MCP bridge and fake
 adapters, worktrees, approvals, restart recovery) and every surface that only
@@ -1010,20 +1010,31 @@ Rollback/follow-up risks: rollback is the previous executable and commits;
 no stored data is migrated. A social connector built from older sources would
 send removed commands, which the runtime now rejects.
 
-Result (in progress):
+Result (2026-10-05):
 
-- Sub-step 1 (2026-10-05): the core modules, adapter interface, registrations,
-  settings scopes, companion hooks, mobile route and social coding commands are
-  removed in Rust and `social-connector`; `find_command` lives in
-  `infra/tool_discovery.rs` with a test of its shim preference; the protocol
-  §12.2 is now the mobile and social envelope section. Moved earlier than
-  planned so the Web build stays green: the Linux check now guards
-  `infra/stardust_code/process.rs`, and two test-only boundary baseline lines
-  in the acceptance suite were renumbered. Verified: `cargo check --workspace
-  --tests` (lib-test warnings 103 → 97); all 671 core tests pass; relay
-  `npm run check`, 4/4 tests and build; Web build with all gates; no saved
-  social policy, draft or agent profile used a removed value. Commit:
-  `refactor(companion): remove the coding-agent stack`.
+- Changed: about 9,900 lines (8,600 backend, relay and docs; 1,300 frontend)
+  left with the coding-agent stack: both modules,
+  the adapter interface, registrations, settings scopes, companion prompt,
+  fast-reply and profile hooks, the mobile route, social coding commands, the
+  编程代理 settings tab, its hook, `commandBus` types, labels and notice.
+  `find_command` lives in `infra/tool_discovery.rs`; protocol §12.2 is the
+  mobile and social envelope section; the inventory, Linux plan, READMEs and
+  `Config/README.md` no longer describe the stack.
+- Deviations: the Linux check retarget (to `infra/stardust_code/process.rs`)
+  and two renumbered test-only boundary baseline lines moved into sub-step 1
+  so every commit builds. The generic `coding` capability category stays; the
+  Stardust Code authorization capability is tagged with it.
+- Verified: `cargo check --workspace --tests` (lib-test warnings 103 → 97);
+  671 core tests; relay check, 4/4 tests and build; Web build with all gates;
+  a search finds coding-agent names only in removal notes, history records,
+  archives and Pi's own package and environment names.
+- Real-run result: no saved settings, profile, social policy or draft used a
+  removed value; `--reliability-smoke` passed (`ok: true`; Stardust Code and
+  Agent unchanged). `.elaina/coding_sessions` (52 test sessions, 37 MB) is
+  left on disk for the user to delete.
+- Startup sync result: deployed after sub-step 2.
+- Commits: `refactor(companion): remove the coding-agent stack`,
+  `refactor(settings): remove the coding-agent tab and client`.
 
 ## Friction Log
 

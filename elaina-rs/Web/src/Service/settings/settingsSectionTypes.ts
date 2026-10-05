@@ -2,11 +2,6 @@ import type {
   ActionPlan,
   CharacterSummary,
   ClearMemoryPayload,
-  CodingAgentArtifactsResult,
-  CodingAgentDiffSummary,
-  CodingAgentSession,
-  CodingAgentSessionDetail,
-  CodingAgentSessionList,
   DiagnosticsBundle,
   EnvironmentStateSnapshot,
   InternalMonologueSnapshot,
@@ -42,11 +37,6 @@ import type {
 } from "../tts";
 import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
 import type { OutfitProfileData, ProfileEditorStatus } from "./appearanceSettings";
-import type {
-  StartSessionForm,
-  SendMessageForm,
-  ApproveStepForm,
-} from "./codingAgentSettings";
 
 // ── Models Section ──────────────────────────────────────────────────
 
@@ -159,34 +149,6 @@ export interface SettingsAppearanceSection {
   updateProfileVoiceDraft: (patch: Partial<NonNullable<OutfitProfileData["voice"]>>) => void;
   saveOutfitProfile: () => Promise<void>;
   discardProfileDraft: () => void;
-}
-
-// ── Coding Agent Section ────────────────────────────────────────────
-
-export interface SettingsCodingAgentSection {
-  codingAgentSessionsStatus: "unavailable" | "loading" | "ready" | "error";
-  codingAgentSessionsError: string;
-  codingAgentSessions: CodingAgentSessionList | null;
-  codingAgentSessionDetail: CodingAgentSessionDetail | null;
-  codingAgentDiff: CodingAgentDiffSummary | null;
-  codingAgentArtifacts: CodingAgentArtifactsResult | null;
-  startSessionForm: StartSessionForm | null;
-  sendMessageForm: SendMessageForm | null;
-  approveStepForm: ApproveStepForm | null;
-  setCodingAgentSessions: import("react").Dispatch<import("react").SetStateAction<CodingAgentSessionList | null>>;
-  refreshCodingAgentSessions: () => Promise<void>;
-  inspectCodingAgentSession: (sessionId: string) => Promise<void>;
-  cancelCodingAgentSession: (session: CodingAgentSession) => void;
-  discardCodingAgentSession: (session: CodingAgentSession) => void;
-  openStartSessionForm: () => void;
-  closeStartSessionForm: () => void;
-  submitStartSession: (form: StartSessionForm) => void;
-  openSendMessageForm: (session: CodingAgentSession) => void;
-  closeSendMessageForm: () => void;
-  submitSendMessage: (form: SendMessageForm) => void;
-  openApproveStepForm: (session: CodingAgentSession, granted: boolean) => void;
-  closeApproveStepForm: () => void;
-  submitApproveStep: (form: ApproveStepForm) => void;
 }
 
 // ── System Section ──────────────────────────────────────────────────

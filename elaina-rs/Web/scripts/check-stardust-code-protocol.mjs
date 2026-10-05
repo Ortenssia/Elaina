@@ -61,5 +61,5 @@ assert.deepEqual(calls[13].payload, { action: "stardust_code_start", request: st
 assert.deepEqual(calls[15].payload, { action: "stardust_code_permission_answer", request: { sessionId: session.id, permissionId: ticket.id, expectedRevision: 1, optionId: "allow-once" } });
 assert.deepEqual(calls[16].payload, { action: "stardust_code_cancel", session_id: session.id, turn_id: turn.id, expected_revision: 6 });
 assert.deepEqual(calls[19].payload, { action: "stardust_code_session_delete", session_id: session.id, expected_revision: 7 });
-assert.ok(calls.every((call) => !["coding_agent", "approve_step", "set_active_agent_profile", "save_runtime_config"].includes(call.payload.action)));
+assert.ok(calls.every((call) => !["set_active_agent_profile", "save_runtime_config"].includes(call.payload.action)));
 console.log("Stardust Code protocol passed: independent defaults, strict owned wrappers/CAS, literal admission, immutable turn/tool/permission history and explicit session resume");

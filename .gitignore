@@ -54,7 +54,7 @@ Data/Models/
 Config/elaina_memory.db
 Config/agent_memory.db
 
-# ── Coding-agent sessions ─────────────────────────────────────────
+# ── Former coding-agent sessions (no longer read; safe to delete) ──
 .elaina/
 /temp/
 *.log

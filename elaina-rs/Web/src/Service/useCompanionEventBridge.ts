@@ -478,14 +478,6 @@ export const useCompanionEventBridge = ({
       }
     }
 
-    if (payload.event === "coding_agent_plan_pending") {
-      const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
-      showSystemNotice(
-        `Coding-agent 计划等待确认${sessionId ? `：${sessionId}` : ""}。请在 OS Console 审批后启动。`,
-        9000,
-      );
-    }
-
     const effect = applyObjectRuntimeEvent(
       objectRuntimeStateRef.current,
       event,

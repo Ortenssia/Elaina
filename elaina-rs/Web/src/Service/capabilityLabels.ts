@@ -110,53 +110,6 @@ const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
     emoji: "👗",
     category: "renderer",
   },
-
-  // ── Coding Agent ────────────────────────────────────────────────────
-  "capability.coding_agent_start_session": {
-    label: "启动编程会话",
-    emoji: "🚀",
-    category: "coding",
-  },
-  "capability.coding_agent_send_message": {
-    label: "与编程代理通信",
-    emoji: "💬",
-    category: "coding",
-  },
-  "capability.coding_agent_cancel_session": {
-    label: "取消编程会话",
-    emoji: "🛑",
-    category: "coding",
-  },
-  "capability.coding_agent_read_status": {
-    label: "查看会话状态",
-    emoji: "📊",
-    category: "coding",
-  },
-  "capability.coding_agent_read_log_tail": {
-    label: "查看会话日志",
-    emoji: "📝",
-    category: "coding",
-  },
-  "capability.coding_agent_collect_diff": {
-    label: "收集代码变更",
-    emoji: "📦",
-    category: "coding",
-  },
-  "capability.coding_agent_collect_artifacts": {
-    label: "收集产物",
-    emoji: "🗂️",
-    category: "coding",
-  },
-  "capability.coding_agent_approve_step": {
-    label: "审批操作",
-    emoji: "✔️",
-    category: "coding",
-  },
-  "capability.coding_agent_discard_session": {
-    label: "丢弃会话",
-    emoji: "🗑️",
-    category: "coding",
-  },
 };
 
 export function getCapabilityLabel(capabilityId: string): CapabilityLabel | null {
