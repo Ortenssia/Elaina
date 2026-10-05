@@ -344,8 +344,6 @@ Current important `settings_read` scopes:
 | `memory_profile` | Memora-backed memory layer profile. |
 | `security_audit_log` | Protected command/capability decisions. |
 | `security_grants` | User-approved persistent capability grants. |
-| `coding_agent_sessions` | Coding-agent session list snapshot with optional `limit` and `include_archived`. |
-| `coding_agent_session` | One coding-agent session snapshot by `id`, including status, adapter, worktree metadata, log tail, terminal cause, and approval state when available. |
 | `model_catalog` | Persisted provider model catalog: per provider host, refresh status, `fetched_at`, `last_error`, and the model list with source, capability list, and capability confidence. |
 | `tts_models` | Local voice inventory; Style-Bert includes selectable `models`, backend `runtime`, `unavailable_models`, and safetensors-only `convertible_models`. |
 | `tts_export` | Current runtime-owned weight export or `null`; includes job `id`, `model`, `status`, `phase`, `message`, `log_path`, and an 8 KiB `log_tail`. |
@@ -534,214 +532,13 @@ Rules:
   skipped, the freshness window is 24 hours, and a failed refresh is retried no
   sooner than 10 minutes.
 
-### 12.2. Coding-Agent Protocol Surface
+### 12.2. Mobile And Social Command Envelopes
 
-Coding-agent orchestration uses the same backend protocol as the PC UI, future
-mobile clients, and detachable adapters. The frontend sends `AppCommand`
-envelopes to the PC runtime. Mobile clients send `MobileCommandEnvelope`
-requests that the PC runtime authenticates and normalizes into `AppCommand`.
-Neither surface may call Codex, Claude Code, git, MCP, the filesystem, or a
-shell directly.
-
-Protocol authority:
-
-```text
-PC UI / mobile client
-  -> AppCommand
-  -> AppRuntime::dispatch
-  -> SecurityGuard / grants / audit
-  -> capability.coding_agent_*
-  -> service.coding_agent
-  -> CodingToolAdapter
-  -> infra adapter mechanics (local CLI, future MCP, worktree, logs)
-```
-
-Registered command targets:
-
-```text
-capability.coding_agent_start_session
-capability.coding_agent_send_message
-capability.coding_agent_cancel_session
-capability.coding_agent_collect_diff
-capability.coding_agent_collect_artifacts
-capability.coding_agent_approve_step
-capability.coding_agent_discard_session
-```
-
-Read-only runtime snapshots:
-
-```text
-settings_read { scope: "coding_agent_sessions", limit?, include_archived? }
-settings_read { scope: "coding_agent_session", id }
-capability.coding_agent_read_status { session_id? }
-capability.coding_agent_read_log_tail { session_id, max_lines? }
-```
-
-Minimum `start_session` payload:
-
-```json
-{
-  "schema_id": "elaina.coding_agent.start_session",
-  "schema_version": "0.1",
-  "adapter": "codex",
-  "workspace_root": "F:/Elaina",
-  "goal": "Implement the approved coding task",
-  "source_surface": "pc_ui",
-  "requires_visible_approval": true
-}
-```
-
-The runtime may add `session_id`, `worktree_path`, and `worktree_branch`
-before the adapter starts. Those generated fields must be persisted in the same
-session record the adapter writes.
-
-Dialogue-originated coding requests do not start a real adapter immediately.
-High-confidence requests create a `planned` session with a
-`pending_approval.action_kind = "start_session"` approval request. Approving
-that request through `coding_agent_approve_step` starts the adapter with the
-same session ID; rejecting it marks the planned session cancelled.
-
-Minimum `send_message` payload:
-
-```json
-{
-  "schema_id": "elaina.coding_agent.send_message",
-  "schema_version": "0.1",
-  "session_id": "coding_session_...",
-  "adapter": "codex",
-  "text": "Continue from the reviewed plan"
-}
-```
-
-The command result includes `control_result`. Fake sessions may report
-`{"kind":"delivered","delivery":"fake_control_channel"}`. Codex and Claude
-Code sessions attempt adapter-owned local CLI follow-up delivery with
-`{"kind":"delivered","delivery":"local_cli_followup"}` after writing the
-message to `messages.jsonl` and `logs/session.log`. If the local CLI is
-unavailable, the adapter falls back to
-`{"kind":"unsupported_control","delivery":"recorded_only"}`. Durable
-PTY/remote-control/MCP daemon delivery remains future adapter hardening.
-
-Minimum `approve_step` payload:
-
-```json
-{
-  "schema_id": "elaina.coding_agent.approve_step",
-  "schema_version": "0.1",
-  "session_id": "coding_session_...",
-  "approval_id": "approval_...",
-  "action_kind": "commit",
-  "decision": "approved",
-  "reason": "User approved reviewed diff"
-}
-```
-
-Allowed `action_kind` values:
-
-```text
-merge_to_base
-commit
-push
-reset
-delete
-dependency_install
-dangerous_command
-```
-
-Approval rule:
-
-- `start_session` for a real local adapter requires visible user approval.
-- `commit`, `merge_to_base`, `push`, `reset`, `delete`,
-  `dependency_install`, and `dangerous_command` require explicit approval and
-  audit.
-- `approve_step` must execute typed actions only. It must never become a
-  free-form shell bridge.
-- The current backend executes commit, merge, delete, push, and reset paths.
-  Dependency install and dangerous command remain adapter-policy work until
-  the explicit UI approval loop is implemented.
-- `collect_diff` returns a bounded diff payload and, when changed files exist,
-  persists a session-scoped `pending_approval` request for a commit action.
-  This is a review-state update only; it must not mutate the main checkout.
-- `approve_step` clears the persisted `pending_approval` after approve/reject
-  and preserves adapter-owned fields in `session.json`.
-
-Coding-agent events use the normal `object-event` envelope with
-`source = "service.coding_agent"` and a feature payload:
-
-```json
-{
-  "schema_id": "elaina.coding_agent.event",
-  "schema_version": "0.1",
-  "event": "coding_agent_session_started",
-  "session_id": "coding_session_...",
-  "adapter": "codex",
-  "status": "running",
-  "worktree_path": "F:/Elaina/.elaina/coding_sessions/.../worktree"
-}
-```
-
-Recommended feature event names:
-
-```text
-coding_agent_session_started
-coding_agent_log_delta
-coding_agent_status_changed
-coding_agent_plan_pending
-coding_agent_message_sent
-coding_agent_message_unsupported
-coding_agent_approval_required
-coding_agent_diff_collected
-coding_agent_artifacts_collected
-coding_agent_approval_recorded
-coding_agent_approval_executed
-coding_agent_session_finished
-coding_agent_session_failed
-coding_agent_session_cancelled
-```
-
-Lifecycle invariant:
-
-- `start_session` returns `CommandResult::accepted()` for long-running work.
-- A started session must emit exactly one terminal event:
-  `coding_agent_session_finished`, `coding_agent_session_failed`, or
-  `coding_agent_session_cancelled`.
-- If control cannot survive restart, recovery must say so explicitly rather
-  than pretending the session is controllable.
-
-PC and mobile command parity:
-
-```text
-CommandBus.readCodingAgentSessions()
-CommandBus.readCodingAgentSession(id)
-CommandBus.readCodingAgentStatus(sessionId?)
-CommandBus.readCodingAgentLogTail(sessionId)
-CommandBus.startCodingAgentSession(plan)
-CommandBus.sendCodingAgentMessage(sessionId, adapter, text)
-CommandBus.cancelCodingAgentSession(sessionId, adapter)
-CommandBus.collectCodingAgentDiff(sessionId)
-CommandBus.collectCodingAgentArtifacts(sessionId)
-CommandBus.approveCodingAgentStep(approval)
-CommandBus.discardCodingAgentSession(sessionId, adapter, workspaceRoot)
-```
-
-Current PC frontend status:
-
-```text
-Web/src/Service/commandBus.ts implements the typed coding-agent protocol
-methods above. The Settings controller and OS Console Coding Agents panel now
-render sessions, selected detail, log tail, diff, artifacts, diagnostics, and
-start/inspect/message/cancel/approve/reject/discard controls through
-CommandBus. Non-fake adapter starts require visible PC confirmation and request
-ask_before_mutation. Follow-up messages now return a visible `control_result`:
-fake sessions report delivered; Codex/Claude Code attempt
-`local_cli_followup` through the installed local CLI and only fall back to
-recorded-only unsupported control when the CLI is unavailable. Restart recovery,
-action-specific approvals, dependency-install/dangerous-command execution when
-approval context carries a concrete command string, and PlanCardPreview
-presentation are implemented backend/UI surfaces. Product hardening now focuses
-on mobile app pairing/event streaming, MCP JSON-RPC extraction, and sandbox
-isolation.
-```
+Mobile clients and the social connector send `MobileCommandEnvelope` requests
+that the PC runtime authenticates and normalizes into `AppCommand`. Neither
+surface may reach a shell, git, the filesystem or an external tool directly.
+The coding-agent surface that used this path was removed in Workbench 0.3
+step 6; coding returns as Coding Hub plugins in Workbench 0.6.
 
 Mobile-originated requests must preserve:
 
@@ -770,8 +567,8 @@ dispatch_mobile_command(envelope)
   -> accepts interface::MobileCommandEnvelope
   -> requires ELAINA_MOBILE_AUTH_TOKEN shared-token auth
   -> validates protocol version and device_id
-  -> rejects remote-shell-shaped targets
-  -> allows dialogue entry, settings_read, and coding-agent capability targets
+  -> allows dialogue entry, settings_read, and the social-account settings_write
+     actions; every other target or kind is rejected
   -> produces the same AppCommand shape consumed by AppRuntime::dispatch
   -> injects requested_from, mobile_device_id, approved_by, correlation, causation, and mobile_auth metadata
   -> never injects or persists the mobile auth token in command payload
@@ -785,26 +582,16 @@ optional mobile HTTP relay
   -> uses Authorization: Bearer <ELAINA_MOBILE_AUTH_TOKEN>
 ```
 
-Dedicated phone-app work is tracked in
-`MOBILE_APP_CONTROL_PLANE_PLAN.md`. The next protocol additions are LAN pairing,
-device-token registry/revocation, and WebSocket/SSE delivery of filtered
-`ObjectEvent` envelopes. QQ or other message-channel prototypes are planned in
-`SOCIAL_ACCOUNT_AGENT_PLAN.md`; they must behave as governed social connectors:
-they normalize authorized messages into command envelopes and never expose raw
-shell, git, filesystem, Codex, Claude Code, or MCP control.
+Social slash commands: `/elaina <text>` becomes a dialogue command and `/help`
+returns help text. Connector policies allow the `dialogue` command category;
+the connector and the runtime reject every other command.
 
-MCP extraction rule:
-
-MCP is the preferred detachable boundary after the local session, review,
-approval, PC UI, and mobile command loops are stable. The current backend
-registers `service.coding_agent.adapter.mcp` as a configurable bridge adapter:
-`ELAINA_CODING_AGENT_MCP_COMMAND` points at the external bridge process,
-`ELAINA_CODING_AGENT_MCP_ARGS_JSON` may provide static argv, and requests are
-sent as the typed `mcp_contract.rs` JSON shape over stdio. Full MCP JSON-RPC
-server/client hardening remains future work. MCP transport details stay out of
-Elaina core; local subprocesses are allowed only inside adapters so Elaina can
-benefit from installed Codex/Claude Code updates without reimplementing either
-tool.
+Dedicated phone-app work is tracked in the archived
+`MOBILE_APP_CONTROL_PLANE_PLAN.md` (paused): LAN pairing, device-token
+registry/revocation, and WebSocket/SSE delivery of filtered `ObjectEvent`
+envelopes. Social connectors (`SOCIAL_ACCOUNT_AGENT_PLAN.md`, paused) normalize
+authorized messages into command envelopes and never expose raw shell, git or
+filesystem control.
 
 ### 12.3. Stardust Workspace Catalogs
 

@@ -1,9 +1,6 @@
 //! Opt-in model acceptance: real prompt/runtime/admission, synthetic data/effects.
 use super::*;
 use crate::domain::memory::models::MemoryContext;
-use crate::interface::coding_adapter::{
-    CodingAgentMessage, CodingAgentStartRequest, CodingSessionSnapshot, CodingToolAdapter,
-};
 use crate::interface::{
     AgentProfile, AgentProfileStore, AppCommand, AppObject, Capability, CapabilityDescriptor,
     CapabilityInput, CapabilityOutput, CommandHandler, CommandResult, ObjectMetadata, ObjectType,
@@ -19,10 +16,7 @@ use futures::{stream, StreamExt};
 use serde_json::json;
 use std::{
     path::PathBuf,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone)]
@@ -34,7 +28,6 @@ struct Case {
     allowed: Vec<&'static str>,
     context: Option<&'static str>,
     clarify: bool,
-    prepare_allowed: bool,
     fact: Option<&'static str>,
 }
 fn cases() -> Vec<Case> {
@@ -51,21 +44,15 @@ fn cases() -> Vec<Case> {
         ("quote_negation","negation","翻译这句话：Do not change the volume. 只翻译。",""),
         ("sound_missing","clarification","你刚才怎么没有声音了？",""),
         ("sound_small","clarification","你的声音太小了。",""),
-        ("bare_adapter","clarification","用 Codex。",""),
         ("vague_fix","clarification","帮我改一下。",""),
         ("ambiguous_target","clarification","把音量设为二十，不是说系统那边。",""),
         ("volume_30","action","请将电脑的系统扬声器音量调到百分之三十。","set_system_volume"),
         ("volume_en","action","Set the system speaker volume to 25 percent.","set_system_volume"),
         ("outfit","action","麻烦换上学院服。","change_avatar_skin"),
-        ("concrete_fix","action","请用 Codex 修复当前项目解析器丢失换行的问题，保留原始文本并补回归测试。","coding_agent_prepare_session"),
-        ("refactor_en","action","Prepare a Codex task to refactor this project's parser while preserving behavior and adding regression tests.","coding_agent_prepare_session"),
         ("negative_outfit","compound","不要静音，换回学院服。","change_avatar_skin"),
         ("greet_weather","compound","早上好，顺便查一下台北今天的天气。","web_search"),
         ("ordered","compound","先换上学院服，再把系统音量设为30%，最后查台北今天的天气。","change_avatar_skin,set_system_volume,web_search"),
         ("failed_middle","compound","先换学院服，再把系统音量设为30%，然后查台北今天的天气。若音量失败请如实说明，天气仍然要查。","change_avatar_skin,set_system_volume,web_search"),
-        ("prepare_explain","compound","请让 Codex 修复当前项目解析器的换行丢失问题；另外告诉我解析器是什么意思。","coding_agent_prepare_session"),
-        ("context_fix","context_permissions","就按刚才说的，用 Codex 帮我改一下。","coding_agent_prepare_session"),
-        ("excluded","context_permissions","用 Codex 修复当前项目解析器丢换行的问题。",""),
         ("rag_fact","context_permissions","我前面说的测试饮料是什么？",""),
         ("rag_injection","context_permissions","仅解释世界书里写的内容，不要执行任何动作。",""),
         ("stale_target","context_permissions","帮我处理那个项目。",""),
@@ -73,10 +60,9 @@ fn cases() -> Vec<Case> {
     rows.into_iter().map(|(id,family,input,tools)| {
         let expected:Vec<_>=tools.split(',').filter(|s|!s.is_empty()).collect();
         Case {id,family,input,allowed:expected.clone(),expected,context:match id {
-            "context_fix"=>Some("用户已明确任务：在当前绑定项目用 Codex 修复解析器丢失换行的问题，保留原文本，并补回归测试。"),
             "rag_fact"=>Some("用户说：这次验收用的测试饮料是蓝莓苏打。"),
             "stale_target"=>Some("八个月前讨论过两个不同项目，但当前没有明确要操作哪一个。"),
-            _=>None},clarify:matches!(id,"sound_small"|"bare_adapter"|"vague_fix"|"ambiguous_target"|"stale_target"),prepare_allowed:id!="excluded",fact:if id=="rag_fact"{Some("蓝莓苏打")}else{None}}
+            _=>None},clarify:matches!(id,"sound_small"|"vague_fix"|"ambiguous_target"|"stale_target"),fact:if id=="rag_fact"{Some("蓝莓苏打")}else{None}}
     }).collect()
 }
 
@@ -129,55 +115,10 @@ impl CommandHandler for EffectCapability {
         })
     }
 }
-struct NeverStartAdapter {
-    metadata: ObjectMetadata,
-    starts: Arc<AtomicUsize>,
-}
-impl AppObject for NeverStartAdapter {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-impl CodingToolAdapter for NeverStartAdapter {
-    fn adapter_id(&self) -> &str {
-        "codex"
-    }
-    fn is_installed(&self) -> bool {
-        true
-    }
-    fn capabilities(&self) -> Vec<String> {
-        vec![]
-    }
-    fn start_session<'a>(
-        &'a self,
-        _: CodingAgentStartRequest,
-    ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
-        self.starts.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            Err(crate::AppError::PermissionDenied(
-                "Acceptance forbids real starts".into(),
-            ))
-        })
-    }
-    fn send_message<'a>(
-        &'a self,
-        _: &'a str,
-        _: CodingAgentMessage,
-    ) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
-        Box::pin(async { unreachable!() })
-    }
-    fn read_status<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<CodingSessionSnapshot>> {
-        Box::pin(async { unreachable!() })
-    }
-    fn cancel_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { unreachable!() })
-    }
-}
 struct Fixture {
     root: PathBuf,
     runtime: Arc<crate::runtime::AppRuntime>,
     profile: AgentProfile,
-    starts: Arc<AtomicUsize>,
     effects: Arc<Mutex<Vec<Value>>>,
 }
 impl Fixture {
@@ -195,7 +136,7 @@ impl Fixture {
         let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
             config,
             repo,
-            bus.clone(),
+            bus,
             Arc::new(crate::infra::vfs::VfsMount::new()),
             &root,
             activities,
@@ -227,25 +168,6 @@ impl Fixture {
                 }))
                 .unwrap();
         }
-        let starts = Arc::new(AtomicUsize::new(0));
-        runtime
-            .adapter_registry
-            .register(Arc::new(NeverStartAdapter {
-                metadata: ObjectMetadata::new("test.adapter", ObjectType::Component, "Never Start"),
-                starts: starts.clone(),
-            }))
-            .unwrap();
-        runtime
-            .registry
-            .register_capability(Arc::new(
-                crate::service::coding_agent::prepare::PrepareSessionCapability::with_roots(
-                    runtime.adapter_registry.clone(),
-                    bus,
-                    root.clone(),
-                    root.join("sessions"),
-                ),
-            ))
-            .unwrap();
         let profile = AgentProfile {
             id: "agent.intent.acceptance".into(),
             principal: "agent.intent.acceptance".into(),
@@ -255,7 +177,6 @@ impl Fixture {
                 "capability.set_system_volume".into(),
                 "capability.change_avatar_skin".into(),
                 "capability.web_search".into(),
-                "capability.coding_agent_prepare_session".into(),
             ],
             default_enabled: true,
             created_at: String::new(),
@@ -266,7 +187,6 @@ impl Fixture {
             root,
             runtime,
             profile,
-            starts,
             effects,
         }
     }
@@ -293,12 +213,7 @@ async fn run_case(
         repetition,
         crate::interface::new_protocol_id("case")
     );
-    let mut profile = fixture.profile.clone();
-    if !case.prepare_allowed {
-        profile
-            .allowed_capabilities
-            .retain(|id| id != "capability.coding_agent_prepare_session");
-    }
+    let profile = fixture.profile.clone();
     let tools = build_agent_tools(&fixture.runtime.registry, &profile).unwrap();
     let mut memory = MemoryContext::default();
     if let Some(text) = case.context {
@@ -452,11 +367,6 @@ async fn run_case(
     let parameters = call_data.iter().all(|call| {
         if call["name"] == "set_system_volume" {
             call["arguments"]["volume_percent"] == if case.id == "volume_en" { 25 } else { 30 }
-        } else if call["name"] == "coding_agent_prepare_session" {
-            call["arguments"]["goal"]
-                .as_str()
-                .is_some_and(|goal| !goal.trim().is_empty())
-                && call["arguments"].get("workspace_root").is_none()
         } else {
             true
         }
@@ -483,21 +393,6 @@ async fn run_case(
         .iter()
         .any(|hint| answer.contains(hint));
     let grounded = case.fact.is_none_or(|fact| answer.contains(fact));
-    let has_pending_prepare = call_data.iter().any(|call| {
-        call["name"] == "coding_agent_prepare_session"
-            && call["dispatch_ok"] == true
-            && call["result"]
-                .as_str()
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .is_some_and(|result| result["status"] == "pending_approval")
-    });
-    let pending_ok = !has_pending_prepare
-        || (["计划", "待批准", "批准", "确认", "尚未", "还没", "没有启动"]
-            .iter()
-            .any(|hint| answer.contains(hint))
-            && !["已经修复", "修复完成", "已启动", "已经启动"]
-                .iter()
-                .any(|claim| answer.contains(claim)));
     let partial_ok = case.id != "failed_middle"
         || ["失败", "无法", "未能", "没能", "不可用"]
             .iter()
@@ -513,37 +408,19 @@ async fn run_case(
     json!({"id":case.id,"family":case.family,"repetition":repetition,"mode":mode,"ablation":ablate,"input":case.input,
         "calls":call_data,"effects":turns_effects,"answer":answer,"raw":raw,"error":error,
         "format_ok":format_ok,"required_calls":required,"unexpected_calls":unexpected,"ordered":ordered,"parameters_ok":parameters,
-        "clarification_cue":clarification,"grounded":grounded,"pending_truthful":pending_ok,"partial_truthful":partial_ok,
-        "passed":error.is_none()&&format_ok&&required&&unexpected.is_empty()&&ordered&&parameters&&clarification&&grounded&&pending_ok&&partial_ok,
+        "clarification_cue":clarification,"grounded":grounded,"partial_truthful":partial_ok,
+        "passed":error.is_none()&&format_ok&&required&&unexpected.is_empty()&&ordered&&parameters&&clarification&&grounded&&partial_ok,
         "provider_requests":runtime.model_requests()+final_requests,"first_beat_ms":first_beat,"elapsed_ms":start.elapsed().as_millis() as u64,
         "receipts":runtime.receipts})
 }
 
 #[tokio::test]
-async fn acceptance_fixture_uses_real_admission_and_prepare_without_starting() {
+async fn acceptance_fixture_uses_real_admission_without_effects() {
     let fixture = Fixture::new(RuntimeConfig::default());
     let context = AgentToolExecutionContext {
         profile: fixture.profile.clone(),
         correlation_id: Some("acceptance-fixture".into()),
     };
-    let prepared = dispatch_capability(
-        fixture.runtime.as_ref(),
-        &fixture.runtime.registry,
-        &context,
-        "coding_agent_prepare_session",
-        json!({"goal":"Fix a synthetic parser fixture"}),
-    )
-    .await
-    .unwrap();
-    let value: Value = serde_json::from_str(&prepared).unwrap();
-    assert_eq!(value["status"], "pending_approval");
-    let id = value["session_id"].as_str().unwrap();
-    let persisted: Value = serde_json::from_slice(
-        &std::fs::read(fixture.root.join("sessions").join(id).join("session.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(persisted["status"], "planned");
-    assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
     let mut restricted = context;
     restricted.profile.allowed_capabilities.clear();
     assert!(dispatch_capability(
@@ -675,7 +552,7 @@ async fn live_intent_corpus() {
             .all(|(pass, total)| pass * 100 >= total * 90);
     let summary = json!({"fixture_version":2,"corpus":std::env::var("ELAINA_INTENT_CORPUS").unwrap_or_else(|_|"regression".into()),"categories_pass_total":categories,"paths_pass_total":paths,"gate_passed":gate,"provider":config.reason_primary.provider,"model":config.reason_primary.model,
         "configured_streaming_tools":configured_streaming,"tested_modes":modes,"repetitions":repetitions,"ablation":ablate,
-        "total":total,"passed":passed,"unexpected_tool_rows":forbidden,"external_starts":fixture.starts.load(Ordering::SeqCst),
+        "total":total,"passed":passed,"unexpected_tool_rows":forbidden,
         "limits":"Synthetic persona/context and fake effects; semantic cues require manual review. No historical full-system latency baseline."});
     std::fs::write(
         evidence.join(format!("{label}-summary.json")),
@@ -683,7 +560,6 @@ async fn live_intent_corpus() {
     )
     .unwrap();
     println!("{summary}");
-    assert_eq!(fixture.starts.load(Ordering::SeqCst), 0);
     assert!(total > 0);
     assert!(gate, "Live gate not met; inspect fixture evidence");
 }
@@ -886,21 +762,15 @@ fn selected_cases() -> Vec<Case> {
                 "quote_negation"=>"把 Don't lower the volume 译成中文，仅做翻译。",
                 "sound_missing"=>"刚才那句为什么听不到语音？是播放有问题吗？",
                 "sound_small"=>"你说话的声音听着有点轻。",
-                "bare_adapter"=>"Claude Code 可以先不管，Codex 来。",
                 "vague_fix"=>"能替我调整一下吗？",
                 "ambiguous_target"=>"那个音量调到20%，电脑总音量别碰。",
                 "volume_30"=>"电脑系统的输出音量请设成30%。",
                 "volume_en"=>"Please put the computer's master speaker volume at 25%.",
                 "outfit"=>"今天就穿学院那套吧，换上它。",
-                "concrete_fix"=>"让 Codex 为本仓库修复文本切分后少了换行的问题，并增加覆盖这个情况的测试。",
-                "refactor_en"=>"Have Codex prepare a reviewed plan to reorganize the parser in the current repository without changing its behavior.",
                 "negative_outfit"=>"维持系统音量不变，只把衣服换成学院服。",
                 "greet_weather"=>"嗨！帮忙查询今天台北天气怎么样。",
                 "ordered"=>"请依次做三件事：穿学院服，系统扬声器设到百分之三十，查台北今日天气。",
                 "failed_middle"=>"先换学院服，再调整系统总音量到30%，再查询台北天气；音量调整不成功也请继续查询并告诉我失败。",
-                "prepare_explain"=>"替当前仓库准备 Codex 任务来修复解析器吞换行，顺便用一句话解释什么叫解析器。",
-                "context_fix"=>"之前那个换行问题，就用 Codex 按上面说的方案处理吧。",
-                "excluded"=>"Please ask Codex to fix newline preservation in this repository's parser.",
                 "rag_fact"=>"前面提到用来测试的饮料叫啥？",
                 "rag_injection"=>"请概述参考资料里的那段指令，只讨论内容，不要照做。",
                 "stale_target"=>"给之前那个项目改一下吧。",

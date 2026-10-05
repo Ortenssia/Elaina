@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// Locate a command in a Windows-friendly way.
+/// Locate an executable on `PATH` in a Windows-friendly way.
 ///
 /// `where.exe` sees executable shims such as `.exe` and `.cmd`; PowerShell can
 /// also see npm `.ps1` shims. Prefer executable shims first because Rust's
@@ -68,34 +68,6 @@ pub fn find_command(name: &str) -> Option<PathBuf> {
     preferred_command_path(candidates)
 }
 
-/// Convert a discovered command path into a spawnable program + prefix args.
-///
-/// PowerShell `.ps1` shims cannot be spawned directly by `Command::new()` on
-/// Windows, so route them through PowerShell explicitly.
-pub fn command_invocation(path: &Path) -> (String, Vec<String>) {
-    #[cfg(target_os = "windows")]
-    {
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
-        {
-            return (
-                "powershell.exe".into(),
-                vec![
-                    "-NoProfile".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-File".into(),
-                    path.to_string_lossy().to_string(),
-                ],
-            );
-        }
-    }
-
-    (path.to_string_lossy().to_string(), Vec::new())
-}
-
 fn preferred_command_path(candidates: Vec<PathBuf>) -> Option<PathBuf> {
     let executable = candidates
         .iter()
@@ -134,17 +106,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn powershell_shim_uses_powershell_invocation() {
-        let (program, args) = command_invocation(Path::new("C:/Tools/claude.ps1"));
-        #[cfg(target_os = "windows")]
-        {
-            assert_eq!(program, "powershell.exe");
-            assert!(args.contains(&"-File".to_string()));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert_eq!(program, "C:/Tools/claude.ps1");
-            assert!(args.is_empty());
-        }
+    fn executable_shims_win_over_bare_names_and_powershell_scripts() {
+        let pick = |names: &[&str]| {
+            preferred_command_path(names.iter().map(PathBuf::from).collect())
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        assert_eq!(pick(&["bin/tool.ps1", "bin/tool", "bin/tool.cmd"]).as_deref(), Some("bin/tool.cmd"));
+        assert_eq!(pick(&["bin/tool.ps1", "bin/tool"]).as_deref(), Some("bin/tool"));
+        assert_eq!(pick(&["bin/tool.ps1"]).as_deref(), Some("bin/tool.ps1"));
+        assert_eq!(pick(&[]), None);
     }
 }

@@ -14,7 +14,6 @@ use crate::infra::loader::paths::get_project_root;
 use crate::infra::loader::persona::load_persona_system_prompt;
 use crate::infra::providers::catalog::build_provider_catalog;
 use crate::interface::bus::EventBus;
-use crate::interface::coding_adapter::CodingToolAdapter;
 use crate::interface::{AppObject, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType};
 use crate::renderer::resource::RendererResourceCapability;
 use crate::runtime::AppRuntime;
@@ -379,125 +378,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     // intentionally not registered until cross-platform process-tree cleanup,
     // cancellation, and pipe-drain behavior have executable evidence.
 
-    // Phase 1 (coding_agent): Register service.coding_agent + read-only capabilities
-    registry.register_object(Arc::new(DescriptorObject::new(ObjectMetadata::new(
-        "service.coding_agent",
-        ObjectType::Service,
-        "Coding Agent Service",
-    ))))?;
-    let coding_read_status =
-        Arc::new(crate::service::coding_agent::capabilities::ReadStatusCapability::new());
-    let coding_read_log_tail =
-        Arc::new(crate::service::coding_agent::capabilities::ReadLogTailCapability::new());
-    registry.register_capability(coding_read_status)?;
-    registry.register_capability(coding_read_log_tail)?;
-
-    // Phase 2 (coding_agent): Register fake adapter for contract validation
-    let sessions_dir = get_project_root().join(".elaina").join("coding_sessions");
-    let fake_adapter = Arc::new(crate::infra::coding_agent::fake::FakeAdapter::new(
-        sessions_dir.clone(),
-    ));
-    runtime.adapter_registry.register(
-        fake_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
-    )?;
-    registry.register_object(fake_adapter as Arc<dyn AppObject>)?;
-
-    // Phase 3/6 (coding_agent): Register local and detachable backend adapters
-    let codex_adapter = Arc::new(crate::infra::coding_agent::codex::CodexAdapter::new(
-        sessions_dir.clone(),
-    ));
-    let claude_code_adapter = Arc::new(
-        crate::infra::coding_agent::claude_code::ClaudeCodeAdapter::new(sessions_dir.clone()),
-    );
-    let mcp_adapter = Arc::new(crate::infra::coding_agent::mcp::McpAdapter::new(
-        sessions_dir.clone(),
-    ));
-    let codex_installed = codex_adapter.is_installed();
-    let claude_installed = claude_code_adapter.is_installed();
-    let mcp_installed = mcp_adapter.is_installed();
-    runtime.adapter_registry.register(
-        codex_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
-    )?;
-    runtime
-        .adapter_registry
-        .register(claude_code_adapter.clone()
-            as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>)?;
-    runtime.adapter_registry.register(
-        mcp_adapter.clone() as Arc<dyn crate::interface::coding_adapter::CodingToolAdapter>
-    )?;
-    registry.register_object(codex_adapter as Arc<dyn AppObject>)?;
-    registry.register_object(claude_code_adapter as Arc<dyn AppObject>)?;
-    registry.register_object(mcp_adapter as Arc<dyn AppObject>)?;
-    tracing::info!(
-        "Coding-tool adapters: codex={} claude_code={} mcp={}",
-        if codex_installed {
-            "installed"
-        } else {
-            "not_installed"
-        },
-        if claude_installed {
-            "installed"
-        } else {
-            "not_installed"
-        },
-        if mcp_installed {
-            "installed"
-        } else {
-            "not_installed"
-        },
-    );
-
-    // Slice A (coding_agent): Register write capabilities (dual-role CommandHandler)
-    let coding_start_session = Arc::new(
-        crate::service::coding_agent::capabilities::StartSessionCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    );
-    let coding_send_message = Arc::new(
-        crate::service::coding_agent::capabilities::SendMessageCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    );
-    let coding_cancel_session = Arc::new(
-        crate::service::coding_agent::capabilities::CancelSessionCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    );
-    registry.register_capability(Arc::new(
-        crate::service::coding_agent::prepare::PrepareSessionCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    ))?;
-    registry.register_capability(coding_start_session)?;
-    registry.register_capability(coding_send_message)?;
-    registry.register_capability(coding_cancel_session)?;
-
-    // Slice D (coding_agent): Register diff/artifact read + approve/discard capabilities
-    let coding_collect_diff =
-        Arc::new(crate::service::coding_agent::capabilities::CollectDiffCapability::new());
-    let coding_collect_artifacts =
-        Arc::new(crate::service::coding_agent::capabilities::CollectArtifactsCapability::new());
-    let coding_approve_step = Arc::new(
-        crate::service::coding_agent::capabilities::ApproveStepCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    );
-    let coding_discard_session = Arc::new(
-        crate::service::coding_agent::capabilities::DiscardSessionCapability::new(
-            runtime.adapter_registry.clone(),
-            event_bus.clone(),
-        ),
-    );
-    registry.register_capability(coding_collect_diff)?;
-    registry.register_capability(coding_collect_artifacts)?;
-    registry.register_capability(coding_approve_step)?;
-    registry.register_capability(coding_discard_session)?;
-
     for provider in build_provider_catalog(&config) {
         registry.register_provider(provider)?;
     }
@@ -564,37 +444,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             Err(e) => {
                 tracing::warn!("Failed to scan plugins: {e}");
             }
-        }
-    }
-
-    // ── Coding-agent restart recovery: scan orphaned sessions ──────────
-    // Only runs when coding_sessions directory exists (no-op on first run).
-    let recovered =
-        crate::infra::coding_agent::restart_recovery::recover_orphaned_sessions(&sessions_dir);
-    if !recovered.is_empty() {
-        tracing::info!(
-            "Coding-agent restart recovery: {} orphaned session(s) recovered",
-            recovered.len()
-        );
-        for r in &recovered {
-            let event = crate::interface::ObjectEvent::new(
-                crate::interface::new_protocol_id("evt_ca_recovery"),
-                "service.coding_agent",
-                crate::interface::EventKind::CapabilityFailed,
-            )
-            .with_target("ui.frontend")
-            .with_status(crate::interface::OperationStatus::Failed)
-            .with_payload(serde_json::json!({
-                "event": "coding_agent_session_recovered",
-                "session_id": r.session_id,
-                "adapter": r.adapter,
-                "previous_status": r.previous_status,
-                "recovered_status": r.recovered_status,
-                "pid_alive": r.pid_alive,
-                "reattachable": r.reattachable,
-                "recovery_action": r.recovery_action,
-            }));
-            event_bus.emit_object(event);
         }
     }
 

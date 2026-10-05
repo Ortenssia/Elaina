@@ -50,12 +50,11 @@ function loadPolicy(): ConnectorPolicyConfig {
     access_mode: accessMode,
     allowed_senders: allowedSenders,
     allowed_conversations: allowedConversations,
-    allowed_commands: ['dialogue', 'coding_start', 'coding_status', 'coding_approve', 'coding_cancel'],
+    allowed_commands: ['dialogue'],
     outbound_policy: 'draft_external_messages',
     memory_policy: 'no_long_term_memory_without_opt_in',
     rate_limits: {
       messages_per_minute: parseInt(process.env.RATE_LIMIT_MSG_PER_MIN || '12', 10),
-      coding_commands_per_hour: parseInt(process.env.RATE_LIMIT_CODING_PER_HOUR || '6', 10),
     },
   };
 }

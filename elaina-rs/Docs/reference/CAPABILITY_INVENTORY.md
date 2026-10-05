@@ -115,54 +115,6 @@ Registration remains blocked until the repository has executable evidence for:
 - exact debug/release artifact smoke and Startup synchronization where
   applicable.
 
-## Coding-Agent Capabilities (Slices A-E: Registered Backend Surface)
-
-These capabilities are registered in the runtime, but are not exposed to the
-LLM (`agent_usable: false`). They are routed through dialogue intent or
-runtime commands instead.
-
-| # | Capability ID | Category | Sensitivity | Requires Grant | Execution Model | Implementation |
-|---|---|---|---|---|---|---|
-| 1 | `capability.coding_agent_read_status` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
-| 2 | `capability.coding_agent_read_log_tail` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
-| 3 | `capability.coding_agent_start_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
-| 4 | `capability.coding_agent_send_message` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
-| 5 | `capability.coding_agent_cancel_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
-| 6 | `capability.coding_agent_collect_diff` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
-| 7 | `capability.coding_agent_collect_artifacts` | coding | safe | false | sync | `service/coding_agent/capabilities.rs` |
-| 8 | `capability.coding_agent_approve_step` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler; all typed actions execute including dep_install/dangerous_command through `spawn_logged_command`) |
-| 9 | `capability.coding_agent_discard_session` | coding | dangerous | true | async_session | `service/coding_agent/capabilities.rs` (dual-role Capability + CommandHandler) |
-
-Write capabilities use the dual-role pattern: they implement both `Capability`
-(descriptor discovery) and `CommandHandler` (async dispatch). `start_session`
-returns `CommandResult::accepted()` and emits `ObjectEvent` lifecycle events.
-All write operations go through `AppRuntime::dispatch`.
-
-Current maturity notes:
-
-```text
-collect_diff / collect_artifacts  → registered review surfaces; collect_diff persists commit pending approval when changed files exist
-approve_step                      → registered; confirms planned start_session approvals, clears pending approval; commit/merge/delete/push/reset execute, dependency_install/dangerous_command execute through spawn_logged_command when approval context carries a concrete command string, otherwise record the decision without blocking the session
-discard_session                   → registered, removes session worktree/branch through verified paths
-Codex adapter                     → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `codex exec resume --last` local CLI follow-up before recorded-only fallback
-Claude Code adapter               → uses SessionProcess::spawn() with goal as CLI arg; send_message attempts adapter-owned `claude --print --continue` local CLI follow-up before recorded-only fallback
-send_message control result       → fake reports delivered; Codex/Claude Code report `local_cli_followup` delivery when the local CLI can be spawned, otherwise recorded-only unsupported_control
-cancel_session                    → kills process by persisted PID before marking cancelled
-Dialogue routing                  → high-confidence coding intent creates planned sessions with start_session pending approval; approved plans start through runtime-guarded approve_step
-Frontend CommandBus controls      → typed session/status/log/start/message/cancel/diff/artifact/approval/discard methods wired
-OS Console controls               → session list/detail/log/diff/artifact plus start/inspect/message/cancel/pending-approval approve-or-reject/discard wired, including PlanCardPreview for structured approval context
-Mobile controls                   → backend MobileCommandEnvelope, Tauri dispatch_mobile_command, and optional localhost HTTP relay normalize mobile requests into governed AppCommand envelopes; dispatch is gated by ELAINA_MOBILE_AUTH_TOKEN shared-token auth; dedicated mobile app, LAN/remote pairing, device registry, event streaming, and real QQ/social external smoke are tracked in MOBILE_APP_CONTROL_PLANE_PLAN.md and SOCIAL_ACCOUNT_AGENT_PLAN.md
-MCP extraction                    → service.coding_agent.adapter.mcp is registered as a configurable JSON-over-stdio bridge with retry support (ELAINA_CODING_AGENT_MCP_RETRIES env) and standard error codes (mcp_contract::error_codes); full MCP JSON-RPC server extraction is future product-maturity work
-```
-
-Settings read scopes:
-
-```text
-settings_read { scope: "coding_agent_sessions" }
-settings_read { scope: "coding_agent_session", id }
-settings_read { scope: "coding_agent_recovery_status" }
-```
-
 ## Historical Gap Closed
 
 The old Phase 0 gap was:
@@ -494,3 +446,9 @@ Remaining risks/follow-up:
 Commit:
 
 - `feat(agent): support TypeScript tool plugins`
+
+## Update Record: Coding-Agent Removal (2026-10-05)
+
+The nine `capability.coding_agent_*` capabilities and
+`capability.coding_agent_prepare_session` were removed with the coding-agent
+stack (Workbench 0.3 step 6). Coding returns as Coding Hub plugins in 0.6.

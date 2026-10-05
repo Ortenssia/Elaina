@@ -507,7 +507,7 @@ fn get_cpu_temp_linux() -> u32 {
 
 #[cfg(target_os = "linux")]
 fn get_gpu_stats_linux() -> (u32, u32, String) {
-    use elaina_core::infra::coding_agent::tool_discovery::find_command;
+    use elaina_core::infra::tool_discovery::find_command;
     if find_command("nvidia-smi").is_some() {
         if let Ok(output) = std::process::Command::new("nvidia-smi")
             .args([

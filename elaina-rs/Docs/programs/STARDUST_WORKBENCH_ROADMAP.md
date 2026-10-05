@@ -1010,7 +1010,20 @@ Rollback/follow-up risks: rollback is the previous executable and commits;
 no stored data is migrated. A social connector built from older sources would
 send removed commands, which the runtime now rejects.
 
-Result: pending.
+Result (in progress):
+
+- Sub-step 1 (2026-10-05): the core modules, adapter interface, registrations,
+  settings scopes, companion hooks, mobile route and social coding commands are
+  removed in Rust and `social-connector`; `find_command` lives in
+  `infra/tool_discovery.rs` with a test of its shim preference; the protocol
+  §12.2 is now the mobile and social envelope section. Moved earlier than
+  planned so the Web build stays green: the Linux check now guards
+  `infra/stardust_code/process.rs`, and two test-only boundary baseline lines
+  in the acceptance suite were renumbered. Verified: `cargo check --workspace
+  --tests` (lib-test warnings 103 → 97); all 671 core tests pass; relay
+  `npm run check`, 4/4 tests and build; Web build with all gates; no saved
+  social policy, draft or agent profile used a removed value. Commit:
+  `refactor(companion): remove the coding-agent stack`.
 
 ## Friction Log
 

@@ -1,4 +1,4 @@
-use crate::infra::coding_agent::tool_discovery::find_command;
+use crate::infra::tool_discovery::find_command;
 use crate::interface::command::AppCommand;
 use crate::interface::platform::{CapabilitySupportStatus, PlatformSupportSnapshot, ToolStatus};
 use crate::{AppError, Result};

@@ -48,25 +48,7 @@ mod e2e_tests {
             SocialSlashCommand::Elaina.to_command_category(),
             Some(SocialCommandCategory::Dialogue)
         );
-        assert_eq!(
-            SocialSlashCommand::Coding.to_command_category(),
-            Some(SocialCommandCategory::CodingStart)
-        );
-        assert_eq!(
-            SocialSlashCommand::Status.to_command_category(),
-            Some(SocialCommandCategory::CodingStatus)
-        );
-        assert_eq!(
-            SocialSlashCommand::Approve.to_command_category(),
-            Some(SocialCommandCategory::CodingApprove)
-        );
-        assert_eq!(
-            SocialSlashCommand::Cancel.to_command_category(),
-            Some(SocialCommandCategory::CodingCancel)
-        );
         // Informational commands have no category
-        assert_eq!(SocialSlashCommand::Reject.to_command_category(), None);
-        assert_eq!(SocialSlashCommand::Diff.to_command_category(), None);
         assert_eq!(SocialSlashCommand::Help.to_command_category(), None);
     }
 
@@ -86,13 +68,7 @@ mod e2e_tests {
             access_mode: SocialAccessMode::ObserveOnly,
             allowed_senders: vec!["user_test".into()],
             allowed_conversations: vec!["group_test".into()],
-            allowed_commands: vec![
-                SocialCommandCategory::Dialogue,
-                SocialCommandCategory::CodingStart,
-                SocialCommandCategory::CodingStatus,
-                SocialCommandCategory::CodingApprove,
-                SocialCommandCategory::CodingCancel,
-            ],
+            allowed_commands: vec![SocialCommandCategory::Dialogue],
             outbound_policy: OutboundPolicy::DraftExternalMessages,
             memory_policy: SocialMemoryPolicy::NoLongTermMemoryWithoutOptIn,
             rate_limits: ConnectorRateLimits::default(),
@@ -146,7 +122,7 @@ mod e2e_tests {
             connector_id: "qq_bot_elaina_lab".into(),
             conversation_id: "group_test".into(),
             reply_to_event_id: Some("qq_evt_test_001".into()),
-            text: "已创建 coding plan，等待审批。".into(),
+            text: "已收到，稍后回复。".into(),
             visibility: ExternalVisibility::Group,
             requires_approval: true,
             approval_kind: Some(SocialApprovalKind::SocialSendMessage),

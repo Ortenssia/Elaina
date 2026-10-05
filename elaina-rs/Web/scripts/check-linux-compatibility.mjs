@@ -36,16 +36,10 @@ if (!existsSync(launchScriptPath)) {
   }
 }
 
-// 4. Verify process.rs Unix process group setting
-const processContent = read("crates", "core", "src", "infra", "coding_agent", "process.rs");
-if (!processContent.includes("cmd.process_group(0)")) {
-  violations.push("process.rs must configure process_group(0) on Unix targets for coding agent sessions");
-}
-
-// 5. Verify coding-agent settings fallback is present
-const codingAgentSettingsContent = read("Web", "src", "Service", "settings", "codingAgentSettings.ts");
-if (!codingAgentSettingsContent.includes('platformCompatibility?.os === "linux" ? "~/Elaina" : "."')) {
-  violations.push("codingAgentSettings.ts must use a Linux home fallback and a portable non-Linux fallback");
+// 4. Verify Stardust Code sessions start in their own Unix process group
+const processContent = read("crates", "core", "src", "infra", "stardust_code", "process.rs");
+if (!processContent.includes("command.process_group(0)")) {
+  violations.push("infra/stardust_code/process.rs must configure process_group(0) on Unix targets");
 }
 
 if (violations.length > 0) {

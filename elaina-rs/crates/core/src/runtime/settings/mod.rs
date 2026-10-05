@@ -12,7 +12,6 @@ use super::helpers::*;
 mod activity;
 mod agent_profiles;
 mod character;
-mod coding_agent;
 pub(crate) mod config;
 mod conversation;
 mod diagnostics;

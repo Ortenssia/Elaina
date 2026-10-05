@@ -23,7 +23,7 @@ Linux compatibility is not a cosmetic packaging task. It touches:
 - System tray behavior.
 - Desktop capture, system stats, volume control, and foreground-window sensing.
 - Python/TTS service launch paths.
-- Coding-agent process control and tool discovery.
+- Process control and tool discovery for Stardust Code sessions and plugin sidecars.
 - Asset protocol scope and filesystem paths.
 - Start scripts, release gates, and CI.
 
@@ -50,7 +50,7 @@ References:
   paths.
 - TTS service manifests already choose Windows `Scripts/python.exe` vs Unix
   `bin/python`, and use `;` vs `:` for `PYTHONPATH`.
-- Coding-agent command discovery already has a Unix executable lookup path.
+- Command discovery (`infra/tool_discovery.rs`) already has a Unix executable lookup path.
 - Plugin sidecar runtime already chooses Windows script wrappers vs Unix shell
   scripts in tests.
 - Camera capture persists browser-provided data URLs and should remain
@@ -70,8 +70,7 @@ References:
 | Foreground/idle sensing | Windows `user32`; non-Windows returns zero/None | Add X11/Wayland-aware presence backend; keep Wayland restrictions explicit |
 | Start scripts | `start_elaina.bat`, `build_release.bat` | Add `start_elaina.sh`, Linux env loading, and optional systemd user unit docs |
 | TTS engine bootstrap | Assumes local Windows-style voice engine setup in docs/scripts | Add Linux environment bootstrap checks and engine availability status |
-| Process tree kill | Windows `taskkill`; Unix uses `kill -TERM -<pid>` | Spawn coding-agent sessions in their own process group/session before relying on group kill |
-| Default coding workspace prompt | UI prompts `F:/Elaina` | Use runtime/project-root default and display OS-native examples |
+| Process tree kill | Windows `taskkill`; Unix uses `kill -TERM -<pid>` | Stardust Code sessions and plugin sidecars start in their own process group; keep it before relying on group kill |
 | Release gates | Windows local commands only | Add Linux compile/smoke gate and CI matrix once code compiles on Linux |
 
 ## Compatibility Policy
@@ -206,24 +205,20 @@ Verification:
 - SecurityGuard behavior and audit entries are unchanged.
 - Linux unavailable features produce actionable messages in OS Console.
 
-### L4: Process, Coding-Agent, And Plugin Reliability
+### L4: Process And Plugin Reliability
 
-Purpose: local agents and sidecars behave predictably on Linux.
+Purpose: local sessions and sidecars behave predictably on Linux.
 
 Controls:
 
-- Spawn coding-agent sessions in a process group/session on Unix so group kill is
-  reliable.
-- Validate `codex`, `claude`, and MCP command discovery on Unix paths.
-- Replace hard-coded `F:/Elaina` UI defaults with runtime project-root defaults.
-- Verify worktree creation, diff collection, approve/discard, and log tail on
-  case-sensitive filesystems.
+- Stardust Code sessions and plugin sidecars start in their own Unix process
+  group so group kill is reliable (the Linux check guards Stardust Code).
 - Add Linux plugin sidecar smoke using executable shell scripts and JSON stdin.
+- Coding Hub workers (Workbench 0.6) follow the same process rules.
 
 Verification:
 
-- `cargo test -p elaina-core coding_agent -- --test-threads=1` passes on Linux.
-- Fake adapter worktree flow passes on Linux.
+- Stardust Code process tests pass on Linux.
 - Unix process cancellation reports deterministic terminal causes.
 
 ### L5: TTS, Voice, And Media Runtime

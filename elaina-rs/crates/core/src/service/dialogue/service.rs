@@ -468,10 +468,6 @@ impl LumosDialogueService {
                 .and_then(Weak::upgrade)
                 .is_some_and(|runtime| runtime.active_character_id() == "Elaina")
             && matches!(config.companion.tts_speech_language.as_str(), "zh" | "ja")
-            && !crate::service::coding_agent::store::list_sessions(false)
-                .sessions
-                .iter()
-                .any(|s| s.pending_approval.is_some())
             && !self.memory_service.has_recent_dialogue(session_id).await?
         {
             let fast_mgr = crate::service::dialogue::fast_reply::FastReplyManager::load_from_root(

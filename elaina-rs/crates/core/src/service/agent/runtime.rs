@@ -1,7 +1,7 @@
 //! Unified agent execution runtime (V7).
 //!
-//! Provides the reusable `AgentRuntime` shared across dialogue and
-//! coding-agent paths.
+//! Provides the reusable `AgentRuntime` shared by dialogue and Stardust
+//! agent paths.
 //!
 //! ## Design
 //!

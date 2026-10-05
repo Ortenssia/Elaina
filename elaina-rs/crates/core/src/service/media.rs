@@ -402,7 +402,7 @@ fn unix_ms() -> u128 {
 
 #[cfg(not(target_os = "windows"))]
 fn run_linux_desktop_capture() -> Result<String> {
-    use crate::infra::coding_agent::tool_discovery::find_command;
+    use crate::infra::tool_discovery::find_command;
     let out_dir = capture_dir()?;
     let path = out_dir.join(format!("desktop_{}.png", unix_ms()));
     let path_str = path.to_string_lossy().to_string();

@@ -46,7 +46,6 @@ use crate::interface::security::SecurityDecision;
 use crate::interface::ActivityStore;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
 use crate::runtime::stardust::StardustPlatform;
-use crate::service::coding_agent::adapter_registry::AdapterRegistry;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
@@ -76,7 +75,6 @@ pub struct AppRuntime {
     pub proactive_mode: RwLock<ProactiveModeId>,
     pub lumos: RwLock<LumosEngine>,
     lumos_last_user_activity: Mutex<std::time::Instant>,
-    pub adapter_registry: Arc<AdapterRegistry>,
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
 }
@@ -236,7 +234,6 @@ impl AppRuntime {
             proactive_mode: RwLock::new(ProactiveModeId::default()),
             lumos: RwLock::new(lumos),
             lumos_last_user_activity: Mutex::new(std::time::Instant::now()),
-            adapter_registry: Arc::new(AdapterRegistry::new()),
             wardrobe_state: Arc::new(RwLock::new(WardrobeState::new(
                 config.companion.skin.clone(),
             ))),
@@ -1226,7 +1223,7 @@ mod win_sensing {
 
 #[cfg(not(target_os = "windows"))]
 mod win_sensing {
-    use crate::infra::coding_agent::tool_discovery::find_command;
+    use crate::infra::tool_discovery::find_command;
     use std::process::Command;
 
     pub fn get_system_idle_ms() -> u64 {

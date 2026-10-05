@@ -7,7 +7,7 @@ architecture. The product version is defined once in `Cargo.toml`
 
 Elaina is modeled as a governed companion runtime rather than a collection of
 feature scripts. Dialogue, memory, Lumos, task orchestration, desktop
-integration, browser artifacts, settings, and coding-agent control all cross
+integration, browser artifacts, settings, and the Stardust Workbench all cross
 the same command, capability, event, and readiness surfaces.
 
 ## Scope

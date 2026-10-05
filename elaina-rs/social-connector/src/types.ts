@@ -40,7 +40,6 @@ export interface SocialInboundEvent {
 
 export type SocialApprovalKind =
   | 'social_send_message'
-  | 'social_send_coding_reply'
   | 'social_send_broadcast';
 
 export type DraftStatus =
@@ -73,15 +72,7 @@ export interface SocialOutboundDraft {
 
 // ── Slash command ─────────────────────────────────────────────────────
 
-export type SlashCommand =
-  | 'elaina'
-  | 'coding'
-  | 'status'
-  | 'approve'
-  | 'reject'
-  | 'cancel'
-  | 'diff'
-  | 'help';
+export type SlashCommand = 'elaina' | 'help';
 
 export interface ParsedSocialCommand {
   event_id: string;
@@ -98,12 +89,7 @@ export interface ParsedSocialCommand {
 
 // ── Connector policy ──────────────────────────────────────────────────
 
-export type SocialCommandCategory =
-  | 'dialogue'
-  | 'coding_start'
-  | 'coding_status'
-  | 'coding_approve'
-  | 'coding_cancel';
+export type SocialCommandCategory = 'dialogue';
 
 export type OutboundPolicy =
   | 'draft_external_messages'
@@ -119,7 +105,6 @@ export type SocialAccessMode = 'observe_only' | 'command_bridge';
 
 export interface ConnectorRateLimits {
   messages_per_minute: number;
-  coding_commands_per_hour: number;
 }
 
 export interface ConnectorPolicyConfig {

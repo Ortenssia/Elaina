@@ -443,10 +443,6 @@ fn validate_mobile_target(target: &str, kind: &CommandKind) -> Result<()> {
         // SettingsWrite is allowed for social-account audit/logging actions
         // dispatched from the connector sidecar.
         CommandKind::SettingsWrite => target == "runtime.elaina",
-        CommandKind::Custom(kind) => {
-            // coding_agent_* capabilities from mobile/social sources
-            target.starts_with("capability.coding_agent_") && kind.starts_with("coding_agent_")
-        }
         _ => false,
     };
 
@@ -492,28 +488,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mobile_envelope_builds_governed_coding_command() {
+    fn mobile_envelope_builds_governed_dialogue_command() {
         let envelope = MobileCommandEnvelope {
             protocol_version: default_protocol_version(),
             id: Some("cmd_mobile_1".into()),
             auth_token: Some("phone-secret".into()),
             device_id: "phone.alpha".into(),
-            target: "capability.coding_agent_send_message".into(),
-            kind: CommandKind::Custom("coding_agent_send_message".into()),
+            target: "engine.dialogue".into(),
+            kind: CommandKind::DialogueSendText,
             correlation_id: Some("mobile_turn_1".into()),
             causation_id: Some("evt_phone_tap".into()),
             approved_by: Some("user.local".into()),
-            payload: serde_json::json!({
-                "session_id": "cs_1",
-                "adapter": "codex",
-                "text": "continue"
-            }),
+            payload: serde_json::json!({ "text": "continue" }),
         };
 
         let command = envelope.into_app_command_with_auth("phone-secret").unwrap();
         assert_eq!(command.id, "cmd_mobile_1");
         assert_eq!(command.source, "mobile.phone.alpha");
-        assert_eq!(command.target, "capability.coding_agent_send_message");
+        assert_eq!(command.target, "engine.dialogue");
         assert_eq!(command.correlation_id.as_deref(), Some("mobile_turn_1"));
         assert_eq!(command.causation_id.as_deref(), Some("evt_phone_tap"));
         assert_eq!(command.payload["requested_from"], "mobile");
@@ -537,7 +529,7 @@ mod tests {
             correlation_id: None,
             causation_id: None,
             approved_by: None,
-            payload: serde_json::json!({ "scope": "coding_agent_sessions" }),
+            payload: serde_json::json!({ "scope": "platform_compatibility" }),
         };
 
         let missing = MobileCommandEnvelope {

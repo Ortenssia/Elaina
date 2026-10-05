@@ -109,6 +109,6 @@ mod tests {
             assert_eq!(ToolStatus::from_content("set_system_volume",text),ToolStatus::Failed);
         }
         assert_eq!(ToolStatus::from_content("set_system_volume",r#"{"status":"unknown_outcome","ok":false}"#),ToolStatus::UnknownOutcome);
-        assert_eq!(ToolStatus::from_content("coding_agent_prepare_session",r#"{"status":"pending_approval"}"#),ToolStatus::PendingApproval);
+        assert_eq!(ToolStatus::from_content("file_write",r#"{"status":"pending_approval"}"#),ToolStatus::PendingApproval);
     }
 }

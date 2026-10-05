@@ -259,7 +259,7 @@ fn set_system_volume(volume_percent: i32) -> String {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        use crate::infra::coding_agent::tool_discovery::find_command;
+        use crate::infra::tool_discovery::find_command;
         if find_command("wpctl").is_some() {
             let volume_str = format!("{}%", val);
             let result = std::process::Command::new("wpctl")

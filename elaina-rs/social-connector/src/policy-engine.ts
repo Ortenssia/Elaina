@@ -24,12 +24,8 @@ interface RateWindow {
 class RateLimiter {
   private senderWindows = new Map<string, RateWindow>();
   private conversationWindows = new Map<string, RateWindow>();
-  private codingWindows = new Map<string, RateWindow>();
 
-  constructor(
-    private messagesPerMinute: number,
-    private codingCommandsPerHour: number
-  ) {}
+  constructor(private messagesPerMinute: number) {}
 
   /** Check whether an inbound event is within the shared message limits. */
   checkInbound(senderId: string, conversationId: string): boolean {
@@ -47,18 +43,6 @@ class RateLimiter {
     }
 
     return true;
-  }
-
-  /** Check the narrower per-sender coding-command limit. */
-  checkCoding(senderId: string): boolean {
-    const now = Date.now();
-    return this.checkWindow(
-      this.codingWindows,
-      senderId,
-      now - 3_600_000,
-      this.codingCommandsPerHour,
-      now
-    );
   }
 
   private checkWindow(
@@ -87,8 +71,8 @@ class RateLimiter {
 
   /** Clean up stale entries to prevent memory leaks. */
   cleanup(): void {
-    const cutoff = Date.now() - 3_600_000; // 1 hour ago
-    for (const windows of [this.senderWindows, this.conversationWindows, this.codingWindows]) {
+    const cutoff = Date.now() - 60_000; // the longest window is one minute
+    for (const windows of [this.senderWindows, this.conversationWindows]) {
       for (const [key, window] of windows) {
         window.timestamps = window.timestamps.filter((t) => t > cutoff);
         if (window.timestamps.length === 0) {
@@ -110,10 +94,7 @@ export class PolicyEngine {
   private rateLimiter: RateLimiter;
 
   constructor(private policy: ConnectorPolicyConfig) {
-    this.rateLimiter = new RateLimiter(
-      policy.rate_limits.messages_per_minute,
-      policy.rate_limits.coding_commands_per_hour
-    );
+    this.rateLimiter = new RateLimiter(policy.rate_limits.messages_per_minute);
   }
 
   /** Check whether a connector is enabled. */
@@ -156,18 +137,12 @@ export class PolicyEngine {
   isCommandAllowed(command: SlashCommand): PolicyDecision {
     const mappedCommands: Record<SlashCommand, SocialCommandCategory | null> = {
       elaina: 'dialogue',
-      coding: 'coding_start',
-      status: 'coding_status',
-      approve: 'coding_approve',
-      cancel: 'coding_cancel',
-      reject: null,
-      diff: null,
       help: null,
     };
 
     const category = mappedCommands[command];
     if (category === null) {
-      // Informational commands (reject, diff, help) are always allowed
+      // Informational commands (help) are always allowed
       return { allowed: true, reason: 'informational_command' };
     }
     if (this.policy.allowed_commands.includes(category)) {
@@ -212,13 +187,6 @@ export class PolicyEngine {
     }
     const commandCheck = this.isCommandAllowed(command.command);
     if (!commandCheck.allowed) return commandCheck;
-
-    if (command.command === 'coding' && !this.rateLimiter.checkCoding(command.sender_id)) {
-      return {
-        allowed: false,
-        reason: `Coding rate limit exceeded for sender '${command.sender_id}'`,
-      };
-    }
 
     return { allowed: true, reason: 'all_checks_passed' };
   }

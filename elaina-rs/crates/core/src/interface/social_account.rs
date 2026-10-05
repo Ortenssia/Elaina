@@ -167,8 +167,6 @@ pub struct SocialOutboundDraft {
 pub enum SocialApprovalKind {
     #[serde(rename = "social_send_message")]
     SocialSendMessage,
-    #[serde(rename = "social_send_coding_reply")]
-    SocialSendCodingReply,
     #[serde(rename = "social_send_broadcast")]
     SocialSendBroadcast,
 }
@@ -261,16 +259,8 @@ impl Default for SocialAccessMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocialCommandCategory {
-    /// Natural language dialogue (no coding side effects)
+    /// Natural language dialogue
     Dialogue,
-    /// Start a new coding-agent session
-    CodingStart,
-    /// Query coding-agent session status
-    CodingStatus,
-    /// Approve a pending coding action
-    CodingApprove,
-    /// Cancel a coding session
-    CodingCancel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,25 +309,18 @@ pub struct ConnectorRateLimits {
     #[serde(default = "default_messages_per_minute")]
     pub messages_per_minute: u32,
 
-    /// Max coding commands per hour per sender
-    #[serde(default = "default_coding_commands_per_hour")]
-    pub coding_commands_per_hour: u32,
 }
 
 impl Default for ConnectorRateLimits {
     fn default() -> Self {
         Self {
             messages_per_minute: default_messages_per_minute(),
-            coding_commands_per_hour: default_coding_commands_per_hour(),
         }
     }
 }
 
 fn default_messages_per_minute() -> u32 {
     12
-}
-fn default_coding_commands_per_hour() -> u32 {
-    6
 }
 
 // ── Connector status ────────────────────────────────────────────────────
@@ -621,18 +604,6 @@ pub struct ParsedSocialCommand {
 pub enum SocialSlashCommand {
     /// /elaina — natural language dialogue
     Elaina,
-    /// /coding — coding agent request
-    Coding,
-    /// /status — query status
-    Status,
-    /// /approve — approve a pending action
-    Approve,
-    /// /reject — reject a pending action
-    Reject,
-    /// /cancel — cancel a session
-    Cancel,
-    /// /diff — request diff summary
-    Diff,
     /// /help — request help text
     Help,
 }
@@ -644,12 +615,6 @@ impl SocialSlashCommand {
         let (cmd_name, _) = cmd.split_once(' ').unwrap_or((&cmd, ""));
         match cmd_name {
             "elaina" => Some(Self::Elaina),
-            "coding" => Some(Self::Coding),
-            "status" => Some(Self::Status),
-            "approve" => Some(Self::Approve),
-            "reject" => Some(Self::Reject),
-            "cancel" => Some(Self::Cancel),
-            "diff" => Some(Self::Diff),
             "help" => Some(Self::Help),
             _ => None,
         }
@@ -658,12 +623,8 @@ impl SocialSlashCommand {
     pub fn to_command_category(&self) -> Option<SocialCommandCategory> {
         match self {
             Self::Elaina => Some(SocialCommandCategory::Dialogue),
-            Self::Coding => Some(SocialCommandCategory::CodingStart),
-            Self::Status => Some(SocialCommandCategory::CodingStatus),
-            Self::Approve => Some(SocialCommandCategory::CodingApprove),
-            Self::Cancel => Some(SocialCommandCategory::CodingCancel),
-            // Reject, Diff, Help are informational and don't need a command category
-            Self::Reject | Self::Diff | Self::Help => None,
+            // Help is informational and needs no command category
+            Self::Help => None,
         }
     }
 }
@@ -687,17 +648,13 @@ mod tests {
             Some(SocialSlashCommand::Elaina)
         );
         assert_eq!(
-            SocialSlashCommand::parse("coding fix the failing tests"),
-            Some(SocialSlashCommand::Coding)
+            SocialSlashCommand::parse("help"),
+            Some(SocialSlashCommand::Help)
         );
-        assert_eq!(
-            SocialSlashCommand::parse("status"),
-            Some(SocialSlashCommand::Status)
-        );
-        assert_eq!(
-            SocialSlashCommand::parse("approve approval_123"),
-            Some(SocialSlashCommand::Approve)
-        );
+        // Coding commands left with the coding-agent stack (Workbench 0.3 step 6).
+        for removed in ["coding fix the failing tests", "status", "approve approval_123", "diff x"] {
+            assert_eq!(SocialSlashCommand::parse(removed), None);
+        }
         assert_eq!(SocialSlashCommand::parse("unknown_cmd"), None);
         assert_eq!(SocialSlashCommand::parse(""), None);
     }

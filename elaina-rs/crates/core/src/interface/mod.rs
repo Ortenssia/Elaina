@@ -6,7 +6,6 @@ pub(crate) mod bus_mirror;
 pub mod capability;
 pub mod character;
 pub mod character_types;
-pub mod coding_adapter;
 pub mod command;
 pub mod dialogue_ownership;
 pub mod event;

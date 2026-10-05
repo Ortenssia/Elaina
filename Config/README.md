@@ -58,8 +58,3 @@ rewrites either file. Only complete greetings/gratitude in a fresh compatible
 conversation may use canned replies; compound requests continue through the
 normal dialogue path. Legacy `audio_path` entries are not loaded as media.
 
-`capability.coding_agent_prepare_session` is a planning-only Agent capability.
-It saves a pending plan for visible approval and cannot start a coding process.
-New default profiles include it. Existing profiles keep their saved permissions;
-use the Agent profile settings to admit it when desired. Direct start/approval
-capabilities remain unavailable to the conversational model.

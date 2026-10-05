@@ -62,20 +62,6 @@ paused work and known risks are on the [status page](elaina-rs/Docs/STATUS.md).
 
 产品版本号只在 `elaina-rs/Cargo.toml` 中定义；模块状态、暂停事项与已知风险见[状态页](elaina-rs/Docs/STATUS.md)。
 
-### Coding Agent Orchestration / 编程代理编排
-
-Elaina coordinates installed coding tools (Codex, Claude Code) through governed capabilities:
-
-- **Governed sessions** — prepare, start, message, cancel, collect changes/artifacts, and review outcomes
-- **Worktree-first isolation** — every coding session runs in an isolated git worktree, never touching the main checkout
-- **Three-tier message delivery** — control daemon (same-runtime) → local CLI follow-up → recorded-only
-- **Structured approval flow** — dialogue intent detection → planned session → visible approval → dispatch → review → merge/discard
-- **Restart recovery** — PID-based detection of lost processes after Elaina restart
-- **MCP bridge** — detachable JSON-over-stdio adapter with retry and standard error codes
-- **Mobile relay** — HTTP server (`ELAINA_MOBILE_HTTP_PORT`) with Bearer token auth; pairing and a dedicated mobile client remain planned work
-
-伊蕾娜通过受管控的能力来编排本地编程工具（Codex、Claude Code），包括 worktree 隔离、三级消息投递、结构化审批流、重启恢复、MCP 桥接和移动端中继。
-
 ---
 
 ## Architecture / 架构
@@ -307,8 +293,6 @@ All runtime settings live in `Config/setting.yaml` (auto-generated on first run)
 | `ELAINA_ROOT` | 手动指定项目根目录（覆盖自动检测） |
 | `ELAINA_MOBILE_HTTP_PORT` | 启用移动端 HTTP 中继服务端口 |
 | `ELAINA_MOBILE_AUTH_TOKEN` | 移动端 Bearer token 认证 |
-| `ELAINA_CODING_AGENT_MCP_COMMAND` | MCP 桥接命令 |
-| `ELAINA_CODING_AGENT_MCP_RETRIES` | MCP 桥接重试次数（默认 2） |
 
 ---
 

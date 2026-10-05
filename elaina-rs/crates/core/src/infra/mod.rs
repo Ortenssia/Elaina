@@ -1,7 +1,6 @@
 pub mod agent_profile_store;
 pub mod audio;
 pub mod blob_store;
-pub mod coding_agent;
 pub mod database;
 pub mod life_persistence;
 pub mod loader;
@@ -10,4 +9,5 @@ pub mod public_page;
 pub mod scheduler;
 pub mod stardust_code;
 pub mod supervisor;
+pub mod tool_discovery;
 pub mod vfs;

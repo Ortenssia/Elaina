@@ -19,12 +19,11 @@ function policy(overrides: Partial<ConnectorPolicyConfig> = {}): ConnectorPolicy
     access_mode: 'observe_only',
     allowed_senders: ['sender_1'],
     allowed_conversations: ['group_1'],
-    allowed_commands: ['dialogue', 'coding_status'],
+    allowed_commands: ['dialogue'],
     outbound_policy: 'draft_external_messages',
     memory_policy: 'no_long_term_memory_without_opt_in',
     rate_limits: {
       messages_per_minute: 12,
-      coding_commands_per_hour: 6,
     },
     ...overrides,
   };
@@ -61,8 +60,8 @@ function command(): ParsedSocialCommand {
     conversation_type: 'group',
     sender_id: 'sender_1',
     sender_display: 'sender',
-    command: 'status',
-    argument: '',
+    command: 'elaina',
+    argument: '早上好',
     received_at: new Date().toISOString(),
   };
 }
@@ -95,9 +94,11 @@ test('command bridge still requires an allowed command category', () => {
   assert.equal(engine.evaluateInbound(event()).allowed, true);
   assert.equal(engine.evaluateCommand(command()).allowed, true);
 
-  const denied = command();
-  denied.command = 'coding';
-  assert.equal(engine.evaluateCommand(denied).allowed, false);
+  const closed = new PolicyEngine(policy({ access_mode: 'command_bridge', allowed_commands: [] }));
+  assert.equal(closed.evaluateCommand(command()).allowed, false);
+  const help = command();
+  help.command = 'help';
+  assert.equal(closed.evaluateCommand(help).allowed, true);
 });
 
 class TestConnector extends BaseConnector {
@@ -140,7 +141,7 @@ test('observe-only connector persists one inbox event and dispatches no command'
   assert.ok(address && typeof address === 'object');
   const connector = new TestConnector(policy(), `http://127.0.0.1:${address.port}`);
   const inbound = event();
-  inbound.text = '/status';
+  inbound.text = '/elaina 早上好';
 
   assert.deepEqual(await connector.observe(inbound), {
     dispatched: false,
