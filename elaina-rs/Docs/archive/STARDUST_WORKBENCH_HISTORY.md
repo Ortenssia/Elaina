@@ -1709,3 +1709,181 @@ Result (2026-10-06):
   flags); the live database at 0012.
 - Startup sync result: deployed.
 - Commit: `feat(workbench): show reported token usage and add chat shortcuts`.
+
+### 0.4 Follow-Up: Test Database Connections
+
+Status: complete (2026-10-06).
+
+Scope: full parallel `elaina-core` test runs that fail to create a test
+schema.
+
+Baseline: a run reproduced `53300 remaining connection slots are reserved
+for roles with the SUPERUSER attribute` with 105 connections against
+`max_connections = 100`. Every isolated test database opens its whole pool
+of four connections at once, while most tests use one; sixteen test
+threads therefore reach the limit. Failed runs also leave `elaina_test_*`
+schemas behind (four found).
+
+Design: the pool gets a lazy constructor whose slots start empty and
+connect on first use (the existing reconnect path); isolated test databases
+use it, so a test holds only the connections it uses. Production keeps the
+eager pool, which fails fast at startup. Leftover schemas are reported to
+the user, not dropped.
+
+Verification: the pool's reconnect test plus a lazy-pool test (no
+connection before the first checkout, capacity still four); five full
+parallel `elaina-core` runs with the peak connection count sampled.
+
+Affected surfaces: `crates/core/src/infra/database/postgres.rs`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: none; tests only.
+
+Rollback/follow-up risks: a test that needs four simultaneous connections
+still gets them, now opened on demand.
+
+Result (2026-10-06):
+
+- Changed: `PgPool::lazy` (empty slots, connected by the existing
+  replacement path on checkout) beside the eager `PgPool::new`; isolated
+  test databases use the lazy pool.
+- Verified: the reconnect test and a new lazy-pool test (no connection
+  before first use, reuse, two at once); five full parallel `elaina-core`
+  runs passed with peaks of 38–42 connections (105 before).
+- Remaining risks: four `elaina_test_*` schemas from earlier failed runs
+  remain in the database for the user to drop.
+- Startup sync result: none needed (tests only).
+- Commit: `fix(core): open test database connections on demand`.
+
+### 0.4 Follow-Up: Lumos Settings Selects
+
+Status: complete (2026-10-06).
+
+Scope: the drop-down lists of the settings window and the Lumos handbook,
+which still open the Windows system list (reported by the user).
+
+Baseline: 25 native `<select>` elements in `UI/Settings/` and 3 in
+`LumosHandbook.tsx`. Their closed fields are themed (`appearance: none`,
+dark color scheme), but an open native list is drawn by the system and
+cannot be styled. Stardust views already use the Radix `Select` primitive
+(0.3 step 8).
+
+Design: each native select becomes the `Select` primitive, keeping its
+field look through `className`, its value, disabled state, disabled
+options, accessible name and `name`/`id` (the primitive exposes `name` as
+`data-name` and the value as `data-value`). The settings/Lumos boundary
+check rejects a native `<select>` in these files. The Stardust
+conversation and activity panels (paused games) keep theirs and are listed
+as remaining.
+
+Verification: `check:lumos-ui` and `check:provider-setup` updated to drive
+the primitive (TTS weights, settings budgets, provider presets, handbook
+place kind); the boundary check negative-tested; Web build with all gates;
+screenshots of an open list in the settings window; deploy and the
+reliability smoke.
+
+Affected surfaces: `UI/Settings/SettingsTabGeneral.tsx`, `...Companion`,
+`...Appearance`, `...Memory`, `...Extensions`, `...LumosHub`,
+`ProviderSetupWindow.tsx`, `TtsExportPanel.tsx`, `UI/LumosHandbook.tsx`;
+`scripts/check-settings-lumos-boundary.mjs`, `check-tts-selection.mjs`,
+`check-settings-budgets.mjs`, `check-provider-setup.mjs`,
+`check-lumos-handbook-ui.mjs`.
+
+Path/OS compatibility check: none; the Linux window-mode select keeps its
+platform condition.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the primitive renders its list in a portal; the
+settings window must keep its own font and stacking for it.
+
+Result (2026-10-06):
+
+- Changed: all 26 native selects of the settings window (one more than
+  counted) use the `Select` primitive with their field classes, ids, names,
+  titles and disabled options; former disabled first options became
+  placeholders. The boundary check rejects `<select` in `UI/Settings/` and
+  `SettingsPanel.tsx`.
+- Not changed: the Lumos handbook keeps its 3 native selects. It lives in
+  the click-through companion window, where only registered native hit
+  regions take input, and a portaled list would open outside them; it needs
+  its own in-surface list. The paused Stardust conversation and activity
+  panels keep theirs too.
+- Verified: the boundary check (negative-tested); `check:lumos-ui` (13,
+  with the TTS selection, settings budgets and TTS export checks now
+  driving the primitive) and `check:provider-setup`; Web build; a
+  screenshot of an open in-page list; deploy; the smoke (`ok: true`).
+- Startup sync result: deployed.
+- Commit: `fix(settings): replace native drop-down lists with the themed Select`.
+
+### 0.5 Step 1: Tool Rows
+
+Status: complete (2026-10-06).
+
+Scope: storing and showing the tool calls of an answer. Nothing executes.
+
+Baseline: `workbench_messages` rows are `user` (exchanges) or `assistant`
+(answers); an answer's children are continuation exchanges. Several queries
+assume every child of an answer is an exchange or every running row is an
+answer (topic summaries count active rows, the branch fill counts any
+child, search maps non-user rows to their parent exchange).
+
+Design:
+
+- Migration `0013_workbench_tool_rows.sql`: role `tool`, a `tool JSONB`
+  column (`callId`, `name`, `arguments`), statuses `pending_approval` and
+  `denied`, and a shape rule per role: answers keep their statuses, tool
+  rows take `running`, `pending_approval`, `completed`, `failed`, `denied`,
+  `cancelled` or `interrupted`, have an answer as parent and no route,
+  context or languages. A tool row's `content` is its result and `error`
+  its failure.
+- Domain: `ChatResponse.toolCalls` (`ChatToolCall`: id, callId, name,
+  arguments, status, result, error, seq, createdAt), omitted when empty.
+- Repository: answers load their tool rows in call order; inserting a
+  topic stores them; `start_tool_call` and `finish_tool_call` write one row
+  (used from step 2); summaries count active answers only; the branch fill
+  and search consider exchanges and answers only; deleting an answer
+  removes its tool rows with its subtree; startup recovery interrupts
+  running tool rows like running answers.
+- Exports: JSON carries tool calls; Markdown and HTML list each call's name
+  and status under its answer.
+- Web: types, and a collapsed card per call in the answer (name, status,
+  arguments, result) above the answer text.
+
+Verification: repository tests (round trip, order, shape rules rejecting a
+tool row under an exchange, summaries, search and branch fill ignoring tool
+rows, delete and recovery), export tests, the chat protocol check, the chat
+suite rendering stored tool calls, Web build with all gates, deploy and
+the reliability smoke.
+
+Affected surfaces: the new migration; `domain/stardust/workbench.rs`;
+`infra/database/postgres_workbench/{chat.rs,chat/tree.rs,chat/search.rs}`;
+`runtime/settings/stardust_export.rs`; Web `stardustChatTypes.ts`,
+`StardustChatExchange.tsx`; `check-stardust-chat.mjs`;
+`BACKEND_PROTOCOL.md` section 12.3.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older executable fails to load a topic that
+holds tool rows (unknown role); none exist until step 2 runs tools.
+
+Result (2026-10-06):
+
+- Changed: migration 0013 and the tool row model as designed; tool row
+  reads and writes in `postgres_workbench/chat/tools.rs` (results over
+  64 KiB are cut with a marker); a finished, stopped or interrupted answer
+  settles its open calls in the same transaction; summaries, the branch
+  fill, search and deletion distinguish roles; readable exports name each
+  call; the answer card lists calls with the `Disclosure` primitive.
+- Problems: none beyond confirming that a `CHECK ... IN (...)` passes on
+  NULL, so every role states `status IS NOT NULL` explicitly.
+- Verified: 692 `elaina-core` tests (new: order and single settlement,
+  answer stop/finish/recovery settling calls, round trip, search, shape
+  rule, delete; readable exports); chat suite (44 checks); resources,
+  workbench and agent suites; Web build; deploy; the smoke (`ok: true`);
+  the live database at 0013.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store and show the tool calls of an answer`.
