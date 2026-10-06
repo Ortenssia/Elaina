@@ -654,6 +654,61 @@ child processes, so every call stays behind the capability registry, the
 assistant's allow-list and the security guard; migrations only add tables,
 columns or rows until step 6 retires the Agent store after its import.
 
+### 0.5 Step 1: Tool Rows
+
+Status: in progress (2026-10-06).
+
+Scope: storing and showing the tool calls of an answer. Nothing executes.
+
+Baseline: `workbench_messages` rows are `user` (exchanges) or `assistant`
+(answers); an answer's children are continuation exchanges. Several queries
+assume every child of an answer is an exchange or every running row is an
+answer (topic summaries count active rows, the branch fill counts any
+child, search maps non-user rows to their parent exchange).
+
+Design:
+
+- Migration `0013_workbench_tool_rows.sql`: role `tool`, a `tool JSONB`
+  column (`callId`, `name`, `arguments`), statuses `pending_approval` and
+  `denied`, and a shape rule per role: answers keep their statuses, tool
+  rows take `running`, `pending_approval`, `completed`, `failed`, `denied`,
+  `cancelled` or `interrupted`, have an answer as parent and no route,
+  context or languages. A tool row's `content` is its result and `error`
+  its failure.
+- Domain: `ChatResponse.toolCalls` (`ChatToolCall`: id, callId, name,
+  arguments, status, result, error, seq, createdAt), omitted when empty.
+- Repository: answers load their tool rows in call order; inserting a
+  topic stores them; `start_tool_call` and `finish_tool_call` write one row
+  (used from step 2); summaries count active answers only; the branch fill
+  and search consider exchanges and answers only; deleting an answer
+  removes its tool rows with its subtree; startup recovery interrupts
+  running tool rows like running answers.
+- Exports: JSON carries tool calls; Markdown and HTML list each call's name
+  and status under its answer.
+- Web: types, and a collapsed card per call in the answer (name, status,
+  arguments, result) above the answer text.
+
+Verification: repository tests (round trip, order, shape rules rejecting a
+tool row under an exchange, summaries, search and branch fill ignoring tool
+rows, delete and recovery), export tests, the chat protocol check, the chat
+suite rendering stored tool calls, Web build with all gates, deploy and
+the reliability smoke.
+
+Affected surfaces: the new migration; `domain/stardust/workbench.rs`;
+`infra/database/postgres_workbench/{chat.rs,chat/tree.rs,chat/search.rs}`;
+`runtime/settings/stardust_export.rs`; Web `stardustChatTypes.ts`,
+`StardustChatExchange.tsx`; `check-stardust-chat.mjs`;
+`BACKEND_PROTOCOL.md` section 12.3.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older executable fails to load a topic that
+holds tool rows (unknown role); none exist until step 2 runs tools.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
