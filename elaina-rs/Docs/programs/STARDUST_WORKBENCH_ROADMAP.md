@@ -605,6 +605,65 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): choose the next turn's models with @`.
 
+### 0.4 Step 7: Search And Command Palette
+
+Status: in progress (2026-10-06).
+
+Scope: searching every chat and translation message, and a `Ctrl+K`
+palette that opens modules, topics and message hits.
+
+Baseline: `pg_trgm` is installed (migration 0001) and resource chunks are
+searched with trigram-indexed `LIKE`; messages have no search; topics are
+reached only through the topic list of the selected assistant; nothing
+opens a given exchange.
+
+Design:
+
+- Migration `0011_workbench_message_search.sql`: a trigram GIN index on
+  `workbench_messages.content`.
+- Repository and service: `search_messages` returns hits whose text
+  contains every whitespace-separated term, case-insensitively (`ILIKE ALL`,
+  `%` and `_` escaped), newest first, at most 50: topic, title, purpose,
+  assistant, exchange, the response for an answer, a snippet around the
+  first match and the time. A query is 1–200 characters and 1–8 terms.
+  Scope `settings_read` `stardust_chat_search` (`query`).
+- Web: `StardustCommandPalette.tsx` (`cmdk` dialog) opened by `Ctrl+K`
+  anywhere in the Stardust window: modules from the registry, topics of
+  every assistant by title, and message hits (debounced, from two
+  characters). Opening a topic or a hit hands a request to the chat or
+  translation view through `Service/stardustChatOpen.ts`; the view selects
+  the assistant, then the topic, then the hit's branch (`select_branch`, or
+  `select_response` for an answer), scrolls to the exchange and marks it
+  briefly. Navigation locks still apply.
+
+Verification: repository tests (all terms, case, escaped wildcards, CJK,
+both roles, order and limit), service validation; the chat protocol check
+for the scope; the chat suite for `Ctrl+K`, module navigation, opening a
+topic of another assistant, and a message hit on another branch of the long
+topic opening scrolled to and marked; Web build with all gates; a
+screenshot; deploy and the reliability smoke with a search through the
+runtime path.
+
+Affected surfaces: the new migration;
+`infra/database/postgres_workbench/chat.rs` (or a `chat/search.rs` child),
+`service/stardust/workbench/chat.rs`, `runtime/settings/workbench.rs`,
+`domain/stardust/workbench.rs`, `ops/stardust_workbench.rs`; Web
+`commandBus.ts`, `stardustChatTypes.ts`, new `Service/stardustChatOpen.ts`
+and `UI/stardust/StardustCommandPalette.tsx`, `DialoguePlatform.tsx`,
+`StardustChatWorkspace.tsx`, `StardustChatTimeline.tsx`,
+`useStardustChat.ts`; the chat suites; `BACKEND_PROTOCOL.md` section 12.3.
+
+Path/OS compatibility check: no paths or platform behavior; `Ctrl+K` is
+also `⌘K` on macOS.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: trigram search finds substrings, not meanings;
+very short or very common terms are slow on large histories, so a query
+needs two characters before the palette searches.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
