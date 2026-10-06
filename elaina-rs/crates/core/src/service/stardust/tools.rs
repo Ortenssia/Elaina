@@ -201,8 +201,11 @@ pub struct ChatToolInfo {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// `builtin` or `plugin`.
+    /// `builtin`, `plugin` or `mcp`.
     pub source: &'static str,
+    /// The MCP server's name, for an MCP tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
     /// Whether a call waits for the user unless a grant covers it.
     pub requires_approval: bool,
 }

@@ -71,6 +71,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_workbench_read(scope, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_mcp_read(scope) {
+            return result;
+        }
         if let Some(result) = self.dispatch_resources_read(scope, command) {
             return result;
         }

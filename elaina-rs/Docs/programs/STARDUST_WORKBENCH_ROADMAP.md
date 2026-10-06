@@ -711,7 +711,24 @@ Rollback/follow-up risks: stdio servers run with host privileges (each call
 needs an approval or a grant); reqwest 0.13 is built beside 0.12 for rmcp;
 arguments are stored as entered, so secrets belong in environment entries.
 
-Result: pending.
+Result, first commit (backend, 2026-10-06):
+
+- Changed: as designed. rmcp connects with discovery first and falls back
+  to `initialize`. A stdio server's environment is cleared to a short list
+  of system variables plus its named ones, so `.env` keys never reach a
+  server by default. The validator gains an up-front schema check.
+- Problems: none; the stdio and HTTP fixtures worked on the first smoke.
+- Verified: 711 `elaina-core` tests (new: definitions, repository, schema
+  check, receipts, environment isolation, an in-process fixture session,
+  the service registering, renaming, timing out, disabling, refreshing and
+  deleting); deploy; the smoke (`ok: true`, `mcp_servers`: this executable
+  as a stdio server, a loopback HTTP server with a bearer token, a wrong
+  token refused, a tool approved once in a chat answer, disable and delete),
+  with no fixture process left afterwards.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): connect MCP servers as a tool source`.
+
+Result, second commit (Web): pending.
 
 ## Friction Log
 

@@ -165,6 +165,26 @@ impl super::super::AppRuntime {
             }
         }
 
+        // MCP servers: stdio processes end with Elaina; HTTP needs nothing local.
+        capabilities.insert(
+            "mcp_stdio".to_string(),
+            CapabilitySupportStatus {
+                status: "supported".to_string(),
+                detail: if cfg!(target_os = "windows") {
+                    "MCP stdio servers run in a job object that ends with Elaina.".to_string()
+                } else {
+                    "MCP stdio servers run in their own process group.".to_string()
+                },
+            },
+        );
+        capabilities.insert(
+            "mcp_http".to_string(),
+            CapabilitySupportStatus {
+                status: "supported".to_string(),
+                detail: "MCP streamable HTTP servers are reached directly.".to_string(),
+            },
+        );
+
         // Click-Through Overlay
         if cfg!(target_os = "windows") {
             capabilities.insert(

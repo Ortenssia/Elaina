@@ -4,6 +4,7 @@ pub mod blob_store;
 pub mod database;
 pub mod life_persistence;
 pub mod loader;
+pub mod mcp;
 pub mod providers;
 pub mod public_page;
 pub mod scheduler;

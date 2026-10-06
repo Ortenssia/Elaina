@@ -144,6 +144,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     if let Err(error) = runtime.attach_stardust_tool_hosts() {
         tracing::warn!("Stardust built-in tools are not fully available: {error}");
     }
+    if let Err(error) = runtime.stardust.mcp().and_then(|mcp| mcp.start()) {
+        tracing::warn!("Stardust MCP servers did not start: {error}");
+    }
     if let Err(error) = runtime.attach_stardust_code_host() {
         tracing::warn!("Stardust Code execution is unavailable: {error}");
     }

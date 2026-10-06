@@ -285,6 +285,16 @@ consumes and audits as `approval:single-use`; "always" stores a
 call. The decision itself is audited. Grants are listed and revoked per
 assistant in the Workbench.
 
+## MCP Server Tools
+
+Each connected MCP server's usable tools register at runtime as
+`capability.mcp.<server>.<tool>` with `sensitivity: dangerous`,
+`extra.requires_grant: true`, `extra.agent_usable: true` and `extra.mcp`
+(`server`, `serverName`, `tool`); they leave the registry when the server is
+disabled, deleted or disconnected. Tool annotations are hints and never make
+a tool read-only. Calls go through the same admission, approvals and audit
+as other chat tools.
+
 ## TypeScript Tool Extensions
 
 Installed plugin manifests can bind capabilities to compiled `.js`, `.mjs`, or

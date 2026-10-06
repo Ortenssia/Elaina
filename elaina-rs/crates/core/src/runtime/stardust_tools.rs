@@ -305,7 +305,7 @@ impl AppRuntime {
         agent.and(chat).map(|_| ())
     }
     /// The tools chat answers may call: the built-in Stardust tools, then the
-    /// agent-usable capabilities of installed plugins.
+    /// agent-usable capabilities of installed plugins and connected MCP servers.
     pub(crate) fn stardust_chat_tool_catalog(&self) -> Result<Vec<ChatToolInfo>> {
         let mut catalog: Vec<ChatToolInfo> = self
             .registry
@@ -314,6 +314,9 @@ impl AppRuntime {
             .filter_map(|descriptor| {
                 let source = chat_tool_source(&descriptor)?;
                 Some(ChatToolInfo {
+                    server_name: descriptor.extra["mcp"]["serverName"]
+                        .as_str()
+                        .map(str::to_string),
                     requires_approval: descriptor.extra.get("requires_grant")
                         == Some(&Value::Bool(true))
                         || descriptor.extra.get("sensitivity") == Some(&json!("dangerous")),
@@ -372,6 +375,8 @@ fn chat_tool_source(descriptor: &CapabilityDescriptor) -> Option<&'static str> {
         Some("builtin")
     } else if descriptor.extra.get("plugin").is_some_and(|plugin| !plugin.is_null()) {
         Some("plugin")
+    } else if descriptor.extra.get("mcp").is_some_and(Value::is_object) {
+        Some("mcp")
     } else {
         None
     }
@@ -414,7 +419,7 @@ impl ChatToolHost for WorkbenchToolHost {
                     .filter(|descriptor| chat_tool_source(descriptor).is_some())
                     .ok_or_else(|| {
                         AppError::NotFound(format!(
-                            "Tool '{id}' is not available; remove it from the assistant"
+                            "Tool '{id}' is not available: its plugin is not installed or its MCP server is not connected"
                         ))
                     })?;
                 Ok(ChatToolSpec {

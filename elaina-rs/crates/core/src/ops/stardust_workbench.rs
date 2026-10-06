@@ -220,7 +220,7 @@ pub(super) async fn answer_delta(
         .map_err(|_| AppError::Other("Loopback delivery task stopped".into()))
 }
 /// Lets the default assistant's answers call `tools`.
-async fn allow_tools(runtime: &AppRuntime, tools: &[&str]) -> Result<()> {
+pub(super) async fn allow_tools(runtime: &AppRuntime, tools: &[&str]) -> Result<()> {
     let mut catalog: AssistantCatalog = serde_json::from_value(
         command(
             runtime,
@@ -887,6 +887,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
     )?;
     tool_answer(runtime, &mut server).await?;
     approval_answers(runtime, &mut server).await?;
+    super::stardust_mcp::run(runtime, &mut server).await?;
     let memory_after = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
     require(
         memory_after["counts"]["security_audit_log"]
@@ -917,7 +918,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"built_in_tool_call":true,"tool_approvals_and_grants":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"built_in_tool_call":true,"tool_approvals_and_grants":true,"mcp_servers":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }

@@ -131,6 +131,11 @@ fn main() {
         std::process::exit(elaina_tauri::run_audio_identity_smoke());
     }
 
+    // The reliability smoke starts this executable as its fixture MCP server.
+    #[cfg(debug_assertions)]
+    if std::env::args_os().any(|argument| argument == "--mcp-fixture-server") {
+        std::process::exit(elaina_core::ops::mcp_fixture::serve_stdio());
+    }
     #[cfg(debug_assertions)]
     if std::env::args_os().any(|argument| argument == "--reliability-smoke") {
         std::process::exit(reliability_smoke::run());

@@ -10,6 +10,7 @@ pub mod blobs;
 pub mod chat;
 pub mod drawing;
 pub mod import;
+pub mod mcp;
 pub mod resources;
 
 use std::path::Path;

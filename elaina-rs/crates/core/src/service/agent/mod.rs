@@ -8,7 +8,7 @@ pub mod image_generation;
 pub mod runtime;
 pub mod tool_adapter;
 pub(crate) mod tool_outcome;
-mod tool_schema;
+pub(crate) mod tool_schema;
 pub mod tools;
 pub mod web_search;
 pub mod world_artifacts;

@@ -17,6 +17,7 @@ mod conversation;
 mod diagnostics;
 mod handbook;
 mod life;
+mod mcp;
 mod memory;
 mod model_catalog;
 mod platform_compatibility;

@@ -732,6 +732,43 @@ Rules:
   stops carrying it at its next save. The legacy chat catalog lists its entries
   under `workspaces`.
 
+### 12.4. Stardust MCP Servers
+
+MCP servers are a chat tool source. Definitions live in PostgreSQL
+(`workbench_mcp_servers`); each enabled server keeps one live session.
+
+| Command | Payload | Result |
+|---|---|---|
+| `settings_read` scope `stardust_mcp_servers` | — | `[{id, revision, name, enabled, timeoutSeconds, transport, createdAt, updatedAt, status}]` |
+| `settings_write` action `stardust_mcp_server_create` | `id`, `server` | the server with its status |
+| `settings_write` action `stardust_mcp_server_save` | `id`, `expected_revision`, `server` | the server with its status |
+| `settings_write` action `stardust_mcp_server_delete` | `id`, `expected_revision` | `{success:true}` |
+| `settings_write` action `stardust_mcp_server_refresh` | `id` | the server with its status |
+
+- `id` is 1–32 lowercase letters, digits, `_` or `-` and never changes; it
+  is part of every tool id. `server` is `{name, enabled, timeoutSeconds
+  (1–600, default 60), transport}`, where `transport` is
+  `{kind:"stdio", command, args, cwd, env:[{name, from}]}` or
+  `{kind:"http", url, bearerTokenFrom}`. `from` and `bearerTokenFrom` name
+  process environment variables (loaded from `.env`); their values are read
+  at launch and never stored. A stale `expected_revision` answers
+  `WORKBENCH_MCP_STALE`, a used id `WORKBENCH_MCP_EXISTS`.
+- A stdio server starts with the command found on PATH, a minimal
+  environment (paths, temporary and profile directories, locale) plus its
+  named variables only, and runs in a Windows job object or a Unix process
+  group; its standard error explains a failed start.
+- `status` is `{health, tools, skipped:[{name, reason}], error}` with
+  `health` `connecting`, `supported` (every tool usable), `degraded` (some
+  skipped, such as schemas with `$ref`), `unsupported` (could not start or
+  connect, or the connection ended) or `disabled`. Saving or refreshing
+  reconnects; disabling or deleting ends the session.
+- Each usable tool registers as `capability.mcp.<server>.<tool>` (the name
+  reduced to letters, digits, `_` and `-`), dangerous and grant-gated, so a
+  chat call waits for approval unless granted. The chat tool catalog lists
+  them with `source: "mcp"` and `serverName`. A result is kept to 48 KiB of
+  text and 12 KiB of structured content; an `isError` result is a failed
+  call; a timeout or lost connection leaves the outcome unknown.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

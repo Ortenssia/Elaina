@@ -7,6 +7,7 @@ use crate::service::stardust::agent::StardustAgentService;
 use crate::service::stardust::code::StardustCodeService;
 use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
+use crate::service::stardust::mcp::McpService;
 use crate::service::stardust::resources::StardustResourcesService;
 use crate::service::stardust::workbench::WorkbenchChatService;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,7 @@ pub struct StardustPlatform {
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
     agent: OnceLock<std::result::Result<Arc<StardustAgentService>, String>>,
     code: OnceLock<std::result::Result<Arc<StardustCodeService>, String>>,
+    mcp: OnceLock<std::result::Result<Arc<McpService>, String>>,
 }
 
 impl StardustPlatform {
@@ -39,6 +41,7 @@ impl StardustPlatform {
             drawing: OnceLock::new(),
             agent: OnceLock::new(),
             code: OnceLock::new(),
+            mcp: OnceLock::new(),
         }
     }
     pub fn attach_conversation_service(
@@ -81,6 +84,21 @@ impl StardustPlatform {
                 "Stardust 聊天存储不可用：{error}"
             ))),
             None => Err(crate::AppError::Other("Stardust 聊天尚未初始化".into())),
+        }
+    }
+    pub(crate) fn compose_mcp(&self, service: crate::Result<Arc<McpService>>) {
+        if let Err(error) = &service {
+            tracing::error!("Stardust MCP servers are unavailable: {error}");
+        }
+        let _ = self.mcp.set(service.map_err(|error| error.to_string()));
+    }
+    pub fn mcp(&self) -> crate::Result<Arc<McpService>> {
+        match self.mcp.get() {
+            Some(Ok(service)) => Ok(service.clone()),
+            Some(Err(error)) => Err(crate::AppError::Other(format!(
+                "Stardust MCP 服务不可用：{error}"
+            ))),
+            None => Err(crate::AppError::Other("Stardust MCP 服务尚未初始化".into())),
         }
     }
     pub(crate) fn compose_resources(&self, service: crate::Result<Arc<StardustResourcesService>>) {
@@ -339,6 +357,11 @@ impl super::AppRuntime {
             ));
         self.stardust
             .compose_resources(Ok(StardustResourcesService::new(store.clone())));
+        self.stardust.compose_mcp(Ok(McpService::new(
+            store.clone(),
+            self.registry.clone(),
+            None,
+        )));
         let config = self.config.clone();
         self.stardust.compose_drawing(StardustDrawingService::new(
             store.clone(),

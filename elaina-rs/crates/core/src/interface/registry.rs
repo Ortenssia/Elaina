@@ -103,6 +103,25 @@ impl ObjectRegistry {
         Ok(())
     }
 
+    /// Removes capabilities, for sources whose tools come and go (MCP
+    /// servers). Ids that are not registered are ignored.
+    pub fn unregister_capabilities(&self, ids: &[String]) -> Result<()> {
+        let mut objects = self
+            .objects
+            .write()
+            .map_err(|e| AppError::Other(format!("Object registry lock poisoned: {e}")))?;
+        let mut capabilities = self
+            .capabilities
+            .write()
+            .map_err(|e| AppError::Other(format!("Capability registry lock poisoned: {e}")))?;
+        for id in ids {
+            if let Some(capability) = capabilities.remove(id) {
+                objects.remove(capability.id());
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_object(&self, id: &str) -> Result<Option<Arc<dyn AppObject>>> {
         let objects = self
             .objects

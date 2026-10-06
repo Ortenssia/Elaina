@@ -1,6 +1,7 @@
 pub mod diagnostics;
 pub mod lumos_acceptance;
 pub mod lumos_simulation;
+pub mod mcp_fixture;
 pub mod reliability;
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub mod stardust_global_settings;
 
 #[cfg(debug_assertions)]
 pub mod stardust_workbench;
+mod stardust_mcp;
 
 #[cfg(debug_assertions)]
 pub mod stardust_workspaces;
