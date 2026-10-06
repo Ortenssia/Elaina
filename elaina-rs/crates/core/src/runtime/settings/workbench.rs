@@ -23,6 +23,31 @@ struct CreatePayload {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PinPayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    pinned: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReorderPayload {
+    #[serde(rename = "action")]
+    _action: String,
+    assistant_id: String,
+    purpose: ChatPurpose,
+    topic_ids: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftPayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    draft: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SendPayload {
     #[serde(rename = "action")]
     _action: String,
@@ -90,6 +115,10 @@ impl super::super::AppRuntime {
                 | "stardust_chat_send"
                 | "stardust_chat_select_response"
                 | "stardust_chat_cancel"
+                | "stardust_chat_pin"
+                | "stardust_chat_reorder"
+                | "stardust_chat_open"
+                | "stardust_chat_draft"
         ) {
             return None;
         }
@@ -184,6 +213,29 @@ impl super::super::AppRuntime {
                             response_id,
                         )?)
                         .map_err(AppError::from)
+                    }
+                    "stardust_chat_pin" => {
+                        let payload: PinPayload = parse_payload(command)?;
+                        serde_json::to_value(service.set_topic_pinned(&payload.topic_id, payload.pinned)?)
+                            .map_err(AppError::from)
+                    }
+                    "stardust_chat_reorder" => {
+                        let payload: ReorderPayload = parse_payload(command)?;
+                        serde_json::to_value(service.reorder_pinned_topics(
+                            &payload.assistant_id,
+                            payload.purpose,
+                            &payload.topic_ids,
+                        )?)
+                        .map_err(AppError::from)
+                    }
+                    "stardust_chat_open" => {
+                        service.open_topic(payload_str(command, "topic_id")?)?;
+                        Ok(serde_json::json!({"success":true}))
+                    }
+                    "stardust_chat_draft" => {
+                        let payload: DraftPayload = parse_payload(command)?;
+                        service.save_draft(&payload.topic_id, &payload.draft)?;
+                        Ok(serde_json::json!({"success":true}))
                     }
                     _ => unreachable!(),
                 }

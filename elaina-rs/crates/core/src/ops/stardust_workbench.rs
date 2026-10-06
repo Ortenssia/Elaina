@@ -455,6 +455,30 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         serde_json::to_value(reopened)? == serde_json::to_value(&renamed)?,
         "reopened history differs",
     )?;
+    let pinned = write(
+        runtime,
+        json!({"action":"stardust_chat_pin","topic_id":chat.id,"pinned":true}),
+    )
+    .await?;
+    require(
+        pinned
+            .as_array()
+            .is_some_and(|items| items.iter().any(|t| t["id"] == chat.id && t["pinnedPosition"].is_u64())),
+        "pin did not reach the topic list",
+    )?;
+    write(
+        runtime,
+        json!({"action":"stardust_chat_draft","topic_id":chat.id,"draft":"unsent words"}),
+    )
+    .await?;
+    write(runtime, json!({"action":"stardust_chat_open","topic_id":chat.id})).await?;
+    let restored = runtime.stardust.workbench_store()?.get_topic(&chat.id)?;
+    require(
+        restored.draft == "unsent words"
+            && restored.opened_at.is_some()
+            && restored.revision == renamed.revision,
+        "topic state did not persist without a revision change",
+    )?;
     let summaries = command(
         runtime,
         CommandKind::SettingsRead,

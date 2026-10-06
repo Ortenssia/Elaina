@@ -9,16 +9,21 @@ fn topic() -> ChatTopic {
 }
 #[test]
 fn export_roundtrips_json_and_keeps_literal_markdown_and_comparison_identity() {
-    let topic = topic();
+    let mut topic = topic();
+    topic.pinned_position = Some(0);
+    topic.opened_at = Some("now".into());
+    topic.draft = "unsent local draft".into();
     let (bytes, mime, extension) = chat_bytes(&topic, ChatExportFormat::Json).unwrap();
     assert_eq!(mime, "application/json");
     assert_eq!(extension, "json");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
-        serde_json::to_value(&topic).unwrap()
-    );
+    let exported = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+    assert_eq!(exported, serde_json::to_value(topic.record()).unwrap());
+    for local in ["pinnedPosition", "openedAt", "draft"] {
+        assert!(exported.get(local).is_none(), "export carried {local}");
+    }
     let (bytes, _, _) = chat_bytes(&topic, ChatExportFormat::Markdown).unwrap();
     let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains(&topic.draft));
     assert!(text.contains(&topic.exchanges[0].input));
     assert!(text.contains(&topic.exchanges[0].responses[0].text));
     assert!(text.contains("explicit / fixture · completed · 已选回复"));

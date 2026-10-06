@@ -199,6 +199,9 @@ mod tests {
             revision: 3,
             created_at: format!("2026-10-0{}T00:00:00+00:00", id.len()),
             updated_at: "2026-10-05T00:00:00+00:00".into(),
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
             exchanges: vec![ChatExchange {
                 id: format!("{id}-exchange"),
                 input: "question".into(),

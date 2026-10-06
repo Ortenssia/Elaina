@@ -1398,3 +1398,28 @@ async fn failed_storage_write_recovers_orphaned_partial_only_after_writable_rest
         serde_json::to_value(done).unwrap()
     );
 }
+
+#[tokio::test]
+async fn topic_state_actions_validate_input_and_keep_the_revision() {
+    let server = HttpFixture::new("unused-key", &[]).await;
+    let fixture = WorkbenchFixture::new(&server.provider);
+    let topic = fixture
+        .service
+        .create_topic(ChatPurpose::Chat, "kept", settings(&["explicit-model"]))
+        .unwrap();
+    let listed = fixture.service.set_topic_pinned(&topic.id, true).unwrap();
+    assert_eq!(listed[0].pinned_position, Some(0));
+    assert!(fixture
+        .service
+        .reorder_pinned_topics("../escape", ChatPurpose::Chat, &[topic.id.clone()])
+        .is_err());
+    fixture.service.open_topic(&topic.id).unwrap();
+    let oversized = "字".repeat(MAX_DRAFT_CHARS + 1);
+    assert!(fixture.service.save_draft(&topic.id, &oversized).is_err());
+    let largest = "字".repeat(MAX_DRAFT_CHARS);
+    fixture.service.save_draft(&topic.id, &largest).unwrap();
+    let stored = fixture.service.read_topic(&topic.id).unwrap();
+    assert_eq!(stored.revision, topic.revision);
+    assert!(stored.opened_at.is_some());
+    assert_eq!(stored.draft, largest);
+}

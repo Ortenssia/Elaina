@@ -55,7 +55,8 @@ const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selec
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const active=r=>r.status==='queued'||r.status==='running';
-const summary=t=>({id:t.id,assistantId:t.assistantId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
+const summary=t=>({id:t.id,assistantId:t.assistantId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,pinnedPosition:t.pinnedPosition,openedAt:t.openedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
+const listing=purpose=>Array.from(records.values()).filter(t=>!purpose||t.purpose===purpose).map(summary).sort((a,b)=>(a.pinnedPosition==null)-(b.pinnedPosition==null)||(a.pinnedPosition??0)-(b.pinnedPosition??0)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));
 const latest=t=>t.exchanges[t.exchanges.length-1];
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url,source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
@@ -88,7 +89,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   if(holdExport){holdExport=false;return await new Promise(resolve=>exportRelease=()=>resolve(ok(copy(result))))}return ok(result);
  }
  if(p.scope==='stardust_chat_topics'){
-  const snapshot=Array.from(records.values()).filter(t=>!p.purpose||t.purpose===p.purpose).map(summary).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  const snapshot=listing(p.purpose);
   if(holdList){holdList=false;return await new Promise(resolve=>heldList=()=>resolve(fail('obsolete list failure')))}return ok(copy(snapshot));
  }
  if(p.scope==='stardust_chat_topic'){
@@ -100,7 +101,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  }
  if(p.action==='stardust_chat_create'){
   assert(!Object.hasOwn(p,'settings'),'new UI topic should capture fresh server defaults');const defaults=saved.stardust.workbench;const workspace=chatCatalog().assistants.find(w=>w.id===(p.assistant_id??'default'));assert(workspace&&(!p.assistant_revision||p.assistant_revision===workspace.revision),'new chat workspace invalid/stale');
-  const id='topic.'+(++serial),time=stamp(),t={id,assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,exchanges:[]};
+  const id='topic.'+(++serial),time=stamp(),t={id,assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,pinnedPosition:null,openedAt:null,draft:'',exchanges:[]};
   if(p.purpose==='chat'&&p.assistant_id)t.settings=copy(workspace.settings);
   records.set(id,t);return ok(copy(t));
  }
@@ -111,13 +112,28 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.action==='stardust_chat_delete'){
   if(failDelete){failDelete=false;return ok({success:true,deleted:false})}return ok({success:true,deleted:records.delete(p.topic_id)});
  }
+ // Topic list state never changes the revision, like the repository.
+ if(['stardust_chat_pin','stardust_chat_open','stardust_chat_draft'].includes(p.action)&&!t)return fail('missing topic');
+ if(p.action==='stardust_chat_open'){t.openedAt=stamp();return ok({success:true})}
+ if(p.action==='stardust_chat_draft'){assert(typeof p.draft==='string','draft must be text');t.draft=p.draft;return ok({success:true})}
+ if(p.action==='stardust_chat_pin'){
+  const group=Array.from(records.values()).filter(v=>v.assistantId===t.assistantId&&v.purpose===t.purpose);
+  if(p.pinned&&t.pinnedPosition==null)t.pinnedPosition=Math.max(-1,...group.map(v=>v.pinnedPosition??-1))+1;
+  else if(!p.pinned&&t.pinnedPosition!=null){for(const v of group)if(v.pinnedPosition!=null&&v.pinnedPosition>t.pinnedPosition)v.pinnedPosition--;t.pinnedPosition=null}
+  return ok(copy(listing()));
+ }
+ if(p.action==='stardust_chat_reorder'){
+  const pinned=Array.from(records.values()).filter(v=>v.assistantId===p.assistant_id&&v.purpose===p.purpose&&v.pinnedPosition!=null);
+  if(p.topic_ids.length!==pinned.length||new Set(p.topic_ids).size!==pinned.length||!pinned.every(v=>p.topic_ids.includes(v.id)))return fail('WORKBENCH_PINNED_SET_CONFLICT');
+  p.topic_ids.forEach((id,index)=>{records.get(id).pinnedPosition=index});return ok(copy(listing()));
+ }
  if(p.action==='stardust_chat_send'){
   if(failSend){failSend=false;return fail('provider dispatch failed')}
   assert(p.models.length>=1&&p.models.length<=4&&!p.models.some(r=>Object.hasOwn(r,'streaming_tools')),'explicit bounded text-only choices');
   const last=latest(t);assert(!t.exchanges.some(e=>e.responses.some(active)),'overlapping send');
   if(last&&last.responses.length>1&&last.responses.some(r=>r.status==='completed')&&!last.selectedResponseId&&!p.parent_response_id)return fail('select a response first');
   const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};
-  t.exchanges.push(e);t.revision++;t.updatedAt=stamp();
+  t.exchanges.push(e);t.revision++;t.updatedAt=stamp();t.draft='';
   const accepted={topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)};
   if(malformedAccepted){malformedAccepted=false;accepted.responseIds.push(accepted.responseIds[0])}
   if(wrongWorkspaceAccepted){wrongWorkspaceAccepted=false;accepted.topic.assistantId='foreign_workspace'}
@@ -239,6 +255,28 @@ const checks=[];let layout;
  malformedAccepted=true;btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='no implicit route','malformed ack cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
  wrongWorkspaceAccepted=true;await input('聊天消息','retain wrong owner draft');btn('发送').click();await wait(()=>document.body.textContent.includes('响应标识不匹配')&&!field('聊天消息').disabled);assert(field('聊天消息').value==='retain wrong owner draft','wrong workspace acknowledgement cleared draft');btn('重新读取').click();await wait(()=>card(latest(fresh).responses[0].id));btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
  checks.push('wrong workspace acknowledgement rejected without clearing draft','global defaults CAS preserves migrated workspace and existing topic settings','four-model controls and empty-choice rejection','failed send and malformed acknowledgement preserve draft');
+
+ // Pin state and openings are list state: they keep revisions, survive a remount
+ // and reopen the last opened topic with its unsent draft.
+ const menu=async(id,action)=>{topicButton(id).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:60,clientY:220}));let item;for(let i=0;i<90&&!(item&&!item.hasAttribute('data-disabled'));i++){await pause();item=document.querySelector('[role="menuitem"][data-action="'+action+'"]')}assert(item&&!item.hasAttribute('data-disabled'),'topic menu action unavailable '+action);item.click();await pause()};
+ const listed=()=>Array.from(document.querySelectorAll('[data-stardust-topic-id]')).map(e=>e.dataset.stardustTopicId);
+ const revisions=()=>canonical([first.revision,fresh.revision]),stateBefore=revisions();
+ assert(canonical(listed())===canonical([fresh.id,first.id])&&!document.querySelector('[data-stardust-topic-group="pinned"]'),'unpinned topics not newest first');
+ await menu(first.id,'pin');await wait(()=>topicButton(first.id)?.dataset.stardustTopicPinned==='true'&&listed()[0]===first.id,'pinned topic did not lead');
+ assert(fresh.draft==='retain wrong owner draft','switching topics did not save the composer draft');
+ await menu(fresh.id,'pin');await wait(()=>canonical(listed())===canonical([first.id,fresh.id])&&topicButton(fresh.id)?.dataset.stardustTopicPinned==='true','second pin did not append');
+ await menu(fresh.id,'move-up');await wait(()=>canonical(listed())===canonical([fresh.id,first.id]),'move up did not reorder');
+ const reorder=commands.filter(c=>c.payload.action==='stardust_chat_reorder').at(-1).payload;assert(reorder.assistant_id==='default'&&reorder.purpose==='chat'&&canonical(reorder.topic_ids)===canonical([fresh.id,first.id]),'reorder did not name the pinned set');
+ assert(revisions()===stateBefore,'pinning changed topic revisions');
+ await wait(()=>topicButton(fresh.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled);await input('聊天消息','unsent across restart');await wait(()=>fresh.draft==='unsent across restart','draft not saved after a typing pause');
+ topicButton(first.id).click();await wait(()=>topicButton(first.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled);
+ window.remountWorkbench();await go('chat');await wait(()=>topicButton(first.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'last opened topic not reopened');
+ assert(canonical(listed())===canonical([fresh.id,first.id]),'pinned order lost after remount');
+ topicButton(fresh.id).click();await wait(()=>field('聊天消息')?.value==='unsent across restart'&&!field('聊天消息').disabled,'draft not restored after remount');
+ const freshSends=fresh.exchanges.length;btn('发送').click();await wait(()=>fresh.exchanges.length===freshSends+1&&!field('聊天消息').disabled&&field('聊天消息').value==='');btn('停止全部').click();await wait(()=>latest(fresh).responses.every(r=>r.status==='cancelled'));
+ await new Promise(resolve=>setTimeout(resolve,700));assert(fresh.draft==='','sent text was saved back as a draft');
+ await menu(first.id,'unpin');await wait(()=>!topicButton(first.id)?.dataset.stardustTopicPinned&&canonical(listed())===canonical([fresh.id,first.id]),'unpin did not close the pinned group');
+ checks.push('pin, move and unpin through the topic menu keep revisions','last opened topic and pinned order survive remount','unsent draft saved after a pause and on switch, restored after remount, cleared by send');
 
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
  const translation=Array.from(records.values()).find(t=>t.purpose==='translation');assert(translation.settings.models.length===1&&translation.settings.models[0].model==='translate'&&translation.settings.systemPrompt==='','translation inherited chat/chapter prompt or model');

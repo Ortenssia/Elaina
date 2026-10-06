@@ -52,6 +52,9 @@ pub struct TranslationLanguages {
     pub target_language: String,
 }
 
+/// Longest unsent draft a topic keeps, in characters.
+pub const MAX_DRAFT_CHARS: usize = 65_536;
+
 /// Error text for a response that a restart interrupted.
 pub const RESTART_INTERRUPTED_MESSAGE: &str =
     "The application stopped before this response completed.";
@@ -112,7 +115,27 @@ pub struct ChatTopic {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
+    /// Position among the pinned topics of its assistant and purpose; `None` when not pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
+    /// Unsent composer text; sending an exchange clears it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
     pub exchanges: Vec<ChatExchange>,
+}
+impl ChatTopic {
+    /// The conversation without local list state (pin position, last opening
+    /// and the unsent draft), as exports carry it.
+    pub fn record(&self) -> Self {
+        Self {
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
+            ..self.clone()
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -125,6 +148,10 @@ pub struct ChatTopicSummary {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub pinned_position: Option<u32>,
+    #[serde(default)]
+    pub opened_at: Option<String>,
     pub exchange_count: usize,
     pub active_responses: usize,
 }
@@ -138,6 +165,8 @@ impl From<&ChatTopic> for ChatTopicSummary {
             revision: topic.revision,
             created_at: topic.created_at.clone(),
             updated_at: topic.updated_at.clone(),
+            pinned_position: topic.pinned_position,
+            opened_at: topic.opened_at.clone(),
             exchange_count: topic.exchanges.len(),
             active_responses: topic
                 .exchanges

@@ -599,6 +599,28 @@ topic commands use `topic_id` (`stardust_chat_topics`, `stardust_chat_topic`,
 `stardust_chat_select_response`, `stardust_chat_cancel`, `stardust_chat_export`),
 and response events carry `topic_id`.
 
+Topic list state is kept beside each topic and never changes its revision, so
+sends and exports never conflict with it:
+
+| `settings_write` action | Payload | Result |
+|---|---|---|
+| `stardust_chat_pin` | `topic_id`, `pinned` | all topic summaries |
+| `stardust_chat_reorder` | `assistant_id`, `purpose`, `topic_ids` | all topic summaries |
+| `stardust_chat_open` | `topic_id` | `{success:true}` |
+| `stardust_chat_draft` | `topic_id`, `draft` (at most 65,536 characters) | `{success:true}` |
+
+- Summaries list pinned topics first by `pinnedPosition`, then the rest by
+  `updatedAt`, newest first. Pinning appends to the end of the topic's
+  assistant and purpose group; unpinning closes the gap.
+- `topic_ids` must be exactly that group's pinned topics in their new order;
+  otherwise the reorder fails with `WORKBENCH_PINNED_SET_CONFLICT` and nothing
+  changes.
+- `stardust_chat_open` stamps `openedAt`; the chat view reopens the topic
+  opened last. The topic read carries `draft`, and appending an exchange clears
+  it in the same transaction.
+- A topic JSON export carries the conversation only: no `pinnedPosition`,
+  `openedAt` or `draft`.
+
 | Command | Storage | Payload |
 |---|---|---|
 | `settings_read` scope `stardust_assistants` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, assistants:[{id, name, revision, settings, display, outputDirectory}]}` |

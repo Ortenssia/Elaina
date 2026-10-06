@@ -43,6 +43,11 @@ export interface StardustChatTopic {
   revision: number;
   createdAt: string;
   updatedAt: string;
+  /** Position among the assistant's pinned topics; absent when not pinned. */
+  pinnedPosition?: number | null;
+  openedAt?: string | null;
+  /** Unsent composer text; sending clears it. */
+  draft?: string;
   exchanges: StardustChatExchange[];
 }
 export interface StardustChatTopicSummary {
@@ -53,6 +58,8 @@ export interface StardustChatTopicSummary {
   revision: number;
   createdAt: string;
   updatedAt: string;
+  pinnedPosition?: number | null;
+  openedAt?: string | null;
   exchangeCount: number;
   activeResponses: number;
 }
@@ -73,6 +80,36 @@ export interface StardustChatAccepted {
   revision: number;
   topic: StardustChatTopic;
 }
+
+const isPinned = (topic: StardustChatTopicSummary) => typeof topic.pinnedPosition === "number";
+
+/** Pinned topics by position, then the rest by latest activity, as the backend lists them. */
+export const orderStardustChatTopics = (topics: StardustChatTopicSummary[]) => [...topics].sort((a, b) =>
+  isPinned(a) !== isPinned(b) ? (isPinned(a) ? -1 : 1)
+    : isPinned(a) && a.pinnedPosition !== b.pinnedPosition ? a.pinnedPosition! - b.pinnedPosition!
+      : b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+
+/** The topic to reopen: the last one opened, else the latest updated. */
+export const reopenStardustChatTopic = (topics: StardustChatTopicSummary[]) =>
+  topics.reduce<StardustChatTopicSummary | undefined>((best, topic) => {
+    if (!best) return topic;
+    const [left, right] = [topic.openedAt ?? "", best.openedAt ?? ""];
+    return left !== right ? (left > right ? topic : best) : topic.updatedAt > best.updatedAt ? topic : best;
+  }, undefined);
+
+/**
+ * The pinned order after moving `id` one place up (-1) or down (1) among the
+ * topics pinned in `assistantId`, or null when it cannot move. Topics shown
+ * under the default assistant after their own was removed keep their own
+ * pinned group, so they never join the default one.
+ */
+export const movePinnedStardustChatTopic = (topics: StardustChatTopicSummary[], assistantId: string, id: string, offset: -1 | 1) => {
+  const pinned = orderStardustChatTopics(topics).filter((topic) => isPinned(topic) && (topic.assistantId ?? "default") === assistantId).map((topic) => topic.id);
+  const from = pinned.indexOf(id), to = from + offset;
+  if (from < 0 || to < 0 || to >= pinned.length) return null;
+  [pinned[from], pinned[to]] = [pinned[to], pinned[from]];
+  return pinned;
+};
 
 export const isStardustChatResponseActive = (response: StardustChatResponse) => response.status === "queued" || response.status === "running";
 

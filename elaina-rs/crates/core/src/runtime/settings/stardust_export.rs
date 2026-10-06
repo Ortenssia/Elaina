@@ -101,7 +101,7 @@ fn chat_bytes(
     let mut output = Buffer(Vec::new());
     match format {
         ChatExportFormat::Json => {
-            serde_json::to_writer_pretty(&mut output, topic).map_err(|e| {
+            serde_json::to_writer_pretty(&mut output, &topic.record()).map_err(|e| {
                 if e.is_io() {
                     too_large()
                 } else {

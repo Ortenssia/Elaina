@@ -684,7 +684,7 @@ Result (2026-10-06):
 
 ### 0.4 Step 3: Topic Management
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: pin, reorder, reopen and draft handling for chat and translation
 topics, plus the stored default assistant's name.
@@ -735,7 +735,28 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: the migration only adds nullable or defaulted
 columns; an older executable ignores them.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: migration 0009; repository pin, reorder (exact pinned set or
+  `WORKBENCH_PINNED_SET_CONFLICT`), open and draft writes, none bumping the
+  revision; the four actions. JSON export writes `ChatTopic::record()`, so
+  list state and drafts never leave the app. Web: pure order, reopen and
+  move helpers; the hook lets the list own pin state, reopens the last
+  opened topic and saves drafts 600 ms after typing and on switch or
+  unmount, one write at a time; a send waits for those writes and pauses
+  saving while in flight. `ui/context-menu.tsx` (Radix) replaces the
+  overlay; the list shows 置顶 and 最近 groups.
+- Problems: a topic read after a pin carries the same revision and an old
+  pin state, which is why the list owns pin state. Topics of a removed
+  assistant shown under the default one keep their own pinned group, so
+  moves leave them out.
+- Verified: 180 workbench and stardust Rust tests; chat protocol check; Web
+  build with all gates; chat, message, resources and workbench suites
+  (Chrome) incl. pin, move, unpin, reopen after remount and draft restore; a
+  screenshot; knip (nothing new); deploy; the smoke with pin, draft and open
+  through the runtime path (`ok: true`, 185 embedded assets).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): pin, order and restore chat topics`.
 
 ## Friction Log
 

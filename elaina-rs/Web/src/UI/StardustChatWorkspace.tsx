@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStardustChat } from "../Service/useStardustChat";
-import { isStardustChatResponseActive, type StardustChatPurpose, type StardustChatResponseStatus } from "../Service/stardustChatTypes";
+import { isStardustChatResponseActive, movePinnedStardustChatTopic, type StardustChatPurpose, type StardustChatResponseStatus, type StardustChatTopicSummary } from "../Service/stardustChatTypes";
 import { STARDUST_LANGUAGES, StardustLanguageLabel } from "../Service/stardustLanguages";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import StardustChatSources from "./StardustChatSources";
@@ -14,6 +14,7 @@ import { Select } from "./ui/select";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
 import { Disclosure } from "./ui/disclosure";
+import { ContextMenu, type ContextMenuAction } from "./ui/context-menu";
 
 /** Per-viewer convenience: whether the parameter panel is open. */
 const PANEL_KEY = "elaina.stardust.chatPanel";
@@ -65,26 +66,43 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [topicMenu, setTopicMenu] = useState<{ x: number; y: number; topicId: string } | null>(null);
   const timeline = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { setRenaming(false); setConfirmDelete(false); setTopicMenu(null); }, [chat.topic?.id]);
+  useEffect(() => { setRenaming(false); setConfirmDelete(false); }, [chat.topic?.id]);
   useEffect(() => { setExportMessage(""); }, [chat.topic?.id]);
   useEffect(() => { if (!renaming) setTitleDraft(chat.topic?.title ?? ""); }, [chat.topic?.title, renaming]);
-  useEffect(() => {
-    if (!topicMenu) return;
-    const close = () => setTopicMenu(null);
-    const handleKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [topicMenu]);
   useEffect(() => {
     const pane = timeline.current;
     if (pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160) pane.scrollTop = pane.scrollHeight;
   }, [chat.topic?.revision]);
+
+  const assistantId = spaces.catalog?.selectedId ?? "";
+  const isPinned = (topic: StardustChatTopicSummary) => typeof topic.pinnedPosition === "number";
+  const topicItem = (topic: StardustChatTopicSummary) => {
+    const pinned = isPinned(topic), current = chat.topic?.id === topic.id;
+    // Rename, export and delete act on the open topic; right click opens it first.
+    const ready = current && !busy && chat.activeResponses.length === 0;
+    const movable = (offset: -1 | 1) => movePinnedStardustChatTopic(chat.topics, assistantId, topic.id, offset) !== null;
+    const actions: ContextMenuAction[] = [
+      { id: pinned ? "unpin" : "pin", label: pinned ? "取消置顶" : "置顶话题", onSelect: () => void chat.pin(topic.id, !pinned) },
+      ...(pinned ? [
+        { id: "move-up", label: "上移", disabled: !movable(-1), onSelect: () => void chat.movePinned(topic.id, -1) },
+        { id: "move-down", label: "下移", disabled: !movable(1), onSelect: () => void chat.movePinned(topic.id, 1) },
+      ] : []),
+      { id: "rename", label: "重命名话题", separated: true, disabled: !current || busy, onSelect: () => setRenaming(true) },
+      { id: "export", label: "导出话题", disabled: !ready, onSelect: () => void exportTopic() },
+      { id: "delete", label: "删除话题", danger: true, separated: true, disabled: !ready, onSelect: () => setConfirmDelete(true) },
+    ];
+    return <ContextMenu key={topic.id} label={`话题“${topic.title}”`} actions={actions} disabled={busy || !spaces.catalog}>
+      <button type="button" data-stardust-topic-id={topic.id} data-stardust-topic-pinned={pinned ? "true" : undefined}
+        disabled={busy || !spaces.catalog} aria-current={current ? "page" : undefined} onClick={() => chat.selectTopic(topic.id)}
+        onContextMenu={() => { if (!current) chat.selectTopic(topic.id); }}
+        className={`block w-full rounded-xl px-3.5 py-3 text-left text-xs transition-all ${current ? "bg-violet-600/25 border border-violet-400/30 text-white font-medium shadow-[0_0_10px_rgba(168,85,247,0.2)]" : "border border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`}>
+        <span className="flex items-center gap-1.5">{pinned && <span role="img" aria-label="已置顶" className="shrink-0 text-[10px] text-gold">✦</span>}<span className="truncate">{topic.title}</span></span>
+        <span className="mt-1 block text-[10px] text-zinc-500">{topic.exchangeCount} 条记录{topic.activeResponses > 0 ? ` · ${topic.activeResponses} 个回答进行中` : ""}</span>
+      </button>
+    </ContextMenu>;
+  };
+  const pinnedTopics = chat.topics.filter(isPinned), recentTopics = chat.topics.filter((topic) => !isPinned(topic));
 
   const language = (source: boolean) => {
     const value = source ? chat.sourceLanguage : chat.targetLanguage;
@@ -115,63 +133,16 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
       </div>
       <Button variant="primary" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "新翻译" : "新话题"}</Button>
       <div className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
-        {chat.topics.map((topic) => <button type="button" key={topic.id} data-stardust-topic-id={topic.id}
-          disabled={busy || !spaces.catalog} aria-current={chat.topic?.id === topic.id ? "page" : undefined} onClick={() => chat.selectTopic(topic.id)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            chat.selectTopic(topic.id);
-            setTopicMenu({ x: e.clientX, y: e.clientY, topicId: topic.id });
-          }}
-          className={`block w-full rounded-xl px-3.5 py-3 text-left text-xs transition-all ${chat.topic?.id === topic.id ? "bg-violet-600/25 border border-violet-400/30 text-white font-medium shadow-[0_0_10px_rgba(168,85,247,0.2)]" : "border border-transparent text-zinc-400 hover:bg-white/5 hover:text-zinc-200"}`}>
-          <span className="block truncate">{topic.title}</span>
-          <span className="mt-1 block text-[10px] text-zinc-500">{topic.exchangeCount} 条记录{topic.activeResponses > 0 ? ` · ${topic.activeResponses} 个回答进行中` : ""}</span>
-        </button>)}
+        {pinnedTopics.length > 0 && <>
+          <p aria-hidden="true" className="px-1 text-[10px] tracking-wide text-ink-subtle">置顶</p>
+          <div role="group" aria-label="置顶话题" data-stardust-topic-group="pinned" className="space-y-1.5">{pinnedTopics.map(topicItem)}</div>
+          {recentTopics.length > 0 && <p aria-hidden="true" className="px-1 pt-1.5 text-[10px] tracking-wide text-ink-subtle">最近</p>}
+        </>}
+        <div role="group" aria-label={pinnedTopics.length ? "最近话题" : "话题"} data-stardust-topic-group="recent" className="space-y-1.5">{recentTopics.map(topicItem)}</div>
         {!chat.loading && chat.topics.length === 0 && <p className="px-3 py-5 text-xs leading-6 text-zinc-500">{translation ? "译文会与原文一起保存。" : "新建话题后，消息和各模型回答会在这里保存。"}</p>}
       </div>
       <Button className="mt-3" disabled={busy} onClick={() => { chat.reload(); void spaces.reread(); }}>重新读取</Button>
     </aside>
-
-    {topicMenu && (
-      <div
-        style={{ top: topicMenu.y, left: topicMenu.x }}
-        className="fixed z-50 min-w-36 rounded-2xl border border-violet-300/25 bg-[#140b24]/95 p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.85),0_0_20px_rgba(124,58,237,0.25)] backdrop-blur-2xl text-xs space-y-1"
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setRenaming(true);
-            setTopicMenu(null);
-          }}
-          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-zinc-300 transition hover:bg-white/10 hover:text-white"
-        >
-          <span>✏</span> 重命名话题
-        </button>
-        <button
-          type="button"
-          disabled={busy || chat.activeResponses.length > 0}
-          onClick={() => {
-            setTopicMenu(null);
-            void exportTopic();
-          }}
-          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-zinc-300 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
-        >
-          <span>📤</span> 导出话题
-        </button>
-        <div className="h-[1px] bg-violet-300/15 my-1" />
-        <button
-          type="button"
-          disabled={busy || chat.activeResponses.length > 0}
-          onClick={() => {
-            setConfirmDelete(true);
-            setTopicMenu(null);
-          }}
-          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-rose-300 transition hover:bg-rose-600/20 hover:text-rose-200 disabled:opacity-40"
-        >
-          <span>🗑</span> 删除话题
-        </button>
-      </div>
-    )}
 
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="shrink-0 border-b border-violet-300/15 bg-black/20 px-5 py-3.5 backdrop-blur-sm">

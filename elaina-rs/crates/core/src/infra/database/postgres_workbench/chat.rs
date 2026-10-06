@@ -18,6 +18,7 @@ use crate::{AppError, Result};
 
 /// Conflict code when an exchange is appended against a stale topic revision.
 pub const TOPIC_REVISION_CONFLICT: &str = "WORKBENCH_TOPIC_REVISION_CONFLICT";
+pub const PINNED_SET_CONFLICT: &str = "WORKBENCH_PINNED_SET_CONFLICT";
 /// Error text when a transition targets a response that is no longer active.
 pub const RESPONSE_INACTIVE: &str = "WORKBENCH_RESPONSE_INACTIVE";
 
@@ -82,17 +83,18 @@ impl PostgresWorkbenchRepository {
         Ok(topic)
     }
 
-    /// Topic summaries, most recently updated first.
+    /// Topic summaries: pinned topics in their order, then the most recently updated.
     pub fn list_topics(&self) -> Result<Vec<ChatTopicSummary>> {
         self.database
             .connection()?
             .query(
                 "SELECT t.id,t.assistant_id,t.purpose,t.title,t.revision,t.created_at,t.updated_at,
                         count(m.id) FILTER (WHERE m.role='user'),
-                        count(m.id) FILTER (WHERE m.status IN ('queued','running'))
+                        count(m.id) FILTER (WHERE m.status IN ('queued','running')),
+                        t.pinned_position,t.opened_at
                  FROM workbench_topics t LEFT JOIN workbench_messages m ON m.topic_id=t.id
                  GROUP BY t.id
-                 ORDER BY t.updated_at DESC, t.id",
+                 ORDER BY (t.pinned_position IS NULL), t.pinned_position, t.updated_at DESC, t.id",
                 &[],
             )?
             .iter()
@@ -105,11 +107,126 @@ impl PostgresWorkbenchRepository {
                     revision: to_u64(row.get(4))?,
                     created_at: row.get(5),
                     updated_at: row.get(6),
+                    pinned_position: to_position(row.get(9))?,
+                    opened_at: row.get(10),
                     exchange_count: to_usize(row.get(7))?,
                     active_responses: to_usize(row.get(8))?,
                 })
             })
             .collect()
+    }
+
+    /// Pins a topic after the other pinned topics of its assistant and
+    /// purpose, or unpins it and closes the gap. The revision is unchanged.
+    pub fn set_topic_pinned(&self, id: &str, pinned: bool) -> Result<()> {
+        let mut connection = self.database.connection()?;
+        let mut tx = connection.transaction()?;
+        let row = tx
+            .query_opt(
+                "SELECT assistant_id,purpose FROM workbench_topics WHERE id=$1",
+                &[&id],
+            )?
+            .ok_or_else(|| missing("topic", id))?;
+        let (assistant_id, purpose): (String, String) = (row.get(0), row.get(1));
+        lock_topic_group(&mut tx, &assistant_id, &purpose)?;
+        let current: Option<i32> = tx
+            .query_opt("SELECT pinned_position FROM workbench_topics WHERE id=$1", &[&id])?
+            .ok_or_else(|| missing("topic", id))?
+            .get(0);
+        match (pinned, current) {
+            (true, None) => {
+                let next: i32 = tx
+                    .query_opt(
+                        "SELECT coalesce(max(pinned_position)+1,0) FROM workbench_topics
+                         WHERE assistant_id=$1 AND purpose=$2",
+                        &[&assistant_id, &purpose],
+                    )?
+                    .map(|row| row.get(0))
+                    .unwrap_or(0);
+                tx.execute(
+                    "UPDATE workbench_topics SET pinned_position=$2 WHERE id=$1",
+                    &[&id, &next],
+                )?;
+            }
+            (false, Some(position)) => {
+                tx.execute(
+                    "UPDATE workbench_topics SET pinned_position=NULL WHERE id=$1",
+                    &[&id],
+                )?;
+                tx.execute(
+                    "UPDATE workbench_topics SET pinned_position=pinned_position-1
+                     WHERE assistant_id=$1 AND purpose=$2 AND pinned_position>$3",
+                    &[&assistant_id, &purpose, &position],
+                )?;
+            }
+            _ => {}
+        }
+        tx.commit()
+    }
+
+    /// Rewrites the pin order. `ids` must be exactly the pinned topics of the
+    /// assistant and purpose; otherwise nothing changes.
+    pub fn reorder_pinned_topics(
+        &self,
+        assistant_id: &str,
+        purpose: ChatPurpose,
+        ids: &[String],
+    ) -> Result<()> {
+        let mut connection = self.database.connection()?;
+        let mut tx = connection.transaction()?;
+        let purpose = purpose_text(purpose);
+        lock_topic_group(&mut tx, assistant_id, purpose)?;
+        let mut pinned: Vec<String> = tx
+            .query(
+                "SELECT id FROM workbench_topics
+                 WHERE assistant_id=$1 AND purpose=$2 AND pinned_position IS NOT NULL",
+                &[&assistant_id, &purpose],
+            )?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        let mut requested = ids.to_vec();
+        pinned.sort();
+        requested.sort();
+        requested.dedup();
+        if requested.len() != ids.len() || requested != pinned {
+            return Err(AppError::Conflict {
+                code: PINNED_SET_CONFLICT.into(),
+                message: "Pinned topics changed; refresh and reorder again".into(),
+                details: json!({ "assistant_id": assistant_id, "purpose": purpose }),
+            });
+        }
+        for (position, id) in ids.iter().enumerate() {
+            tx.execute(
+                "UPDATE workbench_topics SET pinned_position=$2 WHERE id=$1",
+                &[id, &to_i32(position)?],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Records when a topic was last opened. The revision is unchanged.
+    pub fn mark_topic_opened(&self, id: &str, at: &str) -> Result<()> {
+        let updated = self
+            .database
+            .connection()?
+            .execute("UPDATE workbench_topics SET opened_at=$2 WHERE id=$1", &[&id, &at])?;
+        if updated == 0 {
+            return Err(missing("topic", id));
+        }
+        Ok(())
+    }
+
+    /// Stores the unsent composer text. The revision is unchanged.
+    pub fn save_topic_draft(&self, id: &str, draft: &str) -> Result<()> {
+        let updated = self
+            .database
+            .connection()?
+            .execute("UPDATE workbench_topics SET draft=$2 WHERE id=$1", &[&id, &draft])?;
+        if updated == 0 {
+            return Err(missing("topic", id));
+        }
+        Ok(())
     }
 
     pub fn rename_topic(&self, id: &str, title: &str) -> Result<ChatTopic> {
@@ -165,6 +282,7 @@ impl PostgresWorkbenchRepository {
             .map(|row| row.get(0))
             .unwrap_or(0);
         insert_exchange(&mut tx, topic_id, position, exchange)?;
+        tx.execute("UPDATE workbench_topics SET draft='' WHERE id=$1", &[&topic_id])?;
         bump_revision(&mut tx, topic_id)?;
         let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
@@ -420,7 +538,8 @@ fn insert_exchange(
 fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
     let topic = tx
         .query_opt(
-            "SELECT id,assistant_id,purpose,title,settings,revision,created_at,updated_at
+            "SELECT id,assistant_id,purpose,title,settings,revision,created_at,updated_at,
+                    pinned_position,opened_at,draft
              FROM workbench_topics WHERE id=$1",
             &[&id],
         )?
@@ -482,8 +601,30 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
         revision: to_u64(topic.get(5))?,
         created_at: topic.get(6),
         updated_at: topic.get(7),
+        pinned_position: to_position(topic.get(8))?,
+        opened_at: topic.get(9),
+        draft: topic.get(10),
         exchanges,
     })
+}
+
+fn to_position(value: Option<i32>) -> Result<Option<u32>> {
+    value
+        .map(|position| {
+            u32::try_from(position)
+                .map_err(|_| AppError::Database(format!("Invalid pinned position {position}")))
+        })
+        .transpose()
+}
+
+/// Locks every topic of one assistant and purpose, so pin positions are
+/// assigned and rewritten one writer at a time.
+fn lock_topic_group(tx: &mut PgTransaction<'_>, assistant_id: &str, purpose: &str) -> Result<()> {
+    tx.query(
+        "SELECT id FROM workbench_topics WHERE assistant_id=$1 AND purpose=$2 FOR UPDATE",
+        &[&assistant_id, &purpose],
+    )?;
+    Ok(())
 }
 
 fn lock_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<(ChatPurpose, u64)> {
@@ -664,6 +805,9 @@ mod tests {
             revision: 1,
             created_at: T0.into(),
             updated_at: T0.into(),
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
             exchanges,
         }
     }
@@ -961,5 +1105,102 @@ mod tests {
             repo.insert_topic(&original),
             Err(AppError::Parse(_))
         ));
+    }
+
+    fn order(repo: &PostgresWorkbenchRepository) -> Vec<(String, Option<u32>)> {
+        repo.list_topics()
+            .unwrap()
+            .into_iter()
+            .map(|summary| (summary.id, summary.pinned_position))
+            .collect()
+    }
+
+    #[test]
+    fn pinned_topics_lead_in_their_order_without_revision_changes() {
+        let repo = seeded();
+        for (id, at) in [("a", "2026-10-01"), ("b", "2026-10-02"), ("c", "2026-10-03")] {
+            let mut item = topic(id, vec![]);
+            item.updated_at = format!("{at}T00:00:00+00:00");
+            repo.insert_topic(&item).unwrap();
+        }
+        let ids = |rows: Vec<(String, Option<u32>)>| rows.into_iter().map(|row| row.0).collect::<Vec<_>>();
+        assert_eq!(ids(order(&repo)), ["c", "b", "a"]);
+        repo.set_topic_pinned("a", true).unwrap();
+        repo.set_topic_pinned("b", true).unwrap();
+        repo.set_topic_pinned("b", true).unwrap();
+        assert_eq!(
+            order(&repo),
+            [("a".into(), Some(0)), ("b".into(), Some(1)), ("c".into(), None)]
+        );
+        assert!(repo.list_topics().unwrap().iter().all(|summary| summary.revision == 1));
+
+        let conflict = repo
+            .reorder_pinned_topics("default", ChatPurpose::Chat, &["b".into(), "c".into()])
+            .unwrap_err();
+        assert!(matches!(conflict, AppError::Conflict { ref code, .. } if code == PINNED_SET_CONFLICT));
+        assert!(repo
+            .reorder_pinned_topics("default", ChatPurpose::Chat, &["b".into(), "b".into()])
+            .is_err());
+        assert_eq!(ids(order(&repo)), ["a", "b", "c"]);
+        repo.reorder_pinned_topics("default", ChatPurpose::Chat, &["b".into(), "a".into()])
+            .unwrap();
+        assert_eq!(ids(order(&repo)), ["b", "a", "c"]);
+
+        repo.set_topic_pinned("b", false).unwrap();
+        assert_eq!(
+            order(&repo),
+            [("a".into(), Some(0)), ("c".into(), None), ("b".into(), None)]
+        );
+        assert!(repo.set_topic_pinned("missing", true).is_err());
+    }
+
+    #[test]
+    fn opening_and_drafts_keep_the_revision_and_sending_clears_the_draft() {
+        let repo = seeded();
+        repo.insert_topic(&topic("t", vec![])).unwrap();
+        repo.mark_topic_opened("t", "2026-10-06T00:00:00+00:00").unwrap();
+        repo.save_topic_draft("t", "  unsent\nline  ").unwrap();
+        let stored = repo.get_topic("t").unwrap();
+        assert_eq!(stored.revision, 1);
+        assert_eq!(stored.opened_at.as_deref(), Some("2026-10-06T00:00:00+00:00"));
+        assert_eq!(stored.draft, "  unsent\nline  ");
+        assert_eq!(repo.list_topics().unwrap()[0].opened_at, stored.opened_at);
+        assert!(repo.save_topic_draft("missing", "x").is_err());
+        assert!(repo.mark_topic_opened("missing", "x").is_err());
+
+        let sent = repo
+            .append_exchange("t", 1, &exchange("e1", None, vec![response("r", ChatResponseStatus::Queued, "")]))
+            .unwrap();
+        assert_eq!(sent.draft, "");
+        assert_eq!(sent.revision, 2);
+    }
+
+    #[test]
+    fn migration_renames_only_the_untouched_default_assistant() {
+        let migration = include_str!("../../../../migrations/postgres/0009_workbench_topic_state.sql");
+        let rename = &migration[migration.find("WITH renamed").unwrap()..];
+        let read = |repo: &PostgresWorkbenchRepository| {
+            let mut connection = repo.database.connection().unwrap();
+            let row = connection
+                .query_opt(
+                    "SELECT a.name,a.revision,c.revision FROM workbench_assistants a, workbench_assistant_catalog c
+                     WHERE a.id='default'",
+                    &[],
+                )
+                .unwrap()
+                .unwrap();
+            (row.get::<_, String>(0), row.get::<_, i64>(1), row.get::<_, i64>(2))
+        };
+        let repo = seeded();
+        repo.execute_for_tests("UPDATE workbench_assistants SET name='默认聊天工作区' WHERE id='default'")
+            .unwrap();
+        let (_, assistant, catalog) = read(&repo);
+        repo.execute_for_tests(rename).unwrap();
+        assert_eq!(read(&repo), ("默认助手".into(), assistant + 1, catalog + 1));
+        repo.execute_for_tests("UPDATE workbench_assistants SET name='我的助手' WHERE id='default'")
+            .unwrap();
+        let before = read(&repo);
+        repo.execute_for_tests(rename).unwrap();
+        assert_eq!(read(&repo), before);
     }
 }

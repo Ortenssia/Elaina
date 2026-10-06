@@ -1403,6 +1403,28 @@ export const commandBus = {
       action: "stardust_chat_delete", topic_id: topicId,
     }),
 
+  // Topic list state: none of these changes the topic revision.
+  pinStardustChatTopic: (topicId: string, pinned: boolean) =>
+    dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_pin", topic_id: topicId, pinned,
+    }),
+
+  /** `topicIds` must be exactly the assistant's pinned topics, in their new order. */
+  reorderStardustChatTopics: (assistantId: string, purpose: StardustChatPurpose, topicIds: string[]) =>
+    dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_reorder", assistant_id: assistantId, purpose, topic_ids: topicIds,
+    }),
+
+  openStardustChatTopic: (topicId: string) =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_open", topic_id: topicId,
+    }),
+
+  saveStardustChatDraft: (topicId: string, draft: string) =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_draft", topic_id: topicId, draft,
+    }),
+
   sendStardustChat: (request: StardustChatSendRequest) =>
     dispatchProtocolPayload<StardustChatAccepted>("runtime.elaina", "settings_write", {
       action: "stardust_chat_send", topic_id: request.topicId,

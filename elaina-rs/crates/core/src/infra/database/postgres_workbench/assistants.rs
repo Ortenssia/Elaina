@@ -263,6 +263,9 @@ mod tests {
             revision: 1,
             created_at: now.clone(),
             updated_at: now,
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
             exchanges: vec![],
         })
         .unwrap();
@@ -299,6 +302,9 @@ mod tests {
             revision: 1,
             created_at: now.clone(),
             updated_at: now,
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
             exchanges: vec![],
         };
         assert!(matches!(

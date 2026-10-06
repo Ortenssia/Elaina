@@ -23,6 +23,21 @@ const additive = runtime.normalizeStardustConfig({ workbench: { future: "keep", 
 assert.equal(additive.workbench.future, "keep");
 assert.equal(additive.workbench.chat.future, "keep-chat");
 assert.equal(additive.workbench.translation.future, "keep-translation");
+const listed = [
+  { id: "old", updatedAt: "2026-10-01", pinnedPosition: null, openedAt: "2026-10-05T00:00:00+00:00" },
+  { id: "new", updatedAt: "2026-10-03" },
+  { id: "p1", assistantId: "default", updatedAt: "2026-10-02", pinnedPosition: 1 },
+  { id: "p0", updatedAt: "2026-09-01", pinnedPosition: 0 },
+  { id: "orphan", assistantId: "removed", updatedAt: "2026-09-02", pinnedPosition: 0 },
+];
+assert.deepEqual(types.orderStardustChatTopics(listed).map((t) => t.id), ["orphan", "p0", "p1", "new", "old"], "Pinned topics must lead by position, then activity");
+assert.equal(types.reopenStardustChatTopic(listed).id, "old", "Reopen must prefer the last opened topic");
+assert.equal(types.reopenStardustChatTopic(listed.map(({ openedAt, ...t }) => t)).id, "new", "Without openings, reopen the latest update");
+assert.equal(types.reopenStardustChatTopic([]), undefined);
+assert.deepEqual(types.movePinnedStardustChatTopic(listed, "default", "p1", -1), ["p1", "p0"], "Moves reorder only the assistant's own pinned set");
+for (const [id, offset] of [["p0", -1], ["p1", 1], ["orphan", 1], ["new", 1], ["missing", -1]]) {
+  assert.equal(types.movePinnedStardustChatTopic(listed, "default", id, offset), null, `${id} moved ${offset}`);
+}
 assert.deepEqual(types.stardustChatModelRoute({ provider: "Alpha", model: "a", thinking_mode: "disabled", streaming_tools: true }),
   { provider: "Alpha", model: "a", thinking_mode: "disabled" }, "Generic chat must not send chapter tools routing");
 
@@ -70,9 +85,19 @@ await bus.sendStardustChat({ topicId: "topic", input: "  raw\ntext  ", models: [
 await bus.selectStardustChatResponse("topic", "exchange", "a");
 await bus.cancelStardustChat("topic", "exchange", "a");
 await bus.cancelStardustChat("topic", "exchange");
+await bus.pinStardustChatTopic("topic", true);
+await bus.reorderStardustChatTopics("default", "chat", ["b", "a"]);
+await bus.openStardustChatTopic("topic");
+await bus.saveStardustChatDraft("topic", "  draft\n");
 assert.ok(writes.every((c) => c.source === "ui.frontend" && c.target === "runtime.elaina" && ["settings_read", "settings_write"].includes(c.kind)));
-assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel"]);
+assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel", "stardust_chat_pin", "stardust_chat_reorder", "stardust_chat_open", "stardust_chat_draft"]);
 assert.deepEqual(writes[5].payload, { action: "stardust_chat_send", topic_id: "topic", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parent_response_id: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
 assert.equal(writes[7].payload.response_id, "a");
 assert.ok(!Object.hasOwn(writes[8].payload, "response_id"));
-console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences and terminal fencing");
+assert.deepEqual(writes.slice(9).map((c) => c.payload), [
+  { action: "stardust_chat_pin", topic_id: "topic", pinned: true },
+  { action: "stardust_chat_reorder", assistant_id: "default", purpose: "chat", topic_ids: ["b", "a"] },
+  { action: "stardust_chat_open", topic_id: "topic" },
+  { action: "stardust_chat_draft", topic_id: "topic", draft: "  draft\n" },
+], "Topic state commands must carry exact flat payloads and the raw draft");
+console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, pinned order, reopen and raw drafts");

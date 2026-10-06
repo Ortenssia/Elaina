@@ -150,10 +150,39 @@ impl WorkbenchChatService {
             revision: 1,
             created_at: now.clone(),
             updated_at: now,
+            pinned_position: None,
+            opened_at: None,
+            draft: String::new(),
             exchanges: vec![],
         };
         self.store.insert_topic(&topic)?;
         Ok(topic)
+    }
+    pub fn set_topic_pinned(&self, id: &str, pinned: bool) -> Result<Vec<ChatTopicSummary>> {
+        self.store.set_topic_pinned(id, pinned)?;
+        self.list_topics()
+    }
+    pub fn reorder_pinned_topics(
+        &self,
+        assistant_id: &str,
+        purpose: ChatPurpose,
+        ids: &[String],
+    ) -> Result<Vec<ChatTopicSummary>> {
+        crate::domain::stardust::workspaces::validate_catalog_id(assistant_id)?;
+        self.store.reorder_pinned_topics(assistant_id, purpose, ids)?;
+        self.list_topics()
+    }
+    pub fn open_topic(&self, id: &str) -> Result<()> {
+        self.store
+            .mark_topic_opened(id, &chrono::Utc::now().to_rfc3339())
+    }
+    pub fn save_draft(&self, id: &str, draft: &str) -> Result<()> {
+        if draft.chars().count() > MAX_DRAFT_CHARS {
+            return Err(AppError::Parse(format!(
+                "Draft must be at most {MAX_DRAFT_CHARS} characters"
+            )));
+        }
+        self.store.save_topic_draft(id, draft)
     }
     pub fn rename_topic(&self, id: &str, title: &str) -> Result<ChatTopic> {
         let title = valid_title(title)?;
