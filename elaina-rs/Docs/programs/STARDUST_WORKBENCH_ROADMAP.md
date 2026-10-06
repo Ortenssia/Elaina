@@ -1,6 +1,7 @@
 # Stardust Workbench Roadmap
 
-Status: 0.3 complete on main (2026-10-06, release deferred); 0.4 in progress.
+Status: 0.3, 0.4 and 0.5 complete on main (2026-10-07; releases deferred by
+the user); 0.6 Coding Hub next.
 
 Route: Stardust Workbench (魔女工坊) from product version `0.2.0` to `1.0.0`.
 
@@ -549,101 +550,9 @@ child processes, so every call stays behind the capability registry, the
 assistant's allow-list and the security guard; migrations only add tables,
 columns or rows until step 6 retires the Agent store after its import.
 
-### 0.5 Step 6: Agent Merge
-
-Status: complete (2026-10-07).
-
-Scope: the Agent workspace's assistants and tasks move into Workbench
-assistants and chat topics, and the Agent module, service, JSON store,
-tool host, commands, view and suites are retired.
-
-Baseline: the Agent keeps assistants and tasks in
-`Data/Runtime/Stardust/agent/state.json` (`elaina.stardust.agent.v1`);
-tasks chain through `parentId`, keep a frozen history, and record tool
-calls. Chat now does everything the Agent did: built-in, plugin and MCP
-tools, approvals, per-turn choices. The live installation's Agent
-directory holds no state file.
-
-Design:
-
-- First commit, the importer (`postgres_workbench/agent_import.rs`), not
-  yet called: each Agent assistant becomes a Workbench assistant
-  `agent-<id>` (its route as the default model, prompt, context limit,
-  tools, search route, iterations as tool calls), archived when the
-  catalog is full; each root task (no parent, or a deleted one) starts a
-  topic whose exchanges follow the task tree, with each task's prompt,
-  answer, status and tool calls as tool rows. A task whose parent was
-  deleted brings its frozen history as earlier exchanges. Statuses map to
-  chat statuses (budget exhausted completes; needs input, pending approval
-  and unknown outcome fail with their reason; active tasks become
-  interrupted). Assistants and topics already imported are skipped; the
-  file is renamed to `state.json.imported` once everything is stored.
-- Second commit, the retirement: the store's attach step runs the import;
-  the Agent service, store, commands (`stardust_agent_*`), its tool-host
-  half, the `workbench.agent` defaults (still read, no longer written),
-  the Agent view and its suites go; the built-in tool constants move from
-  `interface::stardust_agent` to `interface::stardust_tools`. The smoke
-  imports a fixture state file instead of running the Agent.
-
-Verification: importer tests (assistant mapping, tree and branches,
-history, statuses, tool rows, a full catalog, re-run skipping, rename,
-an unsupported file left in place); `cargo check`; all `elaina-core`
-tests; Web build with all gates; the remaining suites; deploy and the
-smoke.
-
-Affected surfaces: `postgres_workbench/agent_import.rs`,
-`runtime/{stardust.rs,stardust_tools.rs,mod.rs,settings/agent.rs}`,
-`service/stardust/{agent/,tools.rs}`, `infra/database/json_stardust_agent.rs`,
-`interface/{stardust_agent.rs,stardust_tools.rs}`,
-`infra/loader/config/workbench.rs`, `ops/{stardust_agent.rs,reliability.rs,
-stardust_code.rs}`; Web Agent view, hook, types, state, command bus,
-module registry, defaults and suites; `BACKEND_PROTOCOL.md` and the other
-docs naming the Agent.
-
-Path/OS compatibility check: the state file path comes from the runtime
-root, as before.
-
-Startup sync plan: deploy after the second commit.
-
-Rollback/follow-up risks: an older executable finds no Agent data after the
-rename (the file stays as `state.json.imported`); the Agent view's
-commands are gone.
-
-Result, first commit (importer, 2026-10-07):
-
-- Changed: as designed; the importer reads the Agent file with its own
-  minimal types, so it outlives the Agent code.
-- Problems: none.
-- Verified: importer tests (assistant mapping with a clamped call limit
-  and a dropped web search without a route, the task tree with its newest
-  branch shown, a failed sibling, tool rows, a deleted parent's history,
-  an interrupted run, re-run skipping, rename, a full catalog, a foreign
-  file left in place).
-- Startup sync result: not deployed (the importer is not called yet).
-- Commit: `feat(workbench): import Agent assistants and tasks into chat`.
-
-Result, second commit (retirement, 2026-10-07):
-
-- Changed: as designed. The tool host serves chat only (bindings hold the
-  chat call, `attach_stardust_tool_host`); `interface::stardust_tools`
-  holds the built-in ids; settings files with `workbench.agent` still
-  load and drop it; the Web keeps unknown `workbench` keys, so an old
-  `agent` entry survives a settings save until the backend drops it. The
-  World snapshot helper moved to the code smoke; the retirement check now
-  guards the removed Agent files, symbols and commands.
-- Problems: the platform check and the workbench suite counted nine
-  workshop tools; both now count eight.
-- Verified: 699 `elaina-core` tests; Web build with all gates (the
-  retirement guard included); chat, workbench, resources, drawing, code,
-  Lumos UI and provider setup suites; deploy; the smoke (`ok: true`,
-  `stardust_agent_import`: a fixture Agent file imported and renamed).
-- Startup sync result: deployed; the live Agent directory had no state
-  file, so nothing was imported there.
-- Commit: `feat(workbench): retire the Agent workspace into chat`.
-
 ### 0.5 Step 7: Acceptance
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: a pass over every 0.5 bullet with current evidence, and the docs
 that still describe the Workbench before 0.4 and 0.5.
@@ -680,7 +589,35 @@ Startup sync plan: deploy the final tree before the smoke.
 
 Rollback/follow-up risks: none beyond those recorded by steps 1–6.
 
-Result: pending.
+Result (2026-10-07):
+
+- MCP client: stdio and streamable HTTP through rmcp, PostgreSQL
+  definitions with enable/disable, `.env` references only, listed tools with
+  skipped ones explained; assistants choose built-in, plugin and per-server
+  MCP tools (step 4 tests, workbench suite, smoke `mcp_servers`).
+- Tool loop: tool rows in the tree, failed calls fed back, usage summed;
+  approvals (once, always, deny) through admission and the audit log
+  (steps 1–3 tests, chat suite, smoke `built_in_tool_call`,
+  `tool_approvals_and_grants`); per-turn choice (step 5).
+- Web search: the built-in tool takes the DeepSeek search path that
+  `configured_web_search` uses by default, with an explicit route per
+  assistant; Brave stays with Lumos; other engines can be MCP servers.
+- Agent merged and retired (smoke `stardust_agent_import`, retirement
+  guard); D2 decided; the platform helper and server health as planned.
+- Gaps: a waiting call does not survive a restart; only fixture MCP
+  servers are tested automatically, real ones are for the user to try; the
+  Web suites test MCP against mocks.
+- Changed here: the chat loop requires a stored row before each call and
+  logs its request and call counts, so the non-test build is warning-free;
+  two file-local MCP types are no longer exported; status docs updated.
+- Problems: the first smoke hit the known DeepSeek harness `initialize`
+  timeout; the rerun passed.
+- Verified: `cargo check --workspace --tests`; 699 `elaina-core` tests;
+  Web build with all gates; chat (49 checks), workbench, resources,
+  drawing, code, Lumos UI and provider setup suites; knip (no 0.5
+  findings); deploy; the smoke (`ok: true`); the live database at 0015.
+- Startup sync result: deployed.
+- Commit: `chore(workbench): accept 0.5 tools`.
 
 ## Friction Log
 

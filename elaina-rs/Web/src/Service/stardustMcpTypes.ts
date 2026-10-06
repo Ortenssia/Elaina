@@ -1,9 +1,9 @@
 /** A variable an MCP server sees, copied from Elaina's environment (`.env`) at launch. */
-export interface StardustMcpEnvRef {
+interface StardustMcpEnvRef {
   name: string;
   from: string;
 }
-export type StardustMcpTransport =
+type StardustMcpTransport =
   | { kind: "stdio"; command: string; args: string[]; cwd?: string | null; env: StardustMcpEnvRef[] }
   | { kind: "http"; url: string; bearerTokenFrom?: string | null };
 export interface StardustMcpServerDraft {

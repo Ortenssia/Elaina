@@ -38,16 +38,19 @@ This table is the authoritative list. A plan not listed here is historical.
 | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
-| [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing; input to Workbench 0.5. |
+| [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |
 | [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
 
 ## Now And Next
 
 - **Released**: 0.2.0, documentation and version cleanup (2026-10-05).
-- **Done on main, release pending**: Workbench 0.3.0 foundation, steps 1-9
-  (PostgreSQL storage, module registry, design system, coding detached from
-  the companion, legacy release evidence retired).
-- **Next**: release 0.3.0, then Workbench 0.4.0 conversation core.
+- **Done on main, releases deferred by the user**: Workbench 0.3.0
+  foundation (PostgreSQL storage, module registry, design system, coding
+  detached from the companion), 0.4.0 conversation core (topics, message
+  tree and branches, `@` models, search and palette, usage, shortcuts) and
+  0.5.0 tools (tool calls in chat, approvals and grants, plugin and MCP tool
+  sources, per-turn tool choice; the Agent workspace merged into chat).
+- **Next**: Workbench 0.6.0 Coding Hub.
 
 ## Paused
 
@@ -89,9 +92,8 @@ Open items from archived plans that are not on the current route.
 - The main frontend JavaScript chunk is about 569 KB; Workbench views load as
   separate chunks.
 - `cargo check --workspace --tests` reports about 90 unused imports in
-  emptied test modules, and a non-test build warns that
-  `ExplicitAgentOutcome` fields are read only in tests.
-- The 13 headless-Edge check scripts each repeat their browser launch setup;
+  emptied test modules; the non-test build is warning-free.
+- The 10 headless-browser check scripts each repeat their browser launch setup;
   the Playwright checks share `Web/scripts/lib/playwright-browser.mjs`.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.

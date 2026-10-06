@@ -940,6 +940,12 @@ impl WorkbenchChatService {
                 &limits,
             )
             .await?;
+        tracing::info!(
+            model_requests = outcome.model_requests,
+            tool_calls = outcome.executed_tool_calls,
+            completed = outcome.completed,
+            "Workbench tool answer finished"
+        );
         let state = state.lock().map_err(lock_error)?;
         if !outcome.completed {
             return Err(AppError::Api(format!(
@@ -997,7 +1003,12 @@ impl WorkbenchChatService {
                 }
                 state.separate = true;
             }
-            ExplicitAgentEvent::Attempt { .. } => {}
+            // A call runs only when its stored row exists in this answer.
+            ExplicitAgentEvent::Attempt { call_id } => {
+                if !state.rows.contains_key(&call_id) {
+                    return Err(AppError::Other("A tool call has no stored row".into()));
+                }
+            }
             ExplicitAgentEvent::Receipt { receipt } => {
                 let id = state
                     .rows

@@ -2230,3 +2230,95 @@ Result (2026-10-07):
   0015.
 - Startup sync result: deployed.
 - Commit: `feat(workbench): choose the tools of each chat turn`.
+
+### 0.5 Step 6: Agent Merge
+
+Status: complete (2026-10-07).
+
+Scope: the Agent workspace's assistants and tasks move into Workbench
+assistants and chat topics, and the Agent module, service, JSON store,
+tool host, commands, view and suites are retired.
+
+Baseline: the Agent keeps assistants and tasks in
+`Data/Runtime/Stardust/agent/state.json` (`elaina.stardust.agent.v1`);
+tasks chain through `parentId`, keep a frozen history, and record tool
+calls. Chat now does everything the Agent did: built-in, plugin and MCP
+tools, approvals, per-turn choices. The live installation's Agent
+directory holds no state file.
+
+Design:
+
+- First commit, the importer (`postgres_workbench/agent_import.rs`), not
+  yet called: each Agent assistant becomes a Workbench assistant
+  `agent-<id>` (its route as the default model, prompt, context limit,
+  tools, search route, iterations as tool calls), archived when the
+  catalog is full; each root task (no parent, or a deleted one) starts a
+  topic whose exchanges follow the task tree, with each task's prompt,
+  answer, status and tool calls as tool rows. A task whose parent was
+  deleted brings its frozen history as earlier exchanges. Statuses map to
+  chat statuses (budget exhausted completes; needs input, pending approval
+  and unknown outcome fail with their reason; active tasks become
+  interrupted). Assistants and topics already imported are skipped; the
+  file is renamed to `state.json.imported` once everything is stored.
+- Second commit, the retirement: the store's attach step runs the import;
+  the Agent service, store, commands (`stardust_agent_*`), its tool-host
+  half, the `workbench.agent` defaults (still read, no longer written),
+  the Agent view and its suites go; the built-in tool constants move from
+  `interface::stardust_agent` to `interface::stardust_tools`. The smoke
+  imports a fixture state file instead of running the Agent.
+
+Verification: importer tests (assistant mapping, tree and branches,
+history, statuses, tool rows, a full catalog, re-run skipping, rename,
+an unsupported file left in place); `cargo check`; all `elaina-core`
+tests; Web build with all gates; the remaining suites; deploy and the
+smoke.
+
+Affected surfaces: `postgres_workbench/agent_import.rs`,
+`runtime/{stardust.rs,stardust_tools.rs,mod.rs,settings/agent.rs}`,
+`service/stardust/{agent/,tools.rs}`, `infra/database/json_stardust_agent.rs`,
+`interface/{stardust_agent.rs,stardust_tools.rs}`,
+`infra/loader/config/workbench.rs`, `ops/{stardust_agent.rs,reliability.rs,
+stardust_code.rs}`; Web Agent view, hook, types, state, command bus,
+module registry, defaults and suites; `BACKEND_PROTOCOL.md` and the other
+docs naming the Agent.
+
+Path/OS compatibility check: the state file path comes from the runtime
+root, as before.
+
+Startup sync plan: deploy after the second commit.
+
+Rollback/follow-up risks: an older executable finds no Agent data after the
+rename (the file stays as `state.json.imported`); the Agent view's
+commands are gone.
+
+Result, first commit (importer, 2026-10-07):
+
+- Changed: as designed; the importer reads the Agent file with its own
+  minimal types, so it outlives the Agent code.
+- Problems: none.
+- Verified: importer tests (assistant mapping with a clamped call limit
+  and a dropped web search without a route, the task tree with its newest
+  branch shown, a failed sibling, tool rows, a deleted parent's history,
+  an interrupted run, re-run skipping, rename, a full catalog, a foreign
+  file left in place).
+- Startup sync result: not deployed (the importer is not called yet).
+- Commit: `feat(workbench): import Agent assistants and tasks into chat`.
+
+Result, second commit (retirement, 2026-10-07):
+
+- Changed: as designed. The tool host serves chat only (bindings hold the
+  chat call, `attach_stardust_tool_host`); `interface::stardust_tools`
+  holds the built-in ids; settings files with `workbench.agent` still
+  load and drop it; the Web keeps unknown `workbench` keys, so an old
+  `agent` entry survives a settings save until the backend drops it. The
+  World snapshot helper moved to the code smoke; the retirement check now
+  guards the removed Agent files, symbols and commands.
+- Problems: the platform check and the workbench suite counted nine
+  workshop tools; both now count eight.
+- Verified: 699 `elaina-core` tests; Web build with all gates (the
+  retirement guard included); chat, workbench, resources, drawing, code,
+  Lumos UI and provider setup suites; deploy; the smoke (`ok: true`,
+  `stardust_agent_import`: a fixture Agent file imported and renamed).
+- Startup sync result: deployed; the live Agent directory had no state
+  file, so nothing was imported there.
+- Commit: `feat(workbench): retire the Agent workspace into chat`.
