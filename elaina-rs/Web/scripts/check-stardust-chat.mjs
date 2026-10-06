@@ -93,6 +93,14 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   const snapshot=listing(p.purpose);
   if(holdList){holdList=false;return await new Promise(resolve=>heldList=()=>resolve(fail('obsolete list failure')))}return ok(copy(snapshot));
  }
+ if(p.scope==='stardust_chat_search'){
+  const terms=p.query.trim().split(/\s+/).map(term=>term.toLowerCase());const hits=[];
+  for(const t of records.values())for(const e of t.exchanges){
+   const hit=(text,responseId)=>{if(terms.every(term=>text.toLowerCase().includes(term)))hits.push({topicId:t.id,topicTitle:t.title,purpose:t.purpose,assistantId:t.assistantId,exchangeId:e.id,responseId,snippet:text.slice(0,120),createdAt:e.createdAt})};
+   hit(e.input,null);for(const r of e.responses)hit(r.text,r.id);
+  }
+  return ok(hits.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||(b.responseId??b.exchangeId).localeCompare(a.responseId??a.exchangeId)).slice(0,50));
+ }
  if(p.scope==='stardust_chat_topic'){
   const snapshot=copy(records.get(p.topic_id));assert(snapshot,'missing topic read');
   if(holdRead){holdRead=false;return await new Promise(resolve=>heldRead=(failure=false)=>resolve(failure?fail('obsolete topic failure'):ok(snapshot)))}return ok(snapshot);
@@ -319,9 +327,9 @@ const checks=[];let layout;
  const secondStep=tree.exchanges[1];assert(sendCalls().at(-1).payload.parent_response_id===regen.id&&secondStep.parentResponseId===regen.id,'continuation ignored the regenerated answer');
  for(const r of secondStep.responses)await advance(tree,secondStep,r,'completed','second '+r.id);
  await wait(()=>secondStep.responses.every(r=>card(r.id)?.dataset.responseStatus==='completed'));btn('选择此回答',card(secondStep.responses[0].id)).click();await wait(()=>secondStep.selectedResponseId===secondStep.responses[0].id);
- btn('编辑',article(firstStep.id)).click();await wait(()=>field('修改输入'));await input('修改输入','tree firstStep edited');btn('发送修改',article(firstStep.id)).click();
- await wait(()=>tree.exchanges.length===3&&!article(firstStep.id)&&!article(secondStep.id),'edited firstStep did not replace the path');
- const editedStep=tree.exchanges[2],editCall=sendCalls().at(-1).payload;assert(editCall.edit_exchange_id===firstStep.id&&!Object.hasOwn(editCall,'parent_response_id')&&editedStep.parentResponseId===null&&editedStep.input==='tree firstStep edited','edit was not sent as a sibling');
+ btn('编辑',article(firstStep.id)).click();await wait(()=>field('修改输入'));await input('修改输入','tree root edited');btn('发送修改',article(firstStep.id)).click();
+ await wait(()=>tree.exchanges.length===3&&!article(firstStep.id)&&!article(secondStep.id),'the edited first input did not replace the path');
+ const editedStep=tree.exchanges[2],editCall=sendCalls().at(-1).payload;assert(editCall.edit_exchange_id===firstStep.id&&!Object.hasOwn(editCall,'parent_response_id')&&editedStep.parentResponseId===null&&editedStep.input==='tree root edited','edit was not sent as a sibling');
  await wait(()=>versions(article(editedStep.id),'输入版本')==='2/2');
  for(const r of editedStep.responses)await advance(tree,editedStep,r,'completed','edited '+r.id);
  await wait(()=>editedStep.responses.every(r=>card(r.id)?.dataset.responseStatus==='completed'));
@@ -379,6 +387,22 @@ const checks=[];let layout;
  assert(canonical(sendCalls().at(-1).payload.models.map(r=>r.provider+'/'+r.model))===canonical(['Beta/b','Beta/d','Alpha/c','Alpha/a']),'the send did not carry the chips in order');
  btn('停止全部').click();await wait(()=>tree.exchanges.at(-1).responses.every(r=>r.status==='cancelled'));
  checks.push('@ opens a filtered model list; arrows and Enter add a model, Escape keeps the text, the button starts a mention, four is the limit and the send carries the chips in order');
+
+ // Ctrl+K opens the palette: modules, topics and message hits; a hit opens its branch, scrolled to and marked.
+ const palette=()=>document.querySelector('[aria-label="命令面板搜索"]');
+ const openPalette=async()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true}));await wait(()=>palette(),'Ctrl+K did not open the palette')};
+ const paletteQuery=async text=>{const e=palette();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,text);e.dispatchEvent(new Event('input',{bubbles:true}));await pause()};
+ const paletteItem=(kind,id)=>document.querySelector('[data-stardust-palette-'+kind+'="'+id+'"]');
+ await openPalette();await paletteQuery('翻译');await wait(()=>paletteItem('module','translation'));paletteItem('module','translation').click();
+ await wait(()=>!palette()&&document.querySelector('[data-stardust-workspace="translation"]'),'a module item did not navigate');
+ await openPalette();await paletteQuery('tree root edited');await wait(()=>paletteItem('hit',editedStep.id),'message search found no hit');paletteItem('hit',editedStep.id).click();
+ await wait(()=>document.querySelector('[data-stardust-workspace="chat"]')&&topicButton(tree.id)?.getAttribute('aria-current')==='page'&&article(editedStep.id)?.closest('[data-stardust-marked="true"]'),'a hit on another branch did not open marked');
+ assert(commands.filter(c=>c.payload.action==='stardust_chat_select_branch').at(-1).payload.exchange_id===editedStep.id&&tree.selectedRootId===editedStep.id,'opening a hit did not switch to its branch');
+ await openPalette();await paletteQuery('long input 7');await wait(()=>paletteItem('hit','long.7'));paletteItem('hit','long.7').click();
+ await wait(()=>{const a=article('long.7'),box=document.querySelector('[data-stardust-timeline]')?.getBoundingClientRect(),own=a?.getBoundingClientRect();return topicButton(longTopic.id)?.getAttribute('aria-current')==='page'&&a?.closest('[data-stardust-marked="true"]')&&own&&own.bottom>box.top&&own.top<box.bottom},'a hit deep in a long topic was not scrolled to');
+ await openPalette();palette().dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await wait(()=>!palette()&&document.querySelector('[data-stardust-workspace="chat"]'),'Escape did not just close the palette');
+ assert(uiRoot().querySelector('[data-stardust-palette-open]')||document.querySelector('[data-stardust-palette-open]'),'palette button missing');
+ checks.push('Ctrl+K palette navigates to modules, opens a hit on another branch marked, scrolls to a hit deep in a long topic and closes with Escape');
  checks.push('returning to a hidden chat restores the end or the step the reader was on','comparison choice collapses to the chosen answer with a version switcher','regeneration streams as the shown answer and the next turn continues it','edit at the root branches beside the input and the version switcher restores the earlier branch','deleting an input or an answer asks first and hands selection to the newest sibling','a 60-step history renders a bounded window, opens at its end, follows streaming at the bottom and keeps a scrolled-up position');
 
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
@@ -417,6 +441,12 @@ const checks=[];let layout;
  await input('聊天消息','**exact raw** <tag>');btn('发送').click();await wait(()=>namedThread.exchanges.length===1&&!field('聊天消息').disabled);const namedExchange=latest(namedThread);assert(namedExchange.responses.length===1&&namedExchange.responses[0].route.provider==='Beta','workspace default route lost');
  await advance(namedThread,namedExchange,namedExchange.responses[0],'completed','**literal reply** <tag>');await wait(()=>card(namedExchange.responses[0].id)?.dataset.responseStatus==='completed');const rendered=card(namedExchange.responses[0].id).querySelector('[data-stardust-message-format]');assert(rendered.dataset.stardustMessageFormat==='plain'&&rendered.textContent==='**literal reply** <tag>'&&!rendered.querySelector('strong'),'workspace render mode not applied');assert(getComputedStyle(rendered).fontSize==='20px'&&getComputedStyle(rendered).lineHeight==='38px'&&document.querySelector('[data-stardust-chat-width]').dataset.stardustChatWidth==='full','workspace display styles not applied');
  window.remountWorkbench();await go('chat');await wait(()=>field('助手')?.dataset.value===named.id&&card(namedExchange.responses[0].id));assert(field('聊天内容格式').dataset.value==='plain'&&field('聊天字体大小').value==='20'&&field('聊天字体').dataset.value==='mono'&&field('聊天导出目录').value==='/fixture/chat-exports','workspace preferences not retained after remount');
+ // The palette opens a topic of another assistant, switching assistants both ways.
+ await openPalette();await paletteQuery(first.title);await wait(()=>paletteItem('topic',first.id));paletteItem('topic',first.id).click();
+ await wait(()=>field('助手')?.dataset.value==='default'&&topicButton(first.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'a topic of another assistant did not open');
+ await openPalette();await paletteQuery(namedThread.title);await wait(()=>paletteItem('topic',namedThread.id));paletteItem('topic',namedThread.id).click();
+ await wait(()=>field('助手')?.dataset.value===named.id&&topicButton(namedThread.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'returning to the named assistant from the palette failed');
+ checks.push('the palette opens topics of other assistants and switches back');
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);

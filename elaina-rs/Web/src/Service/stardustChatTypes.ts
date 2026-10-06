@@ -68,6 +68,18 @@ export interface StardustChatTopicSummary {
   exchangeCount: number;
   activeResponses: number;
 }
+/** A message containing every term of a search. */
+export interface StardustChatSearchHit {
+  topicId: string;
+  topicTitle: string;
+  purpose: StardustChatPurpose;
+  assistantId: string;
+  exchangeId: string;
+  /** Set when the hit is an answer rather than an input. */
+  responseId?: string | null;
+  snippet: string;
+  createdAt: string;
+}
 export interface StardustChatSendRequest {
   topicId: string;
   input: string;

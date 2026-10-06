@@ -57,6 +57,52 @@ pub struct TranslationLanguages {
 pub const MAX_DRAFT_CHARS: usize = 65_536;
 /// Answers one exchange may hold, comparisons and regenerations together.
 pub const MAX_EXCHANGE_RESPONSES: usize = 16;
+/// Hits one message search returns.
+pub const MAX_SEARCH_HITS: usize = 50;
+/// Characters of context a search snippet keeps before the first match, and in all.
+const SNIPPET_BEFORE: usize = 30;
+const SNIPPET_CHARS: usize = 120;
+
+/// A message containing every term of a search.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatSearchHit {
+    pub topic_id: String,
+    pub topic_title: String,
+    pub purpose: ChatPurpose,
+    pub assistant_id: String,
+    pub exchange_id: String,
+    /// Set when the hit is an answer rather than an input.
+    pub response_id: Option<String>,
+    pub snippet: String,
+    pub created_at: String,
+}
+
+/// About 120 characters of `text` from shortly before the first occurrence of
+/// any term, case-insensitively, on one line, with "…" where it was cut.
+pub fn search_snippet(text: &str, terms: &[String]) -> String {
+    let fold = |character: char| character.to_lowercase().next().unwrap_or(character);
+    let chars: Vec<char> = text.chars().collect();
+    let folded: Vec<char> = chars.iter().copied().map(fold).collect();
+    let first = terms
+        .iter()
+        .filter_map(|term| {
+            let needle: Vec<char> = term.chars().map(fold).collect();
+            (!needle.is_empty())
+                .then(|| folded.windows(needle.len()).position(|window| window == needle.as_slice()))
+                .flatten()
+        })
+        .min()
+        .unwrap_or(0);
+    let start = first.saturating_sub(SNIPPET_BEFORE);
+    let end = (start + SNIPPET_CHARS).min(chars.len());
+    let body = chars[start..end].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "{}{body}{}",
+        if start > 0 { "…" } else { "" },
+        if end < chars.len() { "…" } else { "" }
+    )
+}
 
 /// Error text for a response that a restart interrupted.
 pub const RESTART_INTERRUPTED_MESSAGE: &str =
@@ -241,3 +287,23 @@ pub struct ChatSendAccepted {
     pub revision: u64,
     pub topic: ChatTopic,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::search_snippet;
+
+    #[test]
+    fn snippets_start_shortly_before_the_first_match_on_one_line() {
+        let terms = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        assert_eq!(search_snippet("short\ntext", &terms(&["TEXT"])), "short text");
+        let long = format!("{}needle{}", "a".repeat(100), "b".repeat(100));
+        let snippet = search_snippet(&long, &terms(&["NEEDLE"]));
+        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
+        assert_eq!(snippet.chars().count(), 122);
+        assert_eq!(snippet.find("needle"), Some('…'.len_utf8() + 30));
+        // The earliest of several terms leads; a missing term falls back to the start.
+        assert!(search_snippet(&long, &terms(&["bbb", "needle"])).contains("needle"));
+        assert_eq!(search_snippet("跳过围栏", &terms(&["围栏", "缺失"])), "跳过围栏");
+    }
+}
+

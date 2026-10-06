@@ -18,6 +18,7 @@ use crate::{AppError, Result};
 
 #[cfg(test)]
 mod fixtures;
+mod search;
 mod tree;
 
 /// Conflict code when an exchange is appended against a stale topic revision.

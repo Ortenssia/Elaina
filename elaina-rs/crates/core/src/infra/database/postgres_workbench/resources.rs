@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use tokio_postgres::Row;
 
-use super::{from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository};
+use super::{
+    escape_like, from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository,
+};
 use crate::domain::stardust::resources::*;
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::Result;
@@ -715,17 +717,6 @@ fn parse_kind(kind: &str) -> Result<ResourceKind> {
             "Unknown stored resource kind '{other}'"
         ))),
     }
-}
-
-fn escape_like(term: &str) -> String {
-    let mut escaped = String::with_capacity(term.len());
-    for character in term.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
 }
 
 fn from_u32(value: u32) -> Result<i32> {

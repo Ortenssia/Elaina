@@ -69,6 +69,18 @@ impl PostgresWorkbenchRepository {
     }
 }
 
+/// A literal `LIKE` operand: the wildcards `%` and `_` and the escape `\` are escaped.
+fn escape_like(term: &str) -> String {
+    let mut escaped = String::with_capacity(term.len());
+    for character in term.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
 fn to_json<T: Serialize>(value: &T) -> Result<Value> {
     Ok(serde_json::to_value(value)?)
 }

@@ -59,6 +59,10 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const sendingDrafts = useRef(new Set<string>());
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftChain = useRef<Promise<void>>(Promise.resolve());
+  // A topic or message requested from outside the view (the command palette).
+  const opening = useRef<{ topicId: string; exchangeId?: string; responseId?: string } | null>(null);
+  const [focus, setFocus] = useState<{ exchangeId: string; at: number } | null>(null);
+  const [, setOpenings] = useState(0);
   const pendingEvents = useRef(new Map<string, StardustChatResponseEvent>());
   const readRevision = useRef(0);
   const listRevision = useRef(0);
@@ -172,8 +176,9 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
         ++readRevision.current; activeId.current = ""; topicRef.current = null;
         setTopic(null); setInput("");
       }
-      const reopen = reopenStardustChatTopic(visible);
-      if (!activeId.current && reopen) selectTopic(reopen.id);
+      const wanted = visible.find((item) => item.id === opening.current?.topicId);
+      const reopen = wanted ?? reopenStardustChatTopic(visible);
+      if (reopen && (!activeId.current || (wanted && activeId.current !== wanted.id))) selectTopic(reopen.id);
       else if (!activeId.current) setLoading(false);
     } catch (error) {
       if (alive.current && requestedGeneration === generation.current && revision === listRevision.current) {
@@ -478,6 +483,26 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     void refreshList();
   });
 
+  /** Shows a topic and, for a message, its branch; the view then scrolls to it. */
+  const open = (topicId: string, exchangeId?: string, responseId?: string) => {
+    opening.current = { topicId, exchangeId, responseId };
+    // Render once more so the request is settled even when nothing else changes.
+    setOpenings((count) => count + 1);
+    if (activeId.current === topicId) return;
+    if (topics.some((item) => item.id === topicId)) selectTopic(topicId);
+    else void refreshList();
+  };
+  useEffect(() => {
+    const request = opening.current;
+    if (!request || !topic || topic.id !== request.topicId || loading || mutationBusy) return;
+    opening.current = null;
+    const exchange = topic.exchanges.find((item) => item.id === request.exchangeId);
+    if (!exchange) return;
+    const shown = path.some((item) => item.id === exchange.id) && (!request.responseId || exchange.selectedResponseId === request.responseId);
+    const switching = shown ? Promise.resolve(true) : request.responseId ? selectResponse(exchange.id, request.responseId) : selectBranch(exchange.id);
+    void switching.then((ok) => { if (ok && alive.current) setFocus({ exchangeId: exchange.id, at: Date.now() }); });
+  });
+
   const cancel = async (exchangeId: string, responseId?: string) => {
     const id = activeId.current;
     if (!id) return;
@@ -509,7 +534,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
     selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
-    path, edit, regenerate, selectBranch, deleteMessage,
+    path, edit, regenerate, selectBranch, deleteMessage, open, focus,
   };
 }
 

@@ -607,7 +607,7 @@ Result (2026-10-06):
 
 ### 0.4 Step 7: Search And Command Palette
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: searching every chat and translation message, and a `Ctrl+K`
 palette that opens modules, topics and message hits.
@@ -662,7 +662,29 @@ Rollback/follow-up risks: trigram search finds substrings, not meanings;
 very short or very common terms are slow on large histories, so a query
 needs two characters before the palette searches.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: migration 0011; `chat/search.rs`, the domain hit and snippet,
+  `escape_like` shared with resources; the service query rules and scope.
+  Web: the palette and header button, `ui/command.tsx` (styled `cmdk`
+  parts, also used by the `@` list now), the `stardustChatOpen` hand-off,
+  the view's assistant switch (once; a failed switch drops the request),
+  the hook's `open` and `focus`, and the timeline's scroll and mark.
+- Problems: the platform check rejects per-view class constants, hence the
+  primitive; `cmdk` showed "nothing found" beside force-mounted hits; the
+  portaled dialog lost the frame's font. Step 5's variable rename had also
+  rewritten a typed string in the chat suite, found here and restored.
+- Verified: 685 `elaina-core` tests (new: literal and case-insensitive
+  terms, both roles, order, limit, snippets, query rules); chat protocol
+  check; chat suite (42 checks, three passes) with `Ctrl+K`, modules, an
+  off-path hit, a deep hit scrolled to and marked, Escape and assistant
+  switches both ways; message, resources and workbench suites; Web build;
+  screenshots; knip; deploy; the smoke with a search (`ok: true`); the
+  live database at 0011.
+- Remaining risks: full parallel `elaina-core` runs occasionally fail to
+  create a test schema (connection limit); single reruns pass.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): search messages and open them from a command palette`.
 
 ## Friction Log
 

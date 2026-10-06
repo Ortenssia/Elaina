@@ -1560,3 +1560,21 @@ async fn edits_branch_at_the_root_and_below_and_switching_moves_the_continuation
     assert_eq!(fixture.snapshot(), before);
     assert_eq!(server.count.load(Ordering::SeqCst), 5);
 }
+
+#[tokio::test]
+async fn search_validates_the_query_and_finds_every_term() {
+    let mut server = HttpFixture::new("search-key", &[("alpha", Reply::Complete("Answer about Rust lifetimes".into()))]).await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let topic = fixture.service.create_topic(ChatPurpose::Chat, "search", settings(&["alpha"])).unwrap();
+    let sent = fixture.service.send(&topic.id, &request("  explain lifetimes  ", &["alpha"]), "one").await.unwrap();
+    server.next_request().await;
+    fixture.settled(&topic.id).await;
+    let hits = fixture.service.search("  RUST   lifetimes ").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].response_id.as_ref(), Some(&sent.response_ids[0]));
+    assert_eq!(hits[0].snippet, "Answer about Rust lifetimes");
+    assert_eq!(fixture.service.search("lifetimes").unwrap().len(), 2);
+    for invalid in ["", "   ", &"x".repeat(201), "a b c d e f g h i"] {
+        assert!(fixture.service.search(invalid).is_err(), "accepted {invalid:?}");
+    }
+}

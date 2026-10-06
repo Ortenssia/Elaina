@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import type { StardustChat } from "../Service/useStardustChat";
 import type { StardustChatDisplay } from "../Service/stardustWorkspaceTypes";
@@ -28,6 +28,21 @@ export default function StardustChatTimeline({ chat, display, busy }: { chat: St
     scroller.current = element instanceof HTMLElement ? element : null;
     scroller.current?.addEventListener("scroll", record, { passive: true });
   }, [record]);
+
+  // A message opened from search is scrolled to and marked for a moment.
+  const [marked, setMarked] = useState<string | null>(null);
+  useEffect(() => {
+    const target = chat.focus;
+    const index = target ? chat.path.findIndex((exchange) => exchange.id === target.exchangeId) : -1;
+    if (!target || index < 0) return;
+    const reveal = () => list.current?.scrollToIndex({ index, align: "center" });
+    reveal();
+    // Again after the list settles, in case it was still placing its first items.
+    const settle = setTimeout(reveal, 150);
+    setMarked(target.exchangeId);
+    const clear = setTimeout(() => setMarked(null), 2400);
+    return () => { clearTimeout(settle); clearTimeout(clear); };
+  }, [chat.focus]);
 
   // A kept-alive view is hidden with display: none, which drops the scroll
   // offset; showing it again returns the reader to the end or to their step.
@@ -62,7 +77,8 @@ export default function StardustChatTimeline({ chat, display, busy }: { chat: St
       rangeChanged={({ startIndex }) => { if (visible()) place.current.first = startIndex; }}
       increaseViewportBy={{ top: 800, bottom: 400 }}
       computeItemKey={(_, exchange) => exchange.id}
-      itemContent={(index, exchange) => <div className={`mx-auto px-5 pb-8 ${index === 0 ? "pt-5" : ""} ${width}`}>
+      itemContent={(index, exchange) => <div data-stardust-marked={marked === exchange.id ? "true" : undefined}
+        className={`mx-auto px-5 pb-8 ${index === 0 ? "pt-5" : ""} ${width} ${marked === exchange.id ? "rounded-panel ring-2 ring-gold/40 ring-offset-4 ring-offset-transparent transition-shadow" : ""}`}>
         <StardustChatExchange chat={chat} exchange={exchange} display={display} busy={busy} />
       </div>}
     />

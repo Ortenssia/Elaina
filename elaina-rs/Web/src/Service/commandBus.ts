@@ -16,7 +16,7 @@ export interface MemoryJobsSnapshot {
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
-import type { StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
+import type { StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
@@ -1365,6 +1365,12 @@ export const commandBus = {
   getStardustChatTopics: (purpose?: StardustChatPurpose) =>
     dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_read", {
       scope: "stardust_chat_topics", ...(purpose === undefined ? {} : { purpose }),
+    }),
+
+  /** Messages of every topic containing each whitespace-separated term, newest first. */
+  searchStardustChat: (query: string) =>
+    dispatchProtocolPayload<StardustChatSearchHit[]>("runtime.elaina", "settings_read", {
+      scope: "stardust_chat_search", query,
     }),
 
   getStardustChatTopic: (topicId: string) =>

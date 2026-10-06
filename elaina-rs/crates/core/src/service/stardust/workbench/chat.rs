@@ -410,6 +410,18 @@ impl WorkbenchChatService {
             topic,
         })
     }
+    /// Messages of every topic containing each whitespace-separated term of
+    /// `query`, newest first.
+    pub fn search(&self, query: &str) -> Result<Vec<ChatSearchHit>> {
+        let query = query.trim();
+        let terms: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+        if query.is_empty() || query.chars().count() > 200 || terms.len() > 8 {
+            return Err(AppError::Parse(
+                "A search needs 1-200 characters in at most 8 words".into(),
+            ));
+        }
+        self.store.search_messages(&terms, MAX_SEARCH_HITS)
+    }
     /// Makes an exchange and its ancestry the active path.
     pub fn select_branch(&self, topic_id: &str, exchange_id: &str) -> Result<ChatTopic> {
         self.store.select_branch(topic_id, exchange_id)

@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Button } from "./ui/button";
 import WindowControls from "./WindowControls";
 import StardustRail from "./stardust/StardustRail";
+import StardustCommandPalette from "./stardust/StardustCommandPalette";
 import {
   STARDUST_AREAS,
   STARDUST_MODULES,
@@ -47,6 +48,7 @@ export default function DialoguePlatform({ actions, model }: Props) {
     setBusyViews(next);
   }])), []);
   const [closeError, setCloseError] = useState("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const navigationLocked = locksNavigation(busyViews);
   useEffect(() => {
     let disposed = false, unlisten: (() => void) | undefined;
@@ -59,6 +61,11 @@ export default function DialoguePlatform({ actions, model }: Props) {
   useEffect(() => {
     if (!model.show) return;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((current) => !current);
+        return;
+      }
       // An open menu or popover handles its own Escape first.
       if (event.defaultPrevented || !isDismissKey(event)) return;
       event.preventDefault();
@@ -106,9 +113,11 @@ export default function DialoguePlatform({ actions, model }: Props) {
       </div>
       <div className="flex shrink-0 items-center gap-2" data-no-drag>
         {view !== "home" && area !== "workshop" && <Button data-conversation-navigation="back" disabled={navigationLocked} onClick={() => navigate(parentOfView(view))}>↩ {activeModule ? `返回${findStardustArea(activeModule.area)?.name}` : "返回首页"}</Button>}
+        <Button variant="ghost" size="sm" aria-label="命令面板" title="命令面板 (Ctrl+K)" data-stardust-palette-open onClick={() => setPaletteOpen(true)}>⌕ <span className="text-[10px] text-ink-subtle">Ctrl K</span></Button>
         <WindowControls onQuit={closePlatform} closeDisabled={closeLocked} closeNavigation="close" closeLabel={closeLocked ? "当前操作完成后可关闭 Stardust" : "关闭 Stardust"} closeTitle={closeLocked ? "正在处理操作，请稍候" : "关闭 Stardust"} />
       </div>
     </header>
+    <StardustCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNavigate={navigate} />
     {closeError && <p data-stardust-close-error role="status" aria-live="polite" className="shrink-0 border-b border-rose-300/20 px-6 py-2 text-xs text-rose-200">{closeError}</p>}
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {area === "workshop" && <StardustRail area={area} view={view} locked={navigationLocked} onNavigate={navigate} />}

@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { Command } from "cmdk";
 import type { ModelRoute } from "../Service/tts";
 import type { ModelChoiceGroup } from "../Service/settings/modelRoutePolicy";
 import { findStardustMention, insertStardustMention, removeStardustMention, type StardustMention } from "../Service/stardustMention";
 import { Button } from "./ui/button";
+import { Command, CommandItem, CommandList } from "./ui/command";
 
 const MAX_TURN_MODELS = 4;
 const key = (provider: string, model: string) => JSON.stringify([provider, model]);
@@ -129,18 +129,17 @@ export function StardustModelMentionList({ state, id }: { state: StardustModelMe
   }, [state.active]);
   if (!state.open) return null;
   return <Command id={id} label="本轮模型" shouldFilter={false} value={state.active} onValueChange={state.setActive} loop
-    className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-md overflow-hidden rounded-panel border border-line-strong/60 bg-surface/95 shadow-popover backdrop-blur-2xl">
+    className="absolute bottom-full left-0 z-30 mb-2 w-full max-w-md">
     <div className="border-b border-line px-3 py-2 text-[11px] text-ink-subtle">
       {state.full ? "本轮最多 4 个模型，先移除一个再添加。" : state.mention?.query ? `匹配“${state.mention.query}”的模型` : "选择本轮回答的模型 · ↑↓ 选择，Enter 添加，Esc 关闭"}
     </div>
-    <Command.List ref={list} className="max-h-64 overflow-y-auto p-1.5">
+    <CommandList ref={list} className="max-h-64">
       {state.options.length === 0 && <p className="px-3 py-2 text-xs text-ink-subtle">没有匹配的模型。</p>}
-      {state.options.map((option) => <Command.Item key={option.value} value={option.value} disabled={option.disabled} onSelect={() => state.choose(option)}
-        onMouseDown={(event) => event.preventDefault()} data-stardust-model-option={option.value}
-        className="flex cursor-pointer items-center justify-between gap-3 rounded-control px-3 py-1.5 text-xs text-ink-muted data-[selected=true]:bg-white/10 data-[selected=true]:text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-40">
+      {state.options.map((option) => <CommandItem key={option.value} value={option.value} disabled={option.disabled} onSelect={() => state.choose(option)}
+        onMouseDown={(event) => event.preventDefault()} data-stardust-model-option={option.value} className="justify-between py-1.5">
         <span className="min-w-0 truncate">{option.model} <span className="text-ink-subtle">· {option.provider}</span></span>
         {option.warning && <span className="shrink-0 text-[10px] text-warning">{option.warning}</span>}
-      </Command.Item>)}
-    </Command.List>
+      </CommandItem>)}
+    </CommandList>
   </Command>;
 }

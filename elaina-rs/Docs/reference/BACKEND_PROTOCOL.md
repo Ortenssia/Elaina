@@ -651,6 +651,15 @@ selected child, except an exchange whose answer is still to be chosen.
   remaining sibling.
 - Markdown and HTML exports follow the active path; JSON keeps every branch.
 
+`settings_read` scope `stardust_chat_search` with `query` (1–200 characters,
+at most 8 whitespace-separated terms) returns up to 50 messages of every
+topic whose text contains each term, case-insensitively and literally
+(`%` and `_` match themselves), newest first:
+`[{topicId, topicTitle, purpose, assistantId, exchangeId, responseId,
+snippet, createdAt}]`. `responseId` is set for an answer and `null` for an
+input; `snippet` is about 120 characters on one line from shortly before
+the first match.
+
 | Command | Storage | Payload |
 |---|---|---|
 | `settings_read` scope `stardust_assistants` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, assistants:[{id, name, revision, settings, display, outputDirectory}]}` |

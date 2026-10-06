@@ -118,6 +118,13 @@ impl super::super::AppRuntime {
                 }
                 serde_json::to_value(topics).map_err(AppError::from)
             })()),
+            "stardust_chat_search" => Some((|| {
+                let hits = self
+                    .stardust
+                    .workbench_chat()?
+                    .search(payload_str(command, "query")?)?;
+                serde_json::to_value(hits).map_err(AppError::from)
+            })()),
             "stardust_chat_topic" => Some((|| {
                 let topic = self
                     .stardust

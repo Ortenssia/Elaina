@@ -555,6 +555,22 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             && pruned.active_path().iter().any(|e| e.id == continued),
         "deleting a branch changed the active path",
     )?;
+    let found = command(
+        runtime,
+        CommandKind::SettingsRead,
+        json!({"scope":"stardust_chat_search","query":"REGENERATED plain"}),
+    )
+    .await?;
+    require(
+        found.as_array().is_some_and(|hits| {
+            hits.iter().any(|hit| {
+                hit["topicId"] == json!(chat.id)
+                    && hit["responseId"] == json!(regenerated.response_ids[0])
+                    && hit["snippet"] == "regenerated plain text"
+            })
+        }),
+        "message search missed the regenerated answer",
+    )?;
     let summaries = command(
         runtime,
         CommandKind::SettingsRead,
@@ -612,7 +628,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }
