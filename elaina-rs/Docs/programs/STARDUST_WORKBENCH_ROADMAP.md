@@ -641,6 +641,47 @@ Result, second commit (retirement, 2026-10-07):
   file, so nothing was imported there.
 - Commit: `feat(workbench): retire the Agent workspace into chat`.
 
+### 0.5 Step 7: Acceptance
+
+Status: in progress (2026-10-07).
+
+Scope: a pass over every 0.5 bullet with current evidence, and the docs
+that still describe the Workbench before 0.4 and 0.5.
+
+Baseline: steps 1–6 are complete. The roadmap's status line and
+`STATUS.md` "Now And Next" still describe 0.3 as done and 0.4 as next; the
+known-risk note counts 13 headless-Edge scripts (now 10). Web suites mock
+the backend, so the fixture MCP server runs in the core tests (in process)
+and in the smoke (stdio and HTTP), while the suites cover the MCP commands
+and views against their mocks.
+
+Design:
+
+- Re-run the whole verification once on the final tree: `cargo check
+  --workspace --tests`, all `elaina-core` tests, the Web build with all
+  gates, every Workbench suite, `check:lumos-ui`, knip against its
+  baseline, deploy, the smoke and the live migration level.
+- Record each 0.5 bullet with its evidence or the decision that replaced
+  it: web search uses the DeepSeek search path that `configured_web_search`
+  takes by default, with an explicit per-assistant route; the env-selected
+  Brave backend stays with Lumos, and other search engines can be added as
+  MCP servers.
+- Update the roadmap status line and `STATUS.md` (done on main: 0.3–0.5,
+  releases deferred; next: 0.6 Coding Hub), and the script count.
+- No version change: releases stay deferred by the user's choice.
+
+Verification: the commands above; the docs link check.
+
+Affected surfaces: this roadmap, `Docs/STATUS.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy the final tree before the smoke.
+
+Rollback/follow-up risks: none beyond those recorded by steps 1–6.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
