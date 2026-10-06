@@ -485,7 +485,7 @@ when this file nears its 800-line cap; all 0.3 and 0.4 records are there.
 
 ### 0.4 Follow-Up: Test Database Connections
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: full parallel `elaina-core` test runs that fail to create a test
 schema.
@@ -516,7 +516,18 @@ Startup sync plan: none; tests only.
 Rollback/follow-up risks: a test that needs four simultaneous connections
 still gets them, now opened on demand.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: `PgPool::lazy` (empty slots, connected by the existing
+  replacement path on checkout) beside the eager `PgPool::new`; isolated
+  test databases use the lazy pool.
+- Verified: the reconnect test and a new lazy-pool test (no connection
+  before first use, reuse, two at once); five full parallel `elaina-core`
+  runs passed with peaks of 38–42 connections (105 before).
+- Remaining risks: four `elaina_test_*` schemas from earlier failed runs
+  remain in the database for the user to drop.
+- Startup sync result: none needed (tests only).
+- Commit: `fix(core): open test database connections on demand`.
 
 ## Friction Log
 

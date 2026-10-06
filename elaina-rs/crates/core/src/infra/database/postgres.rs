@@ -38,16 +38,26 @@ struct PgPool {
 }
 
 impl PgPool {
+    /// A pool that opens every connection now, so a broken setup fails at startup.
     fn new(config: &Config, size: usize) -> Result<Self> {
-        let operation_timeout = operation_timeout()?;
         let mut clients = Vec::with_capacity(size);
         for _ in 0..size {
             clients.push(Some(start_client_driver(config.clone())?));
         }
+        Self::with_slots(config, clients)
+    }
+
+    /// A pool whose connections open on first use, at most `size` of them.
+    /// Tests use it, so each holds only the connections it needs.
+    fn lazy(config: &Config, size: usize) -> Result<Self> {
+        Self::with_slots(config, (0..size).map(|_| None).collect())
+    }
+
+    fn with_slots(config: &Config, slots: Vec<Option<PgClient>>) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(PgPoolInner {
-                available: Mutex::new(clients),
-                operation_timeout,
+                available: Mutex::new(slots),
+                operation_timeout: operation_timeout()?,
                 config: config.clone(),
                 ready: Condvar::new(),
                 closing: AtomicBool::new(false),
@@ -425,8 +435,15 @@ impl PostgresDatabase {
     }
 
     fn from_config(config: &Config, pool_size: usize, schema: Option<String>) -> Result<Self> {
+        // A test database opens connections as it uses them: parallel test
+        // threads would otherwise exhaust the server's connection slots.
+        let pool = if schema.is_some() {
+            PgPool::lazy(config, pool_size)?
+        } else {
+            PgPool::new(config, pool_size)?
+        };
         let database = Self {
-            pool: PgPool::new(config, pool_size)?,
+            pool,
             ephemeral_schema: schema,
         };
         database.migrate()?;
@@ -602,6 +619,25 @@ mod tests {
         pool.close();
         assert!(pool.get().is_err());
         admin.close();
+    }
+
+    #[test]
+    fn lazy_pools_connect_on_first_use_and_reuse_up_to_their_size() {
+        let config = parse_config(&std::env::var("ELAINA_DATABASE_URL").unwrap()).unwrap();
+        let pool = PgPool::lazy(&config, 2).unwrap();
+        let open = || pool.inner.available.lock().unwrap().iter().filter(|slot| slot.is_some()).count();
+        assert_eq!(open(), 0, "a lazy pool connected before its first use");
+        let pid = |connection: &mut PgConnection| -> i32 {
+            connection.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0)
+        };
+        let first = pid(&mut pool.get().unwrap());
+        assert_eq!(open(), 1);
+        assert_eq!(pid(&mut pool.get().unwrap()), first, "a returned connection was not reused");
+        let (mut one, mut two) = (pool.get().unwrap(), pool.get().unwrap());
+        assert_ne!(pid(&mut one), pid(&mut two));
+        drop((one, two));
+        assert_eq!(open(), 2);
+        pool.close();
     }
 
 }
