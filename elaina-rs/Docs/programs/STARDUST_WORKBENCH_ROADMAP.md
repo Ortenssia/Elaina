@@ -529,6 +529,50 @@ Result (2026-10-06):
 - Startup sync result: none needed (tests only).
 - Commit: `fix(core): open test database connections on demand`.
 
+### 0.4 Follow-Up: Lumos Settings Selects
+
+Status: in progress (2026-10-06).
+
+Scope: the drop-down lists of the settings window and the Lumos handbook,
+which still open the Windows system list (reported by the user).
+
+Baseline: 25 native `<select>` elements in `UI/Settings/` and 3 in
+`LumosHandbook.tsx`. Their closed fields are themed (`appearance: none`,
+dark color scheme), but an open native list is drawn by the system and
+cannot be styled. Stardust views already use the Radix `Select` primitive
+(0.3 step 8).
+
+Design: each native select becomes the `Select` primitive, keeping its
+field look through `className`, its value, disabled state, disabled
+options, accessible name and `name`/`id` (the primitive exposes `name` as
+`data-name` and the value as `data-value`). The settings/Lumos boundary
+check rejects a native `<select>` in these files. The Stardust
+conversation and activity panels (paused games) keep theirs and are listed
+as remaining.
+
+Verification: `check:lumos-ui` and `check:provider-setup` updated to drive
+the primitive (TTS weights, settings budgets, provider presets, handbook
+place kind); the boundary check negative-tested; Web build with all gates;
+screenshots of an open list in the settings window; deploy and the
+reliability smoke.
+
+Affected surfaces: `UI/Settings/SettingsTabGeneral.tsx`, `...Companion`,
+`...Appearance`, `...Memory`, `...Extensions`, `...LumosHub`,
+`ProviderSetupWindow.tsx`, `TtsExportPanel.tsx`, `UI/LumosHandbook.tsx`;
+`scripts/check-settings-lumos-boundary.mjs`, `check-tts-selection.mjs`,
+`check-settings-budgets.mjs`, `check-provider-setup.mjs`,
+`check-lumos-handbook-ui.mjs`.
+
+Path/OS compatibility check: none; the Linux window-mode select keeps its
+platform condition.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the primitive renders its list in a portal; the
+settings window must keep its own font and stacking for it.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
