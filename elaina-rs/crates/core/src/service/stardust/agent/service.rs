@@ -8,6 +8,7 @@ use crate::interface::{new_protocol_id, stardust_agent::*};
 use crate::service::agent::runtime::{
     AgentRuntime, ExplicitAgentCancellation, ExplicitAgentEvent, ExplicitAgentLimits, ToolStatus,
 };
+use crate::service::stardust::tools::{self, qualify, schemas as tool_schemas};
 use crate::{AppError, Result};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -58,39 +59,7 @@ impl StardustAgentService {
             .map_err(|_| invalid("Stardust Agent tool host is already composed"))
     }
     pub fn tool_catalog(&self) -> Vec<AgentToolInfo> {
-        let descriptions = [
-            ("Time", "Read the current local time."),
-            (
-                "Sources",
-                "List Stardust source and knowledge collection metadata.",
-            ),
-            (
-                "Read source",
-                "Read a bounded excerpt from a Stardust source.",
-            ),
-            (
-                "Knowledge search",
-                "Search an explicitly selected Stardust knowledge collection.",
-            ),
-            (
-                "Read webpage",
-                "Read a bounded public webpage as untrusted source data.",
-            ),
-            (
-                "Web search",
-                "Search with the assistant's explicit official DeepSeek search route.",
-            ),
-        ];
-        AGENT_TOOL_IDS
-            .iter()
-            .zip(descriptions)
-            .map(|(id, (name, description))| AgentToolInfo {
-                id: (*id).into(),
-                name: name.into(),
-                description: description.into(),
-                requires_search_route: *id == "capability.stardust_web_search",
-            })
-            .collect()
+        tools::catalog()
     }
     pub fn create_assistant(&self, draft: &AgentAssistantDraft) -> Result<AgentAssistant> {
         validate_assistant_config(draft, &(self.config)())?;
@@ -187,11 +156,7 @@ impl StardustAgentService {
                 "Requested Agent tools exceed the assistant's current allow-list".into(),
             ));
         }
-        if request
-            .tools
-            .iter()
-            .any(|id| id == "capability.stardust_web_search")
-        {
+        if request.tools.iter().any(|id| id == tools::WEB_SEARCH) {
             validate_search_route(
                 assistant
                     .search_route
@@ -493,6 +458,9 @@ impl StardustAgentService {
         cancellation: &ExplicitAgentCancellation,
         event: ExplicitAgentEvent,
     ) -> Result<()> {
+        if matches!(event, ExplicitAgentEvent::Usage { .. }) {
+            return Ok(());
+        }
         let operations = self.operations.lock().map_err(lock_error)?;
         if cancellation.is_cancelled() || !operations.contains_key(id) {
             return Err(cancelled());
@@ -559,6 +527,7 @@ impl StardustAgentService {
                     };
                     record.output = receipt.content;
                 }
+                ExplicitAgentEvent::Usage { .. } => {}
             }
             Ok(())
         })?;
@@ -604,11 +573,7 @@ impl StardustAgentService {
 }
 fn validate_assistant_config(draft: &AgentAssistantDraft, config: &RuntimeConfig) -> Result<()> {
     validate_draft(draft)?;
-    if draft
-        .tools
-        .iter()
-        .any(|id| id == "capability.stardust_web_search")
-    {
+    if draft.tools.iter().any(|id| id == tools::WEB_SEARCH) {
         validate_search_route(
             draft
                 .search_route
@@ -626,34 +591,13 @@ fn validate_search_route(
     credentials: bool,
 ) -> Result<()> {
     validate_route(route)?;
-    let provider = config
-        .providers
-        .get(&route.provider)
-        .ok_or_else(|| invalid("Web search provider is not configured"))?;
-    let url = reqwest::Url::parse(&provider.base_url)
-        .map_err(|_| invalid("Unsupported web search provider origin"))?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("api.deepseek.com")
-        || url.port_or_known_default() != Some(443)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(AppError::Unsupported(
-            "Web search requires an explicit official DeepSeek provider route".into(),
-        ));
-    }
-    if credentials {
-        let selected = ModelRoute {
-            provider: route.provider.clone(),
-            model: route.model.clone(),
-            thinking_mode: route.thinking_mode.clone(),
-            streaming_tools: false,
-        };
-        crate::infra::providers::deepseek_search::validate_search_route(config, &selected)?;
-    }
-    Ok(())
+    let selected = ModelRoute {
+        provider: route.provider.clone(),
+        model: route.model.clone(),
+        thinking_mode: route.thinking_mode.clone(),
+        streaming_tools: false,
+    };
+    tools::validate_search_route(&selected, config, credentials)
 }
 fn validate_provider(
     route: &AgentModelRoute,
@@ -719,23 +663,6 @@ fn serialized_context_size(
     prompt: &str,
 ) -> Result<usize> {
     Ok(serde_json::to_vec(&(system, context_messages(history, prompt)))?.len())
-}
-pub(crate) fn tool_schemas(ids: &[String]) -> Vec<Value> {
-    ids.iter().map(|id|{let name=id.strip_prefix("capability.").unwrap_or(id);let info=match name{
-    "stardust_time"=>("Read current time",json!({}),vec![]),
-    "stardust_list_sources"=>("List owned source and knowledge metadata",json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64}}),vec![]),
-    "stardust_read_source"=>("Read a bounded untrusted source excerpt",json!({"resourceId":{"type":"string"},"revision":{"type":"integer","minimum":1},"startLine":{"type":"integer","minimum":1},"maxLines":{"type":"integer","minimum":1,"maximum":200}}),vec!["resourceId"]),
-    "stardust_search_knowledge"=>("Search an explicitly selected owned knowledge collection",json!({"collectionId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":1},"query":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":6}}),vec!["collectionId","query"]),
-    "stardust_read_webpage"=>("Read a bounded public webpage as untrusted data",json!({"url":{"type":"string","maxLength":2048}}),vec!["url"]),
-    _=>("Search with explicit official DeepSeek search route",json!({"query":{"type":"string","minLength":1,"maxLength":512}}),vec!["query"]),
-};json!({"type":"function","function":{"name":name,"description":info.0,"parameters":{"type":"object","properties":info.1,"required":info.2,"additionalProperties":false}}})}).collect()
-}
-fn qualify(tool: &str) -> String {
-    if tool.starts_with("capability.") {
-        tool.into()
-    } else {
-        format!("capability.{tool}")
-    }
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()

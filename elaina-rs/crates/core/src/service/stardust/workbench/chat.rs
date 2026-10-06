@@ -1,24 +1,28 @@
-//! Ordinary Stardust chat: owned histories, explicit routes, no tools or character state.
+//! Ordinary Stardust chat: owned histories, explicit routes and admitted
+//! built-in tools; no character state.
 use crate::domain::stardust::resources::ResourceContextRequest;
 use crate::domain::stardust::workbench::*;
-use crate::infra::database::postgres_workbench::chat::{ResponseChange, ResponseTransition};
+use crate::infra::database::postgres_workbench::chat::{
+    ResponseChange, ResponseTransition, ToolTransition,
+};
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::{
     client_factory::build_clients_for_providers, openai_compat_client::OpenAiCompatClient,
 };
+use crate::service::agent::runtime::{
+    AgentRuntime, ExplicitAgentCancellation, ExplicitAgentEvent, ExplicitAgentLimits, ToolStatus,
+};
 use crate::service::model_execution::ChatStreamPiece;
+use crate::service::stardust::tools::{self, ChatToolHost, ChatToolInvocation, ChatToolScope};
 use crate::interface::stardust_resources::StardustResourceContext;
 use crate::interface::{bus::EventBus, new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::{AppError, Result};
-use futures::StreamExt;
+use futures::{future::BoxFuture, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, OnceLock,
-};
-use tokio::sync::{Notify, Semaphore};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::Semaphore;
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -28,32 +32,41 @@ const STREAM_FLUSH: std::time::Duration = std::time::Duration::from_millis(100);
 const ORPHANED_MESSAGE: &str = "The response stopped before its completion could be saved. Saved input and persisted output were retained; retry explicitly.";
 type ResponseKey = (String, String, String);
 type ConfigurationSource = Arc<dyn Fn() -> RuntimeConfig + Send + Sync>;
-struct Cancellation {
-    flag: AtomicBool,
-    notify: Notify,
+/// One accepted answer's live state.
+struct Operation {
+    cancellation: ExplicitAgentCancellation,
     command_id: String,
+    /// Provider settings captured when the answer was accepted.
+    config: Arc<RuntimeConfig>,
+    /// The tools the answer may call, when its topic admits any.
+    tools: Option<Arc<ToolAdmission>>,
 }
-impl Cancellation {
-    fn cancel(&self) {
-        self.flag.store(true, Ordering::Release);
-        self.notify.notify_one();
-    }
-    async fn cancelled(&self) {
-        loop {
-            let notified = self.notify.notified();
-            if self.flag.load(Ordering::Acquire) {
-                return;
-            }
-            notified.await;
-        }
-    }
+/// What one answer may call, fixed when it is accepted.
+struct ToolAdmission {
+    assistant_id: String,
+    assistant_name: String,
+    tools: Vec<String>,
+    search_route: Option<ModelRoute>,
+    max_calls: u32,
+}
+/// What a tool-using answer's journal keeps between events.
+#[derive(Default)]
+struct ToolAnswer {
+    /// Stored row ids by provider call id.
+    rows: HashMap<String, String>,
+    persisted: usize,
+    received: bool,
+    /// Set by a tool round, so the next text starts a new paragraph.
+    separate: bool,
+    usage: Option<ChatTokenUsage>,
 }
 pub struct WorkbenchChatService {
     pub store: Arc<PostgresWorkbenchRepository>,
     config: ConfigurationSource,
     bus: EventBus,
-    operations: Mutex<HashMap<ResponseKey, Arc<Cancellation>>>,
+    operations: Mutex<HashMap<ResponseKey, Arc<Operation>>>,
     resources: OnceLock<Arc<dyn StardustResourceContext>>,
+    host: OnceLock<ChatToolHost>,
     preparation: Arc<Semaphore>,
 }
 impl WorkbenchChatService {
@@ -77,6 +90,7 @@ impl WorkbenchChatService {
             bus,
             operations: Mutex::new(HashMap::new()),
             resources: OnceLock::new(),
+            host: OnceLock::new(),
             preparation: Arc::new(Semaphore::new(2)),
         }))
     }
@@ -87,6 +101,105 @@ impl WorkbenchChatService {
         self.resources
             .set(resources)
             .map_err(|_| AppError::Other("Stardust resource context is already composed".into()))
+    }
+    pub fn attach_tool_host(&self, host: ChatToolHost) -> Result<()> {
+        self.host
+            .set(host)
+            .map_err(|_| AppError::Other("Stardust chat tool host is already composed".into()))
+    }
+    /// Re-checks a call at its effect boundary: its answer still runs, the
+    /// stored row is this running call, and the tool was admitted for the
+    /// answer and is still allowed by the live assistant.
+    pub fn validate_tool_execution(&self, invocation: &ChatToolInvocation) -> Result<ChatToolScope> {
+        let key = (
+            invocation.topic_id.clone(),
+            invocation.exchange_id.clone(),
+            invocation.response_id.clone(),
+        );
+        let operation = self
+            .operations
+            .lock()
+            .map_err(lock_error)?
+            .get(&key)
+            .cloned()
+            .filter(|operation| !operation.cancellation.is_cancelled())
+            .ok_or_else(|| denied("The answer is no longer running"))?;
+        let admission = operation
+            .tools
+            .as_ref()
+            .filter(|admission| {
+                admission.tools == invocation.admitted_tools
+                    && admission.assistant_id == invocation.assistant_id
+                    && admission.tools.contains(&invocation.tool)
+            })
+            .ok_or_else(|| denied("The tool was not admitted for this answer"))?;
+        let allowed = self.store.assistant_catalog()?.is_some_and(|catalog| {
+            catalog
+                .find(&admission.assistant_id)
+                .is_ok_and(|assistant| assistant.settings.tools.contains(&invocation.tool))
+        });
+        if !allowed {
+            return Err(denied("The assistant no longer allows this tool"));
+        }
+        let call =
+            self.store
+                .tool_call(&invocation.topic_id, &invocation.response_id, &invocation.tool_row_id)?;
+        if call.status != ChatToolStatus::Running
+            || call.name != invocation.tool
+            || call.call_id != invocation.call_id
+            || serde_json::from_str::<Value>(&call.arguments).ok().as_ref()
+                != Some(&invocation.arguments)
+        {
+            return Err(denied("No matching running tool call"));
+        }
+        Ok(ChatToolScope {
+            config: operation.config.clone(),
+            search_route: admission.search_route.clone(),
+        })
+    }
+    /// The tools an answer in `topic` may call: the topic's choices that its
+    /// assistant still allows. Translation topics never call tools.
+    fn admit_tools(
+        &self,
+        topic: &ChatTopic,
+        config: &RuntimeConfig,
+    ) -> Result<Option<Arc<ToolAdmission>>> {
+        if topic.purpose != ChatPurpose::Chat || topic.settings.tools.is_empty() {
+            return Ok(None);
+        }
+        let catalog = self.store.assistant_catalog()?.unwrap_or_default();
+        let Ok(assistant) = catalog.find(&topic.assistant_id) else {
+            return Ok(None);
+        };
+        let admitted: Vec<String> = topic
+            .settings
+            .tools
+            .iter()
+            .filter(|id| assistant.settings.tools.contains(id))
+            .cloned()
+            .collect();
+        if admitted.is_empty() {
+            return Ok(None);
+        }
+        if self.host.get().is_none() {
+            return Err(AppError::Unsupported(
+                "Built-in tools are unavailable in this run; turn them off for this assistant"
+                    .into(),
+            ));
+        }
+        let search_route = if admitted.iter().any(|id| id == tools::WEB_SEARCH) {
+            tools::validate_chat_tools(&topic.settings, config, true)?;
+            topic.settings.search_route.as_ref().map(tools::search_model_route)
+        } else {
+            None
+        };
+        Ok(Some(Arc::new(ToolAdmission {
+            assistant_id: assistant.id.clone(),
+            assistant_name: assistant.name.clone(),
+            tools: admitted,
+            search_route,
+            max_calls: topic.settings.max_tool_calls,
+        })))
     }
     pub fn list_topics(&self) -> Result<Vec<ChatTopicSummary>> {
         let operations = self.operations.lock().map_err(lock_error)?;
@@ -104,7 +217,7 @@ impl WorkbenchChatService {
     fn read_topic_locked(
         &self,
         id: &str,
-        operations: &HashMap<ResponseKey, Arc<Cancellation>>,
+        operations: &HashMap<ResponseKey, Arc<Operation>>,
     ) -> Result<ChatTopic> {
         let topic = self.store.get_topic(id)?;
         let orphans = orphaned_responses(&topic, operations);
@@ -194,8 +307,8 @@ impl WorkbenchChatService {
         let operations = self.operations.lock().map_err(lock_error)?;
         let deleted = self.store.delete_topic(id)?;
         if deleted {
-            for (_, token) in operations.iter().filter(|(key, _)| key.0 == id) {
-                token.cancel();
+            for (_, operation) in operations.iter().filter(|(key, _)| key.0 == id) {
+                operation.cancellation.cancel();
             }
         }
         Ok(deleted)
@@ -222,7 +335,7 @@ impl WorkbenchChatService {
         for id in cancelled {
             let token = operations.get(&(topic_id.into(), exchange_id.into(), id.clone()));
             if let Some(token) = token {
-                token.cancel();
+                token.cancellation.cancel();
             }
             if let Some(view) = ResponseView::in_topic(&topic, exchange_id, &id) {
                 self.emit_response(
@@ -299,8 +412,9 @@ impl WorkbenchChatService {
         .await
         .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
         // Capture current provider credentials only after source preparation.
-        let config = (self.config)();
+        let config = Arc::new((self.config)());
         let routes = validate_routes(&request.models, &config)?;
+        let tools = self.admit_tools(&baseline, &config)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
         reserve(&operations, routes.len())?;
         let exchange_id = new_protocol_id("exchange");
@@ -331,6 +445,7 @@ impl WorkbenchChatService {
             &exchange_id,
             response_ids.iter().cloned().zip(routes).collect(),
             command_id,
+            (&config, tools),
         );
         drop(operations);
         self.spawn(launches, &config, prepared, command_id);
@@ -383,8 +498,9 @@ impl WorkbenchChatService {
         })
         .await
         .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
-        let config = (self.config)();
+        let config = Arc::new((self.config)());
         let routes = validate_routes(requested, &config)?;
+        let tools = self.admit_tools(&baseline, &config)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
         reserve(&operations, 1)?;
         let response_id = new_protocol_id("response");
@@ -400,6 +516,7 @@ impl WorkbenchChatService {
             exchange_id,
             vec![(response_id.clone(), routes.into_iter().next().expect("one route"))],
             command_id,
+            (&config, tools),
         );
         drop(operations);
         self.spawn(launches, &config, prepared, command_id);
@@ -447,7 +564,7 @@ impl WorkbenchChatService {
         command_id: &str,
     ) {
         let clients = Arc::new(build_clients_for_providers(&config.providers));
-        for (key, token, route) in launches {
+        for (key, operation, route) in launches {
             let service = self.clone();
             let clients = clients.clone();
             let system = prepared.system.clone();
@@ -457,7 +574,7 @@ impl WorkbenchChatService {
                 service
                     .run_response(
                         &key,
-                        &token,
+                        &operation,
                         &clients,
                         &route,
                         &system,
@@ -468,7 +585,7 @@ impl WorkbenchChatService {
                 if let Ok(mut operations) = service.operations.lock() {
                     if operations
                         .get(&key)
-                        .is_some_and(|old| Arc::ptr_eq(old, &token))
+                        .is_some_and(|old| Arc::ptr_eq(old, &operation))
                     {
                         operations.remove(&key);
                     }
@@ -479,14 +596,14 @@ impl WorkbenchChatService {
     async fn run_response(
         &self,
         key: &ResponseKey,
-        token: &Cancellation,
+        operation: &Operation,
         clients: &HashMap<String, OpenAiCompatClient>,
         route: &ModelRoute,
         system: &str,
         messages: &[Value],
         command_id: &str,
     ) {
-        if token.flag.load(Ordering::Acquire) {
+        if operation.cancellation.is_cancelled() {
             return;
         }
         let started =
@@ -506,10 +623,14 @@ impl WorkbenchChatService {
             None,
             Some(command_id),
         );
-        let result = self
-            .consume_stream(key, token, clients, route, system, messages, command_id)
-            .await;
-        if token.flag.load(Ordering::Acquire) {
+        let result = if operation.tools.is_some() {
+            self.run_with_tools(key, operation, clients, route, system, messages, command_id)
+                .await
+        } else {
+            self.consume_stream(key, operation, clients, route, system, messages, command_id)
+                .await
+        };
+        if operation.cancellation.is_cancelled() {
             return;
         }
         let (status, error, event, usage) = match result {
@@ -577,14 +698,14 @@ impl WorkbenchChatService {
     async fn consume_stream(
         &self,
         key: &ResponseKey,
-        token: &Cancellation,
+        operation: &Operation,
         clients: &HashMap<String, OpenAiCompatClient>,
         route: &ModelRoute,
         system: &str,
         messages: &[Value],
         command_id: &str,
     ) -> Result<Option<ChatTokenUsage>> {
-        let mut stream = tokio::select! { biased; _=token.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
+        let mut stream = tokio::select! { biased; _=operation.cancellation.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
         stream=crate::service::model_execution::stream_chat_pieces(clients,route,system,messages)=>stream? };
         let mut usage = None;
         let mut received = false;
@@ -592,7 +713,7 @@ impl WorkbenchChatService {
         let mut persisted = 0usize;
         let mut flush_at = tokio::time::Instant::now();
         loop {
-            let next = tokio::select! { biased; _=token.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
+            let next = tokio::select! { biased; _=operation.cancellation.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
             _=tokio::time::sleep_until(flush_at), if !pending.is_empty()=>{
                 self.append_delta(key,&pending,command_id,&mut persisted)?; pending.clear(); continue;
             }, next=stream.next()=>next };
@@ -639,6 +760,216 @@ impl WorkbenchChatService {
             return Err(AppError::Api("Model returned no text response".into()));
         }
         Ok(usage)
+    }
+    /// Streams an answer that may call its admitted tools: text goes through
+    /// the delta path, each proposed call becomes a stored row and each
+    /// receipt settles it.
+    async fn run_with_tools(
+        &self,
+        key: &ResponseKey,
+        operation: &Operation,
+        clients: &HashMap<String, OpenAiCompatClient>,
+        route: &ModelRoute,
+        system: &str,
+        messages: &[Value],
+        command_id: &str,
+    ) -> Result<Option<ChatTokenUsage>> {
+        let admission = operation
+            .tools
+            .clone()
+            .ok_or_else(|| denied("The answer admits no tools"))?;
+        if !operation
+            .config
+            .providers
+            .get(&route.provider)
+            .is_some_and(|provider| provider.api_type.supports_streaming_tools())
+        {
+            return Err(AppError::Unsupported(format!(
+                "Provider '{}' cannot call tools; choose a model on an OpenAI-compatible connection or turn tools off for this assistant",
+                route.provider
+            )));
+        }
+        let client = clients.get(&route.provider).ok_or_else(|| {
+            AppError::NotFound(format!("Streaming provider '{}' not found", route.provider))
+        })?;
+        let host = self
+            .host
+            .get()
+            .cloned()
+            .ok_or_else(|| AppError::Unsupported("Built-in tools are unavailable".into()))?;
+        let route = ModelRoute {
+            streaming_tools: true,
+            ..route.clone()
+        };
+        let schemas = tools::schemas(&admission.tools);
+        // Every built-in tool only reads, so a failed call goes back to the model.
+        let names: Vec<String> = admission
+            .tools
+            .iter()
+            .map(|id| tools::function_name(id).to_string())
+            .collect();
+        let mut engine =
+            AgentRuntime::new(admission.max_calls, Some(admission.max_calls), None, &[])
+                .with_failure_feedback(&names);
+        let limits = ExplicitAgentLimits {
+            max_model_requests: admission.max_calls as usize + 1,
+            max_content_bytes: MAX_RESPONSE_BYTES,
+            max_transcript_bytes: ExplicitAgentLimits::ceilings().max_transcript_bytes,
+            content_batch_bytes: 1024,
+            ..ExplicitAgentLimits::default()
+        };
+        let state = Arc::new(Mutex::new(ToolAnswer::default()));
+        let dispatch = {
+            let state = state.clone();
+            let key = key.clone();
+            let model = route.model.clone();
+            move |call_id: &str, tool: &str, arguments: &str| -> BoxFuture<'static, Result<String>> {
+                let invocation = (|| {
+                    let row = state
+                        .lock()
+                        .map_err(lock_error)?
+                        .rows
+                        .get(call_id)
+                        .cloned()
+                        .ok_or_else(|| denied("The tool call has no stored row"))?;
+                    Ok::<_, AppError>(ChatToolInvocation {
+                        topic_id: key.0.clone(),
+                        exchange_id: key.1.clone(),
+                        response_id: key.2.clone(),
+                        tool_row_id: row,
+                        call_id: call_id.into(),
+                        assistant_id: admission.assistant_id.clone(),
+                        assistant_name: admission.assistant_name.clone(),
+                        model: model.clone(),
+                        admitted_tools: admission.tools.clone(),
+                        tool: tools::qualify(tool),
+                        arguments: serde_json::from_str(arguments).map_err(|_| {
+                            AppError::Parse("Tool arguments are not a JSON value".into())
+                        })?,
+                    })
+                })();
+                let host = host.clone();
+                Box::pin(async move { host(invocation?).await })
+            }
+        };
+        let journal = |event| self.journal_tool_event(key, operation, &state, event, command_id);
+        let mut messages = messages.to_vec();
+        let outcome = engine
+            .run_explicit_streaming(
+                client,
+                &route,
+                system,
+                &mut messages,
+                Some(&schemas),
+                &dispatch,
+                &journal,
+                &operation.cancellation,
+                &limits,
+            )
+            .await?;
+        let state = state.lock().map_err(lock_error)?;
+        if !outcome.completed {
+            return Err(AppError::Api(format!(
+                "The answer stopped after a tool call: {}",
+                outcome.stop_reason.as_deref().unwrap_or("incomplete")
+            )));
+        }
+        if !state.received {
+            return Err(AppError::Api("Model returned no text response".into()));
+        }
+        Ok(state.usage)
+    }
+    /// Records one event of a tool-using answer. Text takes the delta path;
+    /// calls become rows the view hears about as they start and settle.
+    fn journal_tool_event(
+        &self,
+        key: &ResponseKey,
+        operation: &Operation,
+        state: &Mutex<ToolAnswer>,
+        event: ExplicitAgentEvent,
+        command_id: &str,
+    ) -> Result<()> {
+        if operation.cancellation.is_cancelled() {
+            return Err(AppError::Other("Response cancelled".into()));
+        }
+        let mut state = state.lock().map_err(lock_error)?;
+        match event {
+            ExplicitAgentEvent::Content { delta } => {
+                if delta.is_empty() {
+                    return Ok(());
+                }
+                let delta = if std::mem::take(&mut state.separate) && state.persisted > 0 {
+                    format!("\n\n{delta}")
+                } else {
+                    delta
+                };
+                state.received |= !delta.trim().is_empty();
+                self.append_delta(key, &delta, command_id, &mut state.persisted)?;
+            }
+            ExplicitAgentEvent::Proposal { calls } => {
+                for call in calls {
+                    let started = self.store.start_tool_call(
+                        &key.0,
+                        &key.2,
+                        &call.call_id,
+                        &tools::qualify(&call.tool),
+                        &call.arguments,
+                    )?;
+                    state.rows.insert(call.call_id, started.call.id.clone());
+                    self.emit_tool_call(key, &started, command_id);
+                }
+                state.separate = true;
+            }
+            ExplicitAgentEvent::Attempt { .. } => {}
+            ExplicitAgentEvent::Receipt { receipt } => {
+                let id = state
+                    .rows
+                    .get(&receipt.call_id)
+                    .cloned()
+                    .ok_or_else(|| AppError::Other("A tool receipt has no stored call".into()))?;
+                let (status, result, error) = match receipt.status {
+                    ToolStatus::Succeeded => (ChatToolStatus::Completed, receipt.content, None),
+                    ToolStatus::Failed | ToolStatus::NeedsInput => {
+                        (ChatToolStatus::Failed, String::new(), Some(receipt.content))
+                    }
+                    ToolStatus::PendingApproval | ToolStatus::UnknownOutcome => {
+                        (ChatToolStatus::Interrupted, String::new(), Some(receipt.content))
+                    }
+                    ToolStatus::NotExecuted => {
+                        (ChatToolStatus::Cancelled, String::new(), Some(receipt.content))
+                    }
+                };
+                let finished =
+                    self.store
+                        .finish_tool_call(&key.0, &id, status, &result, error.as_deref())?;
+                self.emit_tool_call(key, &finished, command_id);
+            }
+            ExplicitAgentEvent::Usage { reports } => {
+                let request = reports
+                    .iter()
+                    .fold(None, |usage, report| ChatTokenUsage::merged(usage, report));
+                state.usage = ChatTokenUsage::sum(state.usage, request);
+            }
+        }
+        Ok(())
+    }
+    /// Tells the view that a call of an answer started or settled.
+    fn emit_tool_call(&self, key: &ResponseKey, transition: &ToolTransition, command_id: &str) {
+        // Only chat topics admit tools.
+        let payload = json!({"owner":"stardust","workspace":"chat","event":"chat_tool_call",
+            "topic_id":key.0,"exchange_id":key.1,"response_id":key.2,
+            "tool_call":transition.call,"revision":transition.revision});
+        let event = ObjectEvent::new(
+            new_protocol_id("evt"),
+            "service.stardust.chat",
+            EventKind::OutputDelta,
+        )
+        .with_target("ui.frontend")
+        .with_correlation(&key.1)
+        .with_status(OperationStatus::Delta)
+        .with_payload(payload)
+        .with_causation(command_id);
+        self.bus.emit_object(event);
     }
     fn append_delta(
         &self,
@@ -753,7 +1084,7 @@ impl<'a> ResponseView<'a> {
 /// complete the saved row.
 fn orphaned_responses(
     topic: &ChatTopic,
-    operations: &HashMap<ResponseKey, Arc<Cancellation>>,
+    operations: &HashMap<ResponseKey, Arc<Operation>>,
 ) -> Vec<String> {
     let mut orphans = Vec::new();
     for exchange in &topic.exchanges {
@@ -773,6 +1104,9 @@ fn orphaned_responses(
 }
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> AppError {
     AppError::Other("Workbench operation lock poisoned".into())
+}
+fn denied(message: &str) -> AppError {
+    AppError::PermissionDenied(message.into())
 }
 pub(super) fn missing(kind: &str, id: &str) -> AppError {
     AppError::NotFound(format!("Chat {kind} '{id}' not found"))
@@ -794,6 +1128,7 @@ fn validate_settings(settings: &ChatSettings) -> Result<()> {
         return Err(AppError::Parse("Invalid chat settings bounds".into()));
     }
     validate_route_shapes(&settings.models)?;
+    settings.validate_tools()?;
     validate_languages(&TranslationLanguages {
         source_language: settings.source_language.clone(),
         target_language: settings.target_language.clone(),
@@ -870,9 +1205,9 @@ fn validate_send_topic(topic: &ChatTopic) -> Result<()> {
     }
     Ok(())
 }
-type Launch = (ResponseKey, Arc<Cancellation>, ModelRoute);
+type Launch = (ResponseKey, Arc<Operation>, ModelRoute);
 /// Refuses work beyond the active response limit.
-fn reserve(operations: &HashMap<ResponseKey, Arc<Cancellation>>, count: usize) -> Result<()> {
+fn reserve(operations: &HashMap<ResponseKey, Arc<Operation>>, count: usize) -> Result<()> {
     if operations.len() + count > MAX_ACTIVE_RESPONSES {
         return Err(AppError::Other(
             "Workbench currently has 16 active model responses; stop or wait before sending"
@@ -881,25 +1216,28 @@ fn reserve(operations: &HashMap<ResponseKey, Arc<Cancellation>>, count: usize) -
     }
     Ok(())
 }
-/// Registers a cancellation token for each accepted response.
+/// Registers an operation for each accepted response, with the configuration
+/// and tools captured for them.
 fn register(
-    operations: &mut HashMap<ResponseKey, Arc<Cancellation>>,
+    operations: &mut HashMap<ResponseKey, Arc<Operation>>,
     topic_id: &str,
     exchange_id: &str,
     responses: Vec<(String, ModelRoute)>,
     command_id: &str,
+    (config, tools): (&Arc<RuntimeConfig>, Option<Arc<ToolAdmission>>),
 ) -> Vec<Launch> {
     responses
         .into_iter()
         .map(|(response_id, route)| {
             let key = (topic_id.into(), exchange_id.into(), response_id);
-            let token = Arc::new(Cancellation {
-                flag: AtomicBool::new(false),
-                notify: Notify::new(),
+            let operation = Arc::new(Operation {
+                cancellation: ExplicitAgentCancellation::new(),
                 command_id: command_id.into(),
+                config: config.clone(),
+                tools: tools.clone(),
             });
-            operations.insert(key.clone(), token.clone());
-            (key, token, route)
+            operations.insert(key.clone(), operation.clone());
+            (key, operation, route)
         })
         .collect()
 }

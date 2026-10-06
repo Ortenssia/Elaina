@@ -9,7 +9,7 @@ import {
   reopenStardustChatTopic, stardustChatContinuation, stardustChatModelRoute,
   type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatTopic, type StardustChatTopicSummary,
 } from "./stardustChatTypes";
-import { applyStardustChatEvent, parseStardustChatEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
+import { applyStardustChatEvent, applyStardustChatToolEvent, parseStardustChatEvent, parseStardustChatToolEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
 import { useStardustChatSources } from "./useStardustChatSources";
 import { stardustWorkspaceOwner, type StardustAssistantCatalog } from "./stardustWorkspaceTypes";
 
@@ -224,6 +224,15 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     let unlisten: (() => void) | undefined;
     setListenerReady(false);
     void listenObjectEvents((envelope) => {
+      const toolEvent = parseStardustChatToolEvent(envelope);
+      if (toolEvent) {
+        const current = topicRef.current;
+        if (toolEvent.workspace === purpose && !disposed && currentGeneration === generation.current && current?.id === toolEvent.topicId) {
+          const next = applyStardustChatToolEvent(current, toolEvent);
+          if (next !== current) { topicRef.current = next; setTopic(next); }
+        }
+        return;
+      }
       const event = parseStardustChatEvent(envelope);
       if (!event || event.workspace !== purpose || disposed || currentGeneration !== generation.current) return;
       if (event.topicId === activeId.current) {

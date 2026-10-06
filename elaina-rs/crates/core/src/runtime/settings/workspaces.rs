@@ -69,9 +69,22 @@ impl super::super::AppRuntime {
                 Write::Chat {
                     catalog,
                     expected_revision,
-                } => Ok(serde_json::to_value(
-                    store.save_assistant_catalog(catalog, expected_revision)?,
-                )?),
+                } => {
+                    let config = self.current_runtime_config();
+                    for assistant in &catalog.assistants {
+                        crate::service::stardust::tools::validate_chat_tools(
+                            &assistant.settings,
+                            &config,
+                            false,
+                        )
+                        .map_err(|error| {
+                            AppError::Config(format!("助手「{}」：{error}", assistant.name))
+                        })?;
+                    }
+                    Ok(serde_json::to_value(
+                        store.save_assistant_catalog(catalog, expected_revision)?,
+                    )?)
+                }
                 Write::Drawing {
                     catalog,
                     expected_revision,

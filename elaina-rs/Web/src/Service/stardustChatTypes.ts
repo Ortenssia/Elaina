@@ -11,6 +11,12 @@ export interface StardustChatSettings {
   maxContextMessages: number;
   sourceLanguage: string;
   targetLanguage: string;
+  /** Built-in tools answers may call; absent means none. */
+  tools?: string[];
+  /** The official DeepSeek route web search runs through. */
+  searchRoute?: StardustChatModelRoute | null;
+  /** Tool calls one answer may make; absent means 8. */
+  maxToolCalls?: number;
 }
 export interface StardustChatLanguages {
   sourceLanguage: string;

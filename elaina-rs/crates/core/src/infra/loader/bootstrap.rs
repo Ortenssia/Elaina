@@ -141,8 +141,8 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     {
         tracing::error!("Stardust workbench storage is unavailable: {error}");
     }
-    if let Err(error) = runtime.attach_stardust_agent_host() {
-        tracing::warn!("Stardust Agent tools are unavailable: {error}");
+    if let Err(error) = runtime.attach_stardust_tool_hosts() {
+        tracing::warn!("Stardust built-in tools are not fully available: {error}");
     }
     if let Err(error) = runtime.attach_stardust_code_host() {
         tracing::warn!("Stardust Code execution is unavailable: {error}");

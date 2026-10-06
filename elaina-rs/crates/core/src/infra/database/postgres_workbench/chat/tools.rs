@@ -95,6 +95,13 @@ pub(super) fn insert_tool_row(
     Ok(())
 }
 
+/// A tool call after a write, with the topic revision the write produced.
+#[derive(Debug, Clone)]
+pub struct ToolTransition {
+    pub revision: u64,
+    pub call: ChatToolCall,
+}
+
 /// Keeps at most `MAX_TOOL_RESULT_BYTES` of a result, cut at a character.
 fn bounded(result: &str) -> String {
     if result.len() <= MAX_TOOL_RESULT_BYTES {
@@ -108,6 +115,26 @@ fn bounded(result: &str) -> String {
 }
 
 impl PostgresWorkbenchRepository {
+    /// One call of the answer `response_id`.
+    pub fn tool_call(
+        &self,
+        topic_id: &str,
+        response_id: &str,
+        tool_id: &str,
+    ) -> Result<ChatToolCall> {
+        let mut connection = self.database.connection()?;
+        let row = connection
+            .query_opt(
+                &format!(
+                    "SELECT {MESSAGE_COLUMNS} FROM workbench_messages
+                     WHERE id=$1 AND topic_id=$2 AND parent_id=$3 AND role='tool'"
+                ),
+                &[&tool_id, &topic_id, &response_id],
+            )?
+            .ok_or_else(|| missing("tool call", tool_id))?;
+        tool_from_row(&row)
+    }
+
     /// Records a call that the running answer `response_id` started.
     pub fn start_tool_call(
         &self,
@@ -116,7 +143,7 @@ impl PostgresWorkbenchRepository {
         call_id: &str,
         name: &str,
         arguments: &str,
-    ) -> Result<ChatToolCall> {
+    ) -> Result<ToolTransition> {
         if call_id.is_empty() || call_id.len() > 256 || name.is_empty() || name.len() > 256 {
             return Err(AppError::Parse("A tool call needs a call id and a name of at most 256 bytes".into()));
         }
@@ -156,9 +183,9 @@ impl PostgresWorkbenchRepository {
             created_at: chrono::Utc::now().to_rfc3339(),
         };
         insert_tool_row(&mut tx, topic_id, response_id, position, &call)?;
-        bump_revision(&mut tx, topic_id)?;
+        let revision = bump_revision(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok(call)
+        Ok(ToolTransition { revision, call })
     }
 
     /// Settles a running or pending call with a terminal status and its result.
@@ -169,7 +196,7 @@ impl PostgresWorkbenchRepository {
         status: ChatToolStatus,
         result: &str,
         error: Option<&str>,
-    ) -> Result<ChatToolCall> {
+    ) -> Result<ToolTransition> {
         if status.is_active() {
             return Err(AppError::Parse("A finished tool call needs a terminal status".into()));
         }
@@ -197,9 +224,9 @@ impl PostgresWorkbenchRepository {
             });
         };
         let call = tool_from_row(&row)?;
-        bump_revision(&mut tx, topic_id)?;
+        let revision = bump_revision(&mut tx, topic_id)?;
         tx.commit()?;
-        Ok(call)
+        Ok(ToolTransition { revision, call })
     }
 }
 
@@ -226,9 +253,15 @@ mod tests {
         let second = repo
             .start_tool_call("t", "r", "call-2", "capability.stardust_web_search", r#"{"query":"x"}"#)
             .unwrap();
+        assert!(second.revision > first.revision);
+        let (first, second) = (first.call, second.call);
+        assert_eq!(repo.tool_call("t", "r", &second.id).unwrap(), second);
+        assert!(matches!(repo.tool_call("t", "other", &second.id), Err(AppError::NotFound(_))));
         let done = repo
             .finish_tool_call("t", &first.id, ChatToolStatus::Completed, "12:00", None)
             .unwrap();
+        assert_eq!(done.revision, repo.get_topic("t").unwrap().revision);
+        let done = done.call;
         assert_eq!((done.status, done.result.as_str(), done.seq), (ChatToolStatus::Completed, "12:00", 1));
         let stored = repo.get_topic("t").unwrap();
         let calls = &stored.exchanges[0].responses[0].tool_calls;
@@ -246,7 +279,7 @@ mod tests {
         ));
         assert!(matches!(repo.start_tool_call("t", "e", "c", "n", "{}"), Err(AppError::NotFound(_))));
         let long = "字".repeat(MAX_TOOL_RESULT_BYTES);
-        let cut = repo.finish_tool_call("t", &second.id, ChatToolStatus::Completed, &long, None).unwrap();
+        let cut = repo.finish_tool_call("t", &second.id, ChatToolStatus::Completed, &long, None).unwrap().call;
         assert!(cut.result.len() <= MAX_TOOL_RESULT_BYTES && cut.result.ends_with("已截断）"));
     }
 
@@ -254,7 +287,7 @@ mod tests {
     fn settling_or_stopping_an_answer_settles_its_open_calls() {
         let repo = seeded();
         running(&repo);
-        let call = repo.start_tool_call("t", "r", "c", "capability.stardust_time", "{}").unwrap();
+        let call = repo.start_tool_call("t", "r", "c", "capability.stardust_time", "{}").unwrap().call;
         repo.cancel_responses("t", "e", Some("r")).unwrap();
         let stopped = repo.get_topic("t").unwrap();
         assert_eq!(stopped.exchanges[0].responses[0].tool_calls[0].status, ChatToolStatus::Cancelled);
@@ -282,7 +315,7 @@ mod tests {
             vec![exchange("g", None, vec![response("w", ChatResponseStatus::Running, "")])],
         ))
         .unwrap();
-        let pending = repo.start_tool_call("v", "w", "c", "capability.mcp", "{}").unwrap();
+        let pending = repo.start_tool_call("v", "w", "c", "capability.mcp", "{}").unwrap().call;
         repo.execute_for_tests(&format!(
             "UPDATE workbench_messages SET status='pending_approval' WHERE id='{}'",
             pending.id

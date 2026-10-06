@@ -76,3 +76,42 @@ fn workspace_validation_rejects_invalid_display_ids_models_and_paths() {
     }
     assert!(too_many.validate().is_err());
 }
+
+#[test]
+fn assistant_tools_are_known_once_with_a_search_route_and_bounded_calls() {
+    use crate::domain::stardust::workbench::ChatModelRoute;
+    let tool = |name: &str| format!("capability.{name}");
+    let mut catalog = AssistantCatalog::default();
+    catalog.assistants[0].settings.tools = vec![tool("stardust_time")];
+    assert!(catalog.validate().is_ok());
+    for tools in [
+        vec![tool("unknown")],
+        vec![tool("stardust_time"), tool("stardust_time")],
+        vec![tool("stardust_web_search")],
+    ] {
+        let mut invalid = catalog.clone();
+        invalid.assistants[0].settings.tools = tools;
+        assert!(invalid.validate().is_err());
+    }
+    for calls in [0, 33] {
+        let mut invalid = catalog.clone();
+        invalid.assistants[0].settings.max_tool_calls = calls;
+        assert!(invalid.validate().is_err());
+    }
+    let mut search = catalog.clone();
+    search.assistants[0].settings.tools.push(tool("stardust_web_search"));
+    search.assistants[0].settings.search_route = Some(ChatModelRoute {
+        provider: "DeepSeek".into(),
+        model: "deepseek-chat".into(),
+        thinking_mode: None,
+    });
+    assert!(search.validate().is_ok());
+    search.assistants[0].settings.search_route.as_mut().unwrap().model = " padded".into();
+    assert!(search.validate().is_err());
+    // Tool-free settings keep their stored shape.
+    let stored = serde_json::to_value(AssistantCatalog::default()).unwrap();
+    let settings = &stored["assistants"][0]["settings"];
+    assert!(settings.get("tools").is_none());
+    assert!(settings.get("searchRoute").is_none());
+    assert!(settings.get("maxToolCalls").is_none());
+}

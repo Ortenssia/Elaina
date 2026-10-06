@@ -31,6 +31,20 @@ pub struct ChatSettings {
     pub max_context_messages: usize,
     pub source_language: String,
     pub target_language: String,
+    /// Built-in tools chat answers may call, by capability id.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// The official DeepSeek route web search runs through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_route: Option<ChatModelRoute>,
+    /// Tool calls one answer may make before it must answer.
+    #[serde(skip_serializing_if = "is_default_tool_calls")]
+    pub max_tool_calls: u32,
+}
+/// Tool calls an answer may make unless its settings say otherwise.
+pub const DEFAULT_TOOL_CALLS: u32 = 8;
+fn is_default_tool_calls(calls: &u32) -> bool {
+    *calls == DEFAULT_TOOL_CALLS
 }
 impl Default for ChatSettings {
     fn default() -> Self {
@@ -40,7 +54,36 @@ impl Default for ChatSettings {
             max_context_messages: 40,
             source_language: "auto".into(),
             target_language: "zh".into(),
+            tools: vec![],
+            search_route: None,
+            max_tool_calls: DEFAULT_TOOL_CALLS,
         }
+    }
+}
+impl ChatSettings {
+    /// Tool choices: known built-in tools, each once; a well-formed search
+    /// route when web search is on; 1–32 calls per answer.
+    pub fn validate_tools(&self) -> crate::Result<()> {
+        use crate::interface::stardust_agent::{AGENT_TOOL_IDS, WEB_SEARCH_TOOL};
+        let mut seen = std::collections::HashSet::new();
+        if self.tools.len() > AGENT_TOOL_IDS.len()
+            || self
+                .tools
+                .iter()
+                .any(|id| !AGENT_TOOL_IDS.contains(&id.as_str()) || !seen.insert(id))
+            || !(1..=32).contains(&self.max_tool_calls)
+        {
+            return Err(crate::AppError::Config(
+                "工具须为已知的内置工具且不重复，每次回答最多调用 1～32 次".into(),
+            ));
+        }
+        if let Some(route) = &self.search_route {
+            super::workspaces::validate_models(std::slice::from_ref(route))?;
+        }
+        if self.tools.iter().any(|id| id == WEB_SEARCH_TOOL) && self.search_route.is_none() {
+            return Err(crate::AppError::Config("联网搜索需要指定搜索模型".into()));
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +251,17 @@ impl ChatTokenUsage {
             .and_then(Value::as_u64)
             .unwrap_or(input.saturating_add(output));
         Some(Self { input_tokens: input, output_tokens: output, total_tokens: total })
+    }
+    /// The usage of two requests together; `None` when neither reported.
+    pub fn sum(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        match (first, second) {
+            (Some(a), Some(b)) => Some(Self {
+                input_tokens: a.input_tokens.saturating_add(b.input_tokens),
+                output_tokens: a.output_tokens.saturating_add(b.output_tokens),
+                total_tokens: a.total_tokens.saturating_add(b.total_tokens),
+            }),
+            (usage, None) | (None, usage) => usage,
+        }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

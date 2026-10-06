@@ -6,3 +6,5 @@ pub use chat::WorkbenchChatService;
 mod tests;
 #[cfg(test)]
 mod resource_tests;
+#[cfg(test)]
+mod tool_tests;

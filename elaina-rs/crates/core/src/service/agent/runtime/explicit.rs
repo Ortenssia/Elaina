@@ -145,11 +145,15 @@ fn transport_native_history_with_alias(
     Ok(transport)
 }
 
+/// The most usage reports one request keeps; providers send one or a few.
+const MAX_USAGE_REPORTS: usize = 16;
 #[derive(Default)]
 struct StreamUsage {
     content: usize,
     reasoning: usize,
     arguments: usize,
+    /// The current request's usage reports, taken when it completes.
+    reports: Vec<Value>,
 }
 #[derive(Default)]
 struct CallSize {
@@ -250,6 +254,9 @@ fn bounded_events(
                     limits.max_total_arguments_bytes,
                     "aggregate tool arguments",
                 )?;
+            }
+            ChatStreamEvent::Usage(report) if usage.reports.len() < MAX_USAGE_REPORTS => {
+                usage.reports.push(report.clone());
             }
             _ => {}
         }
@@ -377,13 +384,22 @@ impl AgentRuntime {
             let collected = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => Err(cancelled_error()),
-                result = super::streaming::collect_stream_turn_with_heartbeat(stream, &mut on_content, &is_cancelled, Some(std::time::Duration::from_millis(200))) => result,
+                result = super::streaming::collect_stream_turn_with_heartbeat(stream, &mut on_content, &is_cancelled, Some(std::time::Duration::from_millis(200)), true) => result,
             };
             drop(on_content);
             if !journal_failed && !pending.is_empty() {
                 journal(ExplicitAgentEvent::Content { delta: pending })?;
             }
             let turn = collected?;
+            let reports = std::mem::take(
+                &mut usage
+                    .lock()
+                    .map_err(|_| AppError::Api("Agent stream budget lock failed".into()))?
+                    .reports,
+            );
+            if !reports.is_empty() {
+                journal(ExplicitAgentEvent::Usage { reports })?;
+            }
             if turn.tool_calls.is_empty() {
                 let mut assistant = json!({"role":"assistant", "content":turn.content});
                 if !turn.reasoning.is_empty() {
@@ -438,8 +454,14 @@ impl AgentRuntime {
                     });
                 }
             }
+            // Text the model wrote before its calls stays in the history.
+            let content = if turn.content.is_empty() {
+                Value::Null
+            } else {
+                Value::String(turn.content)
+            };
             let mut assistant =
-                json!({"role":"assistant", "content":Value::Null, "tool_calls":turn.tool_calls});
+                json!({"role":"assistant", "content":content, "tool_calls":turn.tool_calls});
             if !turn.reasoning.is_empty() {
                 assistant["reasoning_content"] = Value::String(turn.reasoning);
             }
@@ -521,6 +543,14 @@ impl AgentRuntime {
                 };
                 let mut receipt = ToolReceipt::new(id, name, self.receipts.len() + 1, &result);
                 receipt_budget.retain(&mut receipt, true);
+                if receipt.status == ToolStatus::UnknownOutcome
+                    && self
+                        .failure_feedback
+                        .as_ref()
+                        .is_some_and(|read_only| read_only.contains(name))
+                {
+                    receipt.status = ToolStatus::Failed;
+                }
                 journal(ExplicitAgentEvent::Receipt {
                     receipt: receipt.clone(),
                 })?;
@@ -546,6 +576,13 @@ impl AgentRuntime {
                     )?;
                     if cancellation.is_cancelled() {
                         return Err(cancelled_error());
+                    }
+                    if self.failure_feedback.is_some()
+                        && matches!(receipt.status, ToolStatus::Failed | ToolStatus::NeedsInput)
+                    {
+                        // The model reads the failure and answers or retries.
+                        check_transcript(system_prompt, messages, tools, limits.max_transcript_bytes)?;
+                        break;
                     }
                     let reason = serde_json::to_value(receipt.status)?
                         .as_str()

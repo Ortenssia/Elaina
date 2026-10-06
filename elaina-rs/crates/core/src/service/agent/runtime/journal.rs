@@ -2,6 +2,7 @@
 //! returning successfully means the caller has durably committed that event.
 use super::ToolReceipt;
 use crate::{AppError, Result};
+use serde_json::Value;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -21,6 +22,9 @@ pub(crate) enum ExplicitAgentEvent {
     Proposal { calls: Vec<ExplicitToolCall> },
     Attempt { call_id: String },
     Receipt { receipt: ToolReceipt },
+    /// The usage reports one model request streamed, in order; reported after
+    /// the request completes and only when it carried any.
+    Usage { reports: Vec<Value> },
 }
 
 #[derive(Debug, Clone)]
@@ -50,25 +54,34 @@ pub(crate) struct ExplicitAgentLimits {
 impl Default for ExplicitAgentLimits {
     fn default() -> Self {
         Self {
+            max_content_bytes: 64 * 1024,
+            max_transcript_bytes: 1024 * 1024,
+            ..Self::ceilings()
+        }
+    }
+}
+
+impl ExplicitAgentLimits {
+    /// The largest values `validate` accepts. Visible content and the
+    /// transcript may grow past the defaults up to a chat answer's bounds.
+    pub(crate) fn ceilings() -> Self {
+        Self {
             max_model_requests: 33,
             max_batch_calls: 16,
             max_call_id_bytes: 128,
             max_tool_name_bytes: 128,
             max_arguments_bytes: 16 * 1024,
             max_total_arguments_bytes: 256 * 1024,
-            max_content_bytes: 64 * 1024,
+            max_content_bytes: 1024 * 1024,
             max_reasoning_bytes: 128 * 1024,
             max_receipt_bytes: 64 * 1024,
             max_total_receipt_bytes: 256 * 1024,
-            max_transcript_bytes: 1024 * 1024,
+            max_transcript_bytes: 24 * 1024 * 1024,
             content_batch_bytes: 4 * 1024,
         }
     }
-}
-
-impl ExplicitAgentLimits {
     pub(crate) fn validate(&self) -> Result<()> {
-        let hard = Self::default();
+        let hard = Self::ceilings();
         let pairs = [
             (self.max_model_requests, hard.max_model_requests),
             (self.max_batch_calls, hard.max_batch_calls),
@@ -120,7 +133,7 @@ impl ExplicitAgentCancellation {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
     }
-    pub(super) async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         let notified = self.0.notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();

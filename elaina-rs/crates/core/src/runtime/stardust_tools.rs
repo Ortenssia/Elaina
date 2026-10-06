@@ -1,8 +1,11 @@
-//! Six owner-safe tools. A one-shot trusted binding precedes canonical runtime
-//! authorization; manually dispatched capabilities have no execution context.
+//! The six built-in Stardust tools, executed for Agent tasks and chat answers.
+//! A one-shot trusted binding precedes canonical runtime authorization;
+//! manually dispatched capabilities have no execution context.
 use super::AppRuntime;
 use crate::infra::{
-    loader::config::ModelRoute, providers::deepseek_search, public_page::read_public_page,
+    loader::config::{ModelRoute, RuntimeConfig},
+    providers::deepseek_search,
+    public_page::read_public_page,
 };
 use crate::interface::{
     capability::{
@@ -10,14 +13,17 @@ use crate::interface::{
     },
     new_protocol_id,
     object::{AppObject, ObjectMetadata, ObjectType},
+    registry::ObjectRegistry,
     stardust_agent::*,
     AgentProfile, AgentRuntimePort,
 };
 use crate::service::{
     agent::tool_adapter::{dispatch_scoped_capability, AgentToolExecutionContext},
     stardust::{
-        agent::{tool_schemas, AgentToolHost, StardustAgentService},
+        agent::{AgentToolHost, StardustAgentService},
         resources::StardustResourcesService,
+        tools::{self, ChatToolHost, ChatToolInvocation, ChatToolScope},
+        workbench::WorkbenchChatService,
     },
 };
 use crate::{AppError, Result};
@@ -29,7 +35,41 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-type Bindings = Arc<Mutex<HashMap<String, AgentToolInvocation>>>;
+/// What a call was admitted for: an Agent task or a chat answer.
+#[derive(Debug, Clone)]
+enum Binding {
+    Agent(AgentToolInvocation),
+    Chat(ChatToolInvocation),
+}
+impl Binding {
+    fn tool(&self) -> &str {
+        match self {
+            Self::Agent(invocation) => &invocation.tool,
+            Self::Chat(invocation) => &invocation.tool,
+        }
+    }
+    fn arguments(&self) -> &Value {
+        match self {
+            Self::Agent(invocation) => &invocation.arguments,
+            Self::Chat(invocation) => &invocation.arguments,
+        }
+    }
+    /// The audited principal the call runs as.
+    fn principal(&self) -> String {
+        match self {
+            Self::Agent(invocation) => format!("agent.stardust.{}", invocation.assistant.id),
+            Self::Chat(invocation) => format!("agent.workbench.{}", invocation.assistant_id),
+        }
+    }
+    /// The task or answer the call belongs to.
+    fn correlation(&self) -> &str {
+        match self {
+            Self::Agent(invocation) => &invocation.task_id,
+            Self::Chat(invocation) => &invocation.response_id,
+        }
+    }
+}
+type Bindings = Arc<Mutex<HashMap<String, Binding>>>;
 struct ScopeGuard {
     bindings: Bindings,
     command_id: String,
@@ -41,16 +81,85 @@ impl Drop for ScopeGuard {
         }
     }
 }
+/// Where a web search finds its provider settings and route.
+enum SearchScope {
+    Agent(Arc<StardustAgentService>, String, Option<ModelRoute>),
+    Chat(ChatToolScope),
+}
+impl SearchScope {
+    fn resolve(self) -> Result<(Arc<RuntimeConfig>, ModelRoute)> {
+        let (config, route) = match self {
+            Self::Agent(agent, task_id, route) => {
+                (Arc::new(agent.execution_config(&task_id)?), route)
+            }
+            Self::Chat(scope) => (scope.config, scope.search_route),
+        };
+        Ok((
+            config,
+            route.ok_or_else(|| denied("The assistant has no frozen search route"))?,
+        ))
+    }
+}
 struct OwnedTool {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
     bindings: Bindings,
     agent: Weak<StardustAgentService>,
+    chat: Weak<WorkbenchChatService>,
     runtime: Weak<AppRuntime>,
 }
 impl AppObject for OwnedTool {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
+    }
+}
+impl OwnedTool {
+    /// Re-checks a binding against its owner at the effect boundary.
+    fn admit(&self, binding: &Binding) -> Result<SearchScope> {
+        match binding {
+            Binding::Agent(invocation) => {
+                let agent = self
+                    .agent
+                    .upgrade()
+                    .ok_or_else(|| denied("Stardust Agent service is unavailable"))?;
+                let task = agent.validate_tool_execution(
+                    &invocation.task_id,
+                    &invocation.tool,
+                    &invocation.arguments,
+                )?;
+                if task.assistant != invocation.assistant
+                    || task.route != invocation.route
+                    || task.tools != invocation.admitted_tools
+                    || !task.tool_records.iter().any(|r| {
+                        r.call_id == invocation.call_id
+                            && r.status == AgentToolStatus::Running
+                            && r.tool == invocation.tool
+                            && serde_json::from_str::<Value>(&r.arguments).ok().as_ref()
+                                == Some(&invocation.arguments)
+                    })
+                {
+                    return Err(denied(
+                        "Agent binding does not match the exact durable attempt",
+                    ));
+                }
+                let route = invocation.assistant.search_route.as_ref().map(|selected| {
+                    ModelRoute {
+                        provider: selected.provider.clone(),
+                        model: selected.model.clone(),
+                        thinking_mode: selected.thinking_mode.clone(),
+                        streaming_tools: false,
+                    }
+                });
+                Ok(SearchScope::Agent(agent, invocation.task_id.clone(), route))
+            }
+            Binding::Chat(invocation) => {
+                let chat = self
+                    .chat
+                    .upgrade()
+                    .ok_or_else(|| denied("Stardust chat service is unavailable"))?;
+                Ok(SearchScope::Chat(chat.validate_tool_execution(invocation)?))
+            }
+        }
     }
 }
 impl Capability for OwnedTool {
@@ -59,31 +168,8 @@ impl Capability for OwnedTool {
     }
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
-            let invocation = take_binding(&self.bindings, &self.descriptor.id, &input)?;
-            let agent = self
-                .agent
-                .upgrade()
-                .ok_or_else(|| denied("Stardust Agent service is unavailable"))?;
-            let task = agent.validate_tool_execution(
-                &invocation.task_id,
-                &invocation.tool,
-                &invocation.arguments,
-            )?;
-            if task.assistant != invocation.assistant
-                || task.route != invocation.route
-                || task.tools != invocation.admitted_tools
-                || !task.tool_records.iter().any(|r| {
-                    r.call_id == invocation.call_id
-                        && r.status == AgentToolStatus::Running
-                        && r.tool == invocation.tool
-                        && serde_json::from_str::<Value>(&r.arguments).ok().as_ref()
-                            == Some(&invocation.arguments)
-                })
-            {
-                return Err(denied(
-                    "Agent binding does not match the exact durable attempt",
-                ));
-            }
+            let binding = take_binding(&self.bindings, &self.descriptor.id, &input)?;
+            let search = self.admit(&binding)?;
             let resources = || -> Result<Arc<StardustResourcesService>> {
                 self.runtime
                     .upgrade()
@@ -117,18 +203,7 @@ impl Capability for OwnedTool {
                 "capability.stardust_web_search" => {
                     let args: SearchQuery = parse(&input.payload)?;
                     check_query(&args.query)?;
-                    let config = agent.execution_config(&invocation.task_id)?;
-                    let selected = invocation
-                        .assistant
-                        .search_route
-                        .as_ref()
-                        .ok_or_else(|| denied("Assistant has no frozen search route"))?;
-                    let route = ModelRoute {
-                        provider: selected.provider.clone(),
-                        model: selected.model.clone(),
-                        thinking_mode: selected.thinking_mode.clone(),
-                        streaming_tools: false,
-                    };
+                    let (config, route) = search.resolve()?;
                     deepseek_search::search_for_route(&config, &route, &args.query).await?
                 }
                 _ => return Err(denied("Unknown Stardust tool")),
@@ -145,16 +220,15 @@ impl Capability for OwnedTool {
     }
 }
 impl AppRuntime {
-    pub fn attach_stardust_agent_host(self: &Arc<Self>) -> Result<()> {
-        let agent = self.stardust.agent()?;
+    /// Registers the built-in tools once and gives their host to the Agent and
+    /// chat services; fails after composing the available ones when either
+    /// service is missing.
+    pub fn attach_stardust_tool_hosts(self: &Arc<Self>) -> Result<()> {
+        let agent = self.stardust.agent();
+        let chat = self.stardust.workbench_chat();
         let bindings: Bindings = Arc::new(Mutex::new(HashMap::new()));
-        let catalog = agent.tool_catalog();
-        let schemas = tool_schemas(
-            &AGENT_TOOL_IDS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect::<Vec<_>>(),
-        );
+        let catalog = tools::catalog();
+        let schemas = tools::schemas(&AGENT_TOOL_IDS.map(String::from));
         let capabilities: Vec<Arc<dyn Capability>> = catalog
             .iter()
             .zip(&schemas)
@@ -175,92 +249,124 @@ impl AppRuntime {
                         extra: json!({"agent_usable":true,"stardust_owned":true,"read_only":true}),
                     },
                     bindings: bindings.clone(),
-                    agent: Arc::downgrade(&agent),
+                    agent: agent.as_ref().map(Arc::downgrade).unwrap_or_default(),
+                    chat: chat.as_ref().map(Arc::downgrade).unwrap_or_default(),
                     runtime: Arc::downgrade(self),
                 }) as Arc<dyn Capability>
             })
             .collect();
         self.registry.register_batch(vec![], capabilities, vec![])?;
-        let runtime: Arc<dyn AgentRuntimePort> = self.clone();
-        let runtime = Arc::downgrade(&runtime);
-        let registry = self.registry.clone();
-        let weak_agent = Arc::downgrade(&agent);
-        let host: AgentToolHost = Arc::new(move |invocation| {
-            let bindings = bindings.clone();
-            let runtime = runtime.clone();
-            let registry = registry.clone();
-            let agent = weak_agent.clone();
-            Box::pin(async move {
-                let runtime = runtime
-                    .upgrade()
-                    .ok_or_else(|| denied("Agent runtime is unavailable"))?;
-                let agent = agent
-                    .upgrade()
-                    .ok_or_else(|| denied("Agent service is unavailable"))?;
-                agent.validate_tool_execution(
-                    &invocation.task_id,
-                    &invocation.tool,
-                    &invocation.arguments,
-                )?;
-                let principal = format!("agent.stardust.{}", invocation.assistant.id);
-                let profile = AgentProfile {
-                    id: principal.clone(),
-                    principal,
-                    label: invocation.assistant.name.clone(),
-                    model_route: invocation.route.model.clone(),
-                    allowed_capabilities: invocation.admitted_tools.clone(),
-                    default_enabled: false,
-                    created_at: invocation.assistant.created_at.clone(),
-                    updated_at: invocation.assistant.updated_at.clone(),
-                };
-                let context = AgentToolExecutionContext {
-                    profile,
-                    correlation_id: Some(invocation.task_id.clone()),
-                };
-                let command_id = new_protocol_id("stardust-agent-tool");
-                {
-                    let mut map = bindings.lock().map_err(lock_error)?;
-                    if map.len() >= 16 {
-                        return Err(denied("Too many live Stardust tool bindings"));
-                    }
-                    map.insert(command_id.clone(), invocation.clone());
-                }
-                let _guard = ScopeGuard {
-                    bindings,
-                    command_id: command_id.clone(),
-                };
-                dispatch_scoped_capability(
-                    runtime.as_ref(),
-                    &registry,
-                    &context,
-                    &invocation.tool,
-                    invocation.arguments,
-                    command_id,
-                )
-                .await
-            })
-        });
-        agent.attach_tool_host(host)
+        let port: Arc<dyn AgentRuntimePort> = self.clone();
+        let port = Arc::downgrade(&port);
+        if let Ok(agent) = &agent {
+            let (bindings, port, registry) = (bindings.clone(), port.clone(), self.registry.clone());
+            let weak_agent = Arc::downgrade(agent);
+            let host: AgentToolHost = Arc::new(move |invocation| {
+                let (bindings, port, registry) = (bindings.clone(), port.clone(), registry.clone());
+                let agent = weak_agent.clone();
+                Box::pin(async move {
+                    agent
+                        .upgrade()
+                        .ok_or_else(|| denied("Agent service is unavailable"))?
+                        .validate_tool_execution(
+                            &invocation.task_id,
+                            &invocation.tool,
+                            &invocation.arguments,
+                        )?;
+                    let principal = format!("agent.stardust.{}", invocation.assistant.id);
+                    let profile = AgentProfile {
+                        id: principal.clone(),
+                        principal,
+                        label: invocation.assistant.name.clone(),
+                        model_route: invocation.route.model.clone(),
+                        allowed_capabilities: invocation.admitted_tools.clone(),
+                        default_enabled: false,
+                        created_at: invocation.assistant.created_at.clone(),
+                        updated_at: invocation.assistant.updated_at.clone(),
+                    };
+                    dispatch_bound(&port, &registry, bindings, profile, Binding::Agent(invocation))
+                        .await
+                })
+            });
+            agent.attach_tool_host(host)?;
+        }
+        if let Ok(chat) = &chat {
+            let (bindings, port, registry) = (bindings.clone(), port.clone(), self.registry.clone());
+            let weak_chat = Arc::downgrade(chat);
+            let host: ChatToolHost = Arc::new(move |invocation| {
+                let (bindings, port, registry) = (bindings.clone(), port.clone(), registry.clone());
+                let chat = weak_chat.clone();
+                Box::pin(async move {
+                    chat.upgrade()
+                        .ok_or_else(|| denied("Chat service is unavailable"))?
+                        .validate_tool_execution(&invocation)?;
+                    let principal = format!("agent.workbench.{}", invocation.assistant_id);
+                    // A transient profile for this call; it is never stored.
+                    let profile = AgentProfile {
+                        id: principal.clone(),
+                        principal,
+                        label: invocation.assistant_name.clone(),
+                        model_route: invocation.model.clone(),
+                        allowed_capabilities: invocation.admitted_tools.clone(),
+                        default_enabled: false,
+                        created_at: String::new(),
+                        updated_at: String::new(),
+                    };
+                    dispatch_bound(&port, &registry, bindings, profile, Binding::Chat(invocation))
+                        .await
+                })
+            });
+            chat.attach_tool_host(host)?;
+        }
+        agent.and(chat).map(|_| ())
     }
 }
-fn take_binding(
-    bindings: &Bindings,
-    tool: &str,
-    input: &CapabilityInput,
-) -> Result<AgentToolInvocation> {
+/// Dispatches one admitted call through the governed capability path, with a
+/// single-use binding the capability consumes.
+async fn dispatch_bound(
+    port: &Weak<dyn AgentRuntimePort>,
+    registry: &ObjectRegistry,
+    bindings: Bindings,
+    profile: AgentProfile,
+    binding: Binding,
+) -> Result<String> {
+    let runtime = port
+        .upgrade()
+        .ok_or_else(|| denied("Runtime is unavailable"))?;
+    let context = AgentToolExecutionContext {
+        profile,
+        correlation_id: Some(binding.correlation().into()),
+    };
+    let command_id = new_protocol_id("stardust-tool");
+    let (tool, arguments) = (binding.tool().to_string(), binding.arguments().clone());
+    {
+        let mut map = bindings.lock().map_err(lock_error)?;
+        if map.len() >= 16 {
+            return Err(denied("Too many live Stardust tool bindings"));
+        }
+        map.insert(command_id.clone(), binding);
+    }
+    let _guard = ScopeGuard {
+        bindings,
+        command_id: command_id.clone(),
+    };
+    dispatch_scoped_capability(runtime.as_ref(), registry, &context, &tool, arguments, command_id)
+        .await
+}
+fn take_binding(bindings: &Bindings, tool: &str, input: &CapabilityInput) -> Result<Binding> {
     let id = input.context["command_id"]
         .as_str()
         .ok_or_else(|| denied("Stardust tool has no trusted command scope"))?;
     let mut map = bindings.lock().map_err(lock_error)?;
-    let invocation = map
+    let binding = map
         .get(id)
         .ok_or_else(|| denied("Stardust tool requires a single-use admitted scope"))?;
-    if invocation.tool != tool
+    if binding.tool() != tool
         || input.context["target"] != tool
-        || input.context["source"] != format!("agent.stardust.{}", invocation.assistant.id)
-        || input.context["correlation_id"] != invocation.task_id
+        || input.context["source"] != binding.principal()
+        || input.context["correlation_id"] != binding.correlation()
         || input.context["kind"] != "agent_tool_call"
-        || input.payload != invocation.arguments
+        || input.payload != *binding.arguments()
     {
         return Err(denied("Stardust tool command scope mismatch"));
     }
@@ -448,7 +554,7 @@ fn denied(message: &str) -> AppError {
     AppError::PermissionDenied(message.into())
 }
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> AppError {
-    AppError::Other("Stardust Agent binding lock poisoned".into())
+    AppError::Other("Stardust tool binding lock poisoned".into())
 }
 
 #[cfg(test)]
@@ -490,7 +596,10 @@ mod tests {
     }
     #[test]
     fn binding_requires_exact_scope_and_is_consumed_once() {
-        let bindings = Arc::new(Mutex::new(HashMap::from([("cmd1".into(), invocation())])));
+        let bindings = Arc::new(Mutex::new(HashMap::from([(
+            "cmd1".into(),
+            Binding::Agent(invocation()),
+        )])));
         for key in ["source", "target", "kind", "correlation_id"] {
             let mut bad = input();
             bad.context[key] = json!("forged");
@@ -500,17 +609,45 @@ mod tests {
         let mut bad = input();
         bad.payload = json!({"hiddenTask":"task1"});
         assert!(take_binding(&bindings, "capability.stardust_time", &bad).is_err());
-        assert_eq!(
-            take_binding(&bindings, "capability.stardust_time", &input())
-                .unwrap()
-                .call_id,
-            "call1"
-        );
+        assert!(matches!(
+            take_binding(&bindings, "capability.stardust_time", &input()),
+            Ok(Binding::Agent(call)) if call.call_id == "call1"
+        ));
         assert!(take_binding(&bindings, "capability.stardust_time", &input()).is_err());
     }
     #[test]
+    fn chat_binding_runs_as_its_workbench_assistant_for_its_answer() {
+        let chat = ChatToolInvocation {
+            topic_id: "topic_1".into(),
+            exchange_id: "exchange_1".into(),
+            response_id: "response_1".into(),
+            tool_row_id: "tool_1".into(),
+            call_id: "call1".into(),
+            assistant_id: "assistant_1".into(),
+            assistant_name: "owner".into(),
+            model: "m".into(),
+            admitted_tools: vec!["capability.stardust_time".into()],
+            tool: "capability.stardust_time".into(),
+            arguments: json!({}),
+        };
+        let bindings = Arc::new(Mutex::new(HashMap::from([("cmd1".into(), Binding::Chat(chat))])));
+        // The Agent principal and task correlation of the same assistant are refused.
+        assert!(take_binding(&bindings, "capability.stardust_time", &input()).is_err());
+        let mut scoped = input();
+        scoped.context["source"] = json!("agent.workbench.assistant_1");
+        scoped.context["correlation_id"] = json!("response_1");
+        assert!(matches!(
+            take_binding(&bindings, "capability.stardust_time", &scoped),
+            Ok(Binding::Chat(call)) if call.tool_row_id == "tool_1"
+        ));
+        assert!(bindings.lock().unwrap().is_empty());
+    }
+    #[test]
     fn scope_guard_cleans_unused_binding_after_denial_or_future_drop() {
-        let bindings = Arc::new(Mutex::new(HashMap::from([("cmd1".into(), invocation())])));
+        let bindings = Arc::new(Mutex::new(HashMap::from([(
+            "cmd1".into(),
+            Binding::Agent(invocation()),
+        )])));
         {
             let _guard = ScopeGuard {
                 bindings: bindings.clone(),

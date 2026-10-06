@@ -432,9 +432,20 @@ const checks=[];let layout;
  keyed.revision++;btn('重新读取').click();
  await wait(()=>card(shownAnswer.id)?.querySelectorAll('[data-stardust-tool-call]').length===2,'stored tool calls not shown');
  const toolCards=Array.from(card(shownAnswer.id).querySelectorAll('[data-stardust-tool-call]'));
- assert(toolCards[0].dataset.toolStatus==='completed'&&toolCards[0].textContent.includes('stardust_web_search')&&toolCards[0].textContent.includes('"query": "elaina"')&&toolCards[0].textContent.includes('three results'),'tool card lost its name, arguments or result');
+ assert(toolCards[0].dataset.toolStatus==='completed'&&toolCards[0].textContent.includes('搜索网页')&&toolCards[0].textContent.includes('"query": "elaina"')&&toolCards[0].textContent.includes('three results'),'tool card lost its name, arguments or result');
  assert(toolCards[1].dataset.toolStatus==='failed'&&toolCards[1].textContent.includes('blocked host')&&!toolCards[0].open,'failed call or collapsed state wrong');
  checks.push('stored tool calls render collapsed with name, status, readable arguments and result or error');
+ // Live tool events add and settle a call in place, without re-reading the topic.
+ const toolEvent=(call,revision)=>({id:'event.'+(++serial),source:'service.stardust.chat',target:'ui.frontend',correlation_id:keyedStep.id,status:'delta',payload:{owner:'stardust',workspace:'chat',event:'chat_tool_call',topic_id:keyed.id,exchange_id:keyedStep.id,response_id:shownAnswer.id,tool_call:call,revision}});
+ const liveCall={id:'tool.3',callId:'c3',name:'capability.stardust_time',arguments:'{}',status:'running',result:'',error:null,seq:0,createdAt:stamp()},readsBefore=commands.length;
+ await emit('object-event',toolEvent(liveCall,keyed.revision+1));
+ await wait(()=>card(shownAnswer.id)?.querySelector('[data-stardust-tool-call="tool.3"]')?.dataset.toolStatus==='running','a live tool call was not shown');
+ await emit('object-event',toolEvent({...liveCall,status:'completed',result:'noon',seq:1},keyed.revision+2));
+ await wait(()=>card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.3"]').dataset.toolStatus==='completed','a settled tool call was not shown');
+ await emit('object-event',toolEvent(liveCall,keyed.revision+3));await pause();
+ assert(card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.3"]').dataset.toolStatus==='completed'&&card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.3"]').textContent.includes('读取当前时间'),'an older call version replaced a newer one');
+ assert(!commands.slice(readsBefore).some(c=>c.payload.scope==='stardust_chat_topic'),'a tool event re-read the topic');
+ checks.push('live tool events add and settle a call card in place without re-reading the topic');
  checks.push('returning to a hidden chat restores the end or the step the reader was on','comparison choice collapses to the chosen answer with a version switcher','regeneration streams as the shown answer and the next turn continues it','edit at the root branches beside the input and the version switcher restores the earlier branch','deleting an input or an answer asks first and hands selection to the newest sibling','a 60-step history renders a bounded window, opens at its end, follows streaming at the bottom and keeps a scrolled-up position');
 
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
@@ -466,8 +477,12 @@ const checks=[];let layout;
  const defaultsPicker=document.querySelector('[data-stardust-model-set="stardust-assistant-default-model"]');defaultsPicker.querySelector('[aria-label="移除模型 2"]').click();await pause();await choose('stardust-assistant-default-model-0',['Beta','b']);
  await chooseLanguage('聊天内容格式','plain');await input('聊天字体大小','20');await chooseLanguage('聊天字体','mono');await input('聊天行距','1.9');await chooseLanguage('聊天内容宽度','full');
  for(const label of ['数学公式','代码高亮','代码自动换行','代码行号']){const element=field(label);const enabled=['代码自动换行','代码行号'].includes(label);if(isChecked(element)!==enabled)element.click();await pause()}
+ assert(!document.querySelector('[data-name="stardust-assistant-search-model"]'),'the search route showed without web search');
+ for(const label of ['聊天工具 搜索网页','聊天工具 读取当前时间']){field(label).click();await pause()}
+ await choose('stardust-assistant-search-model',['Alpha','a']);await input('每次回答最多调用工具次数','5');
  btn('选择文件夹').click();await wait(()=>field('聊天导出目录').value==='/fixture/chat-exports');btn('新建助手').click();await wait(()=>chatCatalog().assistants.length===2&&field('助手').dataset.value===chatCatalog().selectedId&&!close().disabled);
- const named=chatCatalog().assistants.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');assert(!topicButton(first.id)&&!topicButton(fresh.id),'other workspace conversations visible');
+ const named=chatCatalog().assistants.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');
+ assert(canonical(named.settings.tools)===canonical(['capability.stardust_time','capability.stardust_web_search'])&&named.settings.searchRoute?.provider==='Alpha'&&named.settings.searchRoute?.model==='a'&&named.settings.maxToolCalls===5,'assistant tools, search route or call limit not saved in catalog order');assert(!topicButton(first.id)&&!topicButton(fresh.id),'other workspace conversations visible');
  btn('新话题').click();await wait(()=>Array.from(records.values()).some(t=>t.assistantId===named.id)&&field('聊天消息')&&!field('聊天消息').disabled);const namedThread=Array.from(records.values()).find(t=>t.assistantId===named.id);
  assert(canonical(namedThread.settings)===canonical(named.settings)&&namedThread.assistantId===named.id,'new conversation did not capture workspace defaults');const createCommand=commands.filter(c=>c.payload.action==='stardust_chat_create').at(-1).payload;assert(createCommand.assistant_id===named.id&&createCommand.assistant_revision===named.revision&&!Object.hasOwn(createCommand,'settings'),'workspace create payload not bound');
  await input('聊天消息','**exact raw** <tag>');btn('发送').click();await wait(()=>namedThread.exchanges.length===1&&!field('聊天消息').disabled);const namedExchange=latest(namedThread);assert(namedExchange.responses.length===1&&namedExchange.responses[0].route.provider==='Beta','workspace default route lost');
@@ -479,6 +494,7 @@ const checks=[];let layout;
  await openPalette();await paletteQuery(namedThread.title);await wait(()=>paletteItem('topic',namedThread.id));paletteItem('topic',namedThread.id).click();
  await wait(()=>field('助手')?.dataset.value===named.id&&topicButton(namedThread.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'returning to the named assistant from the palette failed');
  checks.push('the palette opens topics of other assistants and switches back');
+ checks.push('assistant settings choose built-in tools in catalog order, a search route only with web search, and a call limit');
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);

@@ -498,6 +498,7 @@ Baseline (inspected 2026-10-06):
   `AgentRuntime::run_explicit_streaming`. Its six read-only tools (time,
   sources, read source, knowledge search, read webpage, web search) are
   registry capabilities executed by `runtime/stardust_agent_tools.rs`
+  (`runtime/stardust_tools.rs` since 0.5 step 2)
   through `dispatch_scoped_capability` under an `agent.stardust.<assistant>`
   principal, so `SecurityGuard`, grants and `security_audit_log` apply.
 - Approval exists only as persistent `security_grants`; Node plugin
@@ -550,7 +551,7 @@ columns or rows until step 6 retires the Agent store after its import.
 
 ### 0.5 Step 2: Built-In Tools In Chat
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: chat answers call the six built-in Stardust tools through the
 governed capability path, with their calls stored as tool rows.
@@ -615,7 +616,24 @@ Rollback/follow-up risks: tools reach files of the user's sources and the
 network; only the six read-only tools are admitted in this step, each
 bound to one running answer.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: as designed, with `maxToolCalls` (the loop counts calls, not
+  rounds) instead of `maxToolRounds`. The explicit loop gains a failure
+  feedback mode (failed calls go back to the model; a read-only tool's
+  unknown outcome counts as failed), a `Usage` event, text before tool calls
+  (Lumos keeps refusing it) and raised content/transcript ceilings for chat.
+  Chat answers share the loop's cancellation token. The scripted provider
+  fixture moved from the Agent tests to `service/stardust/provider_fixture.rs`.
+- Problems: the stream collector refused text before a tool call, which
+  real providers send; the explicit entry now allows it.
+- Verified: 699 `elaina-core` tests (new: chat tool answers, failure and
+  revocation feedback, unoffered tools, translations, tool-less providers,
+  settings rules, search route rule, the loop's feedback and usage); chat
+  protocol check; chat (46 checks), resources, workbench and agent suites;
+  Web build; deploy; the smoke (`ok: true`, `built_in_tool_call`).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): call built-in tools from chat answers`.
 
 ## Friction Log
 

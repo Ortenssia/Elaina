@@ -2,13 +2,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// The built-in tool that needs an explicit search route.
+pub const WEB_SEARCH_TOOL: &str = "capability.stardust_web_search";
 pub const AGENT_TOOL_IDS: [&str; 6] = [
     "capability.stardust_time",
     "capability.stardust_list_sources",
     "capability.stardust_read_source",
     "capability.stardust_search_knowledge",
     "capability.stardust_read_webpage",
-    "capability.stardust_web_search",
+    WEB_SEARCH_TOOL,
 ];
 pub const MAX_AGENT_OUTPUT: usize = 64 * 1024;
 pub const MAX_AGENT_ARGUMENTS: usize = 16 * 1024;

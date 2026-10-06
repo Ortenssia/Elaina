@@ -185,7 +185,7 @@ pub async fn run(quick: bool) -> Result<Value> {
                 ),
                 &_root.path,
             )?;
-            runtime.attach_stardust_agent_host()?;
+            runtime.attach_stardust_tool_hosts()?;
             runtime.attach_stardust_code_host()?;
             let result = runtime
                 .dispatch(

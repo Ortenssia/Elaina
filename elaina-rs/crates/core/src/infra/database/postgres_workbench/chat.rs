@@ -23,7 +23,7 @@ mod search;
 mod tools;
 mod tree;
 
-pub use tools::MAX_TOOL_RESULT_BYTES;
+pub use tools::{ToolTransition, MAX_TOOL_RESULT_BYTES};
 
 /// Conflict code when an exchange is appended against a stale topic revision.
 pub const TOPIC_REVISION_CONFLICT: &str = "WORKBENCH_TOPIC_REVISION_CONFLICT";

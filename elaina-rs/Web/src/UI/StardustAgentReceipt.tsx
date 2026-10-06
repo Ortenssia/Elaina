@@ -1,10 +1,8 @@
 import type { StardustAgentToolRecord } from "../Service/stardustAgentTypes";
+import { stardustToolName } from "../Service/stardustTools";
 
 const labels = { proposed: "已提出", running: "正在执行", succeeded: "已完成", failed: "失败", needs_input: "需要补充输入", pending_approval: "等待授权", unknown_outcome: "结果未确认", not_executed: "未执行" };
-export const stardustAgentToolName = (id: string, fallback?: string) => ({
-  "capability.stardust_time": "读取当前时间", "capability.stardust_list_sources": "列出工作台资料", "capability.stardust_read_source": "读取资料文本",
-  "capability.stardust_search_knowledge": "检索知识库", "capability.stardust_read_webpage": "读取公开网页", "capability.stardust_web_search": "搜索网页",
-}[id.startsWith("capability.") ? id : `capability.${id}`] ?? fallback ?? "工具");
+export const stardustAgentToolName = stardustToolName;
 const textKeys = ["text", "content", "answer", "snippet", "summary", "time", "now", "utc", "timestamp", "currentTime", "message", "error"];
 const rowsKeys = ["result", "search", "payload", "output", "error", "sources", "resources", "items", "results", "excerpts", "pages", "data"];
 

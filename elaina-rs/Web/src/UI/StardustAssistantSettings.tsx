@@ -7,6 +7,9 @@ import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
 import { Disclosure } from "./ui/disclosure";
+import { Checkbox } from "./ui/checkbox";
+import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
+import { STARDUST_WEB_SEARCH_TOOL, stardustBuiltInTools } from "../Service/stardustTools";
 
 export default function StardustAssistantSettings({ assistant, groups, busy, onSave, onCreate, onRemove, onBusyChange }: {
   assistant: Assistant; groups: ModelChoiceGroup[]; busy: boolean;
@@ -21,6 +24,12 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
   useEffect(() => { mounted.current = true; ++generation.current; pickLock.current = false; setPicking(false); return () => { mounted.current = false; ++generation.current; }; }, []);
   useEffect(() => { setDraft(structuredClone(assistant)); setRemove(false); }, [assistant.id, assistant.revision]);
   const display = <K extends keyof Assistant["display"]>(key: K, value: Assistant["display"][K]) => setDraft((previous) => ({ ...previous, display: { ...previous.display, [key]: value } }));
+  const tools = draft.settings.tools ?? [];
+  const toggleTool = (id: string, on: boolean) => setDraft((previous) => {
+    const chosen = new Set(previous.settings.tools ?? []);
+    if (on) chosen.add(id); else chosen.delete(id);
+    return { ...previous, settings: { ...previous.settings, tools: stardustBuiltInTools.map((tool) => tool.id).filter((tool) => chosen.has(tool)) } };
+  });
   const chooseDirectory = async () => {
     if (pickLock.current || busy) return;
     pickLock.current = true; setPicking(true); onBusyChange?.(true);
@@ -40,6 +49,17 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
       <div className="space-y-2"><p className="text-xs text-zinc-400">新话题的默认模型</p><StardustModelSetPicker name="stardust-assistant-default-model" groups={groups} models={draft.settings.models} disabled={busy} onChange={(models) => setDraft({ ...draft, settings: { ...draft.settings, models } })} /></div>
       <label className="block space-y-1 text-xs">新话题的系统提示词<Textarea aria-label="助手系统提示词" rows={3} maxLength={12000} value={draft.settings.systemPrompt} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, systemPrompt: event.target.value } })} /></label>
       <label className="block max-w-xs space-y-1 text-xs">上下文消息上限<Input aria-label="聊天上下文消息上限" type="number" min={2} max={200} value={draft.settings.maxContextMessages} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, maxContextMessages: Number(event.target.value) } })} /></label>
+      <div data-stardust-assistant-tools className="space-y-2">
+        <p className="text-xs text-zinc-400">回答可调用的内置工具</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {stardustBuiltInTools.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
+            <span><span className="block text-zinc-200">{tool.name}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
+        </div>
+        {tools.includes(STARDUST_WEB_SEARCH_TOOL) && <div className="space-y-1 text-xs"><span className="block text-zinc-400">联网搜索连接</span>
+          <ModelRouteSelect name="stardust-assistant-search-model" route={draft.settings.searchRoute ?? { provider: "", model: "" }} groups={groups} optional emptyLabel="未选择搜索连接" emptyHint="联网搜索需要 DeepSeek 官方连接，保存时会验证。"
+            onChange={(route) => setDraft((previous) => ({ ...previous, settings: { ...previous.settings, searchRoute: route.provider && route.model ? route : null } }))} /></div>}
+        <label className="block max-w-xs space-y-1 text-xs">每次回答最多调用工具<Input aria-label="每次回答最多调用工具次数" type="number" min={1} max={32} value={draft.settings.maxToolCalls ?? 8} onChange={(event) => setDraft({ ...draft, settings: { ...draft.settings, maxToolCalls: Number(event.target.value) } })} /></label>
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <div className="space-y-1 text-xs"><span className="block text-zinc-400">内容格式</span><Select aria-label="聊天内容格式" value={draft.display.renderMode} onChange={(val) => display("renderMode", val as "markdown" | "plain")} className="w-full" options={[{ value: "markdown", label: "Markdown" }, { value: "plain", label: "纯文本" }]} /></div>
         <label className="space-y-1 text-xs">字体大小<Input aria-label="聊天字体大小" type="number" min={12} max={24} value={draft.display.fontSize} onChange={(event) => display("fontSize", Number(event.target.value))} /></label>
@@ -49,7 +69,7 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
       </div>
       <div className="flex flex-wrap gap-4 text-xs">{([['mathEnabled', '数学公式'], ['codeHighlight', '代码高亮'], ['codeWrap', '代码自动换行'], ['codeLineNumbers', '代码行号']] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2"><Switch aria-label={label} checked={draft.display[key]} onCheckedChange={(checked) => display(key, checked)} />{label}</label>)}</div>
       <label className="block space-y-1 text-xs">导出目录（可选）<div className="flex gap-2"><Input aria-label="聊天导出目录" value={draft.outputDirectory ?? ""} onChange={(event) => setDraft({ ...draft, outputDirectory: event.target.value || null })} placeholder="每次导出时选择位置" /><Button onClick={() => void chooseDirectory()}>选择文件夹</Button></div></label>
-      <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个助手。模型、提示词与上下文默认值用于新话题；已有话题保留创建时的设置。导出时仍可选择文件名和位置。</p>
+      <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个助手。模型、提示词、上下文与工具默认值用于新话题；已有话题保留创建时的设置，但在这里取消的工具对已有话题也立即停用。翻译不调用工具。导出时仍可选择文件名和位置。</p>
       {message && <p role="status" className="text-xs text-violet-200">{message}</p>}
       <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存助手设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === assistant.name ? `${draft.name} 副本` : draft.name })}>新建助手</Button>{assistant.id !== "default" && <Button onClick={() => setRemove(true)}>移除助手</Button>}</div>
       {remove && <div role="alert" className="space-y-2 text-xs text-amber-200"><p>移除这个助手？已有话题会保留在默认助手下。</p><Button onClick={() => void onRemove()}>确认移除助手</Button><Button className="ml-2" onClick={() => setRemove(false)}>保留助手</Button></div>}

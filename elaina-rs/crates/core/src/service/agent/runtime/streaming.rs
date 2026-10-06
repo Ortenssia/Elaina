@@ -110,16 +110,19 @@ pub(super) async fn collect_stream_turn(
     on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<CompletedStreamTurn> {
-    collect_stream_turn_with_heartbeat(stream, on_content, is_cancelled, None).await
+    collect_stream_turn_with_heartbeat(stream, on_content, is_cancelled, None, false).await
 }
 
 // Empty callback text is a flush tick only on the explicit entry. The legacy
 // collector never enables this timer and retains its original callback shape.
+// `content_before_tools` lets visible text precede a turn's tool calls; the
+// legacy collector refuses that, because its text is already spoken.
 pub(super) async fn collect_stream_turn_with_heartbeat(
     mut stream: std::pin::Pin<Box<dyn futures::Stream<Item = Result<ChatStreamEvent>> + Send>>,
     on_content: &mut (dyn FnMut(&str) -> Result<()> + Send),
     is_cancelled: &(dyn Fn() -> bool + Send + Sync),
     heartbeat: Option<std::time::Duration>,
+    content_before_tools: bool,
 ) -> Result<CompletedStreamTurn> {
     let headers_received = std::time::Instant::now();
     let mut first_event_logged = false;
@@ -214,7 +217,7 @@ pub(super) async fn collect_stream_turn_with_heartbeat(
                         "only choice 0 is supported, got {choice_index}"
                     )));
                 }
-                if disposition == StreamDisposition::Content {
+                if disposition == StreamDisposition::Content && !content_before_tools {
                     return Err(protocol_error(
                         "provider emitted tool-call deltas after visible content",
                     ));

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { StardustChat } from "../Service/useStardustChat";
 import { isStardustChatResponseActive, stardustChatSiblings, type StardustChatExchange as Exchange, type StardustChatResponseStatus, type StardustChatToolCall, type StardustChatToolStatus } from "../Service/stardustChatTypes";
 import { StardustLanguageLabel } from "../Service/stardustLanguages";
+import { stardustToolName } from "../Service/stardustTools";
 import type { StardustChatDisplay } from "../Service/stardustWorkspaceTypes";
 import StardustMessage from "./StardustMessage";
 import StardustContextCitations from "./StardustContextCitations";
@@ -26,7 +27,7 @@ const readable = (text: string) => { try { return JSON.stringify(JSON.parse(text
 function ToolCalls({ calls }: { calls: StardustChatToolCall[] }) {
   return <div data-stardust-tool-calls className="mb-3 space-y-1.5">
     {calls.map((call) => <Disclosure key={call.id} data-stardust-tool-call={call.id} data-tool-status={call.status} className="p-2.5 text-xs"
-      summary={<><span className="font-mono text-violet-200">{call.name.replace(/^capability\./, "")}</span> · <span className={call.status === "failed" || call.status === "denied" ? "text-rose-300" : call.status === "completed" ? "text-ink-muted" : "text-gold"}>{toolStatusLabels[call.status]}</span></>}>
+      summary={<><span className="text-violet-200">{stardustToolName(call.name, call.name.replace(/^capability\./, ""))}</span> · <span className={call.status === "failed" || call.status === "denied" ? "text-rose-300" : call.status === "completed" ? "text-ink-muted" : "text-gold"}>{toolStatusLabels[call.status]}</span></>}>
       <p className="mt-2 text-[10px] text-ink-subtle">参数</p>
       <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">{readable(call.arguments)}</pre>
       {(call.error || call.result) && <>

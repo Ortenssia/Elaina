@@ -181,6 +181,7 @@ impl AssistantCatalog {
         for workspace in &self.assistants {
             validate_directory(workspace.output_directory.as_deref())?;
             validate_models(&workspace.settings.models)?;
+            workspace.settings.validate_tools()?;
             let settings = &workspace.settings;
             const LANGUAGES: &[&str] = &[
                 "zh", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar",

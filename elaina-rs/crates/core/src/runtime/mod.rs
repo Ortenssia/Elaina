@@ -9,7 +9,7 @@ mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
 pub mod stardust;
-mod stardust_agent_tools;
+mod stardust_tools;
 mod stardust_code_host;
 #[cfg(test)]
 mod tests;

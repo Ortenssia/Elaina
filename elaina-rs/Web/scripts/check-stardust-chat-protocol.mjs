@@ -108,6 +108,26 @@ const terminal = { ...events.parseStardustChatEvent(envelope("a", 3, 21)), statu
 current = events.applyStardustChatEvent(current, terminal);
 assert.equal(events.applyStardustChatEvent(current, events.parseStardustChatEvent(envelope("a", 99, 99))), current, "Late event revived terminal response");
 
+// A tool event carries one call; a later version of a call replaces an earlier one.
+const toolEnvelope = (status = "running", seq = 0, revision = 22) => ({ source: "service.stardust.chat", target: "ui.frontend", correlation_id: "exchange", status: "delta", payload: {
+  owner: "stardust", workspace: "chat", event: "chat_tool_call", topic_id: "topic", exchange_id: "exchange", response_id: "a", revision,
+  tool_call: { id: "tool.1", callId: "c1", name: "capability.stardust_time", arguments: "{}", status, result: status === "completed" ? "noon" : "", error: null, seq, createdAt: "t" },
+} });
+for (const [name, mutate] of [
+  ["source", (e) => e.source = "engine.dialogue"], ["workspace", (e) => e.payload.workspace = "translation"],
+  ["phase", (e) => e.status = "finished"], ["event", (e) => e.payload.event = "chat_response_delta"],
+  ["correlation", (e) => e.correlation_id = "other"], ["status", (e) => e.payload.tool_call.status = "approved"],
+  ["sequence", (e) => e.payload.tool_call.seq = -1], ["name", (e) => e.payload.tool_call.name = ""],
+  ["call", (e) => e.payload.tool_call = []], ["revision", (e) => e.payload.revision = 0],
+]) { const bad = toolEnvelope(); mutate(bad); assert.equal(events.parseStardustChatToolEvent(bad), null, name + " tool event was trusted"); }
+assert.equal(events.parseStardustChatEvent(toolEnvelope()), null, "A tool event passed as a response event");
+let withTool = events.applyStardustChatToolEvent(current, events.parseStardustChatToolEvent(toolEnvelope()));
+withTool = events.applyStardustChatToolEvent(withTool, events.parseStardustChatToolEvent(toolEnvelope("completed", 1, 23)));
+assert.deepEqual(withTool.exchanges[0].responses[0].toolCalls.map((call) => [call.status, call.result]), [["completed", "noon"]]);
+assert.equal(withTool.revision, 23);
+assert.equal(events.applyStardustChatToolEvent(withTool, events.parseStardustChatToolEvent(toolEnvelope("running", 0, 24))), withTool, "An older call version replaced a newer one");
+assert.ok(!current.exchanges[0].responses[0].toolCalls, "The tool reducer mutated its input");
+
 const writes = [];
 const bus = load("../src/Service/commandBus.ts", (id) => {
   assert.equal(id, "@tauri-apps/api/core");
@@ -149,4 +169,4 @@ assert.deepEqual(writes.slice(13, 17).map((c) => c.payload), [
   { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange" },
 ], "Tree commands must name their node exactly");
 assert.deepEqual(writes[17].payload, { scope: "stardust_chat_search", query: "  raw  query " }, "Search sends the query as typed");
-console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, pinned order, reopen, raw drafts, tree commands, @ mentions and search");
+console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, tool call events, pinned order, reopen, raw drafts, tree commands, @ mentions and search");

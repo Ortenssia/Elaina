@@ -661,6 +661,23 @@ selected child, except an exchange whose answer is still to be chosen.
   or finishing an answer settles its open calls; tool calls never count as
   answers, branches or search hits. Readable exports name each call;
   JSON keeps the calls whole.
+- Chat settings may name built-in tools: `tools` (capability ids of the six
+  Stardust tools, each once), `searchRoute` (required when web search is
+  named; it must be a configured official DeepSeek provider, checked when an
+  assistant is saved and again with credentials at send) and `maxToolCalls`
+  (1–32, default 8). Each is omitted when empty or default. A chat topic's
+  answer may call the topic's tools that its assistant still allows;
+  translations never call tools. Its provider must stream tool calls
+  (OpenAI chat or Azure OpenAI), or the answer fails. Calls run under the
+  principal `agent.workbench.<assistant id>` through the governed capability
+  path, are re-checked against the running answer and the live assistant at
+  execution, and a failed call goes back to the model. Text the model writes
+  between rounds is kept, separated by a blank line; usage adds up over the
+  answer's requests.
+- `chat_tool_call` events (status `delta`, workspace `chat`) carry
+  `topic_id`, `exchange_id`, `response_id`, `revision` and `tool_call`, one
+  call as listed above, when it starts and when it settles. A view adds or
+  replaces the call by `id` when its `seq` is newer.
 
 `settings_read` scope `stardust_chat_search` with `query` (1–200 characters,
 at most 8 whitespace-separated terms) returns up to 50 messages of every

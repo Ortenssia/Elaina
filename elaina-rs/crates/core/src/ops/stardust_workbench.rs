@@ -1,6 +1,9 @@
 //! Hidden executable acceptance through the production Settings command path.
 //! Uses only the reliability harness's disposable root and loopback providers.
-use crate::domain::stardust::workbench::{ChatSendAccepted, ChatTopic};
+use crate::domain::stardust::workbench::{
+    ChatResponseStatus, ChatSendAccepted, ChatToolStatus, ChatTopic,
+};
+use crate::domain::stardust::workspaces::AssistantCatalog;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::runtime::AppRuntime;
@@ -210,6 +213,98 @@ pub(super) async fn answer_delta(
         .await
         .map_err(|_| AppError::Other("Loopback delivery did not finish".into()))?
         .map_err(|_| AppError::Other("Loopback delivery task stopped".into()))
+}
+/// Lets the default assistant's answers call `tools`.
+async fn allow_tools(runtime: &AppRuntime, tools: &[&str]) -> Result<()> {
+    let mut catalog: AssistantCatalog = serde_json::from_value(
+        command(
+            runtime,
+            CommandKind::SettingsRead,
+            json!({"scope":"stardust_assistants"}),
+        )
+        .await?,
+    )?;
+    let revision = catalog.revision;
+    let assistant = catalog
+        .assistants
+        .iter_mut()
+        .find(|assistant| assistant.id == "default")
+        .ok_or_else(|| AppError::Other("Default assistant missing".into()))?;
+    assistant.settings.tools = tools.iter().map(|tool| (*tool).to_string()).collect();
+    write(
+        runtime,
+        json!({"action":"stardust_assistants_save","catalog":catalog,"expected_revision":revision}),
+    )
+    .await?;
+    Ok(())
+}
+/// An answer calls the real time tool through the governed runtime host,
+/// then answers from its receipt.
+async fn tool_answer(runtime: &AppRuntime, server: &mut Server) -> Result<()> {
+    allow_tools(runtime, &["capability.stardust_time"]).await?;
+    let topic: ChatTopic = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_create","purpose":"chat","title":"Tool fixture","assistant_id":"default"}),
+        )
+        .await?,
+    )?;
+    require(
+        topic.settings.tools == ["capability.stardust_time"],
+        "a new topic did not capture its assistant's tools",
+    )?;
+    send(
+        runtime,
+        &topic.id,
+        "What time is it?",
+        json!([{"provider":"chat-fixture","model":"tool-model"}]),
+        Value::Null,
+    )
+    .await?;
+    let first = server.next().await?;
+    require(
+        first.body["tools"][0]["function"]["name"] == "stardust_time"
+            && first.body["tools"].as_array().map(Vec::len) == Some(1),
+        "the answer did not offer exactly its admitted tool",
+    )?;
+    answer_delta(
+        first,
+        json!({"tool_calls":[{"index":0,"id":"call-time","type":"function","function":{"name":"stardust_time","arguments":"{}"}}]}),
+        Some("tool_calls"),
+    )
+    .await?;
+    let second = server.next().await?;
+    require(
+        second.body["messages"]
+            .as_array()
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message["role"] == "tool"
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|content| content.contains("unixSeconds"))
+                })
+            }),
+        "the second request lacked the time tool's receipt",
+    )?;
+    answer(second, "It is now.").await?;
+    let done = settled(runtime, &topic.id).await?;
+    let response = &done.exchanges[0].responses[0];
+    require(
+        response.status == ChatResponseStatus::Completed
+            && response.text == "It is now."
+            && response.tool_calls.len() == 1
+            && response.tool_calls[0].status == ChatToolStatus::Completed
+            && response.tool_calls[0].result.contains("unixSeconds")
+            && response.usage.map(|usage| (usage.input_tokens, usage.total_tokens)) == Some((14, 20)),
+        "the tool answer, its stored call or its summed usage is wrong",
+    )?;
+    write(
+        runtime,
+        json!({"action":"stardust_chat_delete","topic_id":topic.id}),
+    )
+    .await?;
+    allow_tools(runtime, &[]).await
 }
 pub(super) async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
     let before = std::fs::read(path)?;
@@ -604,6 +699,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
                 .is_err(),
         "delete did not remove history",
     )?;
+    tool_answer(runtime, &mut server).await?;
     let memory_after = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
     require(
         memory_after["counts"]["security_audit_log"]
@@ -634,7 +730,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"built_in_tool_call":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }

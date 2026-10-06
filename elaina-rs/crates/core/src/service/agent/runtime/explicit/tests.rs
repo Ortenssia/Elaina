@@ -82,6 +82,7 @@ fn event_name(event: &ExplicitAgentEvent) -> &'static str {
         ExplicitAgentEvent::Proposal { .. } => "proposal",
         ExplicitAgentEvent::Attempt { .. } => "attempt",
         ExplicitAgentEvent::Receipt { .. } => "receipt",
+        ExplicitAgentEvent::Usage { .. } => "usage",
     }
 }
 
@@ -808,4 +809,102 @@ async fn content_flushes_on_heartbeat_and_cancels_a_stalled_stream() {
             .is_err()
     );
     server.abort();
+}
+
+#[tokio::test]
+async fn failure_feedback_returns_failures_to_the_model_and_reports_usage() {
+    let with_usage = |body: String, tokens: u64| {
+        body.replace(
+            "data: [DONE]",
+            &format!(
+                "data: {}\n\ndata: [DONE]",
+                json!({"choices":[],"usage":{"prompt_tokens":tokens}})
+            ),
+        )
+    };
+    let (client, http) = server(vec![
+        with_usage(tool_body(vec![call(0, "first", "{}")]), 1),
+        tool_body(vec![call(0, "second", "{}")]),
+        with_usage(final_body("done"), 3),
+    ])
+    .await;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let dispatch = move |_: &str, _: &str, _: &str| -> BoxFuture<'static, Result<String>> {
+        let attempt = counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if attempt == 0 {
+                Err(AppError::Api("connection reset".into()))
+            } else {
+                Err(AppError::Parse("bad arguments".into()))
+            }
+        })
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let saved = events.clone();
+    let journal = move |event: ExplicitAgentEvent| {
+        saved.lock().unwrap().push(event);
+        Ok(())
+    };
+    // A read-only tool's I/O failure has no effect to be unsure about.
+    let outcome = AgentRuntime::new(4, None, None, &[])
+        .with_failure_feedback(&["capability.stardust_time".into()])
+        .run_explicit_streaming(
+            &client,
+            &route(),
+            "owned",
+            &mut messages(),
+            Some(&tools()),
+            &dispatch,
+            &journal,
+            &ExplicitAgentCancellation::new(),
+            &ExplicitAgentLimits::default(),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.completed);
+    assert_eq!(outcome.stop_reason, None);
+    let events = events.lock().unwrap();
+    let statuses: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ExplicitAgentEvent::Receipt { receipt } => Some(receipt.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(statuses, [ToolStatus::Failed, ToolStatus::NeedsInput]);
+    let usage: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            ExplicitAgentEvent::Usage { reports } => reports[0]["prompt_tokens"].as_u64(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage, [1, 3], "usage is reported once per request that carried it");
+    let bodies = http.await.unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[1]["messages"].to_string().contains("connection reset"));
+
+    // Without the read-only mark the same failure stays uncertain and stops.
+    let (client, http) = server(vec![tool_body(vec![call(0, "one", "{}")])]).await;
+    let dispatch = |_: &str, _: &str, _: &str| -> BoxFuture<'static, Result<String>> {
+        Box::pin(async { Err(AppError::Api("connection reset".into())) })
+    };
+    let outcome = AgentRuntime::new(4, None, None, &[])
+        .with_failure_feedback(&[])
+        .run_explicit_streaming(
+            &client,
+            &route(),
+            "owned",
+            &mut messages(),
+            Some(&tools()),
+            &dispatch,
+            &|_| Ok(()),
+            &ExplicitAgentCancellation::new(),
+            &ExplicitAgentLimits::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason.as_deref(), Some("unknown_outcome"));
+    http.await.unwrap();
 }

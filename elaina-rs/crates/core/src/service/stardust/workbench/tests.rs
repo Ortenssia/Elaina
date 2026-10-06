@@ -302,7 +302,7 @@ pub(super) struct WorkbenchFixture {
     pub(super) store: Arc<PostgresWorkbenchRepository>,
     pub(super) service: Arc<WorkbenchChatService>,
     events: broadcast::Receiver<AppEvent>,
-    observed: Vec<Value>,
+    pub(super) observed: Vec<Value>,
 }
 
 impl WorkbenchFixture {
