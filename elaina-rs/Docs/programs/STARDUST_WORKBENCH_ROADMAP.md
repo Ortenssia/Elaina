@@ -638,6 +638,81 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): approve tool calls and offer plugin tools in chat`.
 
+### 0.5 Step 4: MCP Client
+
+Status: in progress (2026-10-06).
+
+Scope: MCP servers become a tool source: stored definitions, live
+connections over stdio and streamable HTTP, and their tools as grant-gated
+capabilities that chat answers call through step 3's approvals.
+
+Baseline: no MCP client; `rmcp` 3.5.1 offers the client, a child-process
+transport and a streamable HTTP client on reqwest 0.13 (the workspace uses
+0.12). Registered capabilities cannot be removed. The argument validator
+fails closed on unknown schema keywords, `format` and `$ref` included.
+`.env` is loaded into the process environment at start.
+
+Design:
+
+- Server definitions in PostgreSQL (migration 0014): a chosen id (a short
+  slug that becomes part of tool ids), name, enabled flag, call timeout
+  (1–600 s, default 60) and transport: stdio (command, arguments, working
+  directory, and environment entries that each name a process variable to
+  copy at launch; values are never stored) or HTTP (URL and an optional
+  variable that holds a bearer token). Saves are revision-checked.
+- `infra/mcp` is the platform helper: it resolves a stdio command on PATH
+  (Windows `.cmd` shims included), starts it in a Windows job object or a
+  Unix process group so its children end with it, keeps a bounded stderr
+  tail, shuts it down gracefully and then kills it; HTTP uses rmcp's
+  streamable HTTP client. A server reports `supported` (connected, every
+  tool usable), `degraded` (connected, some tools skipped),
+  `unsupported` (could not start or connect, with the reason) or
+  `disabled`.
+- `service/stardust/mcp.rs` owns the connections: enabled servers connect
+  in the background at start and after each save; disabling or deleting
+  disconnects. Calls are bounded by the timeout and results by 64 KiB; an
+  `isError` result is a failed call, a transport error an unknown outcome.
+- Tools register as `capability.mcp.<server>.<tool>` (valid characters,
+  unique), dangerous and grant-gated with `extra.mcp`; the registry gains
+  capability removal so a disconnect withdraws them. The chat tool catalog
+  lists them as source `mcp`. Tool annotations are hints and never make a
+  tool read-only. The validator also accepts the annotation keywords
+  `format` and `$comment`; tools whose schemas still use unsupported
+  keywords (such as `$ref`) are skipped and named in the server status.
+- Commands: `stardust_mcp_servers` (with status) and
+  `stardust_mcp_server_{create,save,delete,refresh}`.
+- Second commit, Web: a Workbench panel to add, edit, enable, refresh and
+  remove servers with their status and skipped tools; assistant settings
+  group MCP tools by server.
+- The debug executable's hidden `--mcp-fixture-server` flag serves a
+  fixture MCP server on stdio for the smoke; the smoke also runs a loopback
+  streamable HTTP fixture.
+
+Verification: repository, validation, name and conversion tests; a service
+test against an in-process fixture server (list, call, error result,
+timeout, disconnect withdrawing tools); the chat catalog; Web build and the
+suites for the panel; deploy and the smoke: a stdio and an HTTP server
+listed, a call approved once through a chat answer, disable and delete.
+
+Affected surfaces: `crates/core/Cargo.toml`, `migrations/postgres/0014_*`,
+`infra/mcp/`, `infra/database/postgres_workbench/mcp.rs`,
+`domain/stardust/mcp.rs`, `service/stardust/mcp.rs`,
+`runtime/{mcp_tools.rs,stardust_tools.rs,settings/mcp.rs}`,
+`interface/registry.rs`, `service/agent/tool_schema.rs`,
+`ops/stardust_workbench.rs`, `crates/tauri/src/main.rs`; Web command bus,
+types and the new panel; `BACKEND_PROTOCOL.md`, `CAPABILITY_INVENTORY.md`.
+
+Path/OS compatibility check: stdio commands go through the platform helper
+(PATH lookup, job object or process group); paths stay as entered.
+
+Startup sync plan: deploy after each commit's verification.
+
+Rollback/follow-up risks: stdio servers run with host privileges (each call
+needs an approval or a grant); reqwest 0.13 is built beside 0.12 for rmcp;
+arguments are stored as entered, so secrets belong in environment entries.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
