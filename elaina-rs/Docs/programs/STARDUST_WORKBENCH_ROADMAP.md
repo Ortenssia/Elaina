@@ -686,6 +686,61 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): search messages and open them from a command palette`.
 
+### 0.4 Step 8: Token Usage, Shortcuts And Acceptance
+
+Status: in progress (2026-10-06).
+
+Scope: provider-reported token usage per answer, keyboard shortcuts for
+the chat views, and an acceptance pass over 0.4.
+
+Baseline: the stream decoder already yields a `Usage` event when a provider
+sends usage, but the Workbench keeps only text deltas; the only shortcut is
+`Ctrl+K` (step 7). WebView2 browser accelerators stay enabled, so `Ctrl+R`
+style combinations would reload the window.
+
+Design:
+
+- Usage: `model_execution` gains a stream of text and usage pieces; the
+  answer worker keeps the last usage it saw and stores it with the finish.
+  Migration `0012_workbench_message_usage.sql` adds `usage JSONB` to
+  `workbench_messages`; `ChatResponse.usage` is `{inputTokens,
+  outputTokens, totalTokens}`, read from OpenAI-style `prompt_tokens` /
+  `completion_tokens` or native `input_tokens` / `output_tokens`, and absent
+  when the provider reports none. No request option is added, so providers
+  that report usage only on request (such as OpenAI's `stream_options`)
+  show none.
+- The answer header shows input and output tokens when present.
+- Shortcuts while a chat or translation view is shown (capture phase, so
+  they come before the window's Escape handling): `Ctrl+Shift+O` new topic,
+  `Shift+Esc` focus the composer, `Alt+R` regenerate the shown answer at
+  the end of the path, `Esc` stop all answers while any is streaming;
+  `⌘` replaces `Ctrl` on macOS. The palette lists them.
+- Acceptance: each 0.4 bullet is checked against the running app's suites
+  and the smoke, and gaps are recorded.
+
+Verification: repository, service and settings tests (usage stored on
+finish, both shapes, none when absent, export unchanged); the stream test
+for usage pieces; the chat suite for the usage display and each shortcut,
+including that a hidden chat view ignores them; Web build with all gates;
+`check:lumos-ui`; every Workbench suite; deploy and the smoke with usage
+from the loopback provider.
+
+Affected surfaces: the new migration; `service/model_execution.rs`,
+`service/stardust/workbench/chat.rs`, `infra/database/postgres_workbench/
+chat.rs`, `domain/stardust/workbench.rs`, `ops/stardust_workbench.rs`; Web
+`stardustChatTypes.ts`, `StardustChatExchange.tsx`,
+`StardustChatWorkspace.tsx`, new `Service/useStardustChatShortcuts.ts`,
+`StardustCommandPalette.tsx`; the chat suite; `BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: shortcut modifiers follow the platform.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: usage is informational and never limits a
+request; asking providers for usage is a follow-up.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
