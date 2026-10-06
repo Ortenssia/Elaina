@@ -657,6 +657,53 @@ Result, second commit (Web, 2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): manage MCP servers in the Workbench settings`.
 
+### 0.5 Step 5: Tools For One Turn
+
+Status: in progress (2026-10-06).
+
+Scope: the composer chooses which of the topic's tools the next answer may
+call, web search included; regenerating an answer keeps that turn's choice.
+Built-in, plugin and MCP tools already reach assistant settings (steps 2–4).
+
+Baseline: every answer of a chat topic offers all the topic's tools that
+its assistant still allows; there is no per-turn choice, and exchanges do
+not record one.
+
+Design:
+
+- `stardust_chat_send` takes optional `tools`: capability ids from the
+  topic's tools, each once. Absent offers all of them; an empty list asks
+  for an answer without tools. Translations refuse a choice.
+- The exchange stores the choice (migration 0015, `tool_choice` on input
+  rows, null when absent) and exposes it as `tools`; a regeneration offers
+  the stored choice, still narrowed to what the assistant allows.
+- The composer shows the topic's tools as chips above the input, all on by
+  default; turning one off applies to the following sends of that topic
+  until it is turned on again or the view reloads. Web search is one of the
+  chips.
+
+Verification: service tests (a narrowed send offers only the chosen tools,
+an empty choice offers none, regeneration repeats the choice, a tool
+outside the topic and a translation choice are refused); repository round
+trip; the chat protocol check for the payload; the chat suite for the chips
+and the payload; Web build; deploy and the smoke.
+
+Affected surfaces: `migrations/postgres/0015_*`,
+`postgres_workbench/chat.rs`, `domain/stardust/workbench.rs`,
+`service/stardust/workbench/chat.rs`, `runtime/settings/workbench.rs`;
+Web chat types, command bus, hook and composer; the chat suite and protocol
+check; `BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older executable ignores a stored choice, and
+its importer refuses a JSON export whose inputs carry `tools`; the chip
+state is not saved across reloads.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
