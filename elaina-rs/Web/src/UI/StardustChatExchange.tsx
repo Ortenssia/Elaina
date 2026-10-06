@@ -1,12 +1,13 @@
 import { useState } from "react";
 import type { StardustChat } from "../Service/useStardustChat";
-import { isStardustChatResponseActive, stardustChatSiblings, type StardustChatExchange as Exchange, type StardustChatResponseStatus } from "../Service/stardustChatTypes";
+import { isStardustChatResponseActive, stardustChatSiblings, type StardustChatExchange as Exchange, type StardustChatResponseStatus, type StardustChatToolCall, type StardustChatToolStatus } from "../Service/stardustChatTypes";
 import { StardustLanguageLabel } from "../Service/stardustLanguages";
 import type { StardustChatDisplay } from "../Service/stardustWorkspaceTypes";
 import StardustMessage from "./StardustMessage";
 import StardustContextCitations from "./StardustContextCitations";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/input";
+import { Disclosure } from "./ui/disclosure";
 
 /** 950, 1.2k, 18k */
 const tokens = (count: number) => count < 1000 ? String(count) : count < 10_000 ? `${(count / 1000).toFixed(1)}k` : `${Math.round(count / 1000)}k`;
@@ -14,6 +15,27 @@ const tokens = (count: number) => count < 1000 ? String(count) : count < 10_000 
 const statusLabels: Record<StardustChatResponseStatus, string> = {
   queued: "等待回答", running: "正在回答", completed: "已完成", failed: "回答失败", cancelled: "已停止", interrupted: "运行中断",
 };
+
+const toolStatusLabels: Record<StardustChatToolStatus, string> = {
+  running: "运行中", pending_approval: "等待批准", completed: "已完成", failed: "失败", denied: "已拒绝", cancelled: "已停止", interrupted: "已中断",
+};
+/** Arguments are JSON text; show them indented when they parse. */
+const readable = (text: string) => { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } };
+
+/** The calls an answer made, collapsed: name and status, then arguments and result. */
+function ToolCalls({ calls }: { calls: StardustChatToolCall[] }) {
+  return <div data-stardust-tool-calls className="mb-3 space-y-1.5">
+    {calls.map((call) => <Disclosure key={call.id} data-stardust-tool-call={call.id} data-tool-status={call.status} className="p-2.5 text-xs"
+      summary={<><span className="font-mono text-violet-200">{call.name.replace(/^capability\./, "")}</span> · <span className={call.status === "failed" || call.status === "denied" ? "text-rose-300" : call.status === "completed" ? "text-ink-muted" : "text-gold"}>{toolStatusLabels[call.status]}</span></>}>
+      <p className="mt-2 text-[10px] text-ink-subtle">参数</p>
+      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">{readable(call.arguments)}</pre>
+      {(call.error || call.result) && <>
+        <p className="mt-2 text-[10px] text-ink-subtle">{call.error ? "错误" : "结果"}</p>
+        <pre className={`mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] ${call.error ? "text-rose-300" : "text-ink-muted"}`}>{call.error ?? call.result}</pre>
+      </>}
+    </Disclosure>)}
+  </div>;
+}
 
 /** "‹ 2/3 ›" over the versions of one step; hidden when there is only one. */
 function Versions({ label, index, count, disabled, onMove }: { label: string; index: number; count: number; disabled: boolean; onMove: (offset: -1 | 1) => void }) {
@@ -91,6 +113,7 @@ export default function StardustChatExchange({ chat, exchange, display, busy }: 
               <span className={active ? "animate-pulse font-semibold text-violet-300" : response.status === "failed" ? "text-rose-300" : "text-zinc-400"}>{statusLabels[response.status]}</span>
             </span>
           </div>
+          {response.toolCalls?.length ? <ToolCalls calls={response.toolCalls} /> : null}
           <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} />
           {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
           {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。可以重新生成这个回答。</p>}

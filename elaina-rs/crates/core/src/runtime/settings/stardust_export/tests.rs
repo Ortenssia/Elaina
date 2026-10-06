@@ -81,3 +81,26 @@ fn readable_exports_follow_the_active_path_and_json_keeps_every_branch() {
     let (bytes, _, _) = chat_bytes(&topic, ChatExportFormat::Json).unwrap();
     assert!(String::from_utf8(bytes).unwrap().contains("ABANDONED_BRANCH_INPUT"));
 }
+#[test]
+fn readable_exports_name_each_tool_call_under_its_answer() {
+    let mut topic = topic();
+    topic.exchanges[0].responses[0].tool_calls = vec![ChatToolCall {
+        id: "tool".into(),
+        call_id: "c".into(),
+        name: "capability.stardust_web_search".into(),
+        arguments: "{}".into(),
+        status: ChatToolStatus::Completed,
+        result: "RAW_TOOL_RESULT".into(),
+        error: None,
+        seq: 1,
+        created_at: "now".into(),
+    }];
+    for format in [ChatExportFormat::Markdown, ChatExportFormat::Html] {
+        let (bytes, _, _) = chat_bytes(&topic, format).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("工具：stardust_web_search · completed"));
+        assert!(!text.contains("RAW_TOOL_RESULT"), "readable exports list calls, not raw results");
+    }
+    let (bytes, _, _) = chat_bytes(&topic, ChatExportFormat::Json).unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("RAW_TOOL_RESULT"));
+}

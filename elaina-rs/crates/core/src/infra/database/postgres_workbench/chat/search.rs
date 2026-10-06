@@ -21,7 +21,7 @@ impl PostgresWorkbenchRepository {
                         CASE WHEN m.role = 'assistant' THEN m.id END,
                         m.content, m.created_at
                  FROM workbench_messages m JOIN workbench_topics t ON t.id = m.topic_id
-                 WHERE m.content ILIKE ALL($1::text[])
+                 WHERE m.role IN ('user', 'assistant') AND m.content ILIKE ALL($1::text[])
                  ORDER BY m.created_at DESC, m.id DESC
                  LIMIT $2",
                 &[&patterns, &to_i64(limit as u64)?],

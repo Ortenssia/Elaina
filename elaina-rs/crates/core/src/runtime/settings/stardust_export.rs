@@ -1,6 +1,6 @@
 //! Export immutable authoritative snapshots; the desktop transport owns the
 //! native destination dialog and write. Browser callers may explicitly download.
-use crate::domain::stardust::workbench::ChatTopic;
+use crate::domain::stardust::workbench::{ChatToolCall, ChatTopic};
 use crate::interface::command::AppCommand;
 use crate::interface::stardust_export::{
     ChatExportFormat, StardustExportData, MAX_STARDUST_EXPORT_BYTES,
@@ -94,6 +94,14 @@ fn filename(title: &str, extension: &str) -> String {
     // A prefix also keeps Windows reserved device names from becoming paths.
     format!("Stardust-{safe}.{extension}")
 }
+/// "web_search · completed" for a call to `capability.web_search`.
+fn tool_line(call: &ChatToolCall) -> Result<String> {
+    Ok(format!(
+        "{} · {}",
+        call.name.strip_prefix("capability.").unwrap_or(&call.name),
+        serde_json::to_value(call.status)?.as_str().unwrap_or("unknown")
+    ))
+}
 fn chat_bytes(
     topic: &ChatTopic,
     format: ChatExportFormat,
@@ -133,6 +141,12 @@ fn chat_bytes(
                             ""
                         }
                     ))?;
+                    for call in &response.tool_calls {
+                        output.append(&format!("> 工具：{}\n", tool_line(call)?))?;
+                    }
+                    if !response.tool_calls.is_empty() {
+                        output.append("\n")?;
+                    }
                     output.append(&response.text)?;
                     output.append("\n\n")?;
                     if let Some(error) = &response.error {
@@ -169,7 +183,13 @@ fn chat_bytes(
                     if exchange.selected_response_id.as_deref() == Some(response.id.as_str()) {
                         output.append(" · 已选回复")?;
                     }
-                    output.append("</small><pre>")?;
+                    output.append("</small>")?;
+                    for call in &response.tool_calls {
+                        output.append("<p><small>工具：")?;
+                        output.html(&tool_line(call)?)?;
+                        output.append("</small></p>")?;
+                    }
+                    output.append("<pre>")?;
                     output.html(&response.text)?;
                     output.append("</pre>")?;
                     if let Some(error) = &response.error {

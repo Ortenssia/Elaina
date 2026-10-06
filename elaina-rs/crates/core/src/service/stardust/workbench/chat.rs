@@ -913,6 +913,7 @@ fn queued(id: &str, route: &ChatModelRoute) -> ChatResponse {
         seq: 0,
         selected_exchange_id: None,
         usage: None,
+        tool_calls: vec![],
     }
 }
 fn system_prompt(settings: &ChatSettings, languages: Option<&TranslationLanguages>) -> String {

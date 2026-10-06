@@ -656,7 +656,7 @@ columns or rows until step 6 retires the Agent store after its import.
 
 ### 0.5 Step 1: Tool Rows
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: storing and showing the tool calls of an answer. Nothing executes.
 
@@ -707,7 +707,23 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: an older executable fails to load a topic that
 holds tool rows (unknown role); none exist until step 2 runs tools.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: migration 0013 and the tool row model as designed; tool row
+  reads and writes in `postgres_workbench/chat/tools.rs` (results over
+  64 KiB are cut with a marker); a finished, stopped or interrupted answer
+  settles its open calls in the same transaction; summaries, the branch
+  fill, search and deletion distinguish roles; readable exports name each
+  call; the answer card lists calls with the `Disclosure` primitive.
+- Problems: none beyond confirming that a `CHECK ... IN (...)` passes on
+  NULL, so every role states `status IS NOT NULL` explicitly.
+- Verified: 692 `elaina-core` tests (new: order and single settlement,
+  answer stop/finish/recovery settling calls, round trip, search, shape
+  rule, delete; readable exports); chat suite (44 checks); resources,
+  workbench and agent suites; Web build; deploy; the smoke (`ok: true`);
+  the live database at 0013.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store and show the tool calls of an answer`.
 
 ## Friction Log
 

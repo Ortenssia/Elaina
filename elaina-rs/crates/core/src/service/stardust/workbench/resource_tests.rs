@@ -373,6 +373,7 @@ fn seed_selected_image(
                     seq: 2,
                     selected_exchange_id: None,
                     usage: None,
+                    tool_calls: vec![],
                 }],
                 selected_response_id: Some(format!("{}-seed-response", topic.id)),
                 created_at: chrono::Utc::now().to_rfc3339(),

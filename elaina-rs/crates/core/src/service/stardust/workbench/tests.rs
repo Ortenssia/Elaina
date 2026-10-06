@@ -721,6 +721,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                     seq: 3,
                     selected_exchange_id: None,
                     usage: None,
+                    tool_calls: vec![],
                 })
                 .collect(),
             },

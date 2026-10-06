@@ -27,6 +27,23 @@ export interface StardustChatResponse {
   selectedExchangeId?: string | null;
   /** Tokens the provider reported, if it reported any. */
   usage?: StardustChatTokenUsage | null;
+  /** The tools this answer called, in call order. */
+  toolCalls?: StardustChatToolCall[];
+}
+export type StardustChatToolStatus = "running" | "pending_approval" | "completed" | "failed" | "denied" | "cancelled" | "interrupted";
+export interface StardustChatToolCall {
+  id: string;
+  /** The provider's id for the call. */
+  callId: string;
+  /** The capability the call named. */
+  name: string;
+  /** The arguments as the model sent them (JSON text). */
+  arguments: string;
+  status: StardustChatToolStatus;
+  result: string;
+  error?: string | null;
+  seq: number;
+  createdAt: string;
 }
 interface StardustChatTokenUsage {
   inputTokens: number;

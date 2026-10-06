@@ -653,6 +653,14 @@ selected child, except an exchange whose answer is still to be chosen.
 - A finished answer carries `usage` (`{inputTokens, outputTokens,
   totalTokens}`) when its provider reported token counts in the stream,
   OpenAI-style or native; otherwise the field is absent.
+- An answer's `toolCalls` lists the tools it called, in call order:
+  `{id, callId, name, arguments, status, result, error, seq, createdAt}`,
+  where `name` is the capability id, `arguments` the model's JSON text and
+  `status` one of `running`, `pending_approval`, `completed`, `failed`,
+  `denied`, `cancelled`, `interrupted`. Results are kept to 64 KiB. Stopping
+  or finishing an answer settles its open calls; tool calls never count as
+  answers, branches or search hits. Readable exports name each call;
+  JSON keeps the calls whole.
 
 `settings_read` scope `stardust_chat_search` with `query` (1–200 characters,
 at most 8 whitespace-separated terms) returns up to 50 messages of every

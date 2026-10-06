@@ -11,8 +11,8 @@ use tokio_postgres::Row;
 
 use super::{from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository};
 use crate::domain::stardust::workbench::{
-    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatTokenUsage, ChatTopic,
-    ChatTopicSummary,
+    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatTokenUsage, ChatToolCall,
+    ChatTopic, ChatTopicSummary,
 };
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
@@ -20,7 +20,10 @@ use crate::{AppError, Result};
 #[cfg(test)]
 mod fixtures;
 mod search;
+mod tools;
 mod tree;
+
+pub use tools::MAX_TOOL_RESULT_BYTES;
 
 /// Conflict code when an exchange is appended against a stale topic revision.
 pub const TOPIC_REVISION_CONFLICT: &str = "WORKBENCH_TOPIC_REVISION_CONFLICT";
@@ -29,7 +32,7 @@ pub const PINNED_SET_CONFLICT: &str = "WORKBENCH_PINNED_SET_CONFLICT";
 pub const RESPONSE_INACTIVE: &str = "WORKBENCH_RESPONSE_INACTIVE";
 
 const MESSAGE_COLUMNS: &str = "id,role,parent_id,position,content,route,status,error,seq,\
-                               context,languages,selected_child_id,created_at,usage";
+                               context,languages,selected_child_id,created_at,usage,tool";
 const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq,selected_child_id,usage";
 
 /// One change applied to an active response.
@@ -118,7 +121,7 @@ impl PostgresWorkbenchRepository {
             .query(
                 "SELECT t.id,t.assistant_id,t.purpose,t.title,t.revision,t.created_at,t.updated_at,
                         count(m.id) FILTER (WHERE m.role='user'),
-                        count(m.id) FILTER (WHERE m.status IN ('queued','running')),
+                        count(m.id) FILTER (WHERE m.role='assistant' AND m.status IN ('queued','running')),
                         t.pinned_position,t.opened_at
                  FROM workbench_topics t LEFT JOIN workbench_messages m ON m.topic_id=t.id
                  GROUP BY t.id
@@ -368,6 +371,9 @@ impl PostgresWorkbenchRepository {
         }
         .ok_or_else(|| missing("response", response_id))?;
         let response = response_from_row(&row)?;
+        if !response.status.is_active() {
+            settle_open_tool_calls(&mut tx, &[response_id.to_string()], "interrupted", "The answer finished before this call did")?;
+        }
         if response.status == ChatResponseStatus::Completed {
             // A lone completed response is the natural continuation point.
             tx.execute(
@@ -415,6 +421,8 @@ impl PostgresWorkbenchRepository {
             .map(|row| (row.get(0), row.get(1)))
             .collect();
         cancelled.sort();
+        let ids: Vec<String> = cancelled.iter().map(|(_, id)| id.clone()).collect();
+        settle_open_tool_calls(&mut tx, &ids, "cancelled", "The answer was stopped")?;
         bump_revision(&mut tx, topic_id)?;
         let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
@@ -437,6 +445,7 @@ impl PostgresWorkbenchRepository {
                AND status IN ('queued','running')",
             &[&topic_id, &response_ids, &reason],
         )?;
+        settle_open_tool_calls(&mut tx, response_ids, "interrupted", reason)?;
         bump_revision(&mut tx, topic_id)?;
         let topic = load_topic(&mut tx, topic_id)?;
         tx.commit()?;
@@ -450,7 +459,7 @@ impl PostgresWorkbenchRepository {
         let mut tx = connection.transaction()?;
         let rows = tx.query(
             "UPDATE workbench_messages SET status='interrupted',error=$1,seq=seq+1
-             WHERE status IN ('queued','running') RETURNING topic_id",
+             WHERE status IN ('queued','running','pending_approval') RETURNING topic_id",
             &[&reason],
         )?;
         let mut topics: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
@@ -526,6 +535,21 @@ fn insert_exchange(
     Ok(())
 }
 
+/// Settles the running or pending tool calls of the given answers.
+fn settle_open_tool_calls(
+    tx: &mut PgTransaction<'_>,
+    response_ids: &[String],
+    status: &str,
+    reason: &str,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE workbench_messages SET status=$2,error=coalesce(error,$3),seq=seq+1
+         WHERE role='tool' AND parent_id = ANY($1) AND status IN ('running','pending_approval')",
+        &[&response_ids, &status, &reason],
+    )?;
+    Ok(())
+}
+
 fn insert_response(
     tx: &mut PgTransaction<'_>,
     topic_id: &str,
@@ -553,6 +577,9 @@ fn insert_response(
             &response.usage.as_ref().map(to_json).transpose()?,
         ],
     )?;
+    for (index, call) in response.tool_calls.iter().enumerate() {
+        tools::insert_tool_row(tx, topic_id, &response.id, to_i32(index)?, call)?;
+    }
     Ok(())
 }
 
@@ -590,6 +617,7 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
     )?;
     let mut exchanges: Vec<ChatExchange> = Vec::new();
     let mut responses: HashMap<String, Vec<ChatResponse>> = HashMap::new();
+    let mut tool_calls: HashMap<String, Vec<ChatToolCall>> = HashMap::new();
     // Rows arrive ordered by position, so each list is already in order.
     for row in &rows {
         match row.get::<_, &str>(1) {
@@ -614,7 +642,12 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
                     seq: to_u64(row.get(8))?,
                     selected_exchange_id: row.get(11),
                     usage: row.get::<_, Option<Value>>(13).map(from_json).transpose()?,
+                    tool_calls: Vec::new(),
                 })
+            }
+            "tool" => {
+                let parent: String = row.get(2);
+                tool_calls.entry(parent).or_default().push(tools::tool_from_row(row)?);
             }
             other => {
                 return Err(AppError::Database(format!(
@@ -625,10 +658,13 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
     }
     for exchange in &mut exchanges {
         exchange.responses = responses.remove(&exchange.id).unwrap_or_default();
+        for response in &mut exchange.responses {
+            response.tool_calls = tool_calls.remove(&response.id).unwrap_or_default();
+        }
     }
-    if !responses.is_empty() {
+    if !responses.is_empty() || !tool_calls.is_empty() {
         return Err(AppError::Database(format!(
-            "Topic '{id}' has responses whose parent is not one of its exchanges"
+            "Topic '{id}' has answers or tool calls whose parent is missing"
         )));
     }
     Ok(ChatTopic {
@@ -727,6 +763,7 @@ fn response_from_row(row: &Row) -> Result<ChatResponse> {
         seq: to_u64(row.get(5))?,
         selected_exchange_id: row.get(6),
         usage: row.get::<_, Option<Value>>(7).map(from_json).transpose()?,
+        tool_calls: Vec::new(),
     })
 }
 

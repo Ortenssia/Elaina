@@ -59,7 +59,7 @@ pub(super) fn fill_selected_branches(tx: &mut PgTransaction<'_>, topic_id: &str)
               WHERE c.parent_id = r.id AND c.role = 'user'
               ORDER BY c.position DESC, c.id DESC LIMIT 1)
          WHERE r.topic_id = $1 AND r.role = 'assistant' AND r.selected_child_id IS NULL
-           AND EXISTS (SELECT 1 FROM workbench_messages c WHERE c.parent_id = r.id)",
+           AND EXISTS (SELECT 1 FROM workbench_messages c WHERE c.parent_id = r.id AND c.role = 'user')",
         &[&topic_id],
     )?;
     tx.execute(
@@ -212,7 +212,7 @@ impl PostgresWorkbenchRepository {
         }
         let active = tx.query_opt(
             "SELECT 1 FROM workbench_messages
-             WHERE id = ANY($1) AND status IN ('queued','running') LIMIT 1",
+             WHERE id = ANY($1) AND status IN ('queued','running','pending_approval') LIMIT 1",
             &[&ids],
         )?;
         if active.is_some() {

@@ -222,6 +222,7 @@ mod tests {
                     seq: 2,
                     selected_exchange_id: None,
                     usage: None,
+                    tool_calls: vec![],
                 }],
                 selected_response_id: None,
                 created_at: "2026-10-01T00:00:00+00:00".into(),

@@ -32,6 +32,7 @@ pub(super) fn response(id: &str, status: ChatResponseStatus, text: &str) -> Chat
         seq: 0,
         selected_exchange_id: None,
         usage: None,
+        tool_calls: vec![],
     }
 }
 

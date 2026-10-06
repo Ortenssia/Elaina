@@ -141,6 +141,46 @@ pub struct ChatResponse {
     /// Tokens the provider reported for this answer, if it reported any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatTokenUsage>,
+    /// The tools this answer called, in call order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ChatToolCall>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatToolStatus {
+    Running,
+    /// Waiting for the user to allow or deny the call.
+    PendingApproval,
+    Completed,
+    Failed,
+    Denied,
+    Cancelled,
+    Interrupted,
+}
+impl ChatToolStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::PendingApproval)
+    }
+}
+/// One tool call an answer made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatToolCall {
+    pub id: String,
+    /// The provider's id for the call.
+    pub call_id: String,
+    /// The capability the call named.
+    pub name: String,
+    /// The arguments as the model sent them (JSON text).
+    pub arguments: String,
+    pub status: ChatToolStatus,
+    /// The tool's result once it ran.
+    #[serde(default)]
+    pub result: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub seq: u64,
+    pub created_at: String,
 }
 /// Tokens a provider reported for one answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
