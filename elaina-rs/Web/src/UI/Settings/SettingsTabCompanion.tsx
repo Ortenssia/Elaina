@@ -1,3 +1,4 @@
+import { Select } from "../ui/select";
 import type {
   CompanionConfig,
   CompanionExpansionBias,
@@ -53,17 +54,12 @@ export const SettingsTabCompanion = ({
         </p>
         <label className="mt-4 grid items-center gap-2 md:grid-cols-[150px_minmax(0,1fr)]">
           <span className="font-semibold text-[var(--elaina-text-main)]">内容展开倾向</span>
-          <select
+          <Select
             value={dialogue.expansionBias}
-            onChange={(event) => updateDialogue({
-              expansionBias: event.target.value as CompanionExpansionBias,
-            })}
+            onChange={(bias) => updateDialogue({ expansionBias: bias as CompanionExpansionBias })}
             className={inputClass}
-          >
-            <option value="concise">偏精炼</option>
-            <option value="balanced">自然平衡</option>
-            <option value="rich">偏丰富</option>
-          </select>
+            options={[{ value: "concise", label: "偏精炼" }, { value: "balanced", label: "自然平衡" }, { value: "rich", label: "偏丰富" }]}
+          />
         </label>
       </section>
 
@@ -104,31 +100,25 @@ export const SettingsTabCompanion = ({
             </label>
             <label className="space-y-1.5">
               <span className="font-semibold text-[var(--elaina-text-muted)]">主动互动回复</span>
-              <select
+              <Select
                 value={runtimeConfig.companion.roast.length}
-                onChange={(event) => onUpdateRoast({
-                  length: event.target.value as "short" | "medium" | "long",
-                })}
+                onChange={(length) => onUpdateRoast({ length: length as "short" | "medium" | "long" })}
                 className={inputClass}
-              >
-                <option value="short">简短</option>
-                <option value="medium">适中</option>
-                <option value="long">丰富</option>
-              </select>
+                options={[{ value: "short", label: "简短" }, { value: "medium", label: "适中" }, { value: "long", label: "丰富" }]}
+              />
             </label>
             <label className="space-y-1.5 md:col-span-2">
               <span className="font-semibold text-[var(--elaina-text-muted)]">主动话题研究</span>
-              <select
+              <Select
                 value={researchMode}
-                onChange={(event) => onUpdateProactiveTopicResearch(
-                  event.target.value as ProactiveTopicResearchMode,
-                )}
+                onChange={(mode) => onUpdateProactiveTopicResearch(mode as ProactiveTopicResearchMode)}
                 className={inputClass}
-              >
-                <option value="off">关闭（仅凭记忆与生活状态）</option>
-                <option value="search_only">仅一次搜索</option>
-                <option value="search_and_read">搜索并至多读取一页</option>
-              </select>
+                options={[
+                  { value: "off", label: "关闭（仅凭记忆与生活状态）" },
+                  { value: "search_only", label: "仅一次搜索" },
+                  { value: "search_and_read", label: "搜索并至多读取一页" },
+                ]}
+              />
             </label>
             <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3 md:col-span-3">
               <input

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -75,6 +75,10 @@ if (
   || !runtimeTypes.includes("speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2)")
 ) {
   fail("Stardust numeric settings are not normalized before the draft is saved");
+}
+// An open native <select> list is drawn by the system and ignores the theme.
+for (const name of [...readdirSync(join(root, "src/UI/Settings")).filter((file) => file.endsWith(".tsx")).map((file) => `src/UI/Settings/${file}`), "src/UI/SettingsPanel.tsx"]) {
+  if (/<select\b/.test(read(name))) fail(`${name} uses a native <select>; use the Select primitive`);
 }
 
 console.log("settings/Lumos ownership checks passed");

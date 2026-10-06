@@ -1,4 +1,5 @@
 import React from "react";
+import { Select } from "../ui/select";
 import type { AgentProfile, CapabilityDescriptor, ProviderDescriptor, SecurityGrant } from "../../Service/commandBus";
 import { commandBus } from "../../Service/commandBus";
 import { getCapabilityPresentation, type CapabilityPresentation } from "./capabilityPresentation";
@@ -251,15 +252,12 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
             </div>
           </div>
           {agents.length > 0 && (
-            <select
+            <Select
               value={selectedProfileId}
-              onChange={(e) => setSelectedProfileId(e.target.value)}
-              className="px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white text-xs"
-            >
-              {agents.map((a) => (
-                <option key={a.id} value={a.id}>{a.label}</option>
-              ))}
-            </select>
+              onChange={(id) => setSelectedProfileId(id)}
+              className="w-auto px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white text-xs"
+              options={agents.map((a) => ({ value: a.id, label: a.label }))}
+            />
           )}
         </div>
 
@@ -429,20 +427,17 @@ export const SettingsTabExtensions: React.FC<SettingsTabExtensionsProps> = ({
                   className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white flex-1"
                 />
               </div>
-              <select
+              <Select
                 value={agent.model_route}
-                onChange={(event) => {
+                onChange={(model_route) => {
                   const next = agents.slice();
-                  next[index] = { ...agent, model_route: event.target.value };
+                  next[index] = { ...agent, model_route };
                   updateAgents(next);
-                  saveAgentToBackend({ ...agent, model_route: event.target.value, updated_at: new Date().toISOString() });
+                  saveAgentToBackend({ ...agent, model_route, updated_at: new Date().toISOString() });
                 }}
-                className="min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white"
-              >
-                <option value="reason_primary">主思考</option>
-                <option value="reason_backup">备份思考</option>
-                <option value="vision_primary">视觉</option>
-              </select>
+                className="w-auto min-w-0 px-2 py-1.5 rounded bg-black/25 border border-[var(--elaina-border-glass)] text-white"
+                options={[{ value: "reason_primary", label: "主思考" }, { value: "reason_backup", label: "备份思考" }, { value: "vision_primary", label: "视觉" }]}
+              />
               <input
                 value={agent.allowed_capabilities.join(", ")}
                 onChange={(event) => {

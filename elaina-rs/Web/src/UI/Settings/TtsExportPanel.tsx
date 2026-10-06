@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Select } from "../ui/select";
 import { useTtsExport } from "../../Service/settings/ttsExport";
 import type { TtsModelCatalogEntry } from "../../Service/tts";
 import { settingsInput } from "./SettingsComponents";
@@ -21,9 +22,8 @@ export function TtsExportPanel({ catalog, selectedModel, onCatalogChange }: {
     <p className="my-2 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">将本地权重转换为当前语音后端可用的格式，保留原始文件与精度。转换使用 CPU，可能需要十多分钟；关闭设定书后会在后台继续，退出 Elaina 会停止。</p>
     {candidates.length > 0 ? <div className="flex flex-wrap gap-2">
       <label className="min-w-0 flex-1"><span className="sr-only">待转换权重</span>
-        <select aria-label="待转换权重" className={settingsInput} value={model} disabled={running || state.busy} onChange={event => setModel(event.target.value)}>
-          {candidates.map(id => <option key={id} value={id}>{id}</option>)}
-        </select></label>
+        <Select aria-label="待转换权重" className={settingsInput} value={model} disabled={running || state.busy} onChange={setModel}
+          options={candidates.map(id => ({ value: id, label: id }))} /></label>
       <button type="button" disabled={!model || running || state.busy} onClick={() => void state.start(model)}
         className="rounded-lg border border-[var(--elaina-gold)]/35 bg-[var(--elaina-gold)]/10 px-3 py-2 text-xs text-[var(--elaina-gold)] disabled:opacity-40">开始转换</button>
     </div> : <p className="text-[10px] text-[var(--elaina-text-muted)]">当前没有待转换的本地权重。</p>}

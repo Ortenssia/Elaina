@@ -531,7 +531,7 @@ Result (2026-10-06):
 
 ### 0.4 Follow-Up: Lumos Settings Selects
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: the drop-down lists of the settings window and the Lumos handbook,
 which still open the Windows system list (reported by the user).
@@ -571,7 +571,24 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: the primitive renders its list in a portal; the
 settings window must keep its own font and stacking for it.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: all 26 native selects of the settings window (one more than
+  counted) use the `Select` primitive with their field classes, ids, names,
+  titles and disabled options; former disabled first options became
+  placeholders. The boundary check rejects `<select` in `UI/Settings/` and
+  `SettingsPanel.tsx`.
+- Not changed: the Lumos handbook keeps its 3 native selects. It lives in
+  the click-through companion window, where only registered native hit
+  regions take input, and a portaled list would open outside them; it needs
+  its own in-surface list. The paused Stardust conversation and activity
+  panels keep theirs too.
+- Verified: the boundary check (negative-tested); `check:lumos-ui` (13,
+  with the TTS selection, settings budgets and TTS export checks now
+  driving the primitive) and `check:provider-setup`; Web build; a
+  screenshot of an open in-page list; deploy; the smoke (`ok: true`).
+- Startup sync result: deployed.
+- Commit: `fix(settings): replace native drop-down lists with the themed Select`.
 
 ## Friction Log
 

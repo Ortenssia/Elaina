@@ -1,4 +1,5 @@
 import { isDismissKey } from "../../Service/companionKeys";
+import { Select } from "../ui/select";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { ProviderApiField } from "./ProviderApiField";
@@ -104,13 +105,15 @@ export default function ProviderSetupWindow() {
           <p className="text-xs leading-relaxed text-[var(--elaina-text-muted)]">选择服务预设或接口类型，填写连接信息。添加后即可选择该供应商的模型。</p>
           <fieldset disabled={busy || !!pending.current || added} className="space-y-4 disabled:opacity-70">
             <label className="block"><span className="mb-2 block text-xs font-semibold">快速填写</span>
-              <select id="provider-preset" aria-label="服务预设" className={settingsInput} value={presetName} onChange={(event) => {
-                const preset = PROVIDER_PRESETS.find((entry) => entry.name === event.target.value);
-                if (!preset) return;
-                setPresetName(preset.name);
-                setName(preset.name);
-                setConfig({ ...config, api_type: preset.apiType, base_url: preset.baseUrl, api_key: "" });
-              }}><option value="" disabled>选择常用服务（可选）</option>{PROVIDER_PRESETS.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}</option>)}</select>
+              <Select id="provider-preset" aria-label="服务预设" className={settingsInput} value={presetName} placeholder="选择常用服务（可选）"
+                options={PROVIDER_PRESETS.map((preset) => ({ value: preset.name, label: preset.name }))}
+                onChange={(name) => {
+                  const preset = PROVIDER_PRESETS.find((entry) => entry.name === name);
+                  if (!preset) return;
+                  setPresetName(preset.name);
+                  setName(preset.name);
+                  setConfig({ ...config, api_type: preset.apiType, base_url: preset.baseUrl, api_key: "" });
+                }} />
               <span className="mt-1.5 block text-[10px] text-[var(--elaina-text-muted)]">预设填写名称、接口类型和地址，切换服务会清空已填密钥。</span>
             </label>
             <ProviderApiField id="provider-api-type" value={config.api_type} onChange={(value) => { setPresetName(""); setConfig(changeProviderApi(config, value)); }} />

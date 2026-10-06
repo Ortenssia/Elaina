@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Select } from "../ui/select";
 import type {
   EnvironmentStateSnapshot,
   InternalMonologueSnapshot,
@@ -150,21 +151,18 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
             <h3 className="mb-3 font-bold text-[var(--elaina-gold)]">角色表达边界</h3>
             <div className="grid items-center gap-3 md:grid-cols-[160px_minmax(0,1fr)]">
               <span className="text-[var(--elaina-text-muted)]">情绪表达风格</span>
-              <select
+              <Select
                 value={emotionStyle}
-                onChange={(event) => {
-                  const style = normalizeEmotionDecorationStyle(event.target.value);
+                onChange={(value) => {
+                  const style = normalizeEmotionDecorationStyle(value);
                   props.onUpdateCompanion({
                     emotion_decoration_style: style,
                     display_emotion_decoration: style !== "restrained",
                   });
                 }}
                 className={inputClass}
-              >
-                {EMOTION_DECORATION_STYLE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
+                options={EMOTION_DECORATION_STYLE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+              />
               <span className="text-[var(--elaina-text-muted)]">语音化内心</span>
               <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
                 <input

@@ -38,25 +38,26 @@ const selectTrigger=target=>typeof target==='string'?Array.from(document.querySe
 const optionsOf=async target=>{const t=selectTrigger(target);if(!t||t.disabled)return[];if(t.dataset.state!=='open'){t.click();await pause()}const list=Array.from(document.querySelectorAll('[role="option"]')).map(o=>({value:o.dataset.value,disabled:o.hasAttribute('data-disabled'),text:o.textContent,textContent:o.textContent}));(document.activeElement??document.body).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause();return list};
 const waitOptions=async(target,test,message='option condition timeout')=>{for(let i=0;i<90;i++){if(test(await optionsOf(target)))return;await pause()}throw Error(message+' '+String(test))};
 const pick=async(target,value)=>{const t=selectTrigger(target);if(!t)throw Error('missing select '+target);if(t.dataset.state!=='open')t.click();let option;for(let i=0;i<90&&!option;i++){await pause();option=Array.from(document.querySelectorAll('[role="option"]')).find(o=>o.dataset.value===value)}if(!option)throw Error('missing option '+value+' in '+target);option.click();await pause()};
-const select=name=>document.querySelector('select[name="'+name+'"]');
-const change=async(name,value)=>{const e=select(name);assert(e,'missing '+name);e.value=value;e.dispatchEvent(new Event('change',{bubbles:true}));await pause();};
+// Weight lists use the Select primitive: the trigger carries data-name and data-value.
+const valueOf=name=>selectTrigger(name)?.dataset.value;
+const optionOf=async(name,value)=>(await optionsOf(name)).find(o=>o.value===value);
 const activate=()=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='启动并应用'||b.textContent==='重新验证');
 (async()=>{
  await wait(()=>selectTrigger('tts_primary_model'));
  assert((await optionsOf('tts_primary_model')).length===2,'engine menu lists exactly the two engines');
  assert(!(await optionsOf('tts_primary_model')).some(o=>o.text.includes('Elaina/')),'weights leaked into category');
- assert(select('tts_primary_weight').selectedOptions[0].disabled,'stale ONNX weight selectable');
+ assert((await optionOf('tts_primary_weight',valueOf('tts_primary_weight')))?.disabled,'stale ONNX weight selectable');
  assert(activate().disabled,'stale weight can activate');
- await change('tts_primary_weight','Elaina/ready');assert(!activate().disabled,'exported weight blocked');activate().click();await pause();
+ await pick('tts_primary_weight','Elaina/ready');assert(!activate().disabled,'exported weight blocked');activate().click();await pause();
  assert(activations[0][1]==='Elaina/ready','concrete weight not sent');
  assert(config.tts_primary.model==='Elaina/unexported','draft saved before activation');
- stage='switch GPT';await pick('tts_primary_model','GPT-SoVITS-V2ProPlus');await wait(()=>select('tts_primary_gpt_weight'));
- assert(!select('tts_primary_weight'),'style weight leaked into GPT');
- await change('tts_primary_gpt_weight','b.ckpt');await change('tts_primary_sovits_weight','b.pth');activate().click();await pause();
+ stage='switch GPT';await pick('tts_primary_model','GPT-SoVITS-V2ProPlus');await wait(()=>selectTrigger('tts_primary_gpt_weight'));
+ assert(!selectTrigger('tts_primary_weight'),'style weight leaked into GPT');
+ await pick('tts_primary_gpt_weight','b.ckpt');await pick('tts_primary_sovits_weight','b.pth');activate().click();await pause();
  assert(activations[1][1]==='b.ckpt | b.pth','GPT weights not sent');
- stage='switch Style';await pick('tts_primary_model','Style-Bert-VITS2-JPEXTRA');await wait(()=>select('tts_primary_weight'));
- assert(select('tts_primary_weight').value==='Elaina/ready','switch used unavailable default');
- assert(Array.from(select('tts_primary_weight').options).find(o=>o.value==='Elaina/unexported').disabled,'unexported weight selectable after switch');
+ stage='switch Style';await pick('tts_primary_model','Style-Bert-VITS2-JPEXTRA');await wait(()=>selectTrigger('tts_primary_weight'));
+ assert(valueOf('tts_primary_weight')==='Elaina/ready','switch used unavailable default');
+ assert((await optionOf('tts_primary_weight','Elaina/unexported'))?.disabled,'unexported weight selectable after switch');
  const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:true,activations,checks:['engine category and nested weights','unexported weights disabled','stale activation prevented','valid weight dispatch','GPT pair selection','draft does not persist before activation']});document.body.append(p);
 })().catch(e=>{const p=document.createElement('pre');p.id='evidence';p.textContent=JSON.stringify({passed:false,error:String(e),stage,errors,body:document.body.innerText.slice(0,350)});document.body.append(p);});
 `);

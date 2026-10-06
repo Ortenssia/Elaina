@@ -1,4 +1,5 @@
 import React from "react";
+import { Select } from "../ui/select";
 import { MemoryJobsPanel } from "./MemoryJobsPanel";
 import type { ClearScopes, NewLoreDraft } from "../../Service/settingsTypes";
 
@@ -111,25 +112,27 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
           />
         </div>
         <div className="grid grid-cols-3 gap-2.5">
-          <select
+          <Select
             value={newLore.match_mode}
-            onChange={(e) => onSetNewLore({ ...newLore, match_mode: e.target.value })}
-            className={`${INPUT_CLASS} cursor-pointer`}
-          >
-            <option value="substring" className="bg-[var(--elaina-bg-surface)]">子串匹配</option>
-            <option value="word" className="bg-[var(--elaina-bg-surface)]">词边界</option>
-            <option value="regex" className="bg-[var(--elaina-bg-surface)]">正则</option>
-            <option value="exact" className="bg-[var(--elaina-bg-surface)]">精确</option>
-          </select>
-          <select
+            onChange={(match_mode) => onSetNewLore({ ...newLore, match_mode })}
+            className={INPUT_CLASS}
+            options={[
+              { value: "substring", label: "子串匹配" },
+              { value: "word", label: "词边界" },
+              { value: "regex", label: "正则" },
+              { value: "exact", label: "精确" },
+            ]}
+          />
+          <Select
             value={newLore.insertion_position}
-            onChange={(e) => onSetNewLore({ ...newLore, insertion_position: e.target.value })}
-            className={`${INPUT_CLASS} cursor-pointer`}
-          >
-            <option value="in_context" className="bg-[var(--elaina-bg-surface)]">上下文内</option>
-            <option value="before_system" className="bg-[var(--elaina-bg-surface)]">系统前</option>
-            <option value="after_system" className="bg-[var(--elaina-bg-surface)]">系统后</option>
-          </select>
+            onChange={(insertion_position) => onSetNewLore({ ...newLore, insertion_position })}
+            className={INPUT_CLASS}
+            options={[
+              { value: "in_context", label: "上下文内" },
+              { value: "before_system", label: "系统前" },
+              { value: "after_system", label: "系统后" },
+            ]}
+          />
           <input
             type="number"
             value={newLore.scan_depth}

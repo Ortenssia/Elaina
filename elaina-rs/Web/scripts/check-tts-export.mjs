@@ -49,7 +49,7 @@ const button=text=>Array.from(document.querySelectorAll('button')).find(b=>b.tex
 const progress=()=>document.querySelector('[role=progressbar]');
 (async()=>{
  await wait(()=>button('开始转换')&&reads>0&&listeners.size===1);
- assert(document.querySelector('[aria-label="待转换权重"]').value==='Elaina/new','wrong initial weight');
+ assert(document.querySelector('[aria-label="待转换权重"]').dataset.value==='Elaina/new','wrong initial weight');
  stage='start';button('开始转换').click();await wait(()=>starts===1&&progress()&&!button('取消转换').disabled);
  assert(button('开始转换').disabled,'duplicate conversion allowed');assert(progress().getAttribute('aria-valuetext')==='optimizing graph','late command ACK regressed progress');
  stage='reopen';document.getElementById('toggle').click();await wait(()=>!progress());assert(cancels===0,'closing settings cancelled runtime job');

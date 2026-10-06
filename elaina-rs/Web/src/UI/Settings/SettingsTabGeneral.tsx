@@ -1,4 +1,5 @@
 import { isComposingKey, isDismissKey } from "../../Service/companionKeys";
+import { Select } from "../ui/select";
 import React from "react";
 import { TtsExportPanel } from "./TtsExportPanel";
 import { ProviderApiField } from "./ProviderApiField";
@@ -398,13 +399,14 @@ const RouteCard: React.FC<RouteCardProps> = ({
         />
         {routeKey === "tts_primary" && <label className="col-span-full block min-w-0">
           <span className="mb-1 block text-[10px] font-bold text-[var(--elaina-gold)]/80">模型权重{styleCatalog?.runtime ? ` · ${styleCatalog.runtime === "onnx" ? "ONNX" : styleCatalog.runtime === "torch" ? "PyTorch" : "不可用"}` : ""}</span>
-          <select name={`${routeKey}_weight`} value={route.model} disabled={activationBusy} className={modelInputClass}
-            onChange={(event) => onUpdateRoute(routeKey, { model: event.target.value })}>
-            <option value="" disabled>请选择权重</option>
-            {!weightAvailable && route.model && <option value={route.model} disabled>{route.model}（当前后端不可用）</option>}
-            {styleCatalog?.models.map((model) => <option key={model} value={model}>{model}</option>)}
-            {(styleCatalog?.unavailable_models ?? []).filter((model) => model !== route.model).map((model) => <option key={model} value={model} disabled>{model}（尚未导出 ONNX）</option>)}
-          </select>
+          <Select name={`${routeKey}_weight`} value={route.model} disabled={activationBusy} className={modelInputClass} placeholder="请选择权重"
+            onChange={(model) => onUpdateRoute(routeKey, { model })}
+            options={[
+              ...(!weightAvailable && route.model ? [{ value: route.model, label: `${route.model}（当前后端不可用）`, disabled: true }] : []),
+              ...(styleCatalog?.models ?? []).map((model) => ({ value: model, label: model })),
+              ...(styleCatalog?.unavailable_models ?? []).filter((model) => model !== route.model)
+                .map((model) => ({ value: model, label: `${model}（尚未导出 ONNX）`, disabled: true })),
+            ]} />
           {!weightAvailable && <span className="mt-1 block text-[10px] text-amber-200">{styleCatalog?.unavailable_reason || "请先选择当前后端可用的权重，再启动并应用。"}</span>}
           {styleCatalog?.runtime === "onnx" && Boolean(styleCatalog.unavailable_models?.length) && <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">灰色权重尚未导出为 ONNX，当前后端无法加载。</span>}
         </label>}
@@ -414,19 +416,14 @@ const RouteCard: React.FC<RouteCardProps> = ({
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
               语音语言
             </span>
-            <select
+            <Select
               name={`${routeKey}_voice_language`}
               value={voiceLanguage || runtimeConfig?.companion.tts_speech_language || "ja"}
               disabled={activationBusy}
-              onChange={(e) => onVoiceLanguageChange?.(e.target.value)}
+              onChange={(language) => onVoiceLanguageChange?.(language)}
               className={modelInputClass}
-            >
-              {providerCap.normal_ui_languages.map((lang) => (
-                <option key={lang} value={lang}>
-                  {LANGUAGE_LABELS[lang] || lang}
-                </option>
-              ))}
-            </select>
+              options={providerCap.normal_ui_languages.map((lang) => ({ value: lang, label: LANGUAGE_LABELS[lang] || lang }))}
+            />
           </label>
         )}
         {routeKey === "tts_primary" && (
@@ -561,14 +558,15 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
           <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
             GPT 权重
           </span>
-          <select
+          <Select
             name={`${routeKey}_gpt_weight`}
             value={weights.gptWeight}
             disabled={activationBusy}
-            onChange={(e) =>
+            placeholder="请选择 GPT 权重"
+            onChange={(gptWeight) =>
               onUpdateRoute(routeKey, {
                 model: joinGptSovitsModel(
-                  e.target.value,
+                  gptWeight,
                   weights.sovitsWeight === "default"
                     ? (sovitsOpts[0] ?? "default")
                     : weights.sovitsWeight,
@@ -576,61 +574,45 @@ const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
               })
             }
             className={modelInputClass}
-          >
-            <option value="default" disabled>请选择 GPT 权重</option>
-            {gptOpts.map((g) => (
-              <option key={g} value={g}>
-                {g}
-              </option>
-            ))}
-          </select>
+            options={gptOpts.map((g) => ({ value: g, label: g }))}
+          />
         </label>
         <label className="min-w-0">
           <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
             SoVITS 权重
           </span>
-          <select
+          <Select
             name={`${routeKey}_sovits_weight`}
             value={weights.sovitsWeight}
             disabled={activationBusy}
-            onChange={(e) =>
+            placeholder="请选择 SoVITS 权重"
+            onChange={(sovitsWeight) =>
               onUpdateRoute(routeKey, {
                 model: joinGptSovitsModel(
                   weights.gptWeight === "default"
                     ? (gptOpts[0] ?? "default")
                     : weights.gptWeight,
-                  e.target.value,
+                  sovitsWeight,
                 ),
               })
             }
             className={modelInputClass}
-          >
-            <option value="default" disabled>请选择 SoVITS 权重</option>
-            {sovitsOpts.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
+            options={sovitsOpts.map((s) => ({ value: s, label: s }))}
+          />
         </label>
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
               语音语言
             </span>
-            <select
+            <Select
               name={`${routeKey}_voice_language`}
               value={voiceLanguage}
               disabled={activationBusy}
-              onChange={(e) => onVoiceLanguageChange(e.target.value)}
+              onChange={(language) => onVoiceLanguageChange(language)}
               className={modelInputClass}
-            >
-              {providerCap.normal_ui_languages.map((lang) => (
-                <option key={lang} value={lang}>
-                  {LANGUAGE_LABELS[lang] || lang}
-                </option>
-              ))}
-            </select>
+              options={providerCap.normal_ui_languages.map((lang) => ({ value: lang, label: LANGUAGE_LABELS[lang] || lang }))}
+            />
           </label>
         )}
         {routeKey === "tts_primary" && (
@@ -1061,26 +1043,18 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">输入与回应</div>
             <div className="grid grid-cols-[minmax(80px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">麦克风模式</div>
-              <select value={runtimeConfig.companion.mic_mode} onChange={(e) => onUpdateCompanion({ mic_mode: e.target.value })} className={modelInputClass}>
-                <option value="quick">快捷输入</option>
-                <option value="push_to_talk">按住说话</option>
-                <option value="continuous">持续聆听</option>
-              </select>
+              <Select value={runtimeConfig.companion.mic_mode} onChange={(mic_mode) => onUpdateCompanion({ mic_mode })} className={modelInputClass}
+                options={[{ value: "quick", label: "快捷输入" }, { value: "push_to_talk", label: "按住说话" }, { value: "continuous", label: "持续聆听" }]} />
               <div className="text-[var(--elaina-text-muted)]">显示模式</div>
-              <select
+              <Select
                 value={runtimeConfig.companion.response_display_mode || "instant"}
-                onChange={(e) => onUpdateCompanion({ response_display_mode: e.target.value })}
+                onChange={(response_display_mode) => onUpdateCompanion({ response_display_mode })}
                 className={modelInputClass}
-              >
-                <option value="instant">立刻显示气泡</option>
-                <option value="voice_sync">语音开始时显示气泡</option>
-              </select>
+                options={[{ value: "instant", label: "立刻显示气泡" }, { value: "voice_sync", label: "语音开始时显示气泡" }]}
+              />
               <div className="text-[var(--elaina-text-muted)]">交互语言</div>
-              <select value={runtimeConfig.companion.interaction_language} onChange={(e) => onUpdateCompanion({ interaction_language: e.target.value })} className={modelInputClass} title="控制气泡优先显示中文、日语或中日双语">
-                {INTERACTION_LANGUAGE_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
+              <Select value={runtimeConfig.companion.interaction_language} onChange={(interaction_language) => onUpdateCompanion({ interaction_language })} className={modelInputClass} title="控制气泡优先显示中文、日语或中日双语"
+                options={INTERACTION_LANGUAGE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
             </div>
           </div>
 
@@ -1088,16 +1062,13 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             <div className="text-xs font-bold text-[var(--elaina-text-main)] border-b border-[var(--elaina-border-glass)] pb-2">显示与 TTS 语言</div>
             <div className="grid grid-cols-[minmax(90px,auto)_1fr] gap-2.5 items-center">
               <div className="text-[var(--elaina-text-muted)]">气泡主语言</div>
-              <select
+              <Select
                 value={runtimeConfig.companion.display_primary_language || "zh"}
-                onChange={(e) => onUpdateCompanion({ display_primary_language: e.target.value })}
+                onChange={(display_primary_language) => onUpdateCompanion({ display_primary_language })}
                 className={modelInputClass}
                 title="气泡中主要显示的语言"
-              >
-                <option value="zh">中文</option>
-                <option value="ja">日本語</option>
-                <option value="en">English</option>
-              </select>
+                options={[{ value: "zh", label: "中文" }, { value: "ja", label: "日本語" }, { value: "en", label: "English" }]}
+              />
               <div className="text-[var(--elaina-text-muted)]">字幕开关</div>
               <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
                 <input
@@ -1108,17 +1079,14 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <span>显示第二语言字幕</span>
               </label>
               <div className="text-[var(--elaina-text-muted)]">字幕语言</div>
-              <select
+              <Select
                 value={runtimeConfig.companion.display_subtitle_language || "ja"}
-                onChange={(e) => onUpdateCompanion({ display_subtitle_language: e.target.value })}
+                onChange={(display_subtitle_language) => onUpdateCompanion({ display_subtitle_language })}
                 className={modelInputClass}
                 disabled={!(runtimeConfig.companion.display_subtitle_enabled ?? true)}
                 title="字幕显示的语言"
-              >
-                <option value="ja">日本語</option>
-                <option value="zh">中文</option>
-                <option value="en">English</option>
-              </select>
+                options={[{ value: "ja", label: "日本語" }, { value: "zh", label: "中文" }, { value: "en", label: "English" }]}
+              />
               <div className="text-[var(--elaina-text-muted)]">引擎回退</div>
               <label className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)]">
                 <input
@@ -1129,18 +1097,19 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 <span>TTS 主引擎失败时回退到备用引擎</span>
               </label>
               <div className="text-[var(--elaina-text-muted)]">引擎保温</div>
-              <select
+              <Select
                 value={String(runtimeConfig.companion.tts_idle_unload_minutes ?? 10)}
-                onChange={(e) => onUpdateCompanion({ tts_idle_unload_minutes: Number(e.target.value) })}
+                onChange={(minutes) => onUpdateCompanion({ tts_idle_unload_minutes: Number(minutes) })}
                 className={modelInputClass}
                 title="空闲多久后关闭语音引擎进程；引擎常驻时每个约占用数百 MB 到 1 GB 以上"
-              >
-                <option value="2">2 分钟（最省内存）</option>
-                <option value="5">5 分钟</option>
-                <option value="10">10 分钟（默认）</option>
-                <option value="30">30 分钟（切换更快）</option>
-                <option value="0">从不卸载（最省等待）</option>
-              </select>
+                options={[
+                  { value: "2", label: "2 分钟（最省内存）" },
+                  { value: "5", label: "5 分钟" },
+                  { value: "10", label: "10 分钟（默认）" },
+                  { value: "30", label: "30 分钟（切换更快）" },
+                  { value: "0", label: "从不卸载（最省等待）" },
+                ]}
+              />
             </div>
           </div>
 
@@ -1152,16 +1121,13 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
               <div className="text-[var(--elaina-text-muted)]">会话 ID</div>
               <input value={runtimeConfig.companion.session_id} onChange={(e) => onUpdateCompanion({ session_id: e.target.value })} className={modelInputClass} placeholder="例如 default" title="记忆会话 ID，不同 ID 会分开保存对话上下文" />
               <div className="text-[var(--elaina-text-muted)]">看板娘清晰度</div>
-              <select
-                value={normalizeMascotRenderScale(runtimeConfig.companion.mascot_render_scale)}
-                onChange={(e) => onUpdateCompanion({ mascot_render_scale: Number(e.target.value) })}
+              <Select
+                value={String(normalizeMascotRenderScale(runtimeConfig.companion.mascot_render_scale))}
+                onChange={(scale) => onUpdateCompanion({ mascot_render_scale: Number(scale) })}
                 className={modelInputClass}
                 title="控制 Canvas 渲染分辨率上限；更高档位会增加显存与合成负载"
-              >
-                <option value={2}>清晰 (2.0x，默认)</option>
-                <option value={2.5}>超清 (2.5x)</option>
-                <option value={3}>极致 (3.0x)</option>
-              </select>
+                options={[{ value: "2", label: "清晰 (2.0x，默认)" }, { value: "2.5", label: "超清 (2.5x)" }, { value: "3", label: "极致 (3.0x)" }]}
+              />
             </div>
           </div>
 
@@ -1177,20 +1143,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 主界面默认使用整个桌面工作区。拖动看板娘或界面内空白处移动整组内容；解锁布局后可在整个工作区摆放组件。还原为普通窗口后可拖动窗口边缘调整大小。在看板娘或空白处滚动滚轮，可整体缩放看板娘、气泡和按钮；缩放时浮现大小滑条，停止操作两秒后自动隐藏。尺寸自动记忆。
               </div>
               <label htmlFor="companion-escape-action" className="text-[var(--elaina-text-muted)]">Esc 最外层操作</label>
-              <select id="companion-escape-action" name="companion_escape_action"
+              <Select id="companion-escape-action" name="companion_escape_action"
                 value={runtimeConfig.companion.escape_action ?? "minimize"}
-                onChange={(e) => onUpdateCompanion({ escape_action: e.target.value as "minimize" | "hide" })}
-                className={modelInputClass}>
-                <option value="minimize">最小化窗口</option>
-                <option value="hide">隐藏到托盘</option>
-              </select>
+                onChange={(action) => onUpdateCompanion({ escape_action: action as "minimize" | "hide" })}
+                className={modelInputClass}
+                options={[{ value: "minimize", label: "最小化窗口" }, { value: "hide", label: "隐藏到托盘" }]} />
               <div className="col-span-2 text-[var(--elaina-text-muted)]">Ctrl＋Space 呼唤伊蕾娜；Esc 逐层收起。输入框内 ↑／↓ 选择历史文本。</div>
               <div className="text-[var(--elaina-text-muted)]">Linux 模式</div>
-              <select value={runtimeConfig.companion.linux_window_mode || "desktop_overlay"} onChange={(e) => onUpdateCompanion({ linux_window_mode: e.target.value })} className={modelInputClass}>
-                <option value="desktop_overlay">桌面画布模式</option>
-                <option value="normal_window">普通窗口模式</option>
-                <option value="diagnostic_safe">安全诊断模式</option>
-              </select>
+              <Select value={runtimeConfig.companion.linux_window_mode || "desktop_overlay"} onChange={(linux_window_mode) => onUpdateCompanion({ linux_window_mode })} className={modelInputClass}
+                options={[{ value: "desktop_overlay", label: "桌面画布模式" }, { value: "normal_window", label: "普通窗口模式" }, { value: "diagnostic_safe", label: "安全诊断模式" }]} />
             </div>
           </div>
           <NavigationEditor navigationProps={navigationProps} />

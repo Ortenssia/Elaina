@@ -1,4 +1,5 @@
 import React from "react";
+import { Select } from "../ui/select";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { CharacterSummary } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
@@ -192,17 +193,15 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
             <p className="text-xs text-[var(--elaina-text-muted)]">正在扫描衣柜...</p>
           </div>
         ) : (
-          <select
+          <Select
             value={selectedSkinPath}
-            onChange={(e) => handleSkinSelect(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 cursor-pointer"
-          >
-            {skins.map((skin) => (
-              <option key={skin.path} value={skin.path} className="bg-[var(--elaina-bg-surface)] text-[var(--elaina-text-main)]">
-                {skin.name} {skin.path === currentSkinPath && wardrobeStatus === "committed" ? "(当前装扮)" : ""}
-              </option>
-            ))}
-          </select>
+            onChange={(path) => handleSkinSelect(path)}
+            className="w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+            options={skins.map((skin) => ({
+              value: skin.path,
+              label: `${skin.name}${skin.path === currentSkinPath && wardrobeStatus === "committed" ? " (当前装扮)" : ""}`,
+            }))}
+          />
         )}
       </div>
 
@@ -289,18 +288,13 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
             <div className="flex flex-col gap-2.5 mt-2.5 pl-1">
               <div className="flex flex-col gap-1">
                 <label className="text-[10px] text-[var(--elaina-text-muted)]">默认语音情绪</label>
-                <select
+                <Select
                   value={profileDraft.voice?.default_mood ?? "Neutral"}
-                  onChange={(e) => onUpdateProfileVoiceDraft?.({ default_mood: e.target.value })}
+                  onChange={(default_mood) => onUpdateProfileVoiceDraft?.({ default_mood })}
                   disabled={profileEditorDisabled}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 cursor-pointer"
-                >
-                  {SUPPORTED_MOODS.map((mood) => (
-                    <option key={mood} value={mood} className="bg-[var(--elaina-bg-surface)] text-[var(--elaina-text-main)]">
-                      {mood}
-                    </option>
-                  ))}
-                </select>
+                  className="w-full px-2 py-1.5 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+                  options={SUPPORTED_MOODS.map((mood) => ({ value: mood, label: mood }))}
+                />
               </div>
 
               <div className="flex flex-col gap-1">
