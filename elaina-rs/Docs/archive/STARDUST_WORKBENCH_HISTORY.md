@@ -2062,3 +2062,171 @@ Result (2026-10-06):
   `tool_approvals_and_grants`).
 - Startup sync result: deployed.
 - Commit: `feat(workbench): approve tool calls and offer plugin tools in chat`.
+
+### 0.5 Step 4: MCP Client
+
+Status: complete (2026-10-06).
+
+Scope: MCP servers become a tool source: stored definitions, live
+connections over stdio and streamable HTTP, and their tools as grant-gated
+capabilities that chat answers call through step 3's approvals.
+
+Baseline: no MCP client; `rmcp` 3.5.1 offers the client, a child-process
+transport and a streamable HTTP client on reqwest 0.13 (the workspace uses
+0.12). Registered capabilities cannot be removed. The argument validator
+fails closed on unknown schema keywords, `format` and `$ref` included.
+`.env` is loaded into the process environment at start.
+
+Design:
+
+- Server definitions in PostgreSQL (migration 0014): a chosen id (a short
+  slug that becomes part of tool ids), name, enabled flag, call timeout
+  (1–600 s, default 60) and transport: stdio (command, arguments, working
+  directory, and environment entries that each name a process variable to
+  copy at launch; values are never stored) or HTTP (URL and an optional
+  variable that holds a bearer token). Saves are revision-checked.
+- `infra/mcp` is the platform helper: it resolves a stdio command on PATH
+  (Windows `.cmd` shims included), starts it in a Windows job object or a
+  Unix process group so its children end with it, keeps a bounded stderr
+  tail, shuts it down gracefully and then kills it; HTTP uses rmcp's
+  streamable HTTP client. A server reports `supported` (connected, every
+  tool usable), `degraded` (connected, some tools skipped),
+  `unsupported` (could not start or connect, with the reason) or
+  `disabled`.
+- `service/stardust/mcp.rs` owns the connections: enabled servers connect
+  in the background at start and after each save; disabling or deleting
+  disconnects. Calls are bounded by the timeout and results by 64 KiB; an
+  `isError` result is a failed call, a transport error an unknown outcome.
+- Tools register as `capability.mcp.<server>.<tool>` (valid characters,
+  unique), dangerous and grant-gated with `extra.mcp`; the registry gains
+  capability removal so a disconnect withdraws them. The chat tool catalog
+  lists them as source `mcp`. Tool annotations are hints and never make a
+  tool read-only. The validator also accepts the annotation keywords
+  `format` and `$comment`; tools whose schemas still use unsupported
+  keywords (such as `$ref`) are skipped and named in the server status.
+- Commands: `stardust_mcp_servers` (with status) and
+  `stardust_mcp_server_{create,save,delete,refresh}`.
+- Second commit, Web: a Workbench panel to add, edit, enable, refresh and
+  remove servers with their status and skipped tools; assistant settings
+  group MCP tools by server.
+- The debug executable's hidden `--mcp-fixture-server` flag serves a
+  fixture MCP server on stdio for the smoke; the smoke also runs a loopback
+  streamable HTTP fixture.
+
+Verification: repository, validation, name and conversion tests; a service
+test against an in-process fixture server (list, call, error result,
+timeout, disconnect withdrawing tools); the chat catalog; Web build and the
+suites for the panel; deploy and the smoke: a stdio and an HTTP server
+listed, a call approved once through a chat answer, disable and delete.
+
+Affected surfaces: `crates/core/Cargo.toml`, `migrations/postgres/0014_*`,
+`infra/mcp/`, `infra/database/postgres_workbench/mcp.rs`,
+`domain/stardust/mcp.rs`, `service/stardust/mcp.rs`,
+`runtime/{mcp_tools.rs,stardust_tools.rs,settings/mcp.rs}`,
+`interface/registry.rs`, `service/agent/tool_schema.rs`,
+`ops/stardust_workbench.rs`, `crates/tauri/src/main.rs`; Web command bus,
+types and the new panel; `BACKEND_PROTOCOL.md`, `CAPABILITY_INVENTORY.md`.
+
+Path/OS compatibility check: stdio commands go through the platform helper
+(PATH lookup, job object or process group); paths stay as entered.
+
+Startup sync plan: deploy after each commit's verification.
+
+Rollback/follow-up risks: stdio servers run with host privileges (each call
+needs an approval or a grant); reqwest 0.13 is built beside 0.12 for rmcp;
+arguments are stored as entered, so secrets belong in environment entries.
+
+Result, first commit (backend, 2026-10-06):
+
+- Changed: as designed. rmcp connects with discovery first and falls back
+  to `initialize`. A stdio server's environment is cleared to a short list
+  of system variables plus its named ones, so `.env` keys never reach a
+  server by default. The validator gains an up-front schema check.
+- Problems: none; the stdio and HTTP fixtures worked on the first smoke.
+- Verified: 711 `elaina-core` tests (new: definitions, repository, schema
+  check, receipts, environment isolation, an in-process fixture session,
+  the service registering, renaming, timing out, disabling, refreshing and
+  deleting); deploy; the smoke (`ok: true`, `mcp_servers`: this executable
+  as a stdio server, a loopback HTTP server with a bearer token, a wrong
+  token refused, a tool approved once in a chat answer, disable and delete),
+  with no fixture process left afterwards.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): connect MCP servers as a tool source`.
+
+Result, second commit (Web, 2026-10-06):
+
+- Changed: the global settings page gains an MCP section (add, edit stdio
+  or HTTP with environment references, enable, reconnect, delete; status,
+  tool count, skipped tools and errors, read again while connecting);
+  assistant settings group tools under plugins and each MCP server and
+  explain a chosen tool that is unavailable. The fixture server moved from
+  `ops` to `infra::mcp::fixture`.
+- Problems: the first commit kept the fixture in `ops`, which a service
+  test imported; the core-boundary gate (run by the Web build, which that
+  commit skipped) rejected it, so the first commit's tree fails that gate.
+- Verified: 711 `elaina-core` tests; chat protocol check (MCP payloads);
+  workbench suite (the MCP flow), chat (48 checks, MCP grouping),
+  resources, agent, drawing, code, Lumos UI and provider setup suites; Web
+  build with all gates; deploy; the smoke (`ok: true`, `mcp_servers`).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): manage MCP servers in the Workbench settings`.
+
+### 0.5 Step 5: Tools For One Turn
+
+Status: complete (2026-10-07).
+
+Scope: the composer chooses which of the topic's tools the next answer may
+call, web search included; regenerating an answer keeps that turn's choice.
+Built-in, plugin and MCP tools already reach assistant settings (steps 2–4).
+
+Baseline: every answer of a chat topic offers all the topic's tools that
+its assistant still allows; there is no per-turn choice, and exchanges do
+not record one.
+
+Design:
+
+- `stardust_chat_send` takes optional `tools`: capability ids from the
+  topic's tools, each once. Absent offers all of them; an empty list asks
+  for an answer without tools. Translations refuse a choice.
+- The exchange stores the choice (migration 0015, `tool_choice` on input
+  rows, null when absent) and exposes it as `tools`; a regeneration offers
+  the stored choice, still narrowed to what the assistant allows.
+- The composer shows the topic's tools as chips above the input, all on by
+  default; turning one off applies to the following sends of that topic
+  until it is turned on again or the view reloads. Web search is one of the
+  chips.
+
+Verification: service tests (a narrowed send offers only the chosen tools,
+an empty choice offers none, regeneration repeats the choice, a tool
+outside the topic and a translation choice are refused); repository round
+trip; the chat protocol check for the payload; the chat suite for the chips
+and the payload; Web build; deploy and the smoke.
+
+Affected surfaces: `migrations/postgres/0015_*`,
+`postgres_workbench/chat.rs`, `domain/stardust/workbench.rs`,
+`service/stardust/workbench/chat.rs`, `runtime/settings/workbench.rs`;
+Web chat types, command bus, hook and composer; the chat suite and protocol
+check; `BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older executable ignores a stored choice, and
+its importer refuses a JSON export whose inputs carry `tools`; the chip
+state is not saved across reloads.
+
+Result (2026-10-07):
+
+- Changed: as designed. A choice is checked against the topic's tools when
+  the answer is admitted, so a bad choice stores nothing. The view checks
+  that the acknowledged exchange carries the choice it sent.
+- Problems: none.
+- Verified: 712 `elaina-core` tests (new: a narrowed turn, its
+  regeneration, an empty choice, refused choices); chat protocol check
+  (an empty choice passes through); chat suite (49 checks: chips, the sent
+  choice, all on sending none); workbench, resources, agent and Lumos UI
+  suites; Web build; deploy; the smoke (`ok: true`); the live database at
+  0015.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): choose the tools of each chat turn`.

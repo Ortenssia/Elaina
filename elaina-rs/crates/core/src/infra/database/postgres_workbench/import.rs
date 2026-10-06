@@ -90,7 +90,7 @@ impl PostgresWorkbenchRepository {
         Ok(report)
     }
 
-    fn topic_exists(&self, id: &str) -> Result<bool> {
+    pub(super) fn topic_exists(&self, id: &str) -> Result<bool> {
         Ok(self
             .database
             .connection()?
@@ -101,7 +101,7 @@ impl PostgresWorkbenchRepository {
     /// A topic's workspace may have been removed before the import. Its owner
     /// becomes an archived assistant so the topic keeps its owner id and shows
     /// under the default workspace. Returns whether an owner was created.
-    fn ensure_import_owner(&self, id: &str) -> Result<bool> {
+    pub(super) fn ensure_import_owner(&self, id: &str) -> Result<bool> {
         let now = chrono::Utc::now().to_rfc3339();
         let created = self.database.connection()?.execute(
             "INSERT INTO workbench_assistants

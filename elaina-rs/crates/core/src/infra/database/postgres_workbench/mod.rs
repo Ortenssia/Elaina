@@ -5,6 +5,7 @@
 //! repository owns. Every mutation runs in one transaction together with its
 //! revision bump.
 
+pub mod agent_import;
 pub mod assistants;
 pub mod blobs;
 pub mod chat;
