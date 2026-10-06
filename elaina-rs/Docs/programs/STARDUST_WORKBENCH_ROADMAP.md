@@ -724,6 +724,51 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): render the active branch with version switchers`.
 
+### 0.4 Step 6: `@` Models
+
+Status: in progress (2026-10-06).
+
+Scope: choosing the models of the next turn from the composer.
+
+Baseline: the next turn's models (one to four) are chosen only in the
+parameter panel's "下一次回答使用的模型" section; their answers already arrive
+as siblings and one is chosen explicitly (steps 4 and 5).
+
+Design:
+
+- Typing `@` at the start of the input or after whitespace opens a `cmdk`
+  list above the composer, filtered by the text after `@`; Enter or a click
+  adds the model and removes the `@` text, Escape closes and keeps it. An
+  "@ 模型" button opens the same list.
+- The composer shows the next turn's models as chips with a remove button.
+  At most four; a model already chosen is disabled; a model without text
+  generation shows its warning. Chips and the panel picker edit the same
+  state, so both stay in step.
+- A pure `findStardustMention(text, caret)` in `Service/stardustMention.ts`
+  finds the active `@` query; `StardustModelMention.tsx` holds the chips and
+  the list.
+
+Verification: the chat protocol check for the mention helper (start of
+input, after a space or newline, not inside a word such as an e-mail, a CJK
+query, the caret before the end); the chat suite for opening, filtering,
+adding with Enter, removing chips, the four-model limit, duplicates,
+Escape, the button and a send carrying the chips in order; Web build with
+all gates; a screenshot; deploy and the reliability smoke.
+
+Affected surfaces: Web `package.json` (`cmdk`), new
+`Service/stardustMention.ts` and `UI/StardustModelMention.tsx`,
+`StardustChatWorkspace.tsx`; `check-stardust-chat.mjs`,
+`check-stardust-chat-protocol.mjs`.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an input method composing text must not trigger
+the list; the composer ignores keys while composing.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
