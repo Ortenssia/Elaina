@@ -481,283 +481,42 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
 
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
-when this file nears its 800-line cap; all 0.3 records and 0.4 steps 1–5 are
-there.
+when this file nears its 800-line cap; all 0.3 and 0.4 records are there.
 
-### 0.4 Plan: Conversation Core
+### 0.4 Follow-Up: Test Database Connections
 
-Status: complete (2026-10-06) with step 8's acceptance pass; neither 0.3.0
-nor 0.4.0 is released (the user deferred releases).
+Status: in progress (2026-10-06).
 
-Baseline (inspected 2026-10-06):
+Scope: full parallel `elaina-core` test runs that fail to create a test
+schema.
 
-- Storage is already a tree: `workbench_messages` rows link through
-  `parent_id`; an exchange continues one response through
-  `parent_response_id`, and the responses of one exchange are siblings (one per
-  model). `workbench_assistants` holds settings, display preferences and the
-  output directory; every topic has an assistant.
-- The protocol and UI still speak of chat workspaces (`stardust_chat_workspaces`,
-  `ChatWorkspace`, "聊天区") and threads; 0.3 step 2 deferred the rename.
-- The conversation view renders every exchange of a topic in order and
-  continues from the last exchange's selected response. There is no branch
-  view, regenerate, edit-and-resend, message delete, topic pin or order, draft
-  restore, search, command palette, list virtualization or token usage.
-- Navigation inside 魔女工坊 is the header area select and tool menu.
+Baseline: a run reproduced `53300 remaining connection slots are reserved
+for roles with the SUPERUSER attribute` with 105 connections against
+`max_connections = 100`. Every isolated test database opens its whole pool
+of four connections at once, while most tests use one; sixteen test
+threads therefore reach the limit. Failed runs also leave `elaina_test_*`
+schemas behind (four found).
 
-Steps (each: plan record, verify, update the record, commit; deploy and the
-reliability smoke after every step that changes the app):
+Design: the pool gets a lazy constructor whose slots start empty and
+connect on first use (the existing reconnect path); isolated test databases
+use it, so a test holds only the connections it uses. Production keeps the
+eager pool, which fails fast at startup. Leftover schemas are reported to
+the user, not dropped.
 
-1. **Assistants by name.** `ChatWorkspace` becomes `Assistant` in the domain,
-   service, protocol (`BACKEND_PROTOCOL.md`), frontend types, hooks and copy;
-   threads become topics. Behavior does not change.
-2. **Workshop layout.** Inside 魔女工坊 a narrow icon rail (from the module
-   registry) replaces the header select and tool menu; the chat view becomes
-   assistant and topic sidebar | conversation | collapsible right panel
-   (assistant parameters). Radix tooltip, dropdown and dialog primitives
-   arrive with their first users.
-3. **Topic management.** Migration: topic pin and order and a saved draft;
-   create, rename, delete, pin and reorder topics under an assistant; reopen
-   the last topic per assistant and restore unsent drafts after a restart.
-4. **Message tree operations.** Regenerate (a new sibling response), edit and
-   resend (a new sibling exchange under the same parent), choose the active
-   child of a response, delete a message with its subtree; the topic carries
-   its active path. Repository, service and protocol, with tests.
-5. **Branch view.** The conversation renders the active path with a branch
-   switcher and the step 4 actions; `react-virtuoso` virtualizes the list;
-   streaming appends without layout jumps.
-6. **`@` models.** A `cmdk` combobox in the composer picks the models of one
-   turn; their answers arrive as siblings and one is chosen explicitly.
-7. **Search and command palette.** A trigram index over message text, a
-   search scope and `Ctrl+K` (`cmdk`): registry commands, topics and message
-   hits; opening a hit switches to its branch and scrolls to it.
-8. **Token usage and shortcuts.** Provider-reported usage is stored per
-   response and shown; keyboard shortcuts for new topic, palette, composer
-   focus, regenerate and stop. Acceptance pass over 0.4.
+Verification: the pool's reconnect test plus a lazy-pool test (no
+connection before the first checkout, capacity still four); five full
+parallel `elaina-core` runs with the peak connection count sampled.
 
-Verification: `cargo check --workspace --tests`; focused `elaina-core` tests on
-isolated schemas; Web build with all gates; the chat, message and workbench
-suites updated as the UI changes (plus `check:lumos-ui` where shared controls
-change); deploy; the reliability smoke with Workbench flags extended per step.
-Visual layout and ergonomics are judged by the user.
+Affected surfaces: `crates/core/src/infra/database/postgres.rs`.
 
-Rollback/follow-up risks: steps 2 and 5 rewrite most of the chat view, so the
-rendered chat suite is rewritten with them; migrations only add columns or
-indexes and an older executable ignores them.
+Path/OS compatibility check: none.
 
-### 0.4 Step 6: `@` Models
+Startup sync plan: none; tests only.
 
-Status: complete (2026-10-06).
+Rollback/follow-up risks: a test that needs four simultaneous connections
+still gets them, now opened on demand.
 
-Scope: choosing the models of the next turn from the composer.
-
-Baseline: the next turn's models (one to four) are chosen only in the
-parameter panel's "下一次回答使用的模型" section; their answers already arrive
-as siblings and one is chosen explicitly (steps 4 and 5).
-
-Design:
-
-- Typing `@` at the start of the input or after whitespace opens a `cmdk`
-  list above the composer, filtered by the text after `@`; Enter or a click
-  adds the model and removes the `@` text, Escape closes and keeps it. An
-  "@ 模型" button opens the same list.
-- The composer shows the next turn's models as chips with a remove button.
-  At most four; a model already chosen is disabled; a model without text
-  generation shows its warning. Chips and the panel picker edit the same
-  state, so both stay in step.
-- A pure `findStardustMention(text, caret)` in `Service/stardustMention.ts`
-  finds the active `@` query; `StardustModelMention.tsx` holds the chips and
-  the list.
-
-Verification: the chat protocol check for the mention helper (start of
-input, after a space or newline, not inside a word such as an e-mail, a CJK
-query, the caret before the end); the chat suite for opening, filtering,
-adding with Enter, removing chips, the four-model limit, duplicates,
-Escape, the button and a send carrying the chips in order; Web build with
-all gates; a screenshot; deploy and the reliability smoke.
-
-Affected surfaces: Web `package.json` (`cmdk`), new
-`Service/stardustMention.ts` and `UI/StardustModelMention.tsx`,
-`StardustChatWorkspace.tsx`; `check-stardust-chat.mjs`,
-`check-stardust-chat-protocol.mjs`.
-
-Path/OS compatibility check: no paths or platform behavior.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: an input method composing text must not trigger
-the list; the composer ignores keys while composing.
-
-Result (2026-10-06):
-
-- Changed: `Service/stardustMention.ts` (find, remove and insert a mention)
-  and `UI/StardustModelMention.tsx`: a hook that follows the textarea's
-  input and caret (paused while an input method composes) and takes its
-  arrow, Enter, Tab and Escape keys while the list is open, the chips with
-  the "@ 模型" button, and a `cmdk` list with controlled selection. Focus
-  stays in the textarea, so the list is filtered by the typed query rather
-  than a `cmdk` input; a dismissed mention stays closed until its `@` goes.
-- Problems: none beyond test escaping (a quoted selector in the suite).
-- Verified: chat protocol check (mention helpers); chat suite (40 checks,
-  two consecutive passes) with filtering, keys, Escape, the button, the
-  limit, duplicates, panel sync and the sent order; message, resources and
-  workbench suites; Web build with all gates; screenshots of the open list
-  and the chips; knip (nothing new); deploy; the smoke (`ok: true`).
-- Startup sync result: deployed.
-- Commit: `feat(workbench): choose the next turn's models with @`.
-
-### 0.4 Step 7: Search And Command Palette
-
-Status: complete (2026-10-06).
-
-Scope: searching every chat and translation message, and a `Ctrl+K`
-palette that opens modules, topics and message hits.
-
-Baseline: `pg_trgm` is installed (migration 0001) and resource chunks are
-searched with trigram-indexed `LIKE`; messages have no search; topics are
-reached only through the topic list of the selected assistant; nothing
-opens a given exchange.
-
-Design:
-
-- Migration `0011_workbench_message_search.sql`: a trigram GIN index on
-  `workbench_messages.content`.
-- Repository and service: `search_messages` returns hits whose text
-  contains every whitespace-separated term, case-insensitively (`ILIKE ALL`,
-  `%` and `_` escaped), newest first, at most 50: topic, title, purpose,
-  assistant, exchange, the response for an answer, a snippet around the
-  first match and the time. A query is 1–200 characters and 1–8 terms.
-  Scope `settings_read` `stardust_chat_search` (`query`).
-- Web: `StardustCommandPalette.tsx` (`cmdk` dialog) opened by `Ctrl+K`
-  anywhere in the Stardust window: modules from the registry, topics of
-  every assistant by title, and message hits (debounced, from two
-  characters). Opening a topic or a hit hands a request to the chat or
-  translation view through `Service/stardustChatOpen.ts`; the view selects
-  the assistant, then the topic, then the hit's branch (`select_branch`, or
-  `select_response` for an answer), scrolls to the exchange and marks it
-  briefly. Navigation locks still apply.
-
-Verification: repository tests (all terms, case, escaped wildcards, CJK,
-both roles, order and limit), service validation; the chat protocol check
-for the scope; the chat suite for `Ctrl+K`, module navigation, opening a
-topic of another assistant, and a message hit on another branch of the long
-topic opening scrolled to and marked; Web build with all gates; a
-screenshot; deploy and the reliability smoke with a search through the
-runtime path.
-
-Affected surfaces: the new migration;
-`infra/database/postgres_workbench/chat.rs` (or a `chat/search.rs` child),
-`service/stardust/workbench/chat.rs`, `runtime/settings/workbench.rs`,
-`domain/stardust/workbench.rs`, `ops/stardust_workbench.rs`; Web
-`commandBus.ts`, `stardustChatTypes.ts`, new `Service/stardustChatOpen.ts`
-and `UI/stardust/StardustCommandPalette.tsx`, `DialoguePlatform.tsx`,
-`StardustChatWorkspace.tsx`, `StardustChatTimeline.tsx`,
-`useStardustChat.ts`; the chat suites; `BACKEND_PROTOCOL.md` section 12.3.
-
-Path/OS compatibility check: no paths or platform behavior; `Ctrl+K` is
-also `⌘K` on macOS.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: trigram search finds substrings, not meanings;
-very short or very common terms are slow on large histories, so a query
-needs two characters before the palette searches.
-
-Result (2026-10-06):
-
-- Changed: migration 0011; `chat/search.rs`, the domain hit and snippet,
-  `escape_like` shared with resources; the service query rules and scope.
-  Web: the palette and header button, `ui/command.tsx` (styled `cmdk`
-  parts, also used by the `@` list now), the `stardustChatOpen` hand-off,
-  the view's assistant switch (once; a failed switch drops the request),
-  the hook's `open` and `focus`, and the timeline's scroll and mark.
-- Problems: the platform check rejects per-view class constants, hence the
-  primitive; `cmdk` showed "nothing found" beside force-mounted hits; the
-  portaled dialog lost the frame's font. Step 5's variable rename had also
-  rewritten a typed string in the chat suite, found here and restored.
-- Verified: 685 `elaina-core` tests (new: literal and case-insensitive
-  terms, both roles, order, limit, snippets, query rules); chat protocol
-  check; chat suite (42 checks, three passes) with `Ctrl+K`, modules, an
-  off-path hit, a deep hit scrolled to and marked, Escape and assistant
-  switches both ways; message, resources and workbench suites; Web build;
-  screenshots; knip; deploy; the smoke with a search (`ok: true`); the
-  live database at 0011.
-- Remaining risks: full parallel `elaina-core` runs occasionally fail to
-  create a test schema (connection limit); single reruns pass.
-- Startup sync result: deployed.
-- Commit: `feat(workbench): search messages and open them from a command palette`.
-
-### 0.4 Step 8: Token Usage, Shortcuts And Acceptance
-
-Status: complete (2026-10-06).
-
-Scope: provider-reported token usage per answer, keyboard shortcuts for
-the chat views, and an acceptance pass over 0.4.
-
-Baseline: the stream decoder already yields a `Usage` event when a provider
-sends usage, but the Workbench keeps only text deltas; the only shortcut is
-`Ctrl+K` (step 7). WebView2 browser accelerators stay enabled, so `Ctrl+R`
-style combinations would reload the window.
-
-Design:
-
-- Usage: `model_execution` gains a stream of text and usage pieces; the
-  answer worker keeps the last usage it saw and stores it with the finish.
-  Migration `0012_workbench_message_usage.sql` adds `usage JSONB` to
-  `workbench_messages`; `ChatResponse.usage` is `{inputTokens,
-  outputTokens, totalTokens}`, read from OpenAI-style `prompt_tokens` /
-  `completion_tokens` or native `input_tokens` / `output_tokens`, and absent
-  when the provider reports none. No request option is added, so providers
-  that report usage only on request (such as OpenAI's `stream_options`)
-  show none.
-- The answer header shows input and output tokens when present.
-- Shortcuts while a chat or translation view is shown (capture phase, so
-  they come before the window's Escape handling): `Ctrl+Shift+O` new topic,
-  `Shift+Esc` focus the composer, `Alt+R` regenerate the shown answer at
-  the end of the path, `Esc` stop all answers while any is streaming;
-  `⌘` replaces `Ctrl` on macOS. The palette lists them.
-- Acceptance: each 0.4 bullet is checked against the running app's suites
-  and the smoke, and gaps are recorded.
-
-Verification: repository, service and settings tests (usage stored on
-finish, both shapes, none when absent, export unchanged); the stream test
-for usage pieces; the chat suite for the usage display and each shortcut,
-including that a hidden chat view ignores them; Web build with all gates;
-`check:lumos-ui`; every Workbench suite; deploy and the smoke with usage
-from the loopback provider.
-
-Affected surfaces: the new migration; `service/model_execution.rs`,
-`service/stardust/workbench/chat.rs`, `infra/database/postgres_workbench/
-chat.rs`, `domain/stardust/workbench.rs`, `ops/stardust_workbench.rs`; Web
-`stardustChatTypes.ts`, `StardustChatExchange.tsx`,
-`StardustChatWorkspace.tsx`, new `Service/useStardustChatShortcuts.ts`,
-`StardustCommandPalette.tsx`; the chat suite; `BACKEND_PROTOCOL.md`.
-
-Path/OS compatibility check: shortcut modifiers follow the platform.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: usage is informational and never limits a
-request; asking providers for usage is a follow-up.
-
-Result (2026-10-06):
-
-- Changed: migration 0012, `ChatTokenUsage` (both report shapes, later
-  fields win), `model_execution::stream_chat_pieces`, usage stored with the
-  finish; the answer header's `↑ ↓` counts; `useStardustChatShortcuts`
-  (capture phase, shown view only, idle while a menu, dialog or `cmdk`
-  list is open) and the palette's shortcut line.
-- 0.4 acceptance: rail and topic management (steps 2–3), message tree,
-  branch view and `@` answers with explicit choice (4–6), search and
-  palette (7), virtualized streaming list, usage and shortcuts (5, 8) each
-  have suite checks and smoke flags. Gaps: usage only from providers that
-  send it unasked; shortcuts and layout in the real WebView2 window are for
-  the user to judge; headless Edge is still broken, so suites use Chrome.
-- Verified: 687 `elaina-core` tests; chat suite (43 checks); resources,
-  workbench, drawing, agent and code suites; `check:lumos-ui`; Web build;
-  knip (baseline); deploy; the smoke (`ok: true`, usage, search and tree
-  flags); the live database at 0012.
-- Startup sync result: deployed.
-- Commit: `feat(workbench): show reported token usage and add chat shortcuts`.
+Result: pending.
 
 ## Friction Log
 
