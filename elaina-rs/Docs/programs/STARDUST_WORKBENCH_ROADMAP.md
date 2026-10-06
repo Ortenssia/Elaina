@@ -725,6 +725,75 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): store and show the tool calls of an answer`.
 
+### 0.5 Step 2: Built-In Tools In Chat
+
+Status: in progress (2026-10-06).
+
+Scope: chat answers call the six built-in Stardust tools through the
+governed capability path, with their calls stored as tool rows.
+
+Baseline: the six tools (`capability.stardust_time`, `..._list_sources`,
+`..._read_source`, `..._search_knowledge`, `..._read_webpage`,
+`..._web_search`) are registered by `runtime/stardust_agent_tools.rs`; each
+execution consumes a one-shot binding validated against an Agent task
+record, and runs through `dispatch_scoped_capability` (allow-list,
+`SecurityGuard`, audit). Their schemas live in `service/stardust/agent`.
+`AgentRuntime::run_explicit_streaming` runs the tool loop and reports
+content, proposals, attempts and receipts; it drops token usage. Chat
+answers stream text only.
+
+Design:
+
+- Shared catalog: tool ids, names, descriptions, schemas and the search
+  route rule move to `service/stardust/tools.rs`, used by the Agent until
+  step 6 and by chat.
+- One tool host (`runtime/stardust_tools.rs`, from the Agent host): a
+  binding names its owner, an Agent task or a chat answer. A chat binding
+  is valid only while its tool row runs under that answer, the tool was
+  admitted for the answer and the live assistant still allows it. Chat
+  calls run as principal `agent.workbench.<assistant id>`.
+- `ChatSettings` gains `tools` (built-in ids for now), `searchRoute`
+  (required by web search, official DeepSeek as in the Agent) and
+  `maxToolRounds` (1–32, default 8); topics capture them like their models.
+- The answer worker runs the explicit loop when its topic admits tools:
+  content goes through the existing delta path, each proposal starts a tool
+  row, each receipt settles it (`Succeeded` completed, `Failed` and
+  `NeedsInput` failed, `PendingApproval` waiting, `UnknownOutcome`
+  interrupted, `NotExecuted` cancelled), and a `chat_tool_call` event tells
+  the view to re-read. The loop also reports each request's usage, which
+  adds up into the answer's usage. A route that cannot call tools fails the
+  answer with a clear message. Translation topics never call tools.
+- Web: the assistant settings list the built-in tools with a search route
+  and a round limit; the view re-reads its topic on `chat_tool_call`.
+  Choosing plugin and MCP tools and per-turn toggles stay for step 5.
+
+Verification: service tests with a fixture provider that answers with a
+tool call and then text (rows, the second request carrying the receipt,
+usage added up, a revoked tool refused, an unadmitted tool name refused);
+settings validation tests; the Agent tests unchanged; the chat protocol
+check for the event; the chat suite for the settings and a tool answer;
+Web build with all gates; deploy and the reliability smoke with a time
+tool call through the runtime path.
+
+Affected surfaces: `service/stardust/{tools.rs,agent/service.rs}`,
+`service/stardust/workbench/chat.rs`, `service/agent/runtime/{journal,
+explicit}.rs`, `runtime/stardust_tools.rs` (renamed),
+`domain/stardust/workbench.rs`, `runtime/settings/workbench.rs`,
+`ops/stardust_workbench.rs`; Web `stardustChatTypes.ts`,
+`stardustChatEvents.ts`, `useStardustChat.ts`,
+`StardustAssistantSettings.tsx`; the chat suite and protocol check;
+`BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: tools reach files of the user's sources and the
+network; only the six read-only tools are admitted in this step, each
+bound to one running answer.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
