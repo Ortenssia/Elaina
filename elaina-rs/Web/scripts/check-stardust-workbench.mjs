@@ -100,7 +100,15 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
 const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(args.event===event)await callbacks.get(args.handler)?.({event,id,payload})};
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
-const nav=id=>{const element=document.querySelector('[data-stardust-navigation="'+id+'"]');const menu=element?.closest('[data-stardust-tool-menu]');if(menu)menu.open=true;return element};
+const nav=id=>{const element=document.querySelector('[data-stardust-navigation="'+id+'"]');return element};
+const AREA_OF={chat:'workshop',translation:'workshop',drawing:'workshop',agent:'workshop',code:'workshop',files:'workshop',knowledge:'workshop',notes:'workshop',settings:'workshop',conversation:'turbulence',activities:'turbulence'};
+// Navigate like a user: the rail inside 魔女工坊, back buttons elsewhere, area cards from home.
+const go=async id=>{
+ await pause();
+ if(!nav(id)&&id==='home'){for(let i=0;i<3&&!document.querySelector('[data-stardust-area-card]');i++){const back=document.querySelector('[data-conversation-navigation="back"]');if(!back)break;back.click();await pause()}return}
+ if(!nav(id)&&AREA_OF[id]){if(!document.querySelector('[data-stardust-area-card]'))await go('home');document.querySelector('[data-stardust-area-card="'+AREA_OF[id]+'"]')?.click();await wait(()=>nav(id))}
+ nav(id).click()
+};
 const close=()=>document.querySelector('[data-conversation-navigation="close"]');
 const field=label=>document.querySelector('[aria-label="'+label+'"]');
 const btn=text=>Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()===text);
@@ -108,7 +116,7 @@ const input=async(label,value)=>{const e=field(label);assert(e,'missing '+label)
 const choose=pick;
 const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接口模型"] span')).some(e=>e.textContent===id);
 (async()=>{
- await wait(()=>nav('settings'),'real App platform routing');
+ await wait(()=>document.querySelector('[data-stardust-area-card="workshop"]'),'real App platform routing');
  const frame=document.querySelector('[data-stardust-frame]');assert(document.querySelectorAll('[data-stardust-frame]').length===1,'multiple frames');
  const style=getComputedStyle(frame),rect=frame.getBoundingClientRect();
  const frameMetrics={width:rect.width,height:rect.height,border:style.borderTopWidth,radius:style.borderRadius,shadow:style.boxShadow,clipping:style.overflowX};
@@ -122,11 +130,11 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(document.querySelectorAll('[data-stardust-area-card]').length===2&&Array.from(document.querySelectorAll('[data-stardust-area-card] h4')).map(e=>e.textContent).join('|')==='魔女工坊|时空乱流','requested centered areas missing');
  assert(!nav('history')&&!document.querySelector('[data-stardust-navigation="memories"]')&&historyReads===0,'Lumos daily-history route/read remains');
  const areaCards=Array.from(document.querySelectorAll('[data-stardust-area-card]')).map(e=>e.getBoundingClientRect());assert(Math.abs((areaCards[0].left+areaCards[1].right)/2-(rect.left+rect.right)/2)<2,'area cards are not centered');
- nav('workshop').click();await wait(()=>document.querySelector('[data-stardust-area-grid="workshop"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===9,'workshop real tool cards missing');
- await pick('Stardust 分区','turbulence');await wait(()=>document.querySelector('[data-stardust-area-grid="turbulence"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===2&&document.querySelector('[data-stardust-tool-card="activities"]').textContent.includes('游戏'),'roleplay/game cards missing');nav('home').click();await wait(()=>document.querySelector('[data-stardust-area-card]'));
+ await go('workshop');await wait(()=>document.querySelector('[data-stardust-area-grid="workshop"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===9,'workshop real tool cards missing');
+ await go('home');await go('turbulence');await wait(()=>document.querySelector('[data-stardust-area-grid="turbulence"]'));assert(document.querySelectorAll('[data-stardust-tool-card]').length===2&&document.querySelector('[data-stardust-tool-card="activities"]').textContent.includes('游戏'),'roleplay/game cards missing');await go('home');await wait(()=>document.querySelector('[data-stardust-area-card]'));
  const maximum=()=>document.querySelector('[data-window-maximized]'),minimum=()=>field('最小化窗口');await wait(()=>maximum()?.dataset.windowMaximized==='false');failMinimize=true;minimum().click();await wait(()=>document.querySelector('[data-window-control-error]')?.textContent.includes('fixture minimize failure'));assert(minimizeCalls===0,'failed minimize claimed success');minimum().click();await wait(()=>minimizeCalls===1&&!minimum().disabled);assert(!document.querySelector('[data-window-control-error]'),'minimize retry retained old error');ignoreMaximize=true;maximum().click();await wait(()=>maximizeCalls===1&&!maximum().disabled);assert(maximum().dataset.windowMaximized==='false','maximize ACK invented observed state');maximum().click();await wait(()=>maximum().dataset.windowMaximized==='true'&&!maximum().disabled);assert(maximum().getAttribute('aria-label')==='还原窗口','actual maximized state not reflected');holdMaximumRead=true;maximized=false;await emit('tauri://resize',{});await wait(()=>maximumReadRelease);maximized=true;await emit('tauri://resize',{});await pause();maximumReadRelease();maximumReadRelease=null;await pause();assert(maximum().dataset.windowMaximized==='true','late read reset observed maximized state');maximized=false;await emit('tauri://resize',{});await wait(()=>maximum().getAttribute('aria-label')==='最大化窗口');
 
- nav('settings').click();await wait(()=>field('接口地址')?.value===originalProvider.base_url);
+ await go('settings');await wait(()=>field('接口地址')?.value===originalProvider.base_url);
  assert(initialCatalogRelease,'initial catalog request missing');
  await input('接口地址','https://b.invalid/v1');holdRefresh=true;btn('刷新此连接模型').click();await wait(()=>refreshRelease);
  await input('接口地址','https://c.invalid/v1');refreshRelease();await wait(()=>!btn('正在读取模型…'));
@@ -137,7 +145,7 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  failProvider=true;providerRelease=true;btn('保存连接').click();close().click();await wait(()=>typeof providerRelease==='function');
  assert(close().disabled,'close enabled during save');const escaped=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escaped);assert(escaped.defaultPrevented,'Escape escaped pending save');
  await emit('tauri://close-requested',null);assert(closeCalls===0&&destroyCalls===0,'pending native close not blocked');
- nav('home').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');nav('settings').click();
+ await go('home');await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');await go('settings');
  providerRelease();providerRelease=null;await wait(()=>document.body.textContent.includes('fixture provider failure'));
  assert(!close().disabled&&field('接口地址').value==='https://c.invalid/v1','failed save lost draft/lock');
  btn('保存连接').click();await wait(()=>saved.providers.Alpha.base_url==='https://c.invalid/v1'&&!close().disabled);
@@ -162,15 +170,15 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  assert(writes.every(p=>['upsert_provider_config','save_stardust_config'].includes(p.action)),'full-runtime or profile write');
 
  failClose=true;close().click();await wait(()=>document.querySelector('[data-stardust-close-error]')?.textContent.includes('fixture close failure'));assert(closeCalls===0,'failed close claimed success');close().click();await wait(()=>closeCalls===1);window.remountWorkbench();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='home');
- nav('settings').click();await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert((await optionsOf('已保存的连接')).some(o=>o.value==='Added'),'provider missing after remount');
- nav('conversation').click();await wait(()=>document.querySelector('[data-stardust-module-view="conversation"] textarea:not(:disabled)'));
+ await go('settings');await wait(()=>field('默认角色设定')?.value==='persisted chapter');assert((await optionsOf('已保存的连接')).some(o=>o.value==='Added'),'provider missing after remount');
+ await go('conversation');await wait(()=>document.querySelector('[data-stardust-module-view="conversation"] textarea:not(:disabled)'));
  const text=document.querySelector('[data-stardust-module-view="conversation"] textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(text,'开始测试');text.dispatchEvent(new Event('input',{bubbles:true}));await pause();btn('续写').click();close().click();
  await wait(()=>document.querySelector('[data-stardust-frame]').dataset.conversationNavigationLocked==='true');
- assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled)&&field('Stardust 分区').disabled,'busy menu/area/close bypass');
+ assert(closeCalls===1&&Array.from(document.querySelectorAll('[data-stardust-navigation]')).every(e=>e.disabled)&&document.querySelector('[data-conversation-navigation="back"]').disabled,'busy navigation/back/close bypass');
  await emit('tauri://close-requested',null);assert(destroyCalls===0,'busy chapter native close bypass');
  const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escape);assert(escape.defaultPrevented,'busy chapter Escape bypass');
  await emit('object-event',{id:'terminal',source:'engine.stardust.conversation',status:'finished',correlation_id:lastTurn,payload:{owner:'stardust',subsystem:'conversation',surface_mode:'stardust',session_id:'stardust.default'}});
- await wait(()=>!nav('settings').disabled);nav('settings').click();await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='settings');
+ await wait(()=>!document.querySelector('[data-conversation-navigation="back"]').disabled);await go('settings');await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='settings');
  assert(historyReads===0,'Stardust accessed Lumos daily history');const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,window:{minimizeCalls,maximizeCalls,historyReads},checks:['real App router and host CSS','single clipped full-width frame without permanent product sidebar','centered two-area home and actual tool/game cards','compact genuine header menu with no Lumos history read/route','native minimize failure/retry and observed maximize/resize state fences','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock and retained draft through home navigation','managed close failure/retry preserves actual caller lifetime','real chapter busy menu/area/back/close navigation and terminal release']});document.body.append(evidence);
 })().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),status:document.querySelector('[data-stardust-global-settings] [role="status"]')?.textContent});document.body.append(evidence)});
 `);

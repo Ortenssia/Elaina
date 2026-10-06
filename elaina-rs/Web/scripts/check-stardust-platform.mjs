@@ -22,6 +22,7 @@ const files = {
   objectRuntime: src("Service", "objectRuntimeState.ts"),
   platform: src("UI", "DialoguePlatform.tsx"),
   registry: src("UI", "stardust", "moduleRegistry.tsx"),
+  rail: src("UI", "stardust", "StardustRail.tsx"),
   stardust: src("UI", "StardustConversation.tsx"),
   stardustSettings: src("UI", "ConversationSettings.tsx"),
   stardustAudio: src("Service", "stardustAudioEvents.ts"),
@@ -356,19 +357,20 @@ const escapeHandlerEnd = files.platform.indexOf("window.addEventListener", escap
 const escapeHandlerSource = escapeHandlerStart >= 0
   ? files.platform.slice(escapeHandlerStart, escapeHandlerEnd >= 0 ? escapeHandlerEnd : undefined)
   : "";
-const lockedNavigationControls = files.platform.match(/disabled=\{navigationLocked\}/g) ?? [];
 if (
   !/id: "conversation"[^\n]*lockNavigationWhileBusy: true/.test(files.registry)
   || !/const navigationLocked = locksNavigation\(busyViews\)/.test(files.platform)
   || !/if \(locksNavigation\(busyRef\.current\)\) return/.test(files.platform)
   || !/if \(busyRef\.current\.size > 0\) \{ event\.stopImmediatePropagation\(\); return; \}/.test(escapeHandlerSource)
-  || lockedNavigationControls.length < 4
+  || !/data-conversation-navigation="back" disabled=\{navigationLocked\}/.test(files.platform)
+  || !/<StardustRail [^>]*locked=\{navigationLocked\}/.test(files.platform)
+  || !/disabled=\{locked\}/.test(files.rail)
   || !/const closeLocked = busyViews\.size > 0/.test(files.platform)
   || !/closeDisabled=\{closeLocked\}/.test(files.platform)
   || !/data-stardust-navigation=\{module\.id\}/.test(files.platform)
   || !/const closePlatform = async \(\) => \{\s*if \(busyRef\.current\.size > 0\) return;/.test(files.platform)
 ) {
-  violations.push("an active Stardust turn must block area/menu, back, close, and Escape navigation so the listener cannot unmount mid-turn");
+  violations.push("an active Stardust turn must block rail, back, close, and Escape navigation so the listener cannot unmount mid-turn");
 }
 
 const nativeCloseGuardStart = files.platform.indexOf("getCurrentWebviewWindow().onCloseRequested");
@@ -398,7 +400,10 @@ if (
   || viewDefinitions.length !== 9
   || workspaceImport.test(files.registry)
   || workspaceImport.test(files.platform)
-  || /"(chat|translation|drawing|agent|code|files|knowledge|notes|settings|conversation|activities)"/.test(files.platform)
+  || workspaceImport.test(files.rail)
+  || /"(chat|translation|drawing|agent|code|files|knowledge|notes|settings|conversation|activities)"/.test(files.platform + files.rail)
+  || !/STARDUST_MODULES\.filter\(\(module\) => module\.area === area\)/.test(files.rail)
+  || !/data-stardust-navigation=\{item\.id\}/.test(files.rail)
   || !/STARDUST_VIEWS\.map\(/.test(files.platform)
   || !/<Suspense fallback=/.test(files.platform)
 ) {
@@ -417,8 +422,9 @@ if (
 
 if (/getDialogueHistory|normalizeHistory|日常回忆|view === "history"/.test(files.platform + files.registry)
   || !/data-stardust-area-card/.test(files.platform) || !/魔女工坊/.test(files.registry) || !/时空乱流/.test(files.registry)
-  || /aria-label="Stardust 工作区"/.test(files.platform) || !/data-stardust-tool-menu/.test(files.platform)) {
-  violations.push("Stardust must own centered two-area cards and compact tool switching, without reading or exposing Lumos daily history or a permanent product sidebar");
+  || /aria-label="Stardust 工作区"/.test(files.platform) || /data-stardust-tool-menu|Stardust 分区/.test(files.platform)
+  || !/\{area === "workshop" && <StardustRail /.test(files.platform) || !/data-stardust-rail=\{area\}/.test(files.rail)) {
+  violations.push("Stardust must own centered two-area cards and a registry-driven tool rail inside 魔女工坊, without reading or exposing Lumos daily history");
 }
 if (!/id: "chat"[^\n]*view: chatView, \.\.\.kept/.test(files.registry) || !/id: "translation"[^\n]*view: translationView, \.\.\.kept/.test(files.registry)
   || !/const kept = \{ keepAlive: true, lockNavigationWhileBusy: false \}/.test(files.registry)

@@ -6,6 +6,7 @@ import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
+import { Disclosure } from "./ui/disclosure";
 
 export default function StardustAssistantSettings({ assistant, groups, busy, onSave, onCreate, onRemove, onBusyChange }: {
   assistant: Assistant; groups: ModelChoiceGroup[]; busy: boolean;
@@ -33,8 +34,7 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
     } catch (error) { if (mounted.current && life === generation.current) setMessage(String(error)); }
     finally { if (mounted.current && life === generation.current) { pickLock.current = false; setPicking(false); onBusyChange?.(false); } }
   };
-  return <details data-stardust-chat-settings className="border-b border-white/10 bg-violet-950/10 px-5 py-3">
-    <summary className="cursor-pointer text-xs text-violet-200">助手设置 · {assistant.name}</summary>
+  return <Disclosure data-stardust-chat-settings summary={<>助手设置 · {assistant.name}</>}>
     <fieldset disabled={busy || picking} className="mt-4 space-y-5 text-zinc-300">
       <label className="block space-y-1 text-xs">助手名称<Input aria-label="助手名称" maxLength={80} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
       <div className="space-y-2"><p className="text-xs text-zinc-400">新话题的默认模型</p><StardustModelSetPicker name="stardust-assistant-default-model" groups={groups} models={draft.settings.models} disabled={busy} onChange={(models) => setDraft({ ...draft, settings: { ...draft.settings, models } })} /></div>
@@ -54,5 +54,5 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
       <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存助手设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === assistant.name ? `${draft.name} 副本` : draft.name })}>新建助手</Button>{assistant.id !== "default" && <Button onClick={() => setRemove(true)}>移除助手</Button>}</div>
       {remove && <div role="alert" className="space-y-2 text-xs text-amber-200"><p>移除这个助手？已有话题会保留在默认助手下。</p><Button onClick={() => void onRemove()}>确认移除助手</Button><Button className="ml-2" onClick={() => setRemove(false)}>保留助手</Button></div>}
     </fieldset>
-  </details>;
+  </Disclosure>;
 }

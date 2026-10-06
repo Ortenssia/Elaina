@@ -89,7 +89,7 @@ impl Default for AssistantCatalog {
             selected_id: default_catalog_id(),
             assistants: vec![Assistant {
                 id: default_catalog_id(),
-                name: "默认聊天工作区".into(),
+                name: "默认助手".into(),
                 revision: 1,
                 settings: ChatSettings::default(),
                 display: ChatDisplayPreferences::default(),

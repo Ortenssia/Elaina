@@ -609,7 +609,7 @@ Result (2026-10-06):
 
 ### 0.4 Step 2: Workshop Rail And Chat Panel
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: navigation inside 魔女工坊 and the chat view layout. No backend change.
 
@@ -656,7 +656,31 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: a user who relied on the tool menu from the home
 page now enters 魔女工坊 first.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: `stardust/StardustRail.tsx` (home, overview and workshop modules
+  from the registry, tooltips, lock) replaces the area select and tool menu;
+  the back button serves 时空乱流 only. The chat view moved its next-answer
+  models, languages, sources and assistant settings into a collapsible
+  "参数面板" (mounted while hidden, open by default from 1100 px, remembered
+  per viewer). New primitives: `Tooltip` (`@radix-ui/react-tooltip`) and
+  `Disclosure`, which gives the three panel sections one look. The built-in
+  default assistant is named 默认助手; the stored one is renamed by step 3's
+  migration. The platform check asserts the registry-driven rail and its
+  lock; suites navigate through an async `go()` that waits for pending
+  renders and travels home → area card → rail.
+- Problems: headless Edge stopped rendering after an Edge update staged
+  beside the user's running browser (even `data:` pages dump nothing), so
+  the suites ran on Chrome through `ELAINA_TEST_BROWSER`; the unchanged
+  step 1 code passes there too. The first `go()` clicked a stale tree right
+  after a remount. The first smoke run hit the known DeepSeek harness
+  `initialize` timeout; the rerun passed.
+- Verified: Web build with all gates; the six Workbench suites (Chrome);
+  platform check rules negative-tested; screenshots of the overview, chat,
+  translation and a 900 px chat window; knip; deploy; the reliability smoke
+  (`ok: true`, 185 embedded assets).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): add the workshop rail and chat parameter panel`.
 
 ## Friction Log
 

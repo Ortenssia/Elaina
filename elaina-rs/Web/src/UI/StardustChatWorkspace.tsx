@@ -13,6 +13,14 @@ import StardustMessage from "./StardustMessage";
 import { Select } from "./ui/select";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
+import { Disclosure } from "./ui/disclosure";
+
+/** Per-viewer convenience: whether the parameter panel is open. */
+const PANEL_KEY = "elaina.stardust.chatPanel";
+const initialPanelOpen = () => {
+  try { const saved = localStorage.getItem(PANEL_KEY); if (saved) return saved === "open"; } catch { /* storage unavailable */ }
+  return window.innerWidth >= 1100;
+};
 
 const statusLabels: Record<StardustChatResponseStatus, string> = {
   queued: "等待回答", running: "正在回答", completed: "已完成", failed: "回答失败", cancelled: "已停止", interrupted: "运行中断",
@@ -34,6 +42,13 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const [exportFormat, setExportFormat] = useState<StardustChatExportFormat>("markdown");
   const [exportBusy, setExportBusy] = useState(false), [exportMessage, setExportMessage] = useState("");
   const exportLock = useRef(false);
+  const [panelOpen, setPanelOpen] = useState(initialPanelOpen);
+  const togglePanel = () => {
+    const next = !panelOpen;
+    setPanelOpen(next);
+    try { localStorage.setItem(PANEL_KEY, next ? "open" : "closed"); } catch { /* storage unavailable */ }
+  };
+  const panelId = `stardust-${purpose}-panel`;
   const busy = chat.mutationBusy || spaces.busy || exportBusy || guardBusy;
   const exportTopic = async () => {
     if (busyReasons.current.size || exportLock.current || !chat.topic) return;
@@ -159,8 +174,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     )}
 
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-violet-300/15 bg-black/20 px-5 py-3.5 backdrop-blur-sm">
-        {spaces.selected && <StardustAssistantSettings assistant={spaces.selected} groups={chat.groups} busy={busy} onSave={spaces.update} onCreate={spaces.create} onRemove={spaces.remove} onBusyChange={pickerBusy} />}
+      <div className="shrink-0 border-b border-violet-300/15 bg-black/20 px-5 py-3.5 backdrop-blur-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             {renaming ? <form className="flex min-w-0 gap-2" onSubmit={(event) => { event.preventDefault(); void chat.rename(titleDraft).then((ok) => { if (ok) setRenaming(false); }); }}>
@@ -175,21 +189,13 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
             <Button disabled={busy || !spaces.catalog} onClick={() => setRenaming(true)}>重命名</Button>
             <Button variant="danger" disabled={busy || chat.activeResponses.length > 0} title={chat.activeResponses.length ? "请先停止当前回答" : undefined} onClick={() => setConfirmDelete(true)}>删除话题</Button>
           </div>}
+          <Button variant={panelOpen ? "accent" : "secondary"} aria-expanded={panelOpen} aria-controls={panelId} onClick={togglePanel}>参数面板</Button>
         </div>
         {confirmDelete && <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-rose-400/25 bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-200">
           <span>删除这个话题及其所有记录？</span>
           <Button disabled={busy || chat.activeResponses.length > 0} onClick={() => void chat.remove().then((ok) => { if (ok) setConfirmDelete(false); })}>确认删除</Button>
           <Button disabled={busy || !spaces.catalog} onClick={() => setConfirmDelete(false)}>保留</Button>
         </div>}
-        {chat.topic && <details className="mt-3 rounded-xl border border-violet-300/10 bg-black/20 p-2.5" data-stardust-request-options>
-          <summary className="cursor-pointer text-xs font-medium text-violet-200/80 hover:text-violet-100 transition-colors">{translation ? "翻译模型与语言" : "下一次回答使用的模型"} · {chat.models.length} 个模型</summary>
-          <div className="mt-3 space-y-3">
-            <StardustModelSetPicker name={`stardust-${purpose}-model`} models={chat.models} groups={chat.groups} disabled={busy || !spaces.catalog} onChange={chat.setModels} />
-            {translation && <div className="grid gap-3 sm:grid-cols-2">{language(true)}{language(false)}</div>}
-            {!translation && chat.topic.settings.systemPrompt && <p className="text-[10px] leading-5 text-zinc-500">此话题使用创建时保存的系统提示词。新话题的默认值在助手设置中调整。</p>}
-          </div>
-        </details>}
-        {chat.topic && <StardustChatSources sources={chat.sources} disabled={busy || !spaces.catalog} query={chat.input} />}
       </div>
 
       <div ref={timeline} className="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-live="polite">
@@ -248,5 +254,18 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         </>}
       </div>
     </main>
+
+    {/* Kept mounted while collapsed so unsaved assistant drafts survive. */}
+    <aside id={panelId} aria-label="参数面板" data-stardust-chat-panel hidden={!panelOpen} className="w-80 shrink-0 space-y-3 overflow-y-auto border-l border-line bg-gradient-to-b from-surface-raised/90 to-surface/95 p-4 xl:w-96">
+        {chat.topic && <Disclosure data-stardust-request-options summary={<>{translation ? "翻译模型与语言" : "下一次回答使用的模型"} · {chat.models.length} 个模型</>}>
+          <div className="mt-3 space-y-3">
+            <StardustModelSetPicker name={`stardust-${purpose}-model`} models={chat.models} groups={chat.groups} disabled={busy || !spaces.catalog} onChange={chat.setModels} />
+            {translation && <div className="grid gap-3 sm:grid-cols-2">{language(true)}{language(false)}</div>}
+            {!translation && chat.topic.settings.systemPrompt && <p className="text-[10px] leading-5 text-zinc-500">此话题使用创建时保存的系统提示词。新话题的默认值在助手设置中调整。</p>}
+          </div>
+        </Disclosure>}
+        {chat.topic && <StardustChatSources sources={chat.sources} disabled={busy || !spaces.catalog} query={chat.input} />}
+        {spaces.selected && <StardustAssistantSettings assistant={spaces.selected} groups={chat.groups} busy={busy} onSave={spaces.update} onCreate={spaces.create} onRemove={spaces.remove} onBusyChange={pickerBusy} />}
+    </aside>
   </div>;
 }

@@ -1,4 +1,4 @@
-// Stardust modules. The shell renders its areas, tool menu, area cards and
+// Stardust modules. The shell renders its areas, tool rail, area cards and
 // views only from this registry; every view is a lazily imported chunk.
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import { DEFAULT_STARDUST_SESSION_ID } from "../../Service/conversationSession";

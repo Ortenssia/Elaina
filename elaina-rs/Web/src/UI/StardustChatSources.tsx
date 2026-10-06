@@ -4,6 +4,7 @@ import StardustResourcePreview from "./StardustResourcePreview";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
 import { Checkbox } from "./ui/checkbox";
 import { Button } from "./ui/button";
+import { Disclosure } from "./ui/disclosure";
 
 export default function StardustChatSources({ sources, disabled, query }: { sources: ReturnType<typeof useStardustChatSources>; disabled: boolean; query: string }) {
   const imageCount = sources.attachmentRefs.filter((ref) => sources.resources.some((item) => item.id === ref.id && item.kind === "image")).length;
@@ -19,8 +20,7 @@ export default function StardustChatSources({ sources, disabled, query }: { sour
       <Button size="sm" disabled={disabled} onClick={() => void sources.previewResource(item.id, revision)}>预览</Button>
     </div>;
   };
-  return <details data-stardust-chat-sources className="mt-3">
-    <summary className="cursor-pointer text-xs text-zinc-500">引用资料 · {sources.attachmentRefs.length} 个附件 · {sources.noteRefs.length} 篇笔记 · {sources.knowledgeBaseRefs.length} 个知识库</summary>
+  return <Disclosure data-stardust-chat-sources summary={<>引用资料 · {sources.attachmentRefs.length} 个附件 · {sources.noteRefs.length} 篇笔记 · {sources.knowledgeBaseRefs.length} 个知识库</>}>
     <div className="mt-3 space-y-4 rounded-lg border border-white/10 p-3">
       <p className="text-[10px] leading-5 text-zinc-500">只发送勾选的资料；预览不会自动选择。引用内容作为参考材料。单次最多 8 个附件、8 篇笔记、4 个知识库，其中图片最多 4 张。正文总计不超过 32,000 字符，图片编码总计不超过 16 MiB；较长文档可加入知识库检索。</p>
       <Button size="sm" disabled={disabled || sources.loading} onClick={() => void sources.reload()}>{sources.loading ? "正在读取来源…" : "刷新可选来源"}</Button>
@@ -46,5 +46,5 @@ export default function StardustChatSources({ sources, disabled, query }: { sour
       {sources.preview && <div className="max-h-96 overflow-y-auto"><StardustResourcePreview content={sources.preview} /></div>}
       {sources.searchPreview && <div className="max-h-96 overflow-y-auto"><p className="mb-2 break-words text-[10px] text-zinc-500">关键词预览“{sources.searchPreviewQuery}” · 知识库 v{sources.searchPreview.collection.expectedRevision}。提交时按发送的输入检索并固定实际引用片段。</p><StardustSourceExcerpts excerpts={sources.searchPreview.excerpts} /></div>}
     </div>
-  </details>;
+  </Disclosure>;
 }
