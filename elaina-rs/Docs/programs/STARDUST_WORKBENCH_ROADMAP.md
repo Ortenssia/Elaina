@@ -624,7 +624,7 @@ Rollback/follow-up risks:
 
 ### 0.6 Step 1: Hub Storage
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: hub domain types, migration 0016 and the repository. No service,
 protocol or UI; nothing writes these tables until step 4.
@@ -687,7 +687,25 @@ start.
 Rollback/follow-up risks: the tables stay empty until step 4; restart
 recovery is wired with the hub service there.
 
-Result: pending.
+Result (2026-10-07):
+
+- Added `domain/stardust/hub.rs`, migration `0016_workbench_hub.sql` and
+  `postgres_workbench/hub.rs` as designed; runs change through
+  `update_hub_run` (row lock, optional expected revision, domain check).
+- Refined while implementing: the task column is `merged` (`MERGE` is an
+  SQL keyword); runs carry a `truncated` flag, and once it is set only
+  prompts and terminal events are added (the cap test caught small events
+  still landing after the marker); prompts are always kept; leaving
+  `waiting` for any status expires the run's pending items; recovery also
+  clears the process generation of settled runs.
+- Problems: a serde tag clash renamed the inbox event field to
+  `itemKind`.
+- Verified: 10 new tests (6 domain, 4 repository on isolated schemas);
+  `cargo check --workspace --tests` (no new warnings; the non-test build
+  stays warning-free); 709 `elaina-core` tests; deploy; the smoke
+  (`ok: true`); the live database at 0016.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store Coding Hub tasks and runs`.
 
 ## Friction Log
 

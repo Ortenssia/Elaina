@@ -2,7 +2,8 @@
 //! messages; `assistants` stores the chat workspace catalog; `resources`
 //! stores files, notes and knowledge bases; `drawing` stores drawing presets
 //! and jobs; `blobs` registers the files of the shared blob store, which this
-//! repository owns. Every mutation runs in one transaction together with its
+//! repository owns; `mcp` stores MCP server definitions; `hub` stores Coding
+//! Hub tasks, runs, transcripts and the inbox. Every mutation runs in one transaction together with its
 //! revision bump.
 
 pub mod agent_import;
@@ -10,6 +11,7 @@ pub mod assistants;
 pub mod blobs;
 pub mod chat;
 pub mod drawing;
+pub mod hub;
 pub mod import;
 pub mod mcp;
 pub mod resources;
