@@ -590,6 +590,70 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `fix(settings): replace native drop-down lists with the themed Select`.
 
+### 0.5 Plan: Tools
+
+Status: planned (2026-10-06); 0.3.0 and 0.4.0 are complete on main and not
+released (the user deferred releases).
+
+Baseline (inspected 2026-10-06):
+
+- Workbench chat answers carry text only; the message tree has user and
+  assistant rows.
+- The separate Agent workspace (`service/stardust/agent`, JSON store
+  `json_stardust_agent.rs`) runs tasks through
+  `AgentRuntime::run_explicit_streaming`. Its six read-only tools (time,
+  sources, read source, knowledge search, read webpage, web search) are
+  registry capabilities executed by `runtime/stardust_agent_tools.rs`
+  through `dispatch_scoped_capability` under an `agent.stardust.<assistant>`
+  principal, so `SecurityGuard`, grants and `security_audit_log` apply.
+- Approval exists only as persistent `security_grants`; Node plugin
+  capabilities (`agent-tool-sdk`, sidecar) are forced dangerous and
+  grant-gated. There is no single-use approval.
+- Web search: `service/agent/web_search.rs::configured_web_search` and the
+  assistant search route through `deepseek_search`.
+- No MCP client; `rmcp` 3.5 is current.
+
+Steps (each: plan record, verify, update the record, commit; deploy and the
+reliability smoke after every step that changes the app):
+
+1. **Tool rows.** The message tree gains tool-call rows under an answer
+   (name, arguments, result, status, timing); repository, protocol and a
+   read-only rendering in the branch view. Nothing executes yet.
+2. **Built-in tools in chat.** The six Stardust tools become Workbench chat
+   tools under the assistant's principal; assistants gain a tool allow-list,
+   a search route and an iteration limit; the answer worker runs the
+   explicit agent loop, persisting each call as a tool row and streaming its
+   progress. Read-only tools need no approval.
+3. **Approvals.** A grant-gated tool pauses its answer with a pending tool
+   row; the user allows it once (a single-use approval bound to that call),
+   always (a grant for the assistant's principal) or denies it; every
+   decision is audited. Resolves D2 (TypeScript plugins stay a governed
+   tool source beside MCP unless the step finds a reason otherwise).
+4. **MCP client.** `rmcp` over stdio and streamable HTTP; a PostgreSQL
+   server registry with enable/disable and environment values taken from
+   `.env` references, never stored secrets; a platform helper launches,
+   configures and terminates stdio servers and reports `supported` /
+   `degraded` / `unsupported`; listed tools register as grant-gated
+   capabilities.
+5. **Tool selection.** Assistant settings choose tools by source (built-in,
+   plugins, MCP servers); the composer toggles web search for the next turn;
+   tool-call cards show arguments, results and approval controls.
+6. **Agent merge.** Agent assistants and tasks migrate into Workbench
+   assistants and topics with tool rows; the Agent module, service, JSON
+   store, tool host and suite are retired.
+7. **Acceptance.** A fixture MCP server in the suites and the smoke; the
+   protocol and reference docs; a pass over every 0.5 bullet.
+
+Verification: `cargo check --workspace --tests`; focused `elaina-core`
+tests; Web build with all gates; the Workbench suites (chat grows tool
+scenarios; the agent suite is folded in at step 6); deploy; the reliability
+smoke extended per step.
+
+Rollback/follow-up risks: tool execution reaches the network, files and
+child processes, so every call stays behind the capability registry, the
+assistant's allow-list and the security guard; migrations only add tables,
+columns or rows until step 6 retires the Agent store after its import.
+
 ## Friction Log
 
 Empty until daily use begins.
