@@ -4,7 +4,9 @@ use crate::domain::stardust::workbench::{
     ChatModelRoute, ChatPurpose, ChatSendRequest, ChatSettings, CollectionRef, ResourceRef,
     TranslationLanguages,
 };
-use crate::interface::command::AppCommand;
+use crate::interface::command::{AppCommand, CommandKind};
+use crate::interface::security::SecurityDecision;
+use crate::service::stardust::tools::ChatToolDecision;
 use crate::{AppError, Result};
 use serde::Deserialize;
 
@@ -93,6 +95,25 @@ struct DeleteMessagePayload {
     message_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolDecisionPayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    response_id: String,
+    tool_id: String,
+    decision: ChatToolDecision,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolRevokePayload {
+    #[serde(rename = "action")]
+    _action: String,
+    assistant_id: String,
+    tool: String,
+}
+
 fn parse_payload<T: serde::de::DeserializeOwned>(command: &AppCommand) -> Result<T> {
     serde_json::from_value(command.payload.clone())
         .map_err(|error| AppError::Parse(format!("无效的 Stardust 聊天参数：{error}")))
@@ -132,6 +153,16 @@ impl super::super::AppRuntime {
                     .read_topic(payload_str(command, "topic_id")?)?;
                 serde_json::to_value(topic).map_err(AppError::from)
             })()),
+            "stardust_chat_tool_catalog" => Some(
+                self.stardust_chat_tool_catalog()
+                    .and_then(|catalog| serde_json::to_value(catalog).map_err(AppError::from)),
+            ),
+            "stardust_assistant_tool_grants" => Some((|| {
+                serde_json::to_value(
+                    self.stardust_assistant_tool_grants(payload_str(command, "assistant_id")?)?,
+                )
+                .map_err(AppError::from)
+            })()),
             _ => None,
         }
     }
@@ -156,6 +187,8 @@ impl super::super::AppRuntime {
                 | "stardust_chat_regenerate"
                 | "stardust_chat_select_branch"
                 | "stardust_chat_delete_message"
+                | "stardust_chat_tool_decision"
+                | "stardust_assistant_tool_revoke"
         ) {
             return None;
         }
@@ -300,6 +333,50 @@ impl super::super::AppRuntime {
                         let payload: DeleteMessagePayload = parse_payload(command)?;
                         serde_json::to_value(
                             service.delete_message(&payload.topic_id, &payload.message_id)?,
+                        )
+                        .map_err(AppError::from)
+                    }
+                    "stardust_chat_tool_decision" => {
+                        let payload: ToolDecisionPayload = parse_payload(command)?;
+                        let decided = service.decide_tool_call(
+                            &payload.topic_id,
+                            &payload.response_id,
+                            &payload.tool_id,
+                            payload.decision,
+                        )?;
+                        let choice = serde_json::to_value(payload.decision)?;
+                        let audit = SecurityDecision {
+                            command_id: command.id.clone(),
+                            source: command.source.clone(),
+                            target: decided.tool,
+                            kind: CommandKind::Custom("agent_tool_call".into()),
+                            protected: true,
+                            allowed: payload.decision != ChatToolDecision::Deny,
+                            reason: format!(
+                                "The user chose '{}' for tool call {} of agent.workbench.{}",
+                                choice.as_str().unwrap_or_default(),
+                                payload.tool_id,
+                                decided.assistant_id
+                            ),
+                            allowed_sources: vec![format!(
+                                "user:{}",
+                                choice.as_str().unwrap_or_default()
+                            )],
+                        };
+                        if let Err(error) = self.repo.append_security_audit(
+                            &audit,
+                            Some(&payload.response_id),
+                            Some(&command.id),
+                        ) {
+                            tracing::warn!("Failed to audit a tool decision: {error}");
+                        }
+                        Ok(serde_json::json!({"success":true}))
+                    }
+                    "stardust_assistant_tool_revoke" => {
+                        let payload: ToolRevokePayload = parse_payload(command)?;
+                        self.revoke_stardust_assistant_tool(&payload.assistant_id, &payload.tool)?;
+                        serde_json::to_value(
+                            self.stardust_assistant_tool_grants(&payload.assistant_id)?,
                         )
                         .map_err(AppError::from)
                     }

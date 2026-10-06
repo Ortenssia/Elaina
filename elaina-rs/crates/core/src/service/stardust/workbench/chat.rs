@@ -14,7 +14,9 @@ use crate::service::agent::runtime::{
     AgentRuntime, ExplicitAgentCancellation, ExplicitAgentEvent, ExplicitAgentLimits, ToolStatus,
 };
 use crate::service::model_execution::ChatStreamPiece;
-use crate::service::stardust::tools::{self, ChatToolHost, ChatToolInvocation, ChatToolScope};
+use crate::service::stardust::tools::{
+    self, ChatToolDecision, ChatToolHost, ChatToolInvocation, ChatToolScope, ChatToolSpec,
+};
 use crate::interface::stardust_resources::StardustResourceContext;
 use crate::interface::{bus::EventBus, new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::{AppError, Result};
@@ -22,7 +24,7 @@ use futures::{future::BoxFuture, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, Semaphore};
 
 const MAX_INPUT_BYTES: usize = 128 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -46,8 +48,27 @@ struct ToolAdmission {
     assistant_id: String,
     assistant_name: String,
     tools: Vec<String>,
+    /// The tools as the model sees them, in the order of `tools`.
+    specs: Vec<ChatToolSpec>,
     search_route: Option<ModelRoute>,
     max_calls: u32,
+}
+impl ToolAdmission {
+    fn spec(&self, function: &str) -> Option<&ChatToolSpec> {
+        self.specs.iter().find(|spec| spec.function == function)
+    }
+}
+/// A call waiting for the user's decision.
+struct Waiting {
+    key: ResponseKey,
+    tool: String,
+    assistant_id: String,
+    decision: oneshot::Sender<ChatToolDecision>,
+}
+/// The call a decision reached, for its audit record.
+pub struct DecidedToolCall {
+    pub tool: String,
+    pub assistant_id: String,
 }
 /// What a tool-using answer's journal keeps between events.
 #[derive(Default)]
@@ -59,6 +80,8 @@ struct ToolAnswer {
     /// Set by a tool round, so the next text starts a new paragraph.
     separate: bool,
     usage: Option<ChatTokenUsage>,
+    /// Calls the user refused, by provider call id.
+    denied: HashSet<String>,
 }
 pub struct WorkbenchChatService {
     pub store: Arc<PostgresWorkbenchRepository>,
@@ -66,7 +89,9 @@ pub struct WorkbenchChatService {
     bus: EventBus,
     operations: Mutex<HashMap<ResponseKey, Arc<Operation>>>,
     resources: OnceLock<Arc<dyn StardustResourceContext>>,
-    host: OnceLock<ChatToolHost>,
+    host: OnceLock<Arc<dyn ChatToolHost>>,
+    /// Calls waiting for the user's decision, by tool row id.
+    waiting: Mutex<HashMap<String, Waiting>>,
     preparation: Arc<Semaphore>,
 }
 impl WorkbenchChatService {
@@ -91,6 +116,7 @@ impl WorkbenchChatService {
             operations: Mutex::new(HashMap::new()),
             resources: OnceLock::new(),
             host: OnceLock::new(),
+            waiting: Mutex::new(HashMap::new()),
             preparation: Arc::new(Semaphore::new(2)),
         }))
     }
@@ -102,7 +128,7 @@ impl WorkbenchChatService {
             .set(resources)
             .map_err(|_| AppError::Other("Stardust resource context is already composed".into()))
     }
-    pub fn attach_tool_host(&self, host: ChatToolHost) -> Result<()> {
+    pub fn attach_tool_host(&self, host: Arc<dyn ChatToolHost>) -> Result<()> {
         self.host
             .set(host)
             .map_err(|_| AppError::Other("Stardust chat tool host is already composed".into()))
@@ -181,12 +207,12 @@ impl WorkbenchChatService {
         if admitted.is_empty() {
             return Ok(None);
         }
-        if self.host.get().is_none() {
-            return Err(AppError::Unsupported(
-                "Built-in tools are unavailable in this run; turn them off for this assistant"
-                    .into(),
-            ));
-        }
+        let host = self.host.get().ok_or_else(|| {
+            AppError::Unsupported(
+                "Tools are unavailable in this run; turn them off for this assistant".into(),
+            )
+        })?;
+        let specs = host.describe(&admitted)?;
         let search_route = if admitted.iter().any(|id| id == tools::WEB_SEARCH) {
             tools::validate_chat_tools(&topic.settings, config, true)?;
             topic.settings.search_route.as_ref().map(tools::search_model_route)
@@ -197,6 +223,7 @@ impl WorkbenchChatService {
             assistant_id: assistant.id.clone(),
             assistant_name: assistant.name.clone(),
             tools: admitted,
+            specs,
             search_route,
             max_calls: topic.settings.max_tool_calls,
         })))
@@ -594,7 +621,7 @@ impl WorkbenchChatService {
         }
     }
     async fn run_response(
-        &self,
+        self: &Arc<Self>,
         key: &ResponseKey,
         operation: &Operation,
         clients: &HashMap<String, OpenAiCompatClient>,
@@ -765,7 +792,7 @@ impl WorkbenchChatService {
     /// the delta path, each proposed call becomes a stored row and each
     /// receipt settles it.
     async fn run_with_tools(
-        &self,
+        self: &Arc<Self>,
         key: &ResponseKey,
         operation: &Operation,
         clients: &HashMap<String, OpenAiCompatClient>,
@@ -801,16 +828,18 @@ impl WorkbenchChatService {
             streaming_tools: true,
             ..route.clone()
         };
-        let schemas = tools::schemas(&admission.tools);
-        // Every built-in tool only reads, so a failed call goes back to the model.
-        let names: Vec<String> = admission
-            .tools
+        let schemas: Vec<Value> = admission.specs.iter().map(|spec| spec.schema.clone()).collect();
+        // Failed calls go back to the model; a read-only tool's unknown outcome
+        // counts as failed, since it cannot have had an effect.
+        let read_only: Vec<String> = admission
+            .specs
             .iter()
-            .map(|id| tools::function_name(id).to_string())
+            .filter(|spec| spec.read_only)
+            .map(|spec| spec.function.clone())
             .collect();
         let mut engine =
             AgentRuntime::new(admission.max_calls, Some(admission.max_calls), None, &[])
-                .with_failure_feedback(&names);
+                .with_failure_feedback(&read_only);
         let limits = ExplicitAgentLimits {
             max_model_requests: admission.max_calls as usize + 1,
             max_content_bytes: MAX_RESPONSE_BYTES,
@@ -823,7 +852,9 @@ impl WorkbenchChatService {
             let state = state.clone();
             let key = key.clone();
             let model = route.model.clone();
-            move |call_id: &str, tool: &str, arguments: &str| -> BoxFuture<'static, Result<String>> {
+            let service = self.clone();
+            let admission = admission.clone();
+            move |call_id: &str, function: &str, arguments: &str| -> BoxFuture<'static, Result<String>> {
                 let invocation = (|| {
                     let row = state
                         .lock()
@@ -832,6 +863,11 @@ impl WorkbenchChatService {
                         .get(call_id)
                         .cloned()
                         .ok_or_else(|| denied("The tool call has no stored row"))?;
+                    let tool = admission
+                        .spec(function)
+                        .ok_or_else(|| denied("The model named a tool it was not offered"))?
+                        .id
+                        .clone();
                     Ok::<_, AppError>(ChatToolInvocation {
                         topic_id: key.0.clone(),
                         exchange_id: key.1.clone(),
@@ -842,17 +878,37 @@ impl WorkbenchChatService {
                         assistant_name: admission.assistant_name.clone(),
                         model: model.clone(),
                         admitted_tools: admission.tools.clone(),
-                        tool: tools::qualify(tool),
+                        tool,
                         arguments: serde_json::from_str(arguments).map_err(|_| {
                             AppError::Parse("Tool arguments are not a JSON value".into())
                         })?,
                     })
                 })();
-                let host = host.clone();
-                Box::pin(async move { host(invocation?).await })
+                let (host, service, state, key) =
+                    (host.clone(), service.clone(), state.clone(), key.clone());
+                Box::pin(async move {
+                    let invocation = invocation?;
+                    let mut approved_once = false;
+                    if host.needs_approval(&invocation)? {
+                        match service.await_decision(&key, &invocation).await? {
+                            ChatToolDecision::Once => approved_once = true,
+                            ChatToolDecision::Always => host.grant(&invocation)?,
+                            ChatToolDecision::Deny => {
+                                state
+                                    .lock()
+                                    .map_err(lock_error)?
+                                    .denied
+                                    .insert(invocation.call_id.clone());
+                                return Err(denied("The user denied this tool call"));
+                            }
+                        }
+                    }
+                    host.execute(invocation, approved_once).await
+                })
             }
         };
-        let journal = |event| self.journal_tool_event(key, operation, &state, event, command_id);
+        let journal =
+            |event| self.journal_tool_event(key, operation, &admission, &state, event, command_id);
         let mut messages = messages.to_vec();
         let outcome = engine
             .run_explicit_streaming(
@@ -885,6 +941,7 @@ impl WorkbenchChatService {
         &self,
         key: &ResponseKey,
         operation: &Operation,
+        admission: &ToolAdmission,
         state: &Mutex<ToolAnswer>,
         event: ExplicitAgentEvent,
         command_id: &str,
@@ -908,11 +965,14 @@ impl WorkbenchChatService {
             }
             ExplicitAgentEvent::Proposal { calls } => {
                 for call in calls {
+                    let tool = admission
+                        .spec(&call.tool)
+                        .ok_or_else(|| denied("The model named a tool it was not offered"))?;
                     let started = self.store.start_tool_call(
                         &key.0,
                         &key.2,
                         &call.call_id,
-                        &tools::qualify(&call.tool),
+                        &tool.id,
                         &call.arguments,
                     )?;
                     state.rows.insert(call.call_id, started.call.id.clone());
@@ -928,6 +988,9 @@ impl WorkbenchChatService {
                     .cloned()
                     .ok_or_else(|| AppError::Other("A tool receipt has no stored call".into()))?;
                 let (status, result, error) = match receipt.status {
+                    _ if state.denied.contains(&receipt.call_id) => {
+                        (ChatToolStatus::Denied, String::new(), Some(receipt.content))
+                    }
                     ToolStatus::Succeeded => (ChatToolStatus::Completed, receipt.content, None),
                     ToolStatus::Failed | ToolStatus::NeedsInput => {
                         (ChatToolStatus::Failed, String::new(), Some(receipt.content))
@@ -952,6 +1015,80 @@ impl WorkbenchChatService {
             }
         }
         Ok(())
+    }
+    /// Marks a call as waiting for the user and returns their decision. The
+    /// wait ends with the answer.
+    async fn await_decision(
+        &self,
+        key: &ResponseKey,
+        invocation: &ChatToolInvocation,
+    ) -> Result<ChatToolDecision> {
+        let operation = self
+            .operations
+            .lock()
+            .map_err(lock_error)?
+            .get(key)
+            .cloned()
+            .ok_or_else(|| denied("The answer is no longer running"))?;
+        let (sender, receiver) = oneshot::channel();
+        self.waiting.lock().map_err(lock_error)?.insert(
+            invocation.tool_row_id.clone(),
+            Waiting {
+                key: key.clone(),
+                tool: invocation.tool.clone(),
+                assistant_id: invocation.assistant_id.clone(),
+                decision: sender,
+            },
+        );
+        let _waiting = WaitingGuard {
+            waiting: &self.waiting,
+            id: &invocation.tool_row_id,
+        };
+        let pending = self.store.set_tool_waiting(&key.0, &invocation.tool_row_id, true)?;
+        self.emit_tool_call(key, &pending, &operation.command_id);
+        let decision = tokio::select! {
+            biased;
+            _ = operation.cancellation.cancelled() => {
+                return Err(AppError::Other("Response cancelled".into()));
+            }
+            decision = receiver => decision
+                .map_err(|_| AppError::Other("The approval wait ended".into()))?,
+        };
+        if decision != ChatToolDecision::Deny {
+            let resumed = self.store.set_tool_waiting(&key.0, &invocation.tool_row_id, false)?;
+            self.emit_tool_call(key, &resumed, &operation.command_id);
+        }
+        Ok(decision)
+    }
+    /// Gives a waiting call the user's decision.
+    pub fn decide_tool_call(
+        &self,
+        topic_id: &str,
+        response_id: &str,
+        tool_id: &str,
+        decision: ChatToolDecision,
+    ) -> Result<DecidedToolCall> {
+        let mut waiting = self.waiting.lock().map_err(lock_error)?;
+        if !waiting
+            .get(tool_id)
+            .is_some_and(|call| call.key.0 == topic_id && call.key.2 == response_id)
+        {
+            return Err(AppError::Conflict {
+                code: "WORKBENCH_TOOL_NOT_WAITING".into(),
+                message: "This tool call is no longer waiting for a decision".into(),
+                details: Value::Null,
+            });
+        }
+        let call = waiting.remove(tool_id).expect("checked waiting call");
+        call.decision.send(decision).map_err(|_| AppError::Conflict {
+            code: "WORKBENCH_TOOL_NOT_WAITING".into(),
+            message: "This tool call is no longer waiting for a decision".into(),
+            details: Value::Null,
+        })?;
+        Ok(DecidedToolCall {
+            tool: call.tool,
+            assistant_id: call.assistant_id,
+        })
     }
     /// Tells the view that a call of an answer started or settled.
     fn emit_tool_call(&self, key: &ResponseKey, transition: &ToolTransition, command_id: &str) {
@@ -1045,6 +1182,18 @@ impl WorkbenchChatService {
             event = event.with_causation(command_id);
         }
         self.bus.emit_object(event);
+    }
+}
+/// Removes a call's waiting entry when its wait ends for any reason.
+struct WaitingGuard<'a> {
+    waiting: &'a Mutex<HashMap<String, Waiting>>,
+    id: &'a str,
+}
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.waiting.lock() {
+            waiting.remove(self.id);
+        }
     }
 }
 /// The response fields an event needs, from a transition or a loaded topic.

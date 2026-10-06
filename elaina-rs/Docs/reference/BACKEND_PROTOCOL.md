@@ -661,19 +661,38 @@ selected child, except an exchange whose answer is still to be chosen.
   or finishing an answer settles its open calls; tool calls never count as
   answers, branches or search hits. Readable exports name each call;
   JSON keeps the calls whole.
-- Chat settings may name built-in tools: `tools` (capability ids of the six
-  Stardust tools, each once), `searchRoute` (required when web search is
-  named; it must be a configured official DeepSeek provider, checked when an
-  assistant is saved and again with credentials at send) and `maxToolCalls`
-  (1–32, default 8). Each is omitted when empty or default. A chat topic's
-  answer may call the topic's tools that its assistant still allows;
-  translations never call tools. Its provider must stream tool calls
-  (OpenAI chat or Azure OpenAI), or the answer fails. Calls run under the
-  principal `agent.workbench.<assistant id>` through the governed capability
-  path, are re-checked against the running answer and the live assistant at
-  execution, and a failed call goes back to the model. Text the model writes
-  between rounds is kept, separated by a blank line; usage adds up over the
-  answer's requests.
+- Chat settings may name tools: `tools` (at most 16 capability ids, each
+  once), `searchRoute` (required when web search is named; it must be a
+  configured official DeepSeek provider, checked when an assistant is saved
+  and again with credentials at send) and `maxToolCalls` (1–32, default 8).
+  Each is omitted when empty or default. `settings_read` scope
+  `stardust_chat_tool_catalog` lists the tools answers may call:
+  `[{id, name, description, source, requiresApproval}]`, the six built-in
+  tools (`source: builtin`) and then installed plugins' agent-usable
+  capabilities (`plugin`). Saving an assistant refuses a newly chosen tool
+  that is not in the catalog; an answer whose tool is no longer installed
+  does not start.
+- A chat topic's answer may call the topic's tools that its assistant still
+  allows; translations never call tools. Its provider must stream tool calls
+  (OpenAI chat or Azure OpenAI), or the answer fails. Models see each tool
+  under a function name made of the id's valid characters. Calls run under
+  the principal `agent.workbench.<assistant id>` through the governed
+  capability path, are re-checked against the running answer and the live
+  assistant at execution, and a failed call goes back to the model. Text the
+  model writes between rounds is kept, separated by a blank line; usage adds
+  up over the answer's requests.
+- A call that admission would refuse for want of a grant waits: its row
+  turns `pending_approval` and the answer keeps running until
+  `settings_write` action `stardust_chat_tool_decision` (`topic_id`,
+  `response_id`, `tool_id`, `decision`: `once`, `always` or `deny`) answers
+  it. `once` lets exactly that command through admission once; `always`
+  stores a grant for the assistant's principal first; `deny` settles the row
+  `denied` and the model reads the refusal. Each decision is written to the
+  security audit log. A call no longer waiting answers
+  `WORKBENCH_TOOL_NOT_WAITING`; stopping the answer or a restart ends the
+  wait. `stardust_assistant_tool_grants` (`assistant_id`) lists
+  `[{tool, grantedAt}]`, and `stardust_assistant_tool_revoke`
+  (`assistant_id`, `tool`) withdraws one and returns the rest.
 - `chat_tool_call` events (status `delta`, workspace `chat`) carry
   `topic_id`, `exchange_id`, `response_id`, `revision` and `tool_call`, one
   call as listed above, when it starts and when it settles. A view adds or

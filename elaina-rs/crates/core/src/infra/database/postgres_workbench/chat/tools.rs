@@ -188,6 +188,37 @@ impl PostgresWorkbenchRepository {
         Ok(ToolTransition { revision, call })
     }
 
+    /// Moves a call between running and waiting for the user's approval.
+    pub fn set_tool_waiting(
+        &self,
+        topic_id: &str,
+        tool_id: &str,
+        waiting: bool,
+    ) -> Result<ToolTransition> {
+        let (from, to) = if waiting {
+            ("running", "pending_approval")
+        } else {
+            ("pending_approval", "running")
+        };
+        let mut connection = self.database.connection()?;
+        let mut tx = connection.transaction()?;
+        lock_topic(&mut tx, topic_id)?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "UPDATE workbench_messages SET status=$3,seq=seq+1
+                     WHERE id=$1 AND topic_id=$2 AND role='tool' AND status=$4
+                     RETURNING {MESSAGE_COLUMNS}"
+                ),
+                &[&tool_id, &topic_id, &to, &from],
+            )?
+            .ok_or_else(|| AppError::Other("The tool call is no longer active".into()))?;
+        let call = tool_from_row(&row)?;
+        let revision = bump_revision(&mut tx, topic_id)?;
+        tx.commit()?;
+        Ok(ToolTransition { revision, call })
+    }
+
     /// Settles a running or pending call with a terminal status and its result.
     pub fn finish_tool_call(
         &self,
@@ -281,6 +312,25 @@ mod tests {
         let long = "字".repeat(MAX_TOOL_RESULT_BYTES);
         let cut = repo.finish_tool_call("t", &second.id, ChatToolStatus::Completed, &long, None).unwrap().call;
         assert!(cut.result.len() <= MAX_TOOL_RESULT_BYTES && cut.result.ends_with("已截断）"));
+    }
+
+    #[test]
+    fn a_call_waits_for_approval_and_resumes_once() {
+        let repo = seeded();
+        running(&repo);
+        let call = repo.start_tool_call("t", "r", "c", "capability.plugin.x", "{}").unwrap().call;
+        let waiting = repo.set_tool_waiting("t", &call.id, true).unwrap();
+        assert_eq!((waiting.call.status, waiting.call.seq), (ChatToolStatus::PendingApproval, 1));
+        assert!(matches!(repo.set_tool_waiting("t", &call.id, true), Err(AppError::Other(_))));
+        let resumed = repo.set_tool_waiting("t", &call.id, false).unwrap();
+        assert_eq!((resumed.call.status, resumed.call.seq), (ChatToolStatus::Running, 2));
+        assert!(resumed.revision > waiting.revision);
+        repo.set_tool_waiting("t", &call.id, true).unwrap();
+        let denied = repo
+            .finish_tool_call("t", &call.id, ChatToolStatus::Denied, "", Some("no"))
+            .unwrap();
+        assert_eq!(denied.call.status, ChatToolStatus::Denied);
+        assert!(repo.set_tool_waiting("t", &call.id, false).is_err());
     }
 
     #[test]

@@ -7,7 +7,8 @@ import type { ModelChoiceGroup } from "./settings/modelRoutePolicy";
 import {
   activeStardustChatPath, isStardustChatResponseActive, movePinnedStardustChatTopic, orderStardustChatTopics as order,
   reopenStardustChatTopic, stardustChatContinuation, stardustChatModelRoute,
-  type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatTopic, type StardustChatTopicSummary,
+  type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatToolDecision, type StardustChatToolInfo,
+  type StardustChatTopic, type StardustChatTopicSummary,
 } from "./stardustChatTypes";
 import { applyStardustChatEvent, applyStardustChatToolEvent, parseStardustChatEvent, parseStardustChatToolEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
 import { useStardustChatSources } from "./useStardustChatSources";
@@ -43,6 +44,9 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [sourceLanguage, setSourceLanguage] = useState("auto");
   const [targetLanguage, setTargetLanguage] = useState("zh");
   const [groups, setGroups] = useState<ModelChoiceGroup[]>([]);
+  const [toolCatalog, setToolCatalog] = useState<StardustChatToolInfo[]>([]);
+  const [deciding, setDeciding] = useState<string[]>([]);
+  const decisionLocks = useRef(new Set<string>());
   const [loading, setLoading] = useState(true);
   const [mutationBusy, setMutationBusy] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
@@ -192,12 +196,13 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     const revision = ++optionsRevision.current;
     const requestedGeneration = generation.current;
     try {
-      const [config, catalog] = await Promise.all([commandBus.getRuntimeConfig(), commandBus.getModelCatalog()]);
+      const [config, catalog, tools] = await Promise.all([commandBus.getRuntimeConfig(), commandBus.getModelCatalog(), commandBus.getStardustChatToolCatalog()]);
       const identities = await Promise.all(Object.entries(config.providers).map(async ([id, connection]) =>
         [id, { key: connectionKey(connection), id: await modelCatalogSourceId(connection) }] as const,
       ));
       if (!alive.current || requestedGeneration !== generation.current || revision !== optionsRevision.current) return;
       const identity = Object.fromEntries(identities);
+      setToolCatalog(tools);
       setGroups(Object.entries(config.providers).map(([id, connection]: [string, ProviderConfig]) => ({
         provider: id, models: (matchingCatalog((catalog as ModelCatalogSnapshot).providers[id], connection, identity[id])?.models ?? []).map((model) => ({
           id: model.id, warning: model.capabilities.includes("capability.text_generation") ? undefined : "可能不支持文本生成",
@@ -536,6 +541,22 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     if (!current) return;
     await Promise.all(current.exchanges.filter((exchange) => exchange.responses.some(isStardustChatResponseActive)).map((exchange) => cancel(exchange.id)));
   };
+  /** Answers a tool call that waits for approval; the call's events update the view. */
+  const decideTool = async (responseId: string, toolId: string, decision: StardustChatToolDecision) => {
+    const id = activeId.current;
+    if (!id || decisionLocks.current.has(toolId)) return;
+    decisionLocks.current.add(toolId);
+    setDeciding(Array.from(decisionLocks.current));
+    const requestedGeneration = generation.current;
+    try {
+      await commandBus.decideStardustChatTool(id, responseId, toolId, decision);
+    } catch (error) {
+      if (alive.current && requestedGeneration === generation.current) setMessage(`工具审批失败：${String(error)}`);
+    } finally {
+      decisionLocks.current.delete(toolId);
+      if (alive.current && requestedGeneration === generation.current) setDeciding(Array.from(decisionLocks.current));
+    }
+  };
   const reload = () => { void refreshList(); void loadOptions(); void refreshTopic(); };
 
   return {
@@ -543,7 +564,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
     selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
-    path, edit, regenerate, selectBranch, deleteMessage, open, focus,
+    path, edit, regenerate, selectBranch, deleteMessage, open, focus, toolCatalog, decideTool, deciding,
   };
 }
 

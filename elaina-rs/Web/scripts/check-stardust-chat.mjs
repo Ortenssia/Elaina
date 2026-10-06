@@ -50,6 +50,8 @@ const NativeBlob=Blob;window.Blob=class extends NativeBlob{constructor(parts=[],
 const anchorClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads.push({filename:this.download,blob:blobs.get(this.href)});return}return anchorClick.call(this)};
 const display={renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false};
 const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',assistants:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
+const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read the current local time.',source:'builtin',requiresApproval:false},{id:'capability.stardust_web_search',name:'Web search',description:'Search.',source:'builtin',requiresApproval:false},{id:'capability.plugin.echo.run',name:'Echo',description:'Echo the given text.',source:'plugin',requiresApproval:true}];
+const toolGrants=new Map([['default',[{tool:'capability.plugin.echo.run',grantedAt:'2026-10-06T00:00:00Z'}]]]),decisions=[];
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const active=r=>r.status==='queued'||r.status==='running';
@@ -76,6 +78,10 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:await entry(saved.providers.Alpha,['a','c']),Beta:await entry(saved.providers.Beta,['b','translate','d']),Chapter:await entry(saved.providers.Chapter,['chapter','lumos'])}});
  if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='stardust_assistants')return ok(copy(chatCatalog()));
+ if(p.scope==='stardust_chat_tool_catalog')return ok(copy(toolCatalog));
+ if(p.scope==='stardust_assistant_tool_grants')return ok(copy(toolGrants.get(p.assistant_id)??[]));
+ if(p.action==='stardust_assistant_tool_revoke'){toolGrants.set(p.assistant_id,(toolGrants.get(p.assistant_id)??[]).filter(g=>g.tool!==p.tool));return ok(copy(toolGrants.get(p.assistant_id)))}
+ if(p.action==='stardust_chat_tool_decision'){decisions.push(copy(p));return ok({success:true})}
  if(p.action==='stardust_assistants_save'){
   const previous=chatCatalog();assert(p.expected_revision===previous.revision&&p.catalog.revision===previous.revision,'stale chat workspace revision');
   const next=copy(p.catalog);assert(next.assistants.some(w=>w.id==='default')&&next.assistants.some(w=>w.id===next.selectedId),'selected/default workspace missing');
@@ -446,6 +452,17 @@ const checks=[];let layout;
  assert(card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.3"]').dataset.toolStatus==='completed'&&card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.3"]').textContent.includes('读取当前时间'),'an older call version replaced a newer one');
  assert(!commands.slice(readsBefore).some(c=>c.payload.scope==='stardust_chat_topic'),'a tool event re-read the topic');
  checks.push('live tool events add and settle a call card in place without re-reading the topic');
+ // A call waiting for approval offers the decisions; choosing sends exactly one.
+ const waitingCall={...liveCall,id:'tool.4',callId:'c4',name:'capability.plugin.echo.run',status:'pending_approval',seq:1};
+ await emit('object-event',toolEvent(waitingCall,keyed.revision+4));
+ await wait(()=>card(shownAnswer.id)?.querySelector('[data-stardust-tool-approval="tool.4"]'),'a waiting call offered no decisions');
+ const approval=card(shownAnswer.id).querySelector('[data-stardust-tool-approval="tool.4"]');
+ assert(['允许一次','总是允许','拒绝'].every(text=>btn(text,approval)),'a decision button is missing');
+ btn('允许一次',approval).click();await wait(()=>decisions.length===1,'the decision was not sent');
+ assert(canonical(decisions[0])===canonical({action:'stardust_chat_tool_decision',topic_id:keyed.id,response_id:shownAnswer.id,tool_id:'tool.4',decision:'once'}),'the decision payload is wrong');
+ await emit('object-event',toolEvent({...waitingCall,status:'running',seq:2},keyed.revision+5));
+ await wait(()=>!card(shownAnswer.id).querySelector('[data-stardust-tool-approval="tool.4"]'),'decisions stayed after the call resumed');
+ checks.push('a call waiting for approval offers once, always and deny, and sends one decision');
  checks.push('returning to a hidden chat restores the end or the step the reader was on','comparison choice collapses to the chosen answer with a version switcher','regeneration streams as the shown answer and the next turn continues it','edit at the root branches beside the input and the version switcher restores the earlier branch','deleting an input or an answer asks first and hands selection to the newest sibling','a 60-step history renders a bounded window, opens at its end, follows streaming at the bottom and keeps a scrolled-up position');
 
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
@@ -478,11 +495,15 @@ const checks=[];let layout;
  await chooseLanguage('聊天内容格式','plain');await input('聊天字体大小','20');await chooseLanguage('聊天字体','mono');await input('聊天行距','1.9');await chooseLanguage('聊天内容宽度','full');
  for(const label of ['数学公式','代码高亮','代码自动换行','代码行号']){const element=field(label);const enabled=['代码自动换行','代码行号'].includes(label);if(isChecked(element)!==enabled)element.click();await pause()}
  assert(!document.querySelector('[data-name="stardust-assistant-search-model"]'),'the search route showed without web search');
- for(const label of ['聊天工具 搜索网页','聊天工具 读取当前时间']){field(label).click();await pause()}
+ assert(field('聊天工具 Echo')?.closest('label').textContent.includes('调用前需要批准'),'a plugin tool or its approval mark is missing');
+ await wait(()=>document.querySelector('[data-stardust-assistant-grants]')?.textContent.includes('Echo'),'granted tools are not listed');
+ btn('撤销',document.querySelector('[data-stardust-assistant-grants]')).click();
+ await wait(()=>!document.querySelector('[data-stardust-assistant-grants]')&&commands.some(c=>c.payload.action==='stardust_assistant_tool_revoke'&&c.payload.assistant_id==='default'&&c.payload.tool==='capability.plugin.echo.run'),'revoking a grant failed');
+ for(const label of ['聊天工具 Echo','聊天工具 搜索网页','聊天工具 读取当前时间']){field(label).click();await pause()}
  await choose('stardust-assistant-search-model',['Alpha','a']);await input('每次回答最多调用工具次数','5');
  btn('选择文件夹').click();await wait(()=>field('聊天导出目录').value==='/fixture/chat-exports');btn('新建助手').click();await wait(()=>chatCatalog().assistants.length===2&&field('助手').dataset.value===chatCatalog().selectedId&&!close().disabled);
  const named=chatCatalog().assistants.find(w=>w.id!=='default'),oldSettings=copy(first.settings);assert(named&&named.name==='研究与摘录'&&named.settings.models.length===1&&named.settings.models[0].model==='b'&&named.outputDirectory==='/fixture/chat-exports','named preference data missing');
- assert(canonical(named.settings.tools)===canonical(['capability.stardust_time','capability.stardust_web_search'])&&named.settings.searchRoute?.provider==='Alpha'&&named.settings.searchRoute?.model==='a'&&named.settings.maxToolCalls===5,'assistant tools, search route or call limit not saved in catalog order');assert(!topicButton(first.id)&&!topicButton(fresh.id),'other workspace conversations visible');
+ assert(canonical(named.settings.tools)===canonical(['capability.stardust_time','capability.stardust_web_search','capability.plugin.echo.run'])&&named.settings.searchRoute?.provider==='Alpha'&&named.settings.searchRoute?.model==='a'&&named.settings.maxToolCalls===5,'assistant tools, search route or call limit not saved in catalog order');assert(!topicButton(first.id)&&!topicButton(fresh.id),'other workspace conversations visible');
  btn('新话题').click();await wait(()=>Array.from(records.values()).some(t=>t.assistantId===named.id)&&field('聊天消息')&&!field('聊天消息').disabled);const namedThread=Array.from(records.values()).find(t=>t.assistantId===named.id);
  assert(canonical(namedThread.settings)===canonical(named.settings)&&namedThread.assistantId===named.id,'new conversation did not capture workspace defaults');const createCommand=commands.filter(c=>c.payload.action==='stardust_chat_create').at(-1).payload;assert(createCommand.assistant_id===named.id&&createCommand.assistant_revision===named.revision&&!Object.hasOwn(createCommand,'settings'),'workspace create payload not bound');
  await input('聊天消息','**exact raw** <tag>');btn('发送').click();await wait(()=>namedThread.exchanges.length===1&&!field('聊天消息').disabled);const namedExchange=latest(namedThread);assert(namedExchange.responses.length===1&&namedExchange.responses[0].route.provider==='Beta','workspace default route lost');
@@ -495,6 +516,7 @@ const checks=[];let layout;
  await wait(()=>field('助手')?.dataset.value===named.id&&topicButton(namedThread.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'returning to the named assistant from the palette failed');
  checks.push('the palette opens topics of other assistants and switches back');
  checks.push('assistant settings choose built-in tools in catalog order, a search route only with web search, and a call limit');
+ checks.push('assistant settings list plugin tools with their approval mark and revoke a granted tool');
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);

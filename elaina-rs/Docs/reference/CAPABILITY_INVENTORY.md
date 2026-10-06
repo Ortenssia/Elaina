@@ -271,6 +271,20 @@ Markdown drawing record under World/Artifacts/drawing, then emits a standard
 ObjectEvent (`image_generated`) for the shared interactive drawing reminder.
 No automatic image retry is performed. Image downloads never carry API keys.
 
+## Workbench Chat Tools
+
+Workbench chat answers call capabilities under the principal
+`agent.workbench.<assistant id>`, with the assistant's chosen tools as the
+profile allow-list: the six built-in Stardust tools (`extra.stardust_owned`,
+read-only, no grant) and installed plugins' agent-usable capabilities
+(`extra.plugin`). When admission would refuse a call for want of a grant, the
+answer waits for the user. "Allow once" registers a single-use approval bound
+to the exact command (id, source, target, kind, payload) that admission
+consumes and audits as `approval:single-use`; "always" stores a
+`security_grants` row for the principal and capability; "deny" refuses the
+call. The decision itself is audited. Grants are listed and revoked per
+assistant in the Workbench.
+
 ## TypeScript Tool Extensions
 
 Installed plugin manifests can bind capabilities to compiled `.js`, `.mjs`, or

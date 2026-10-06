@@ -71,7 +71,32 @@ impl super::super::AppRuntime {
                     expected_revision,
                 } => {
                     let config = self.current_runtime_config();
+                    // A newly chosen tool must be installed; one chosen earlier
+                    // may stay after its plugin is removed, so other edits save.
+                    let stored = self.stardust_assistant_catalog()?;
+                    let available: std::collections::HashSet<String> = self
+                        .stardust_chat_tool_catalog()?
+                        .into_iter()
+                        .map(|tool| tool.id)
+                        .collect();
                     for assistant in &catalog.assistants {
+                        let before = stored
+                            .assistants
+                            .iter()
+                            .find(|old| old.id == assistant.id)
+                            .map(|old| old.settings.tools.as_slice())
+                            .unwrap_or_default();
+                        if let Some(tool) = assistant
+                            .settings
+                            .tools
+                            .iter()
+                            .find(|tool| !before.contains(tool) && !available.contains(*tool))
+                        {
+                            return Err(AppError::Config(format!(
+                                "助手「{}」：工具 {tool} 不可用",
+                                assistant.name
+                            )));
+                        }
                         crate::service::stardust::tools::validate_chat_tools(
                             &assistant.settings,
                             &config,

@@ -4,6 +4,11 @@ use crate::domain::stardust::workbench::{
     ChatResponseStatus, ChatSendAccepted, ChatToolStatus, ChatTopic,
 };
 use crate::domain::stardust::workspaces::AssistantCatalog;
+use crate::interface::capability::{
+    Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
+};
+use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
+use futures::future::BoxFuture;
 use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
 use crate::interface::command::{AppCommand, CommandKind};
 use crate::runtime::AppRuntime;
@@ -306,6 +311,178 @@ async fn tool_answer(runtime: &AppRuntime, server: &mut Server) -> Result<()> {
     .await?;
     allow_tools(runtime, &[]).await
 }
+/// A plugin-like capability for the smoke: agent-usable, dangerous and
+/// grant-gated, so each call needs the user's decision or a grant.
+struct FixturePluginTool {
+    metadata: ObjectMetadata,
+    descriptor: CapabilityDescriptor,
+}
+const FIXTURE_TOOL: &str = "capability.fixture_plugin.echo";
+impl AppObject for FixturePluginTool {
+    fn metadata(&self) -> &ObjectMetadata {
+        &self.metadata
+    }
+}
+impl Capability for FixturePluginTool {
+    fn descriptor(&self) -> &CapabilityDescriptor {
+        &self.descriptor
+    }
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        Box::pin(async move {
+            Ok(CapabilityOutput {
+                payload: json!({"status":"succeeded","result":{"echo":input.payload}}),
+                artifacts: vec![],
+            })
+        })
+    }
+}
+/// One answer whose model calls the fixture tool; `decision` answers its
+/// wait, or `None` when a grant lets it run at once.
+async fn fixture_call(
+    runtime: &AppRuntime,
+    server: &mut Server,
+    topic_id: &str,
+    decision: Option<&str>,
+) -> Result<ChatTopic> {
+    send(
+        runtime,
+        topic_id,
+        "Echo please",
+        json!([{"provider":"chat-fixture","model":"tool-model"}]),
+        Value::Null,
+    )
+    .await?;
+    answer_delta(
+        server.next().await?,
+        json!({"tool_calls":[{"index":0,"id":"call-echo","type":"function",
+            "function":{"name":"fixture_plugin_echo","arguments":"{\"text\":\"ECHO_TEXT\"}"}}]}),
+        Some("tool_calls"),
+    )
+    .await?;
+    if let Some(decision) = decision {
+        let (response_id, tool_id) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let topic = read_topic(runtime, topic_id).await?;
+                let answer = &topic.exchanges.last().expect("an exchange").responses[0];
+                if let Some(call) = answer.tool_calls.last() {
+                    if call.status == ChatToolStatus::PendingApproval {
+                        return Ok::<_, AppError>((answer.id.clone(), call.id.clone()));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .map_err(|_| AppError::Other("The fixture call did not wait for approval".into()))??;
+        write(
+            runtime,
+            json!({"action":"stardust_chat_tool_decision","topic_id":topic_id,
+                "response_id":response_id,"tool_id":tool_id,"decision":decision}),
+        )
+        .await?;
+    }
+    let receipt = server.next().await?;
+    let expected = if decision == Some("deny") { "denied" } else { "ECHO_TEXT" };
+    require(
+        receipt.body["messages"].as_array().is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message["role"] == "tool"
+                    && message["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains(expected))
+            })
+        }),
+        "the fixture call's receipt is missing or wrong",
+    )?;
+    answer(receipt, "Echoed.").await?;
+    settled(runtime, topic_id).await
+}
+/// A grant-gated plugin tool waits for the user: allowed once, always,
+/// then without asking, and after the grant is revoked, denied.
+async fn approval_answers(runtime: &AppRuntime, server: &mut Server) -> Result<()> {
+    if runtime.registry.get_capability(FIXTURE_TOOL)?.is_none() {
+        runtime
+            .registry
+            .register_capability(std::sync::Arc::new(FixturePluginTool {
+                metadata: ObjectMetadata::new(FIXTURE_TOOL, ObjectType::Capability, "Fixture echo"),
+                descriptor: CapabilityDescriptor {
+                    id: FIXTURE_TOOL.into(),
+                    kind: CapabilityKind::Custom("fixture_echo".into()),
+                    name: "Fixture echo".into(),
+                    description: "Echo the given text.".into(),
+                    input_schema: json!({"type":"object","properties":{"text":{"type":"string"}},
+                        "required":["text"],"additionalProperties":false}),
+                    output_schema: json!({"type":"object"}),
+                    extra: json!({"agent_usable":true,"sensitivity":"dangerous","requires_grant":true,
+                        "plugin":{"plugin_id":"fixture_plugin"}}),
+                },
+            }))?;
+    }
+    let catalog = command(
+        runtime,
+        CommandKind::SettingsRead,
+        json!({"scope":"stardust_chat_tool_catalog"}),
+    )
+    .await?;
+    require(
+        catalog.as_array().is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool["id"] == FIXTURE_TOOL
+                    && tool["source"] == "plugin"
+                    && tool["requiresApproval"] == true
+            }) && tools.first().is_some_and(|tool| tool["source"] == "builtin")
+        }),
+        "the chat tool catalog lacks the plugin tool or its order",
+    )?;
+    allow_tools(runtime, &[FIXTURE_TOOL]).await?;
+    let topic: ChatTopic = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_create","purpose":"chat","title":"Approval fixture","assistant_id":"default"}),
+        )
+        .await?,
+    )?;
+    fixture_call(runtime, server, &topic.id, Some("once")).await?;
+    fixture_call(runtime, server, &topic.id, Some("always")).await?;
+    let grants = command(
+        runtime,
+        CommandKind::SettingsRead,
+        json!({"scope":"stardust_assistant_tool_grants","assistant_id":"default"}),
+    )
+    .await?;
+    require(
+        grants.as_array().is_some_and(|grants| grants.iter().any(|grant| grant["tool"] == FIXTURE_TOOL)),
+        "an 'always' decision stored no grant",
+    )?;
+    let granted = fixture_call(runtime, server, &topic.id, None).await?;
+    write(
+        runtime,
+        json!({"action":"stardust_assistant_tool_revoke","assistant_id":"default","tool":FIXTURE_TOOL}),
+    )
+    .await?;
+    let denied = fixture_call(runtime, server, &topic.id, Some("deny")).await?;
+    let calls = |topic: &ChatTopic, index: usize| topic.exchanges[index].responses[0].tool_calls[0].clone();
+    require(
+        calls(&granted, 2).status == ChatToolStatus::Completed
+            && calls(&granted, 2).seq == 1
+            && calls(&denied, 3).status == ChatToolStatus::Denied
+            && denied.exchanges[3].responses[0].status == ChatResponseStatus::Completed,
+        "a granted call waited, or a denied call ran or failed its answer",
+    )?;
+    let audit = serde_json::to_string(&runtime.repo.get_security_audit_log(500)?)?;
+    require(
+        ["'once'", "'always'", "'deny'", "single-use user approval"]
+            .iter()
+            .all(|text| audit.contains(text)),
+        "a tool decision or approval was not audited",
+    )?;
+    write(
+        runtime,
+        json!({"action":"stardust_chat_delete","topic_id":topic.id}),
+    )
+    .await?;
+    allow_tools(runtime, &[]).await
+}
 pub(super) async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
     let before = std::fs::read(path)?;
     let result = runtime
@@ -373,15 +550,24 @@ pub(super) async fn rejected_unchanged(
 
 pub(super) fn memory_domain_snapshot(mut snapshot: Value) -> Value {
     // Diagnostics includes the shared authorization ledger. Executed commands
-    // must add audit rows; retain all business-memory fields and grants.
+    // must add audit rows, and chat answers may store grants for their own
+    // `agent.workbench.*` principals; every other field and grant must stay.
     snapshot
         .as_object_mut()
         .expect("memory snapshot object")
         .remove("security_audit_log");
-    snapshot["counts"]
+    if let Some(grants) = snapshot["security_grants"].as_array_mut() {
+        grants.retain(|grant| {
+            !grant["source"]
+                .as_str()
+                .is_some_and(|source| source.starts_with("agent.workbench."))
+        });
+    }
+    let counts = snapshot["counts"]
         .as_object_mut()
-        .expect("memory counts object")
-        .remove("security_audit_log");
+        .expect("memory counts object");
+    counts.remove("security_audit_log");
+    counts.remove("security_grants");
     snapshot
 }
 
@@ -700,6 +886,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         "delete did not remove history",
     )?;
     tool_answer(runtime, &mut server).await?;
+    approval_answers(runtime, &mut server).await?;
     let memory_after = serde_json::to_value(runtime.repo.get_memory_snapshot(10)?)?;
     require(
         memory_after["counts"]["security_audit_log"]
@@ -730,7 +917,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"built_in_tool_call":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"built_in_tool_call":true,"tool_approvals_and_grants":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }

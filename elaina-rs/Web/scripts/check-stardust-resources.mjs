@@ -59,6 +59,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  try{
  if(p.scope==='runtime_config')return ok(copy(saved));if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='stardust_assistants')return ok(copy(chatWorkspaceCatalog));
+ if(p.scope==='stardust_chat_tool_catalog'||p.scope==='stardust_assistant_tool_grants')return ok([]);
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:{host:'fixture.invalid',endpoint:provider.base_url,source_id:await modelCatalogSourceId(provider),status:'ok',models:['a','b'].map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))}}});
  if(p.scope==='stardust_resources')return ok(Array.from(resources.values()).filter(r=>!r.deleted).map(summary));
  if(p.scope==='stardust_resource')return ok(copy(resources.get(p.resource_id)));

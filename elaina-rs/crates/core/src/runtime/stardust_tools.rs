@@ -1,6 +1,8 @@
-//! The six built-in Stardust tools, executed for Agent tasks and chat answers.
-//! A one-shot trusted binding precedes canonical runtime authorization;
-//! manually dispatched capabilities have no execution context.
+//! Tool hosts for Agent tasks and chat answers. The six built-in Stardust
+//! tools need a one-shot trusted binding before canonical runtime
+//! authorization, so manually dispatched ones have no execution context;
+//! chat answers also call installed plugins' capabilities, and a call the
+//! user allowed once passes admission through a single-use approval.
 use super::AppRuntime;
 use crate::infra::{
     loader::config::{ModelRoute, RuntimeConfig},
@@ -11,18 +13,18 @@ use crate::interface::{
     capability::{
         Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     },
+    command::{AppCommand, CommandKind},
     new_protocol_id,
     object::{AppObject, ObjectMetadata, ObjectType},
-    registry::ObjectRegistry,
     stardust_agent::*,
-    AgentProfile, AgentRuntimePort,
+    AgentProfile,
 };
 use crate::service::{
     agent::tool_adapter::{dispatch_scoped_capability, AgentToolExecutionContext},
     stardust::{
         agent::{AgentToolHost, StardustAgentService},
         resources::StardustResourcesService,
-        tools::{self, ChatToolHost, ChatToolInvocation, ChatToolScope},
+        tools::{self, ChatToolHost, ChatToolInfo, ChatToolInvocation, ChatToolScope, ChatToolSpec},
         workbench::WorkbenchChatService,
     },
 };
@@ -220,8 +222,8 @@ impl Capability for OwnedTool {
     }
 }
 impl AppRuntime {
-    /// Registers the built-in tools once and gives their host to the Agent and
-    /// chat services; fails after composing the available ones when either
+    /// Registers the built-in tools once and gives the tool hosts to the Agent
+    /// and chat services; fails after composing the available ones when either
     /// service is missing.
     pub fn attach_stardust_tool_hosts(self: &Arc<Self>) -> Result<()> {
         let agent = self.stardust.agent();
@@ -256,13 +258,11 @@ impl AppRuntime {
             })
             .collect();
         self.registry.register_batch(vec![], capabilities, vec![])?;
-        let port: Arc<dyn AgentRuntimePort> = self.clone();
-        let port = Arc::downgrade(&port);
         if let Ok(agent) = &agent {
-            let (bindings, port, registry) = (bindings.clone(), port.clone(), self.registry.clone());
+            let (bindings, runtime) = (bindings.clone(), Arc::downgrade(self));
             let weak_agent = Arc::downgrade(agent);
             let host: AgentToolHost = Arc::new(move |invocation| {
-                let (bindings, port, registry) = (bindings.clone(), port.clone(), registry.clone());
+                let (bindings, runtime) = (bindings.clone(), runtime.clone());
                 let agent = weak_agent.clone();
                 Box::pin(async move {
                     agent
@@ -284,74 +284,277 @@ impl AppRuntime {
                         created_at: invocation.assistant.created_at.clone(),
                         updated_at: invocation.assistant.updated_at.clone(),
                     };
-                    dispatch_bound(&port, &registry, bindings, profile, Binding::Agent(invocation))
-                        .await
+                    let call = Call {
+                        tool: invocation.tool.clone(),
+                        arguments: invocation.arguments.clone(),
+                        correlation: invocation.task_id.clone(),
+                        binding: Some(Binding::Agent(invocation)),
+                    };
+                    dispatch_call(&runtime, &bindings, profile, call, false).await
                 })
             });
             agent.attach_tool_host(host)?;
         }
         if let Ok(chat) = &chat {
-            let (bindings, port, registry) = (bindings.clone(), port.clone(), self.registry.clone());
-            let weak_chat = Arc::downgrade(chat);
-            let host: ChatToolHost = Arc::new(move |invocation| {
-                let (bindings, port, registry) = (bindings.clone(), port.clone(), registry.clone());
-                let chat = weak_chat.clone();
-                Box::pin(async move {
-                    chat.upgrade()
-                        .ok_or_else(|| denied("Chat service is unavailable"))?
-                        .validate_tool_execution(&invocation)?;
-                    let principal = format!("agent.workbench.{}", invocation.assistant_id);
-                    // A transient profile for this call; it is never stored.
-                    let profile = AgentProfile {
-                        id: principal.clone(),
-                        principal,
-                        label: invocation.assistant_name.clone(),
-                        model_route: invocation.model.clone(),
-                        allowed_capabilities: invocation.admitted_tools.clone(),
-                        default_enabled: false,
-                        created_at: String::new(),
-                        updated_at: String::new(),
-                    };
-                    dispatch_bound(&port, &registry, bindings, profile, Binding::Chat(invocation))
-                        .await
-                })
-            });
-            chat.attach_tool_host(host)?;
+            chat.attach_tool_host(Arc::new(WorkbenchToolHost {
+                runtime: Arc::downgrade(self),
+                chat: Arc::downgrade(chat),
+                bindings: bindings.clone(),
+            }))?;
         }
         agent.and(chat).map(|_| ())
     }
+    /// The tools chat answers may call: the built-in Stardust tools, then the
+    /// agent-usable capabilities of installed plugins.
+    pub(crate) fn stardust_chat_tool_catalog(&self) -> Result<Vec<ChatToolInfo>> {
+        let mut catalog: Vec<ChatToolInfo> = self
+            .registry
+            .list_capabilities()?
+            .into_iter()
+            .filter_map(|descriptor| {
+                let source = chat_tool_source(&descriptor)?;
+                Some(ChatToolInfo {
+                    requires_approval: descriptor.extra.get("requires_grant")
+                        == Some(&Value::Bool(true))
+                        || descriptor.extra.get("sensitivity") == Some(&json!("dangerous")),
+                    id: descriptor.id,
+                    name: descriptor.name,
+                    description: descriptor.description,
+                    source,
+                })
+            })
+            .collect();
+        catalog.sort_by_key(|tool| {
+            (
+                AGENT_TOOL_IDS
+                    .iter()
+                    .position(|id| *id == tool.id)
+                    .unwrap_or(AGENT_TOOL_IDS.len()),
+                tool.id.clone(),
+            )
+        });
+        Ok(catalog)
+    }
+    /// The tools an assistant's answers may always call, granted from chat.
+    pub(crate) fn stardust_assistant_tool_grants(&self, assistant_id: &str) -> Result<Vec<Value>> {
+        crate::domain::stardust::workspaces::validate_catalog_id(assistant_id)?;
+        let principal = workbench_principal(assistant_id);
+        Ok(self
+            .repo
+            .get_security_grants()?
+            .into_iter()
+            .filter(|grant| grant.source == principal && grant.allowed)
+            .map(|grant| json!({"tool":grant.target,"grantedAt":grant.updated_at}))
+            .collect())
+    }
+    /// Withdraws an assistant's grant of a tool; its next call asks again.
+    pub(crate) fn revoke_stardust_assistant_tool(&self, assistant_id: &str, tool: &str) -> Result<()> {
+        crate::domain::stardust::workspaces::validate_catalog_id(assistant_id)?;
+        self.repo.revoke_security_grant(
+            &workbench_principal(assistant_id),
+            tool,
+            Some(&agent_tool_kind()),
+        )
+    }
 }
-/// Dispatches one admitted call through the governed capability path, with a
-/// single-use binding the capability consumes.
-async fn dispatch_bound(
-    port: &Weak<dyn AgentRuntimePort>,
-    registry: &ObjectRegistry,
+fn workbench_principal(assistant_id: &str) -> String {
+    format!("agent.workbench.{assistant_id}")
+}
+fn agent_tool_kind() -> CommandKind {
+    CommandKind::Custom("agent_tool_call".into())
+}
+/// Where a capability comes from, when chat answers may call it.
+fn chat_tool_source(descriptor: &CapabilityDescriptor) -> Option<&'static str> {
+    if descriptor.extra.get("agent_usable") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    if descriptor.extra.get("stardust_owned") == Some(&Value::Bool(true)) {
+        Some("builtin")
+    } else if descriptor.extra.get("plugin").is_some_and(|plugin| !plugin.is_null()) {
+        Some("plugin")
+    } else {
+        None
+    }
+}
+/// The command a chat call dispatches as, so admission checks and approvals
+/// see exactly what the call will send.
+fn chat_command(command_id: &str, invocation: &ChatToolInvocation) -> AppCommand {
+    AppCommand::new(
+        command_id,
+        workbench_principal(&invocation.assistant_id),
+        &invocation.tool,
+        agent_tool_kind(),
+    )
+    .with_payload(invocation.arguments.clone())
+}
+/// Executes chat answers' calls: built-in tools through their bindings,
+/// plugin capabilities directly, all through governed admission.
+struct WorkbenchToolHost {
+    runtime: Weak<AppRuntime>,
+    chat: Weak<WorkbenchChatService>,
     bindings: Bindings,
+}
+impl WorkbenchToolHost {
+    fn runtime(&self) -> Result<Arc<AppRuntime>> {
+        self.runtime
+            .upgrade()
+            .ok_or_else(|| denied("Runtime is unavailable"))
+    }
+}
+impl ChatToolHost for WorkbenchToolHost {
+    fn describe(&self, ids: &[String]) -> Result<Vec<ChatToolSpec>> {
+        let runtime = self.runtime()?;
+        ids.iter()
+            .zip(tools::function_names(ids))
+            .map(|(id, function)| {
+                let descriptor = runtime
+                    .registry
+                    .get_capability(id)?
+                    .map(|capability| capability.descriptor().clone())
+                    .filter(|descriptor| chat_tool_source(descriptor).is_some())
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!(
+                            "Tool '{id}' is not available; remove it from the assistant"
+                        ))
+                    })?;
+                Ok(ChatToolSpec {
+                    id: id.clone(),
+                    schema: json!({"type":"function","function":{"name":function,
+                        "description":descriptor.description,"parameters":descriptor.input_schema}}),
+                    function,
+                    read_only: descriptor.extra.get("read_only") == Some(&Value::Bool(true)),
+                })
+            })
+            .collect()
+    }
+    fn needs_approval(&self, invocation: &ChatToolInvocation) -> Result<bool> {
+        Ok(self
+            .runtime()?
+            .approval_required(&chat_command("stardust-tool-check", invocation)))
+    }
+    fn grant(&self, invocation: &ChatToolInvocation) -> Result<()> {
+        self.runtime()?.repo.upsert_security_grant(
+            &workbench_principal(&invocation.assistant_id),
+            &invocation.tool,
+            Some(&agent_tool_kind()),
+            "Always allowed from a Workbench chat answer",
+            &json!({}),
+            None,
+            "ui.frontend",
+        )?;
+        Ok(())
+    }
+    fn execute(
+        &self,
+        invocation: ChatToolInvocation,
+        approved_once: bool,
+    ) -> BoxFuture<'static, Result<String>> {
+        let (runtime, chat, bindings) =
+            (self.runtime.clone(), self.chat.clone(), self.bindings.clone());
+        Box::pin(async move {
+            chat.upgrade()
+                .ok_or_else(|| denied("Chat service is unavailable"))?
+                .validate_tool_execution(&invocation)?;
+            let owned = runtime
+                .upgrade()
+                .ok_or_else(|| denied("Runtime is unavailable"))?
+                .registry
+                .get_capability(&invocation.tool)?
+                .is_some_and(|capability| {
+                    capability.descriptor().extra.get("stardust_owned") == Some(&Value::Bool(true))
+                });
+            let principal = workbench_principal(&invocation.assistant_id);
+            // A transient profile for this call; it is never stored.
+            let profile = AgentProfile {
+                id: principal.clone(),
+                principal,
+                label: invocation.assistant_name.clone(),
+                model_route: invocation.model.clone(),
+                allowed_capabilities: invocation.admitted_tools.clone(),
+                default_enabled: false,
+                created_at: String::new(),
+                updated_at: String::new(),
+            };
+            let call = Call {
+                tool: invocation.tool.clone(),
+                arguments: invocation.arguments.clone(),
+                correlation: invocation.response_id.clone(),
+                binding: owned.then_some(Binding::Chat(invocation)),
+            };
+            dispatch_call(&runtime, &bindings, profile, call, approved_once).await
+        })
+    }
+}
+/// One call to dispatch: built-in tools carry the binding they consume.
+struct Call {
+    tool: String,
+    arguments: Value,
+    /// The task or answer the call belongs to.
+    correlation: String,
+    binding: Option<Binding>,
+}
+/// Withdraws an approval its command did not use.
+struct ApprovalGuard<'a> {
+    runtime: &'a AppRuntime,
+    command_id: &'a str,
+}
+impl Drop for ApprovalGuard<'_> {
+    fn drop(&mut self) {
+        self.runtime.withdraw_approval(self.command_id);
+    }
+}
+/// Dispatches one admitted call through the governed capability path.
+/// `approved_once` lets exactly this command through admission once.
+async fn dispatch_call(
+    runtime: &Weak<AppRuntime>,
+    bindings: &Bindings,
     profile: AgentProfile,
-    binding: Binding,
+    call: Call,
+    approved_once: bool,
 ) -> Result<String> {
-    let runtime = port
+    let runtime = runtime
         .upgrade()
         .ok_or_else(|| denied("Runtime is unavailable"))?;
+    let command_id = new_protocol_id("stardust-tool");
+    let _binding = match call.binding {
+        Some(binding) => {
+            let mut map = bindings.lock().map_err(lock_error)?;
+            if map.len() >= 16 {
+                return Err(denied("Too many live Stardust tool bindings"));
+            }
+            map.insert(command_id.clone(), binding);
+            Some(ScopeGuard {
+                bindings: bindings.clone(),
+                command_id: command_id.clone(),
+            })
+        }
+        None => None,
+    };
+    let _approval = if approved_once {
+        runtime.approve_once(
+            &AppCommand::new(&command_id, &profile.id, &call.tool, agent_tool_kind())
+                .with_payload(call.arguments.clone()),
+        )?;
+        Some(ApprovalGuard {
+            runtime: &runtime,
+            command_id: &command_id,
+        })
+    } else {
+        None
+    };
     let context = AgentToolExecutionContext {
         profile,
-        correlation_id: Some(binding.correlation().into()),
+        correlation_id: Some(call.correlation),
     };
-    let command_id = new_protocol_id("stardust-tool");
-    let (tool, arguments) = (binding.tool().to_string(), binding.arguments().clone());
-    {
-        let mut map = bindings.lock().map_err(lock_error)?;
-        if map.len() >= 16 {
-            return Err(denied("Too many live Stardust tool bindings"));
-        }
-        map.insert(command_id.clone(), binding);
-    }
-    let _guard = ScopeGuard {
-        bindings,
-        command_id: command_id.clone(),
-    };
-    dispatch_scoped_capability(runtime.as_ref(), registry, &context, &tool, arguments, command_id)
-        .await
+    dispatch_scoped_capability(
+        runtime.as_ref(),
+        &runtime.registry,
+        &context,
+        &call.tool,
+        call.arguments,
+        command_id.clone(),
+    )
+    .await
 }
 fn take_binding(bindings: &Bindings, tool: &str, input: &CapabilityInput) -> Result<Binding> {
     let id = input.context["command_id"]

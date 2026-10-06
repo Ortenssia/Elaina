@@ -16,7 +16,7 @@ export interface MemoryJobsSnapshot {
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
-import type { StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
+import type { StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
@@ -1464,6 +1464,28 @@ export const commandBus = {
   deleteStardustChatMessage: (topicId: string, messageId: string) =>
     dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
       action: "stardust_chat_delete_message", topic_id: topicId, message_id: messageId,
+    }),
+
+  /** The tools chat answers may call: built-in ones, then installed plugins'. */
+  getStardustChatToolCatalog: () =>
+    dispatchProtocolPayload<StardustChatToolInfo[]>("runtime.elaina", "settings_read", { scope: "stardust_chat_tool_catalog" }),
+
+  /** Answers a tool call that waits for approval. */
+  decideStardustChatTool: (topicId: string, responseId: string, toolId: string, decision: StardustChatToolDecision) =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_tool_decision", topic_id: topicId, response_id: responseId, tool_id: toolId, decision,
+    }),
+
+  /** The tools an assistant's answers may always call. */
+  getStardustAssistantToolGrants: (assistantId: string) =>
+    dispatchProtocolPayload<StardustAssistantToolGrant[]>("runtime.elaina", "settings_read", {
+      scope: "stardust_assistant_tool_grants", assistant_id: assistantId,
+    }),
+
+  /** Withdraws a grant; the tool's next call asks again. Returns the remaining grants. */
+  revokeStardustAssistantTool: (assistantId: string, tool: string) =>
+    dispatchProtocolPayload<StardustAssistantToolGrant[]>("runtime.elaina", "settings_write", {
+      action: "stardust_assistant_tool_revoke", assistant_id: assistantId, tool,
     }),
 
   cancelStardustChat: (topicId: string, exchangeId: string, responseId?: string) =>

@@ -151,8 +151,12 @@ await bus.selectStardustChatBranch("topic", "exchange");
 await bus.deleteStardustChatMessage("topic", "response");
 await bus.sendStardustChat({ topicId: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], editExchangeId: "exchange" });
 await bus.searchStardustChat("  raw  query ");
+await bus.getStardustChatToolCatalog();
+await bus.decideStardustChatTool("topic", "response", "tool", "always");
+await bus.getStardustAssistantToolGrants("default");
+await bus.revokeStardustAssistantTool("default", "capability.plugin.echo.run");
 assert.ok(writes.every((c) => c.source === "ui.frontend" && c.target === "runtime.elaina" && ["settings_read", "settings_write"].includes(c.kind)));
-assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel", "stardust_chat_pin", "stardust_chat_reorder", "stardust_chat_open", "stardust_chat_draft", "stardust_chat_regenerate", "stardust_chat_select_branch", "stardust_chat_delete_message", "stardust_chat_send", "stardust_chat_search"]);
+assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel", "stardust_chat_pin", "stardust_chat_reorder", "stardust_chat_open", "stardust_chat_draft", "stardust_chat_regenerate", "stardust_chat_select_branch", "stardust_chat_delete_message", "stardust_chat_send", "stardust_chat_search", "stardust_chat_tool_catalog", "stardust_chat_tool_decision", "stardust_assistant_tool_grants", "stardust_assistant_tool_revoke"]);
 assert.deepEqual(writes[5].payload, { action: "stardust_chat_send", topic_id: "topic", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parent_response_id: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
 assert.equal(writes[7].payload.response_id, "a");
 assert.ok(!Object.hasOwn(writes[8].payload, "response_id"));
@@ -169,4 +173,10 @@ assert.deepEqual(writes.slice(13, 17).map((c) => c.payload), [
   { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange" },
 ], "Tree commands must name their node exactly");
 assert.deepEqual(writes[17].payload, { scope: "stardust_chat_search", query: "  raw  query " }, "Search sends the query as typed");
-console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, tool call events, pinned order, reopen, raw drafts, tree commands, @ mentions and search");
+assert.deepEqual(writes.slice(18).map((c) => c.payload), [
+  { scope: "stardust_chat_tool_catalog" },
+  { action: "stardust_chat_tool_decision", topic_id: "topic", response_id: "response", tool_id: "tool", decision: "always" },
+  { scope: "stardust_assistant_tool_grants", assistant_id: "default" },
+  { action: "stardust_assistant_tool_revoke", assistant_id: "default", tool: "capability.plugin.echo.run" },
+], "Tool commands must name the call or the assistant's grant exactly");
+console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, tool call events and decisions, pinned order, reopen, raw drafts, tree commands, @ mentions and search");

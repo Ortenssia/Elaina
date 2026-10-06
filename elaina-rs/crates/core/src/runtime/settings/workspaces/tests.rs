@@ -82,12 +82,14 @@ fn assistant_tools_are_known_once_with_a_search_route_and_bounded_calls() {
     use crate::domain::stardust::workbench::ChatModelRoute;
     let tool = |name: &str| format!("capability.{name}");
     let mut catalog = AssistantCatalog::default();
-    catalog.assistants[0].settings.tools = vec![tool("stardust_time")];
-    assert!(catalog.validate().is_ok());
+    catalog.assistants[0].settings.tools = vec![tool("stardust_time"), tool("plugin.echo.run")];
+    assert!(catalog.validate().is_ok(), "plugin tools are capability ids too");
     for tools in [
-        vec![tool("unknown")],
+        vec!["stardust_time".to_string()],
+        vec![tool("bad id")],
         vec![tool("stardust_time"), tool("stardust_time")],
         vec![tool("stardust_web_search")],
+        (0..17).map(|index| tool(&format!("plugin.tool{index}"))).collect(),
     ] {
         let mut invalid = catalog.clone();
         invalid.assistants[0].settings.tools = tools;

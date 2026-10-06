@@ -2,6 +2,7 @@
 // Handler methods live in submodules by responsibility.
 // See Docs/ENGINEERING_GUIDE.md (Core Engineering Rules) for the split policy.
 
+mod approvals;
 pub(crate) mod diary;
 mod executor;
 pub mod helpers;
@@ -77,6 +78,7 @@ pub struct AppRuntime {
     lumos_last_user_activity: Mutex<std::time::Instant>,
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
+    approvals: approvals::SingleUseApprovals,
 }
 
 struct LumosCueClaim<'a> {
@@ -238,6 +240,7 @@ impl AppRuntime {
                 config.companion.skin.clone(),
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
+            approvals: Default::default(),
         };
         // Chat, resources and drawing are composed when PostgreSQL Workbench
         // storage is attached.
@@ -692,7 +695,9 @@ impl AppRuntime {
         self.security_guard.check_permission(command)
     }
 
-    pub fn authorize_command_with_audit(&self, command: &AppCommand) -> SecurityDecision {
+    /// The admission decision for `command`: the guard's ACL, capability
+    /// metadata and grants. Nothing is audited.
+    fn admission_decision(&self, command: &AppCommand) -> SecurityDecision {
         let mut decision = self.security_guard.authorize(command);
 
         // ── Capability metadata policy (Fix 2) ─────────────────────
@@ -725,6 +730,12 @@ impl AppRuntime {
                 }
             }
         }
+        decision
+    }
+
+    pub fn authorize_command_with_audit(&self, command: &AppCommand) -> SecurityDecision {
+        let mut decision = self.admission_decision(command);
+        self.apply_single_use_approval(&mut decision, command);
         self.audit_security_decision(command, &decision);
         decision
     }

@@ -9,10 +9,11 @@ import { Input, Textarea } from "./ui/input";
 import { Disclosure } from "./ui/disclosure";
 import { Checkbox } from "./ui/checkbox";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
-import { STARDUST_WEB_SEARCH_TOOL, stardustBuiltInTools } from "../Service/stardustTools";
+import { STARDUST_WEB_SEARCH_TOOL, stardustBuiltInTools, stardustToolName } from "../Service/stardustTools";
+import type { StardustAssistantToolGrant, StardustChatToolInfo } from "../Service/stardustChatTypes";
 
-export default function StardustAssistantSettings({ assistant, groups, busy, onSave, onCreate, onRemove, onBusyChange }: {
-  assistant: Assistant; groups: ModelChoiceGroup[]; busy: boolean;
+export default function StardustAssistantSettings({ assistant, groups, tools: catalog, busy, onSave, onCreate, onRemove, onBusyChange }: {
+  assistant: Assistant; groups: ModelChoiceGroup[]; tools: StardustChatToolInfo[]; busy: boolean;
   onSave: (draft: Assistant) => Promise<boolean>; onCreate: (draft: Assistant) => Promise<boolean>; onRemove: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -25,11 +26,32 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
   useEffect(() => { setDraft(structuredClone(assistant)); setRemove(false); }, [assistant.id, assistant.revision]);
   const display = <K extends keyof Assistant["display"]>(key: K, value: Assistant["display"][K]) => setDraft((previous) => ({ ...previous, display: { ...previous.display, [key]: value } }));
   const tools = draft.settings.tools ?? [];
+  const plugins = catalog.filter((tool) => tool.source === "plugin");
+  const known = [...stardustBuiltInTools.map((tool) => tool.id), ...plugins.map((tool) => tool.id)];
+  // Tools chosen earlier whose plugin is no longer installed stay until unchecked.
+  const missing = tools.filter((id) => !known.includes(id));
   const toggleTool = (id: string, on: boolean) => setDraft((previous) => {
     const chosen = new Set(previous.settings.tools ?? []);
     if (on) chosen.add(id); else chosen.delete(id);
-    return { ...previous, settings: { ...previous.settings, tools: stardustBuiltInTools.map((tool) => tool.id).filter((tool) => chosen.has(tool)) } };
+    return { ...previous, settings: { ...previous.settings, tools: [...known.filter((tool) => chosen.has(tool)), ...[...chosen].filter((tool) => !known.includes(tool))] } };
   });
+  const [grants, setGrants] = useState<StardustAssistantToolGrant[]>([]);
+  const grantsRead = useRef(0);
+  const readGrants = () => {
+    const request = ++grantsRead.current, id = assistant.id;
+    void import("../Service/commandBus").then(({ commandBus }) => commandBus.getStardustAssistantToolGrants(id))
+      .then((list) => { if (mounted.current && request === grantsRead.current) setGrants(list); })
+      .catch((error) => { if (mounted.current && request === grantsRead.current) setMessage(`工具授权读取失败：${String(error)}`); });
+  };
+  useEffect(readGrants, [assistant.id, assistant.revision]);
+  const revoke = async (tool: string) => {
+    try {
+      const { commandBus } = await import("../Service/commandBus");
+      const list = await commandBus.revokeStardustAssistantTool(assistant.id, tool);
+      ++grantsRead.current;
+      if (mounted.current) { setGrants(list); setMessage(`已撤销「${stardustToolName(tool, catalog.find((item) => item.id === tool)?.name ?? tool)}」的授权，下次调用会再次询问。`); }
+    } catch (error) { if (mounted.current) setMessage(`撤销授权失败：${String(error)}`); }
+  };
   const chooseDirectory = async () => {
     if (pickLock.current || busy) return;
     pickLock.current = true; setPicking(true); onBusyChange?.(true);
@@ -43,7 +65,7 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
     } catch (error) { if (mounted.current && life === generation.current) setMessage(String(error)); }
     finally { if (mounted.current && life === generation.current) { pickLock.current = false; setPicking(false); onBusyChange?.(false); } }
   };
-  return <Disclosure data-stardust-chat-settings summary={<>助手设置 · {assistant.name}</>}>
+  return <Disclosure data-stardust-chat-settings summary={<>助手设置 · {assistant.name}</>} onToggle={(event) => { if (event.currentTarget.open) readGrants(); }}>
     <fieldset disabled={busy || picking} className="mt-4 space-y-5 text-zinc-300">
       <label className="block space-y-1 text-xs">助手名称<Input aria-label="助手名称" maxLength={80} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
       <div className="space-y-2"><p className="text-xs text-zinc-400">新话题的默认模型</p><StardustModelSetPicker name="stardust-assistant-default-model" groups={groups} models={draft.settings.models} disabled={busy} onChange={(models) => setDraft({ ...draft, settings: { ...draft.settings, models } })} /></div>
@@ -55,6 +77,19 @@ export default function StardustAssistantSettings({ assistant, groups, busy, onS
           {stardustBuiltInTools.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
             <span><span className="block text-zinc-200">{tool.name}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
         </div>
+        {(plugins.length > 0 || missing.length > 0) && <>
+          <p className="text-xs text-zinc-400">插件工具</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {plugins.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
+              <span><span className="block text-zinc-200">{tool.name}{tool.requiresApproval && <span className="ml-2 text-[10px] text-gold">调用前需要批准</span>}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
+            {missing.map((id) => <label key={id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${id}`} className="mt-0.5" checked onCheckedChange={(checked) => toggleTool(id, checked)} />
+              <span className="text-zinc-500">{id}（未安装，回答无法开始，请取消勾选）</span></label>)}
+          </div>
+        </>}
+        {grants.length > 0 && <div data-stardust-assistant-grants className="space-y-1 text-xs"><p className="text-zinc-400">总是允许的工具</p>
+          {grants.map((grant) => <div key={grant.tool} className="flex items-center gap-2"><span className="text-zinc-200">{stardustToolName(grant.tool, catalog.find((item) => item.id === grant.tool)?.name ?? grant.tool)}</span>
+            <Button size="sm" variant="ghost" onClick={() => void revoke(grant.tool)}>撤销</Button></div>)}
+        </div>}
         {tools.includes(STARDUST_WEB_SEARCH_TOOL) && <div className="space-y-1 text-xs"><span className="block text-zinc-400">联网搜索连接</span>
           <ModelRouteSelect name="stardust-assistant-search-model" route={draft.settings.searchRoute ?? { provider: "", model: "" }} groups={groups} optional emptyLabel="未选择搜索连接" emptyHint="联网搜索需要 DeepSeek 官方连接，保存时会验证。"
             onChange={(route) => setDraft((previous) => ({ ...previous, settings: { ...previous.settings, searchRoute: route.provider && route.model ? route : null } }))} /></div>}

@@ -36,6 +36,21 @@ export interface StardustChatResponse {
   /** The tools this answer called, in call order. */
   toolCalls?: StardustChatToolCall[];
 }
+/** One tool chat answers may call. */
+export interface StardustChatToolInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: "builtin" | "plugin";
+  /** A call waits for the user unless a grant covers it. */
+  requiresApproval: boolean;
+}
+export type StardustChatToolDecision = "once" | "always" | "deny";
+/** A tool an assistant's answers may always call. */
+export interface StardustAssistantToolGrant {
+  tool: string;
+  grantedAt: string;
+}
 export type StardustChatToolStatus = "running" | "pending_approval" | "completed" | "failed" | "denied" | "cancelled" | "interrupted";
 export interface StardustChatToolCall {
   id: string;

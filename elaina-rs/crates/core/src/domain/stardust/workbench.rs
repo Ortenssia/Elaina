@@ -43,6 +43,8 @@ pub struct ChatSettings {
 }
 /// Tool calls an answer may make unless its settings say otherwise.
 pub const DEFAULT_TOOL_CALLS: u32 = 8;
+/// Tools one answer may offer its model, the tool loop's bound.
+pub const MAX_CHAT_TOOLS: usize = 16;
 fn is_default_tool_calls(calls: &u32) -> bool {
     *calls == DEFAULT_TOOL_CALLS
 }
@@ -61,20 +63,24 @@ impl Default for ChatSettings {
     }
 }
 impl ChatSettings {
-    /// Tool choices: known built-in tools, each once; a well-formed search
-    /// route when web search is on; 1–32 calls per answer.
+    /// Tool choices: well-formed capability ids, each once and at most
+    /// `MAX_CHAT_TOOLS`; a well-formed search route when web search is on;
+    /// 1–32 calls per answer. Whether a tool is installed is checked when an
+    /// assistant is saved and when an answer starts.
     pub fn validate_tools(&self) -> crate::Result<()> {
-        use crate::interface::stardust_agent::{AGENT_TOOL_IDS, WEB_SEARCH_TOOL};
+        use crate::interface::stardust_agent::WEB_SEARCH_TOOL;
+        let well_formed = |id: &str| {
+            id.len() <= 128
+                && id.strip_prefix("capability.").is_some_and(|rest| !rest.is_empty())
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        };
         let mut seen = std::collections::HashSet::new();
-        if self.tools.len() > AGENT_TOOL_IDS.len()
-            || self
-                .tools
-                .iter()
-                .any(|id| !AGENT_TOOL_IDS.contains(&id.as_str()) || !seen.insert(id))
+        if self.tools.len() > MAX_CHAT_TOOLS
+            || self.tools.iter().any(|id| !well_formed(id) || !seen.insert(id))
             || !(1..=32).contains(&self.max_tool_calls)
         {
             return Err(crate::AppError::Config(
-                "工具须为已知的内置工具且不重复，每次回答最多调用 1～32 次".into(),
+                "工具须为有效的能力标识且不重复，最多 16 个；每次回答最多调用 1～32 次".into(),
             ));
         }
         if let Some(route) = &self.search_route {
