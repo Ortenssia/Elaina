@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { commandBus } from "../../Service/commandBus";
 import { requestStardustChatOpen } from "../../Service/stardustChatOpen";
+import { STARDUST_CHAT_SHORTCUTS } from "../../Service/useStardustChatShortcuts";
 import type { StardustChatPurpose, StardustChatSearchHit, StardustChatTopicSummary } from "../../Service/stardustChatTypes";
 import { STARDUST_MODULES } from "./moduleRegistry";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../ui/command";
@@ -71,5 +72,9 @@ export default function StardustCommandPalette({ open, onOpenChange, onNavigate 
       </CommandGroup>}
     </CommandList>
     {message && <p role="status" className="border-t border-line px-4 py-2 text-xs text-rose-300">{message}</p>}
+    <p data-stardust-shortcuts className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-[10px] text-ink-subtle">
+      <span><kbd className="font-sans text-ink-muted">Ctrl+K</kbd> 命令面板</span>
+      {STARDUST_CHAT_SHORTCUTS.map(([keys, label]) => <span key={keys}><kbd className="font-sans text-ink-muted">{keys}</kbd> {label}</span>)}
+    </p>
   </CommandDialog>;
 }

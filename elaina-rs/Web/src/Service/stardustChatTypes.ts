@@ -25,6 +25,13 @@ export interface StardustChatResponse {
   seq: number;
   /** The selected continuation; a response with continuations always has one. */
   selectedExchangeId?: string | null;
+  /** Tokens the provider reported, if it reported any. */
+  usage?: StardustChatTokenUsage | null;
+}
+interface StardustChatTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
 }
 export interface StardustChatExchange {
   id: string;

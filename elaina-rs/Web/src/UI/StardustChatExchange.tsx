@@ -8,6 +8,9 @@ import StardustContextCitations from "./StardustContextCitations";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/input";
 
+/** 950, 1.2k, 18k */
+const tokens = (count: number) => count < 1000 ? String(count) : count < 10_000 ? `${(count / 1000).toFixed(1)}k` : `${Math.round(count / 1000)}k`;
+
 const statusLabels: Record<StardustChatResponseStatus, string> = {
   queued: "等待回答", running: "正在回答", completed: "已完成", failed: "回答失败", cancelled: "已停止", interrupted: "运行中断",
 };
@@ -81,6 +84,10 @@ export default function StardustChatExchange({ chat, exchange, display, busy }: 
             <span className="flex items-center gap-2">
               {chosen && <Versions label="回答版本" index={index} count={exchange.responses.length} disabled={busy}
                 onMove={(offset) => void chat.selectResponse(exchange.id, exchange.responses[index + offset].id)} />}
+              {response.usage && <span data-stardust-usage className="tabular-nums text-ink-subtle"
+                title={`输入 ${response.usage.inputTokens.toLocaleString()} tokens · 输出 ${response.usage.outputTokens.toLocaleString()} tokens · 共 ${response.usage.totalTokens.toLocaleString()}`}>
+                ↑{tokens(response.usage.inputTokens)} ↓{tokens(response.usage.outputTokens)}
+              </span>}
               <span className={active ? "animate-pulse font-semibold text-violet-300" : response.status === "failed" ? "text-rose-300" : "text-zinc-400"}>{statusLabels[response.status]}</span>
             </span>
           </div>

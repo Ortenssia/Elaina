@@ -1,5 +1,6 @@
 //! Durable ordinary-chat records. No provider, character, or Lumos dependency.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +138,37 @@ pub struct ChatResponse {
     /// The selected continuation; a response with continuations always has one.
     #[serde(default)]
     pub selected_exchange_id: Option<String>,
+    /// Tokens the provider reported for this answer, if it reported any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ChatTokenUsage>,
+}
+/// Tokens a provider reported for one answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatTokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+impl ChatTokenUsage {
+    /// Reads a usage report, OpenAI-style (`prompt_tokens`, `completion_tokens`)
+    /// or native (`input_tokens`, `output_tokens`), over an earlier one: the
+    /// fields a later report carries win. `None` until a report has a count.
+    pub fn merged(previous: Option<Self>, report: &Value) -> Option<Self> {
+        let count = |names: [&str; 2]| names.iter().find_map(|name| report.get(name).and_then(Value::as_u64));
+        let input = count(["prompt_tokens", "input_tokens"]);
+        let output = count(["completion_tokens", "output_tokens"]);
+        if input.is_none() && output.is_none() {
+            return previous;
+        }
+        let input = input.or(previous.map(|usage| usage.input_tokens)).unwrap_or(0);
+        let output = output.or(previous.map(|usage| usage.output_tokens)).unwrap_or(0);
+        let total = report
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(input.saturating_add(output));
+        Some(Self { input_tokens: input, output_tokens: output, total_tokens: total })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -290,7 +322,20 @@ pub struct ChatSendAccepted {
 
 #[cfg(test)]
 mod tests {
-    use super::search_snippet;
+    use super::{search_snippet, ChatTokenUsage};
+    use serde_json::json;
+
+    #[test]
+    fn usage_reads_both_report_shapes_and_later_fields_win() {
+        let usage = |input, output, total| ChatTokenUsage { input_tokens: input, output_tokens: output, total_tokens: total };
+        assert_eq!(ChatTokenUsage::merged(None, &json!({"total_tokens": 9})), None);
+        let openai = ChatTokenUsage::merged(None, &json!({"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 12}));
+        assert_eq!(openai, Some(usage(7, 3, 12)));
+        let started = ChatTokenUsage::merged(None, &json!({"input_tokens": 20, "output_tokens": 1}));
+        assert_eq!(started, Some(usage(20, 1, 21)));
+        assert_eq!(ChatTokenUsage::merged(started, &json!({"output_tokens": 40})), Some(usage(20, 40, 60)));
+        assert_eq!(ChatTokenUsage::merged(openai, &json!({})), openai);
+    }
 
     #[test]
     fn snippets_start_shortly_before_the_first_match_on_one_line() {

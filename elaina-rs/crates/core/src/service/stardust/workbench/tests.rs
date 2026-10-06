@@ -19,6 +19,8 @@ use tokio::task::{JoinHandle, JoinSet};
 #[derive(Clone)]
 pub(super) enum Reply {
     Complete(String),
+    /// A complete answer whose last chunk carries a usage report.
+    CompleteWithUsage(String, Value),
     Held {
         prefix: String,
         suffix: String,
@@ -158,6 +160,13 @@ async fn serve(
     let _ = capture_tx.send(request);
     let (prefix, suffix, release, truncated, status) = match reply {
         Reply::Complete(text) => (delta(&text), "data: [DONE]\n\n".into(), None, false, 200),
+        Reply::CompleteWithUsage(text, usage) => (
+            delta(&text),
+            format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[],"usage":usage})),
+            None,
+            false,
+            200,
+        ),
         Reply::Held {
             prefix,
             suffix,
@@ -711,6 +720,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                     error: None,
                     seq: 3,
                     selected_exchange_id: None,
+                    usage: None,
                 })
                 .collect(),
             },
@@ -1577,4 +1587,37 @@ async fn search_validates_the_query_and_finds_every_term() {
     for invalid in ["", "   ", &"x".repeat(201), "a b c d e f g h i"] {
         assert!(fixture.service.search(invalid).is_err(), "accepted {invalid:?}");
     }
+}
+
+#[tokio::test]
+async fn reported_usage_is_stored_with_the_finished_answer() {
+    let mut server = HttpFixture::new(
+        "usage-key",
+        &[
+            (
+                "counted",
+                Reply::CompleteWithUsage(
+                    "Counted answer".into(),
+                    json!({"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}),
+                ),
+            ),
+            ("silent", Reply::Complete("Silent answer".into())),
+        ],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let topic = fixture.service.create_topic(ChatPurpose::Chat, "usage", settings(&["counted", "silent"])).unwrap();
+    let sent = fixture
+        .service
+        .send(&topic.id, &request("count me", &["counted", "silent"]), "usage")
+        .await
+        .unwrap();
+    server.next_request().await;
+    server.next_request().await;
+    let done = fixture.settled(&topic.id).await;
+    assert_eq!(
+        response(&done, &sent.response_ids[0]).usage,
+        Some(ChatTokenUsage { input_tokens: 11, output_tokens: 4, total_tokens: 15 })
+    );
+    assert_eq!(response(&done, &sent.response_ids[1]).usage, None);
 }

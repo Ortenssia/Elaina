@@ -486,8 +486,8 @@ there.
 
 ### 0.4 Plan: Conversation Core
 
-Status: planned (2026-10-06); 0.3.0 is complete on main and not released yet
-(the user deferred the release).
+Status: complete (2026-10-06) with step 8's acceptance pass; neither 0.3.0
+nor 0.4.0 is released (the user deferred releases).
 
 Baseline (inspected 2026-10-06):
 
@@ -688,7 +688,7 @@ Result (2026-10-06):
 
 ### 0.4 Step 8: Token Usage, Shortcuts And Acceptance
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: provider-reported token usage per answer, keyboard shortcuts for
 the chat views, and an acceptance pass over 0.4.
@@ -739,7 +739,25 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: usage is informational and never limits a
 request; asking providers for usage is a follow-up.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: migration 0012, `ChatTokenUsage` (both report shapes, later
+  fields win), `model_execution::stream_chat_pieces`, usage stored with the
+  finish; the answer header's `↑ ↓` counts; `useStardustChatShortcuts`
+  (capture phase, shown view only, idle while a menu, dialog or `cmdk`
+  list is open) and the palette's shortcut line.
+- 0.4 acceptance: rail and topic management (steps 2–3), message tree,
+  branch view and `@` answers with explicit choice (4–6), search and
+  palette (7), virtualized streaming list, usage and shortcuts (5, 8) each
+  have suite checks and smoke flags. Gaps: usage only from providers that
+  send it unasked; shortcuts and layout in the real WebView2 window are for
+  the user to judge; headless Edge is still broken, so suites use Chrome.
+- Verified: 687 `elaina-core` tests; chat suite (43 checks); resources,
+  workbench, drawing, agent and code suites; `check:lumos-ui`; Web build;
+  knip (baseline); deploy; the smoke (`ok: true`, usage, search and tree
+  flags); the live database at 0012.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): show reported token usage and add chat shortcuts`.
 
 ## Friction Log
 

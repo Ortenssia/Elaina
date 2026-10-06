@@ -7,6 +7,7 @@ use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
 use crate::infra::providers::{
     client_factory::build_clients_for_providers, openai_compat_client::OpenAiCompatClient,
 };
+use crate::service::model_execution::ChatStreamPiece;
 use crate::interface::stardust_resources::StardustResourceContext;
 use crate::interface::{bus::EventBus, new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::{AppError, Result};
@@ -511,19 +512,25 @@ impl WorkbenchChatService {
         if token.flag.load(Ordering::Acquire) {
             return;
         }
-        let (status, error, event) = match result {
-            Ok(()) => (
+        let (status, error, event, usage) = match result {
+            Ok(usage) => (
                 ChatResponseStatus::Completed,
                 None,
                 "chat_response_finished",
+                usage,
             ),
             Err(error) => (
                 ChatResponseStatus::Failed,
                 Some(error.to_string().chars().take(2000).collect()),
                 "chat_response_failed",
+                None,
             ),
         };
-        let finish = ResponseChange::Finish { status, error };
+        let finish = ResponseChange::Finish {
+            status,
+            error,
+            usage,
+        };
         match self
             .store
             .transition_response(&key.0, &key.1, &key.2, &finish)
@@ -576,9 +583,10 @@ impl WorkbenchChatService {
         system: &str,
         messages: &[Value],
         command_id: &str,
-    ) -> Result<()> {
+    ) -> Result<Option<ChatTokenUsage>> {
         let mut stream = tokio::select! { biased; _=token.cancelled()=>return Err(AppError::Other("Response cancelled".into())),
-        stream=crate::service::model_execution::stream_chat(clients,route,None,system,messages)=>stream? };
+        stream=crate::service::model_execution::stream_chat_pieces(clients,route,system,messages)=>stream? };
+        let mut usage = None;
         let mut received = false;
         let mut pending = String::new();
         let mut persisted = 0usize;
@@ -595,7 +603,11 @@ impl WorkbenchChatService {
                 break;
             };
             let delta = match delta {
-                Ok(delta) => delta,
+                Ok(ChatStreamPiece::Text(delta)) => delta,
+                Ok(ChatStreamPiece::Usage(report)) => {
+                    usage = ChatTokenUsage::merged(usage, &report);
+                    continue;
+                }
                 Err(error) => {
                     if !pending.is_empty() {
                         self.append_delta(key, &pending, command_id, &mut persisted)?;
@@ -626,7 +638,7 @@ impl WorkbenchChatService {
         if !received {
             return Err(AppError::Api("Model returned no text response".into()));
         }
-        Ok(())
+        Ok(usage)
     }
     fn append_delta(
         &self,
@@ -900,6 +912,7 @@ fn queued(id: &str, route: &ChatModelRoute) -> ChatResponse {
         error: None,
         seq: 0,
         selected_exchange_id: None,
+        usage: None,
     }
 }
 fn system_prompt(settings: &ChatSettings, languages: Option<&TranslationLanguages>) -> String {

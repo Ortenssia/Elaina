@@ -403,6 +403,27 @@ const checks=[];let layout;
  await openPalette();palette().dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await wait(()=>!palette()&&document.querySelector('[data-stardust-workspace="chat"]'),'Escape did not just close the palette');
  assert(uiRoot().querySelector('[data-stardust-palette-open]')||document.querySelector('[data-stardust-palette-open]'),'palette button missing');
  checks.push('Ctrl+K palette navigates to modules, opens a hit on another branch marked, scrolls to a hit deep in a long topic and closes with Escape');
+
+ // Reported token usage shows on its answer; shortcuts act only in the shown view.
+ longTopic.exchanges[7].responses[0].usage={inputTokens:1234,outputTokens:567,totalTokens:1801};longTopic.revision++;
+ btn('重新读取').click();await wait(()=>card('long.r7')?.querySelector('[data-stardust-usage]')?.textContent.trim()==='↑1.2k ↓567','reported usage not shown');
+ assert(card('long.r6')&&!card('long.r6').querySelector('[data-stardust-usage]'),'usage shown where none was reported');
+ assert(document.querySelector('[data-stardust-shortcuts]')===null,'shortcut list rendered outside the palette');
+ const shortcut=init=>(document.activeElement??document.body).dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,...init}));
+ field('聊天消息').blur();shortcut({key:'Escape',code:'Escape',shiftKey:true});await wait(()=>document.activeElement===field('聊天消息'),'Shift+Esc did not focus the composer');
+ const beforeKeyed=records.size;shortcut({key:'O',code:'KeyO',ctrlKey:true,shiftKey:true});
+ await wait(()=>records.size===beforeKeyed+1&&field('聊天消息')&&!field('聊天消息').disabled,'Ctrl+Shift+O did not create a topic');
+ const keyed=Array.from(records.values()).at(-1);await wait(()=>topicButton(keyed.id)?.getAttribute('aria-current')==='page');assert(keyed.purpose==='chat','the shortcut created the wrong kind of topic');
+ uiRoot().querySelector('[aria-label="移除本轮模型 b"]').click();await wait(()=>canonical(chips())===canonical(['Alpha/a']));
+ await input('聊天消息','shortcut turn');btn('发送').click();await wait(()=>keyed.exchanges.length===1&&!field('聊天消息').disabled);
+ const keyedStep=keyed.exchanges[0];await advance(keyed,keyedStep,keyedStep.responses[0],'completed','first answer');await wait(()=>card(keyedStep.responses[0].id)?.dataset.responseStatus==='completed');
+ shortcut({key:'r',code:'KeyR',altKey:true});await wait(()=>keyedStep.responses.length===2,'Alt+R did not regenerate');
+ const again=commands.filter(c=>c.payload.action==='stardust_chat_regenerate').at(-1).payload;assert(again.exchange_id===keyedStep.id&&again.route.model==='a','Alt+R regenerated another answer');
+ await wait(()=>card(keyedStep.responses[1].id));shortcut({key:'Escape',code:'Escape'});
+ await wait(()=>keyedStep.responses[1].status==='cancelled'&&document.querySelector('[data-stardust-workspace="chat"]'),'Esc did not stop the answer, or left the view');
+ await go('home');const hiddenCount=records.size;window.dispatchEvent(new KeyboardEvent('keydown',{key:'O',code:'KeyO',ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));await pause();await pause();
+ assert(records.size===hiddenCount,'a hidden chat view acted on a shortcut');await go('chat');await wait(()=>field('聊天消息')&&!field('聊天消息').disabled);
+ checks.push('reported token usage shows on its answer only; Shift+Esc, Ctrl+Shift+O, Alt+R and Esc act in the shown view and a hidden view ignores them');
  checks.push('returning to a hidden chat restores the end or the step the reader was on','comparison choice collapses to the chosen answer with a version switcher','regeneration streams as the shown answer and the next turn continues it','edit at the root branches beside the input and the version switcher restores the earlier branch','deleting an input or an answer asks first and hands selection to the newest sibling','a 60-step history renders a bounded window, opens at its end, follows streaming at the bottom and keeps a scrolled-up position');
 
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));

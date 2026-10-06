@@ -650,6 +650,9 @@ selected child, except an exchange whose answer is still to be chosen.
   subtree with an active answer, and hands a deleted selection to the newest
   remaining sibling.
 - Markdown and HTML exports follow the active path; JSON keeps every branch.
+- A finished answer carries `usage` (`{inputTokens, outputTokens,
+  totalTokens}`) when its provider reported token counts in the stream,
+  OpenAI-style or native; otherwise the field is absent.
 
 `settings_read` scope `stardust_chat_search` with `query` (1–200 characters,
 at most 8 whitespace-separated terms) returns up to 50 messages of every

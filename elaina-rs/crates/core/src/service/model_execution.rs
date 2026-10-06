@@ -1,8 +1,9 @@
 //! Provider execution accepts explicit routes and has no business state.
 use crate::infra::loader::config::ModelRoute;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
+use crate::infra::providers::openai_stream::ChatStreamEvent;
 use crate::Result;
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -48,6 +49,42 @@ pub async fn stream_chat(
                 .await
         }
     }
+}
+/// A piece of one streamed answer: text, or a usage report from the provider.
+pub enum ChatStreamPiece {
+    Text(String),
+    Usage(Value),
+}
+
+/// Streams one route's answer text with any usage reports its provider sends.
+pub async fn stream_chat_pieces(
+    clients: &HashMap<String, OpenAiCompatClient>,
+    route: &ModelRoute,
+    system_prompt: &str,
+    messages: &[Value],
+) -> Result<Pin<Box<dyn Stream<Item = Result<ChatStreamPiece>> + Send>>> {
+    let client = clients.get(&route.provider).ok_or_else(|| {
+        crate::AppError::NotFound(format!("Streaming provider '{}' not found", route.provider))
+    })?;
+    let stream = client
+        .chat_agent_event_stream_with_tools_and_thinking(
+            &route.model,
+            system_prompt,
+            messages,
+            None,
+            None,
+            route.effective_thinking_mode(),
+        )
+        .await?
+        .filter_map(|event| async move {
+            match event {
+                Ok(ChatStreamEvent::ContentDelta { text, .. }) => Some(Ok(ChatStreamPiece::Text(text))),
+                Ok(ChatStreamEvent::Usage(report)) => Some(Ok(ChatStreamPiece::Usage(report))),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            }
+        });
+    Ok(Box::pin(stream))
 }
 pub async fn custom_chat(
     clients: &HashMap<String, OpenAiCompatClient>,

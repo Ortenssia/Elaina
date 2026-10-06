@@ -11,6 +11,7 @@ import StardustAssistantSettings from "./StardustAssistantSettings";
 import StardustChatTimeline from "./StardustChatTimeline";
 import { subscribeStardustChatOpen, takeStardustChatOpen, type StardustChatOpenRequest } from "../Service/stardustChatOpen";
 import { stardustWorkspaceOwner } from "../Service/stardustWorkspaceTypes";
+import { useStardustChatShortcuts } from "../Service/useStardustChatShortcuts";
 import { StardustModelChips, StardustModelMentionList, useStardustModelMention } from "./StardustModelMention";
 import { Select } from "./ui/select";
 import { Button } from "./ui/button";
@@ -38,6 +39,18 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const spaces = useStardustAssistants(preferencesBusy);
   const chat = useStardustChat(purpose, spaces.catalog, requestBusy);
   const composer = useRef<HTMLTextAreaElement | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  useStardustChatShortcuts(root, composer, {
+    newTopic: () => { if (!busyReasons.current.size && spaces.catalog) void chat.create(); },
+    regenerate: () => {
+      // The answer shown at the end of the path, once nothing is streaming.
+      const end = chat.path[chat.path.length - 1];
+      const shown = end?.responses.find((response) => response.id === end.selectedResponseId) ?? (end?.responses.length === 1 ? end.responses[0] : undefined);
+      if (end && shown && !chat.activeResponses.length) void chat.regenerate(end.id, shown.route);
+    },
+    stopAll: () => void chat.cancelAll(),
+    streaming: () => chat.activeResponses.length > 0,
+  });
   // A topic or message the command palette asked this view to show: select
   // its assistant first, then hand it to the chat.
   const [opening, setOpening] = useState<StardustChatOpenRequest | null>(null);
@@ -140,7 +153,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     </div>;
   };
 
-  return <div data-stardust-chat-workspace={purpose} className="flex h-full min-h-0 min-w-0 font-sans">
+  return <div ref={root} data-stardust-chat-workspace={purpose} className="flex h-full min-h-0 min-w-0 font-sans">
     <aside aria-label={translation ? "翻译记录" : "聊天记录"} className="flex w-52 shrink-0 flex-col border-r border-violet-300/15 bg-gradient-to-b from-[#140b24]/90 to-[#0e071c]/95 p-3.5 xl:w-60 backdrop-blur-md">
       <div className="mb-3 space-y-1">
         <span className="text-xs text-zinc-400">助手</span>
@@ -154,7 +167,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
           options={spaces.catalog ? spaces.catalog.assistants.map((space) => ({ value: space.id, label: space.name })) : []}
         />
       </div>
-      <Button variant="primary" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "新翻译" : "新话题"}</Button>
+      <Button variant="primary" disabled={busy || !spaces.catalog} title="Ctrl+Shift+O" onClick={() => void chat.create()}>{translation ? "新翻译" : "新话题"}</Button>
       <div className="mt-3 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
         {pinnedTopics.length > 0 && <>
           <p aria-hidden="true" className="px-1 text-[10px] tracking-wide text-ink-subtle">置顶</p>

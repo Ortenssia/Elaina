@@ -11,7 +11,8 @@ use tokio_postgres::Row;
 
 use super::{from_json, to_i32, to_i64, to_json, to_u64, to_usize, PostgresWorkbenchRepository};
 use crate::domain::stardust::workbench::{
-    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatTopic, ChatTopicSummary,
+    ChatExchange, ChatPurpose, ChatResponse, ChatResponseStatus, ChatTokenUsage, ChatTopic,
+    ChatTopicSummary,
 };
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
@@ -28,8 +29,8 @@ pub const PINNED_SET_CONFLICT: &str = "WORKBENCH_PINNED_SET_CONFLICT";
 pub const RESPONSE_INACTIVE: &str = "WORKBENCH_RESPONSE_INACTIVE";
 
 const MESSAGE_COLUMNS: &str = "id,role,parent_id,position,content,route,status,error,seq,\
-                               context,languages,selected_child_id,created_at";
-const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq,selected_child_id";
+                               context,languages,selected_child_id,created_at,usage";
+const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq,selected_child_id,usage";
 
 /// One change applied to an active response.
 #[derive(Debug, Clone)]
@@ -39,6 +40,7 @@ pub enum ResponseChange {
     Finish {
         status: ChatResponseStatus,
         error: Option<String>,
+        usage: Option<ChatTokenUsage>,
     },
 }
 
@@ -347,12 +349,21 @@ impl PostgresWorkbenchRepository {
                 ),
                 &[&response_id, delta],
             )?,
-            ResponseChange::Finish { status, error } => tx.query_opt(
+            ResponseChange::Finish {
+                status,
+                error,
+                usage,
+            } => tx.query_opt(
                 &format!(
-                    "UPDATE workbench_messages SET status=$2,error=$3,seq=seq+1
+                    "UPDATE workbench_messages SET status=$2,error=$3,usage=$4,seq=seq+1
                      WHERE id=$1 RETURNING {RESPONSE_COLUMNS}"
                 ),
-                &[&response_id, &status_text(*status), error],
+                &[
+                    &response_id,
+                    &status_text(*status),
+                    error,
+                    &usage.as_ref().map(to_json).transpose()?,
+                ],
             )?,
         }
         .ok_or_else(|| missing("response", response_id))?;
@@ -526,8 +537,8 @@ fn insert_response(
     reject_nul(&response.text)?;
     tx.execute(
         "INSERT INTO workbench_messages
-         (id,topic_id,role,parent_id,position,content,route,status,error,seq,created_at)
-         VALUES($1,$2,'assistant',$3,$4,$5,$6,$7,$8,$9,$10)",
+         (id,topic_id,role,parent_id,position,content,route,status,error,seq,created_at,usage)
+         VALUES($1,$2,'assistant',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         &[
             &response.id,
             &topic_id,
@@ -539,6 +550,7 @@ fn insert_response(
             &response.error,
             &to_i64(response.seq)?,
             &created_at,
+            &response.usage.as_ref().map(to_json).transpose()?,
         ],
     )?;
     Ok(())
@@ -601,6 +613,7 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
                     error: row.get(7),
                     seq: to_u64(row.get(8))?,
                     selected_exchange_id: row.get(11),
+                    usage: row.get::<_, Option<Value>>(13).map(from_json).transpose()?,
                 })
             }
             other => {
@@ -713,6 +726,7 @@ fn response_from_row(row: &Row) -> Result<ChatResponse> {
         error: row.get(4),
         seq: to_u64(row.get(5))?,
         selected_exchange_id: row.get(6),
+        usage: row.get::<_, Option<Value>>(7).map(from_json).transpose()?,
     })
 }
 
@@ -923,10 +937,16 @@ mod tests {
                 &ResponseChange::Finish {
                     status: ChatResponseStatus::Completed,
                     error: None,
+                    usage: Some(ChatTokenUsage {
+                        input_tokens: 7,
+                        output_tokens: 3,
+                        total_tokens: 10,
+                    }),
                 },
             )
             .unwrap();
         assert_eq!(done.response.text, "Hello");
+        assert_eq!(done.response.usage.map(|usage| usage.total_tokens), Some(10));
         assert_eq!((done.response.seq, done.revision), (4, 5));
         assert_eq!(done.purpose, ChatPurpose::Chat);
         let saved = repo.get_topic("t").unwrap();
@@ -934,6 +954,7 @@ mod tests {
             saved.exchanges[0].selected_response_id.as_deref(),
             Some("r")
         );
+        assert_eq!(saved.exchanges[0].responses[0].usage, done.response.usage);
         assert!(matches!(
             repo.transition_response("t", "e", "r", &ResponseChange::Start),
             Err(AppError::Other(ref text)) if text == RESPONSE_INACTIVE
@@ -953,7 +974,8 @@ mod tests {
                 "r",
                 &ResponseChange::Finish {
                     status: ChatResponseStatus::Running,
-                    error: None
+                    error: None,
+                    usage: None,
                 }
             ),
             Err(AppError::Parse(_))

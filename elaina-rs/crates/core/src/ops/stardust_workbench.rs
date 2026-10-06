@@ -183,10 +183,12 @@ async fn serve(
     .await
     .map_err(|e| AppError::Other(e.to_string()))?;
     let (delta, finish_reason) = rx.await.map_err(|e| AppError::Other(e.to_string()))?;
-    let sse = format!(
-        "data: {}\n\ndata: [DONE]\n\n",
-        json!({"choices":[{"delta":delta,"finish_reason":finish_reason}]})
-    );
+    let mut chunk = json!({"choices":[{"delta":delta,"finish_reason":finish_reason}]});
+    // A finished answer reports its usage, as many providers do on the last chunk.
+    if finish_reason.is_some() {
+        chunk["usage"] = json!({"prompt_tokens":7,"completion_tokens":3,"total_tokens":10});
+    }
+    let sse = format!("data: {chunk}\n\ndata: [DONE]\n\n");
     let delivered = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",sse.len()).as_bytes()).await;
     let _ = done.send(());
     delivered?;
@@ -509,8 +511,12 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             && tree.exchanges.iter().any(|e| {
                 e.id == continued
                     && e.selected_response_id.as_ref() == Some(&regenerated.response_ids[0])
+                    && e.responses.iter().any(|r| {
+                        r.id == regenerated.response_ids[0]
+                            && r.usage.map(|usage| (usage.input_tokens, usage.total_tokens)) == Some((7, 10))
+                    })
             }),
-        "regenerated answer was not selected",
+        "regenerated answer was not selected with its reported usage",
     )?;
     let edited = send(
         runtime,
@@ -628,7 +634,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"message_search":true,"reported_token_usage":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }
