@@ -1039,3 +1039,218 @@ Result (2026-10-06):
 - Remaining risks: glyph rendering is judged by the user in the app.
 - Startup sync result: deployed.
 - Commit: `feat(ui): bundle the Noto Serif SC typeface`.
+
+### 0.4 Step 1: Assistants And Topics By Name
+
+Status: complete (2026-10-06).
+
+Scope: the chat vocabulary follows the target design. Behavior, storage and
+the Lumos side do not change. Drawing presets and Agent Code git workspaces
+keep their own `workspace` names.
+
+Rename map (chat only):
+
+| Area | Old | New |
+|---|---|---|
+| Domain | `ChatThread`, `ChatThreadSummary`, `ChatThreadSettings` | `ChatTopic`, `ChatTopicSummary`, `ChatSettings` |
+| Domain | `ChatWorkspace`, `ChatWorkspaceCatalog` | `Assistant`, `AssistantCatalog` |
+| Fields | `workspace_id` / `workspaceId` on topics and requests | `assistant_id` / `assistantId` |
+| Fields | `thread_id`, `thread` in accepted sends and events | `topic_id`, `topic` |
+| Service | `list_threads`, `read_thread`, `create_thread*`, `rename_thread`, `delete_thread` | `*_topic(s)` |
+| Protocol | scopes `stardust_chat_threads`, `stardust_chat_thread` | `stardust_chat_topics`, `stardust_chat_topic` |
+| Protocol | scope `stardust_chat_workspaces`, action `stardust_chat_workspaces_save` | `stardust_assistants`, `stardust_assistants_save` |
+| Web | `StardustChatThread*`, `useStardustChatWorkspaces`, `StardustChatWorkspaceSettings.tsx` | `StardustChatTopic*`, `useStardustAssistants`, `StardustAssistantSettings.tsx` |
+| Copy | 聊天区, 会话 | 助手, 话题 |
+
+The legacy `workbench.json` importer and the configuration import input keep
+reading the old JSON names through serde aliases; the export formats name
+topics.
+
+Verification: `cargo check --workspace --tests`; the Workbench service,
+repository, settings and export tests; the chat, message and resources
+protocol checks and rendered suites; Web build with all gates; deploy and the
+reliability smoke.
+
+Affected surfaces: the 32 chat files under `crates/core/src`,
+`crates/tauri/src/commands/stardust_files.rs`, `Web/src/Service`,
+`Web/src/UI`, `Web/scripts/check-stardust-{chat,chat-protocol,resources,resources-protocol}.mjs`,
+`Docs/reference/BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: an older frontend cannot talk to the renamed
+scopes (frontend and backend ship together in one executable).
+
+Result (2026-10-06):
+
+- Changed: the rename map above across the Rust domain, repository, service,
+  settings commands, export, smoke harnesses and tests; the frontend types,
+  `commandBus`, events, `useStardustAssistants`, `StardustAssistantSettings`
+  and copy (助手, 话题); the assistant catalog lists `assistants`. Shared
+  catalog helpers became `DEFAULT_CATALOG_ID`, `default_catalog_id` and
+  `validate_catalog_id` because drawing presets use them too. Serde aliases
+  keep the legacy `workbench.json` (`workspaceId`) and configuration
+  (`workspaces`) import inputs readable. `BACKEND_PROTOCOL.md` section 12.3
+  names the assistant and topic commands.
+- Problems: two text-level misses showed up only in the rendered suites:
+  the fixtures quote scope names and button labels with single quotes, which
+  the first pass matched only in double quotes.
+- Verified: `cargo check --workspace --tests`; 196 Workbench, assistant,
+  chat, export, import and workspace tests; the chat and resources protocol
+  checks; Web build with all gates; the six Workbench suites; deploy; the
+  reliability smoke (`ok: true`, every flag true).
+- Startup sync result: deployed.
+- Commit: `refactor(workbench): name chat assistants and topics`.
+
+### 0.4 Step 2: Workshop Rail And Chat Panel
+
+Status: complete (2026-10-06).
+
+Scope: navigation inside 魔女工坊 and the chat view layout. No backend change.
+
+Baseline: the shell header carries a back button, an area select ("Stardust
+分区") and a "切换工具" menu that holds every module button on every page.
+The chat view stacks assistant settings, topic actions, next-answer models,
+translation languages and source selection above the conversation (up to 45%
+of its height). `check-stardust-platform.mjs` still asserts the tool menu and
+"no permanent product sidebar", which predates decision 5.
+
+Design:
+
+- Shell: inside the workshop area (its overview and its modules) a narrow
+  icon rail on the left lists Stardust home, the workshop overview and the
+  workshop modules from the registry, each with a tooltip, `aria-current`
+  and the navigation lock. The area select and the tool menu are removed;
+  the back button remains for the 时空乱流 pages; Escape still goes from a
+  module to its area and from an area to home. Home keeps its two cards.
+- Primitive: `Tooltip` on `@radix-ui/react-tooltip` (first user: the rail).
+- Chat view: the header keeps the topic title and topic actions; a
+  collapsible right panel ("参数面板") holds the next-answer models,
+  translation languages, sources and the assistant settings. The panel
+  stays mounted while collapsed so drafts survive; it starts open on windows
+  at least 1100 px wide, and its state is a per-viewer convenience in
+  `localStorage`.
+- Tests: suite navigation goes home → workshop card → rail like a user; the
+  platform check asserts the registry-driven rail instead of the tool menu.
+
+Verification: Web build with all gates; the six Workbench suites; the
+platform check (rail from the registry, lock on every navigation control);
+headless screenshots of the workshop overview, chat and translation at
+1280 px and a narrow width; deploy and the reliability smoke. Layout and
+ergonomics are judged by the user.
+
+Affected surfaces: `Web/src/UI/DialoguePlatform.tsx`, new
+`Web/src/UI/stardust/StardustRail.tsx` and `Web/src/UI/ui/tooltip.tsx`,
+`Web/src/UI/StardustChatWorkspace.tsx`, `Web/package.json` and lock file,
+`Web/scripts/check-stardust-{platform,workbench,chat,resources,drawing,agent,code}.mjs`.
+
+Path/OS compatibility check: frontend only.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: a user who relied on the tool menu from the home
+page now enters 魔女工坊 first.
+
+Result (2026-10-06):
+
+- Changed: `stardust/StardustRail.tsx` (home, overview and workshop modules
+  from the registry, tooltips, lock) replaces the area select and tool menu;
+  the back button serves 时空乱流 only. The chat view moved its next-answer
+  models, languages, sources and assistant settings into a collapsible
+  "参数面板" (mounted while hidden, open by default from 1100 px, remembered
+  per viewer). New primitives: `Tooltip` (`@radix-ui/react-tooltip`) and
+  `Disclosure`, which gives the three panel sections one look. The built-in
+  default assistant is named 默认助手; the stored one is renamed by step 3's
+  migration. The platform check asserts the registry-driven rail and its
+  lock; suites navigate through an async `go()` that waits for pending
+  renders and travels home → area card → rail.
+- Problems: headless Edge stopped rendering after an Edge update staged
+  beside the user's running browser (even `data:` pages dump nothing), so
+  the suites ran on Chrome through `ELAINA_TEST_BROWSER`; the unchanged
+  step 1 code passes there too. The first `go()` clicked a stale tree right
+  after a remount. The first smoke run hit the known DeepSeek harness
+  `initialize` timeout; the rerun passed.
+- Verified: Web build with all gates; the six Workbench suites (Chrome);
+  platform check rules negative-tested; screenshots of the overview, chat,
+  translation and a 900 px chat window; knip; deploy; the reliability smoke
+  (`ok: true`, 185 embedded assets).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): add the workshop rail and chat parameter panel`.
+
+### 0.4 Step 3: Topic Management
+
+Status: complete (2026-10-06).
+
+Scope: pin, reorder, reopen and draft handling for chat and translation
+topics, plus the stored default assistant's name.
+
+Baseline: topics list newest-first per assistant; opening the view selects
+the most recently updated topic; unsent input lives only in memory, so a
+restart loses it; the topic context menu is a hand-rolled overlay (rename,
+export, delete); the stored default assistant is still named 默认聊天工作区.
+
+Design:
+
+- Migration `0009_workbench_topic_state.sql`: `workbench_topics` gains
+  `pinned_position` (null when not pinned), `opened_at` and `draft` (at most
+  64 KiB characters). The default assistant is renamed to 默认助手, with its
+  and the catalog's revision bumped, only while it still has the old built-in
+  name.
+- Order: pinned topics by `pinned_position`, then the rest by last update.
+  Reordering applies to pinned topics; unpinned ones follow activity.
+- Commands (`settings_write`): `stardust_chat_pin` (`topic_id`, `pinned`),
+  `stardust_chat_reorder` (`assistant_id`, `purpose`, `topic_ids` = exactly
+  the pinned set in its new order), `stardust_chat_open` (`topic_id`),
+  `stardust_chat_draft` (`topic_id`, `draft`). They do not bump the topic
+  revision, so exports and sends never conflict with them. Appending an
+  exchange clears the draft in the same transaction.
+- UI: the topic list shows a pinned group; a Radix context menu on each topic
+  (pin or unpin, move up or down among pinned, rename, export, delete)
+  replaces the overlay. Opening the chat view reopens the last opened topic
+  of the selected assistant; the composer restores the saved draft and saves
+  edits after a short pause and when switching topics.
+
+Verification: repository and service tests (pin order, reorder validation,
+open and draft without revision change, draft cleared by send, default
+name migration only when unchanged); the chat protocol check; the chat and
+message suites extended with pin, reorder, reopen-after-remount and draft
+restore; Web build with all gates; deploy and the reliability smoke.
+
+Affected surfaces: the new migration;
+`infra/database/postgres_workbench/chat.rs`, `service/stardust/workbench/chat.rs`,
+`runtime/settings/workbench.rs`, `domain/stardust/workbench.rs`; Web
+`commandBus.ts`, `stardustChatTypes.ts`, `useStardustChat.ts`,
+`StardustChatWorkspace.tsx`, new `ui/context-menu.tsx`; the chat suites;
+`BACKEND_PROTOCOL.md` section 12.3.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the migration only adds nullable or defaulted
+columns; an older executable ignores them.
+
+Result (2026-10-06):
+
+- Changed: migration 0009; repository pin, reorder (exact pinned set or
+  `WORKBENCH_PINNED_SET_CONFLICT`), open and draft writes, none bumping the
+  revision; the four actions. JSON export writes `ChatTopic::record()`, so
+  list state and drafts never leave the app. Web: pure order, reopen and
+  move helpers; the hook lets the list own pin state, reopens the last
+  opened topic and saves drafts 600 ms after typing and on switch or
+  unmount, one write at a time; a send waits for those writes and pauses
+  saving while in flight. `ui/context-menu.tsx` (Radix) replaces the
+  overlay; the list shows 置顶 and 最近 groups.
+- Problems: a topic read after a pin carries the same revision and an old
+  pin state, which is why the list owns pin state. Topics of a removed
+  assistant shown under the default one keep their own pinned group, so
+  moves leave them out.
+- Verified: 180 workbench and stardust Rust tests; chat protocol check; Web
+  build with all gates; chat, message, resources and workbench suites
+  (Chrome) incl. pin, move, unpin, reopen after remount and draft restore; a
+  screenshot; knip (nothing new); deploy; the smoke with pin, draft and open
+  through the runtime path (`ok: true`, 185 embedded assets).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): pin, order and restore chat topics`.
