@@ -481,7 +481,7 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
 
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
-when this file nears its 800-line cap; all 0.3 records and 0.4 steps 1–3 are
+when this file nears its 800-line cap; all 0.3 records and 0.4 steps 1–5 are
 there.
 
 ### 0.4 Plan: Conversation Core
@@ -544,189 +544,9 @@ Rollback/follow-up risks: steps 2 and 5 rewrite most of the chat view, so the
 rendered chat suite is rewritten with them; migrations only add columns or
 indexes and an older executable ignores them.
 
-### 0.4 Step 4: Message Tree Operations
-
-Status: complete (2026-10-06).
-
-Scope: regenerate, edit and resend, branch selection and subtree deletion in
-storage, service and protocol, with an explicit active path. The chat view
-keeps rendering every exchange until step 5 rebuilds it around the path.
-
-Baseline: messages already form a tree (an exchange continues a response
-through `parent_response_id`; a failed-only retry or a continuation from an
-older selected answer creates sibling exchanges), and an exchange records its
-selected response. Nothing records which continuation of a response, or which
-root exchange, is current; the default continuation is the latest exchange by
-position; only completed responses can be selected; nothing regenerates,
-edits or deletes a message. `insert_topic` also drops step 3's pin, opening
-and draft columns.
-
-Design:
-
-- Active path: the topic's `selectedRootId`, each exchange's
-  `selectedResponseId` and each response's new `selectedExchangeId`, followed
-  from the root until a pointer is empty. A node with children always has a
-  selected child, except an exchange whose answer is still to be chosen.
-- Migration `0010_workbench_message_tree.sql`: `workbench_topics` gains
-  `selected_root_id`; the message shape check lets a response record its
-  selected child exchange; existing topics select their newest root and each
-  response's newest continuation.
-- Every write that makes a node current activates the path to it: sending
-  (including edit and resend), regenerating and selecting a response or a
-  branch. Selection works on a response of any status; continuing still needs
-  a completed parent. An explicit `parent_response_id` must be completed and
-  becomes selected by continuing from it.
-- Default continuation: the end of the active path (its selected completed
-  response; a failed-only end is retried as its sibling; a chosen answer is
-  required when completed siblings exist).
-- Commands (`settings_write`, all bump the revision):
-  `stardust_chat_send` gains `edit_exchange_id` (a sibling of that exchange,
-  exclusive with `parent_response_id`); `stardust_chat_regenerate`
-  (`topic_id`, `exchange_id`, `route`) adds and selects a new response and
-  streams it from the exchange's ancestry and frozen source snapshot;
-  `stardust_chat_select_branch` (`topic_id`, `exchange_id`);
-  `stardust_chat_delete_message` (`topic_id`, `message_id`: an exchange or a
-  response) removes it with its subtree, refuses a subtree with an active
-  answer, and lets the newest remaining sibling take a deleted selection.
-- An exchange holds at most 16 responses. Markdown and HTML exports follow the
-  active path; JSON keeps the whole tree.
-- Structure: branch writes and their tests move to a new
-  `postgres_workbench/chat_tree.rs`; parent resolution and ancestry to
-  `service/stardust/workbench/tree.rs`; `context.rs` splits source
-  resolution from message building so a regeneration replays the snapshot.
-
-Verification: repository tests (pointer persistence and defaults on insert,
-path activation, regeneration order and cap, delete fallbacks and active
-refusal, migration backfill); service tests (regeneration replays ancestry
-and snapshot, edit at root and below, default continuation follows the path,
-branch switch then send, the existing comparison test updated to the path
-rule); the chat protocol check for the new commands; Web build with all
-gates; the chat and resources suites; deploy and the reliability smoke with
-regenerate, edit, branch switch and delete through the runtime path.
-
-Affected surfaces: the new migration; `domain/stardust/workbench.rs`;
-`infra/database/postgres_workbench/{chat,chat_tree}.rs`;
-`service/stardust/workbench/{chat,tree,context}.rs`;
-`runtime/settings/{workbench,stardust_export}.rs`;
-`ops/stardust_workbench.rs`; Web `stardustChatTypes.ts`, `commandBus.ts`;
-the chat protocol check; `BACKEND_PROTOCOL.md` section 12.3.
-
-Path/OS compatibility check: no paths or platform behavior.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: an older executable ignores the new column and
-pointers, and the relaxed shape check accepts its writes. The behavior change
-is deliberate:
-selecting an older answer now moves the default continuation to it. The chat
-view shows every exchange until step 5.
-
-Result (2026-10-06):
-
-- Changed: migration 0010 and `ChatTopic::active_path()`; branch writes in
-  `postgres_workbench/chat/tree.rs` (one recursive statement activates a
-  path) with shared test fixtures in `chat/fixtures.rs`; parent resolution
-  and ancestry in `service/.../tree.rs`; send and regenerate share one
-  launcher; `context::build` replays a frozen snapshot; three new actions
-  and `edit_exchange_id`; readable exports follow the path; `insert_topic`
-  now stores pin, opening, draft and branch pointers (filling missing ones).
-  Web: types and command-bus methods only; the view waits for step 5.
-- Problems: the CodeGraph index was corrupt, so exploration used direct
-  reads. Five existing tests asserted the old rules (selection only of
-  completed answers, continuation by position, imports and round trips
-  without pointers) and were updated to the path rule deliberately.
-- Verified: 682 `elaina-core` tests (new: path memory, activation,
-  regeneration order, cap and stale revision, delete fallbacks and refusal,
-  migration backfill, regeneration and edit requests, branch switch then
-  send, path exports); chat protocol check; Web build; chat, message and
-  resources suites (Chrome); deploy; the smoke with all four operations
-  through the runtime path (`ok: true`); the live database migrated with
-  every branch pointer filled.
-- Startup sync result: deployed.
-- Commit: `feat(workbench): regenerate, edit, switch and delete message branches`.
-
-### 0.4 Step 5: Branch View
-
-Status: complete (2026-10-06).
-
-Scope: the chat and translation views render the active path with branch
-switchers and the step 4 actions, in a virtualized list that follows
-streaming output.
-
-Baseline: the timeline maps every exchange in position order inside one
-scrolling `div`; comparisons show every answer with "选择此回答"; the hook
-continues from the latest exchange by position or a remembered
-`parentChoice`; nothing regenerates, edits, switches or deletes from the UI.
-
-Design:
-
-- Pure helpers in `stardustChatTypes.ts`, mirroring the server:
-  `activeStardustChatPath` (pointer chase), `stardustChatSiblings` (the
-  exchanges sharing a parent, oldest first) and `stardustChatContinuation`
-  (the parent to continue, a retry of the last step, or a required choice).
-- Hook: the path end replaces the latest exchange; `parentChoice` goes away
-  because choosing an answer moves the path. The composer still sends the
-  explicit parent it shows. New actions `regenerate`, `edit`, `selectBranch`
-  and `deleteMessage`, each validating its acknowledgement like `send`.
-- View: new `StardustChatTimeline.tsx` (`react-virtuoso`, keyed by topic so
-  it opens at the end, following output only while at the bottom) and
-  `StardustChatExchange.tsx`. An input shows edit (inline, resent with the
-  panel's models and sources) and delete, plus a "‹ 2/3 ›" switcher over
-  sibling inputs. An exchange without a chosen answer keeps the comparison
-  grid; once chosen it shows that answer with a switcher over its siblings,
-  regenerate (same route) and delete. Deleting asks inline first.
-- `StardustChatWorkspace.tsx` keeps the frame, header and composer.
-
-Verification: protocol check of the helpers on fixed trees (retry, choice,
-memory of a switched branch); the chat suite rewritten around the path, its
-fixture keeping pointers like the repository (activation, edit, regenerate,
-branch, delete with fallback): comparison choice then switcher, regenerate
-streaming as the shown answer, edit at the root and below, switching
-branches, delete with confirmation, a 60-exchange topic opening at its end
-with a bounded number of rendered exchanges, and streaming that follows at
-the bottom but keeps a scrolled-up position; the resources suite fixture
-keeps pointers too; Web build with all gates; screenshots; deploy and the
-reliability smoke.
-
-Affected surfaces: Web `package.json` (`react-virtuoso`),
-`stardustChatTypes.ts`, `useStardustChat.ts`, `StardustChatWorkspace.tsx`,
-new `StardustChatTimeline.tsx` and `StardustChatExchange.tsx`;
-`check-stardust-chat-protocol.mjs`, `check-stardust-chat.mjs`,
-`check-stardust-resources.mjs`.
-
-Path/OS compatibility check: no paths or platform behavior.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: virtualization depends on measured heights, so
-the rendered suite checks it in the headless browser; the layout itself is
-judged by the user.
-
-Result (2026-10-06):
-
-- Changed: the path helpers, the hook actions and the two new components as
-  designed (edit and delete ask inline; regenerate reuses the answer's
-  route). Kept-alive views are hidden with `display: none`, which resets the
-  scroll offset, so the timeline records from scroll events whether the
-  reader was at the end (or which step was on top) and restores it when
-  shown again; the old timeline lost that position too. The chat and
-  resources suites now run on Playwright in real time.
-- Problems: Virtuoso measures in animation frames, and under virtual time
-  500 ms of timers passed with one ResizeObserver delivery and two frames,
-  so the list rendered nothing; hence real time. Virtuoso's bottom callback
-  missed a manual scroll to the end, hence the geometry record. One existing
-  assertion claimed a pending assistant save blocks navigation; chat is a
-  kept-alive view that never locks it, so the suite now returns to chat.
-- Verified: chat suite (39 checks, three consecutive passes), message,
-  resources and workbench suites; protocol check of the helpers; Web build
-  with all gates; a screenshot; knip (nothing new); deploy; the smoke
-  (`ok: true`, 185 embedded assets).
-- Startup sync result: deployed.
-- Commit: `feat(workbench): render the active branch with version switchers`.
-
 ### 0.4 Step 6: `@` Models
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: choosing the models of the next turn from the composer.
 
@@ -767,7 +587,23 @@ Startup sync plan: deploy after verification.
 Rollback/follow-up risks: an input method composing text must not trigger
 the list; the composer ignores keys while composing.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: `Service/stardustMention.ts` (find, remove and insert a mention)
+  and `UI/StardustModelMention.tsx`: a hook that follows the textarea's
+  input and caret (paused while an input method composes) and takes its
+  arrow, Enter, Tab and Escape keys while the list is open, the chips with
+  the "@ 模型" button, and a `cmdk` list with controlled selection. Focus
+  stays in the textarea, so the list is filtered by the typed query rather
+  than a `cmdk` input; a dismissed mention stays closed until its `@` goes.
+- Problems: none beyond test escaping (a quoted selector in the suite).
+- Verified: chat protocol check (mention helpers); chat suite (40 checks,
+  two consecutive passes) with filtering, keys, Escape, the button, the
+  limit, duplicates, panel sync and the sent order; message, resources and
+  workbench suites; Web build with all gates; screenshots of the open list
+  and the chips; knip (nothing new); deploy; the smoke (`ok: true`).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): choose the next turn's models with @`.
 
 ## Friction Log
 

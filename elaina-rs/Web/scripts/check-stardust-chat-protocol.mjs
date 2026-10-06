@@ -62,6 +62,19 @@ const failedRoot = { selectedRootId: "f1", exchanges: [step("f1", null, [answer(
 assert.deepEqual(types.stardustChatContinuation(types.activeStardustChatPath(failedRoot)), { parentResponseId: undefined, choiceRequired: false });
 assert.equal(types.activeStardustChatPath({ selectedRootId: "c", exchanges: [step("c", "cr", [answer("cr", "completed", "c")], "cr")] }).length, 1, "A corrupt cycle must not loop");
 assert.deepEqual(types.stardustChatContinuation([]), { choiceRequired: false });
+// `@` starts a model mention only at the start of the input or after whitespace.
+const mention = load("../src/Service/stardustMention.ts");
+assert.deepEqual(mention.findStardustMention("@gp", 3), { start: 0, query: "gp" });
+assert.deepEqual(mention.findStardustMention("hi @", 4), { start: 3, query: "" });
+assert.deepEqual(mention.findStardustMention("line\n@模型", 8), { start: 5, query: "模型" });
+assert.equal(mention.findStardustMention("mail me@host", 12), null, "An @ inside a word is text");
+assert.equal(mention.findStardustMention("@a b", 4), null, "Whitespace ends a mention");
+assert.equal(mention.findStardustMention("@@", 2), null);
+assert.deepEqual(mention.findStardustMention("@abc tail", 3), { start: 0, query: "ab" }, "The caret bounds the query");
+assert.deepEqual(mention.removeStardustMention("ask @be now", { start: 4, query: "be" }, 7), { text: "ask  now", caret: 4 });
+assert.deepEqual(mention.insertStardustMention("word", 4), { text: "word @", caret: 6 });
+assert.deepEqual(mention.insertStardustMention("a ", 2), { text: "a @", caret: 3 });
+assert.deepEqual(mention.insertStardustMention("", 0), { text: "@", caret: 1 });
 assert.deepEqual(types.stardustChatModelRoute({ provider: "Alpha", model: "a", thinking_mode: "disabled", streaming_tools: true }),
   { provider: "Alpha", model: "a", thinking_mode: "disabled" }, "Generic chat must not send chapter tools routing");
 
@@ -134,4 +147,4 @@ assert.deepEqual(writes.slice(13).map((c) => c.payload), [
   { action: "stardust_chat_delete_message", topic_id: "topic", message_id: "response" },
   { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange" },
 ], "Tree commands must name their node exactly");
-console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, pinned order, reopen, raw drafts and tree commands");
+console.log("Stardust chat protocol passed: independent defaults, owned flat commands, raw text, strict event identity, independent sequences, terminal fencing, pinned order, reopen, raw drafts, tree commands and @ mentions");

@@ -9,6 +9,7 @@ import { commandBus } from "../Service/commandBus";
 import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "../Service/stardustWorkspaceTypes";
 import StardustAssistantSettings from "./StardustAssistantSettings";
 import StardustChatTimeline from "./StardustChatTimeline";
+import { StardustModelChips, StardustModelMentionList, useStardustModelMention } from "./StardustModelMention";
 import { Select } from "./ui/select";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
@@ -34,6 +35,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const pickerBusy = useCallback((value: boolean) => markBusy("picker", value), [markBusy]);
   const spaces = useStardustAssistants(preferencesBusy);
   const chat = useStardustChat(purpose, spaces.catalog, requestBusy);
+  const composer = useRef<HTMLTextAreaElement | null>(null);
   const display = spaces.selected?.display ?? DEFAULT_STARDUST_CHAT_DISPLAY;
   const [exportFormat, setExportFormat] = useState<StardustChatExportFormat>("markdown");
   const [exportBusy, setExportBusy] = useState(false), [exportMessage, setExportMessage] = useState("");
@@ -46,6 +48,11 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   };
   const panelId = `stardust-${purpose}-panel`;
   const busy = chat.mutationBusy || spaces.busy || exportBusy || guardBusy;
+  const mentionId = `stardust-${purpose}-turn-models`;
+  const mention = useStardustModelMention({
+    textarea: composer, input: chat.input, setInput: chat.setInput, models: chat.models, groups: chat.groups,
+    disabled: busy || chat.loading || !spaces.catalog, onChange: chat.setModels,
+  });
   const exportTopic = async () => {
     if (busyReasons.current.size || exportLock.current || !chat.topic) return;
     exportLock.current = true; setExportBusy(true); markBusy("export", true); setExportMessage("");
@@ -174,10 +181,14 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
       <div className="shrink-0 border-t border-violet-300/15 bg-[#0c0813]/95 px-5 py-4 backdrop-blur-xl">
         <p role="status" className="mb-2 min-h-4 text-xs leading-6 text-violet-200">{exportMessage || chat.message || spaces.message || (chat.selectionRequired ? "请选择一个已完成的回答，再继续对话。" : "")}</p>
         {chat.topic && <>
-          <div className="flex items-end gap-3">
-            <Textarea className="resize-none" aria-label={translation ? "翻译原文" : "聊天消息"} rows={3} value={chat.input} disabled={busy || chat.loading} onChange={(event) => chat.setInput(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void chat.send(); } }}
-              placeholder={translation ? "输入需要翻译的文本" : "输入消息，Shift + Enter 换行"} />
+          <StardustModelChips models={chat.models} disabled={busy || chat.loading || !spaces.catalog} onChange={chat.setModels} onMention={mention.start} />
+          <div className="relative flex items-end gap-3">
+            <StardustModelMentionList state={mention} id={mentionId} />
+            <Textarea ref={composer} className="resize-none" aria-label={translation ? "翻译原文" : "聊天消息"} rows={3} value={chat.input} disabled={busy || chat.loading}
+              aria-autocomplete="list" aria-controls={mention.open ? mentionId : undefined} {...mention.composition}
+              onChange={(event) => { chat.setInput(event.target.value); mention.track(); }} onSelect={() => mention.track()}
+              onKeyDown={(event) => { if (mention.handleKey(event)) return; if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void chat.send(); } }}
+              placeholder={translation ? "输入需要翻译的文本，@ 选择模型" : "输入消息，@ 选择模型，Shift + Enter 换行"} />
             {chat.activeResponses.length > 0 ? <Button disabled={chat.cancelling.length > 0} onClick={() => void chat.cancelAll()}>停止全部</Button>
               : <Button variant="primary" disabled={busy || chat.loading || !chat.listenerReady || !chat.input.trim() || chat.selectionRequired} onClick={() => void chat.send()}>{translation ? "翻译" : "发送"}</Button>}
           </div>
