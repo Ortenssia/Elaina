@@ -26,8 +26,13 @@ export default function StardustAssistantSettings({ assistant, groups, tools: ca
   useEffect(() => { setDraft(structuredClone(assistant)); setRemove(false); }, [assistant.id, assistant.revision]);
   const display = <K extends keyof Assistant["display"]>(key: K, value: Assistant["display"][K]) => setDraft((previous) => ({ ...previous, display: { ...previous.display, [key]: value } }));
   const tools = draft.settings.tools ?? [];
-  const plugins = catalog.filter((tool) => tool.source === "plugin");
-  const known = [...stardustBuiltInTools.map((tool) => tool.id), ...plugins.map((tool) => tool.id)];
+  const external = catalog.filter((tool) => tool.source !== "builtin");
+  const known = [...stardustBuiltInTools.map((tool) => tool.id), ...external.map((tool) => tool.id)];
+  // Plugin tools, then each MCP server's tools under its name.
+  const sections = [...external.reduce((groups, tool) => {
+    const title = tool.source === "mcp" ? `MCP · ${tool.serverName ?? ""}` : "插件工具";
+    return groups.set(title, [...(groups.get(title) ?? []), tool]);
+  }, new Map<string, StardustChatToolInfo[]>())];
   // Tools chosen earlier whose plugin is no longer installed stay until unchecked.
   const missing = tools.filter((id) => !known.includes(id));
   const toggleTool = (id: string, on: boolean) => setDraft((previous) => {
@@ -77,15 +82,17 @@ export default function StardustAssistantSettings({ assistant, groups, tools: ca
           {stardustBuiltInTools.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
             <span><span className="block text-zinc-200">{tool.name}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
         </div>
-        {(plugins.length > 0 || missing.length > 0) && <>
-          <p className="text-xs text-zinc-400">插件工具</p>
+        {sections.map(([title, group]) => <div key={title} data-stardust-tool-section={title} className="space-y-2">
+          <p className="text-xs text-zinc-400">{title}</p>
           <div className="grid gap-2 sm:grid-cols-2">
-            {plugins.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
+            {group.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
               <span><span className="block text-zinc-200">{tool.name}{tool.requiresApproval && <span className="ml-2 text-[10px] text-gold">调用前需要批准</span>}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
-            {missing.map((id) => <label key={id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${id}`} className="mt-0.5" checked onCheckedChange={(checked) => toggleTool(id, checked)} />
-              <span className="text-zinc-500">{id}（未安装，回答无法开始，请取消勾选）</span></label>)}
           </div>
-        </>}
+        </div>)}
+        {missing.length > 0 && <div className="grid gap-2 sm:grid-cols-2">
+          {missing.map((id) => <label key={id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${id}`} className="mt-0.5" checked onCheckedChange={(checked) => toggleTool(id, checked)} />
+            <span className="text-zinc-500">{id}（插件未安装或 MCP 服务器未连接，回答无法开始；请取消勾选或先连接）</span></label>)}
+        </div>}
         {grants.length > 0 && <div data-stardust-assistant-grants className="space-y-1 text-xs"><p className="text-zinc-400">总是允许的工具</p>
           {grants.map((grant) => <div key={grant.tool} className="flex items-center gap-2"><span className="text-zinc-200">{stardustToolName(grant.tool, catalog.find((item) => item.id === grant.tool)?.name ?? grant.tool)}</span>
             <Button size="sm" variant="ghost" onClick={() => void revoke(grant.tool)}>撤销</Button></div>)}

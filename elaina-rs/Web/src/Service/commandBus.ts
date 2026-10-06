@@ -16,6 +16,7 @@ export interface MemoryJobsSnapshot {
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { StardustMcpServer, StardustMcpServerDraft } from "./stardustMcpTypes";
 import type { StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
@@ -1481,6 +1482,27 @@ export const commandBus = {
     dispatchProtocolPayload<StardustAssistantToolGrant[]>("runtime.elaina", "settings_read", {
       scope: "stardust_assistant_tool_grants", assistant_id: assistantId,
     }),
+
+  /** MCP servers with their live status. */
+  getStardustMcpServers: () =>
+    dispatchProtocolPayload<StardustMcpServer[]>("runtime.elaina", "settings_read", { scope: "stardust_mcp_servers" }),
+
+  createStardustMcpServer: (id: string, server: StardustMcpServerDraft) =>
+    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", { action: "stardust_mcp_server_create", id, server }),
+
+  saveStardustMcpServer: (id: string, expectedRevision: number, server: StardustMcpServerDraft) =>
+    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", {
+      action: "stardust_mcp_server_save", id, expected_revision: expectedRevision, server,
+    }),
+
+  deleteStardustMcpServer: (id: string, expectedRevision: number) =>
+    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
+      action: "stardust_mcp_server_delete", id, expected_revision: expectedRevision,
+    }),
+
+  /** Reconnects a server and lists its tools again. */
+  refreshStardustMcpServer: (id: string) =>
+    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", { action: "stardust_mcp_server_refresh", id }),
 
   /** Withdraws a grant; the tool's next call asks again. Returns the remaining grants. */
   revokeStardustAssistantTool: (assistantId: string, tool: string) =>

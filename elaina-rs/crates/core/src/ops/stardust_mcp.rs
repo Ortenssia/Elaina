@@ -169,7 +169,7 @@ pub(super) async fn run(runtime: &AppRuntime, server: &mut Server) -> Result<()>
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/mcp", listener.local_addr()?);
-    let http_fixture = tokio::spawn(crate::ops::mcp_fixture::serve_http(listener, token));
+    let http_fixture = tokio::spawn(crate::infra::mcp::fixture::serve_http(listener, token));
     for (id, variable) in [("fixture_http", TOKEN_VARIABLE), ("fixture_http_denied", WRONG_TOKEN_VARIABLE)] {
         write(
             runtime,

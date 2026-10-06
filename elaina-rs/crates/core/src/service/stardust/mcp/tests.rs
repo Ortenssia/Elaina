@@ -11,7 +11,7 @@ fn fixture_connector() -> McpConnector {
             }
             let (client, fixture) = tokio::io::duplex(64 * 1024);
             let (fixture_read, fixture_write) = tokio::io::split(fixture);
-            tokio::spawn(crate::ops::mcp_fixture::serve(fixture_read, fixture_write));
+            tokio::spawn(crate::infra::mcp::fixture::serve(fixture_read, fixture_write));
             let (read, write) = tokio::io::split(client);
             McpConnection::connect_io(read, write, Duration::from_secs(5)).await
         })

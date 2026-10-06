@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
+pub mod fixture;
+
 /// Process variables every stdio server gets. Anything else, the API keys
 /// loaded from `.env` included, only reaches a server its definition names.
 const INHERITED: [&str; 35] = [
@@ -356,7 +358,7 @@ mod tests {
     async fn the_fixture_server_lists_and_answers_calls() {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let (server_read, server_write) = tokio::io::split(server);
-        tokio::spawn(crate::ops::mcp_fixture::serve(server_read, server_write));
+        tokio::spawn(fixture::serve(server_read, server_write));
         let (read, write) = tokio::io::split(client);
         let connection = McpConnection::connect_io(read, write, Duration::from_secs(5))
             .await

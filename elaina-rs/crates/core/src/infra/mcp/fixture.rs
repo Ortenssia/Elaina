@@ -1,4 +1,4 @@
-//! A fixture MCP server for the hidden acceptance smoke and tests: newline
+//! A fixture MCP server for tests and the hidden acceptance smoke: newline
 //! JSON-RPC over any reader and writer (standard input and output for the
 //! debug executable's `--mcp-fixture-server`), and the same messages over
 //! loopback HTTP.

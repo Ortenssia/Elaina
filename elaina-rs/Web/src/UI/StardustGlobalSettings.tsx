@@ -6,6 +6,7 @@ import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
+import StardustMcpServers from "./StardustMcpServers";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
@@ -191,6 +192,8 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
             </div>
           </fieldset>
         </section>}
+
+        <StardustMcpServers />
 
         {draft && <section className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm">
           <div className="flex items-center gap-2">

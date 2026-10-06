@@ -1,7 +1,6 @@
 pub mod diagnostics;
 pub mod lumos_acceptance;
 pub mod lumos_simulation;
-pub mod mcp_fixture;
 pub mod reliability;
 
 #[cfg(test)]

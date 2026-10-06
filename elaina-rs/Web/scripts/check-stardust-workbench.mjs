@@ -47,6 +47,7 @@ let saved={providers:{Alpha:copy(originalProvider),Other:{...originalProvider,ba
 const ownedUnchanged=copy({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,Other:saved.providers.Other});
 const prompts=copy(saved.stardust.promptPresets);let writes=[],closeCalls=0,destroyCalls=0,lastTurn,historyReads=0,minimizeCalls=0,maximizeCalls=0,maximized=false,failMinimize=false,failClose=false,ignoreMaximize=false,holdMaximumRead=false,maximumReadRelease;
 let failProvider=false,providerRelease,initialCatalogRelease,refreshRelease,holdRefresh=false;
+const mcpServers=[],mcpReads=new Map(),mcpWrites=[];
 const callbacks=new Map(),listeners=new Map();let nextId=0;
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url.replace(/\\/+$/,''),source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
 const session=()=>({id:'stardust.default',activeCharacterId:'elaina',activeBranchId:'branch',branches:[{id:'branch',selectedAlternativeIds:[]}],alternatives:[],scene:{},importedCards:[]});
@@ -94,6 +95,21 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(c.kind==='dialogue_send_text'){
   assert(c.target==='engine.stardust.conversation'&&p.owner==='stardust'&&p.subsystem==='conversation','chapter owner route');
   lastTurn=c.correlation_id;return ok({accepted:true});
+ }
+ if(p.scope==='stardust_mcp_servers'){
+  // A connecting server settles on the second read, so the view must poll.
+  for(const server of mcpServers)if(server.status.health==='connecting'){const reads=(mcpReads.get(server.id)??0)+1;mcpReads.set(server.id,reads);
+   if(reads>=2)server.status={health:'degraded',tools:['capability.mcp.'+server.id+'.echo'],skipped:[{name:'linked',reason:'参数结构无法校验：$defs'}],error:null}}
+  return ok(copy(mcpServers));
+ }
+ if(typeof p.action==='string'&&p.action.startsWith('stardust_mcp_server_')){
+  assert(c.kind==='settings_write'&&c.target==='runtime.elaina','MCP ownership');mcpWrites.push(copy(p));
+  const now='2026-10-06T00:00:00Z',status=enabled=>({health:enabled?'connecting':'disabled',tools:[],skipped:[],error:null}),server=mcpServers.find(s=>s.id===p.id);
+  if(p.action==='stardust_mcp_server_create'){if(server)return fail('used id');const created={id:p.id,revision:1,...copy(p.server),createdAt:now,updatedAt:now,status:status(p.server.enabled)};mcpServers.push(created);mcpReads.set(p.id,0);return ok(copy(created))}
+  if(!server)return fail('missing MCP server');
+  if(p.action==='stardust_mcp_server_save'){if(p.expected_revision!==server.revision)return fail('stale MCP server');Object.assign(server,copy(p.server),{revision:server.revision+1,status:status(p.server.enabled)});mcpReads.set(p.id,0);return ok(copy(server))}
+  if(p.action==='stardust_mcp_server_refresh'){server.status=status(true);mcpReads.set(p.id,0);return ok(copy(server))}
+  if(p.action==='stardust_mcp_server_delete'){if(p.expected_revision!==server.revision)return fail('stale MCP server');mcpServers.splice(mcpServers.indexOf(server),1);return ok({success:true})}
  }
  throw Error('unexpected protocol '+c.kind+' '+JSON.stringify(p));
 };
@@ -179,7 +195,30 @@ const modelSpan=id=>Array.from(document.querySelectorAll('[aria-label="当前接
  const escape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(escape);assert(escape.defaultPrevented,'busy chapter Escape bypass');
  await emit('object-event',{id:'terminal',source:'engine.stardust.conversation',status:'finished',correlation_id:lastTurn,payload:{owner:'stardust',subsystem:'conversation',surface_mode:'stardust',session_id:'stardust.default'}});
  await wait(()=>!document.querySelector('[data-conversation-navigation="back"]').disabled);await go('settings');await wait(()=>document.querySelector('[data-stardust-workspace]').dataset.stardustWorkspace==='settings');
- assert(historyReads===0,'Stardust accessed Lumos daily history');const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,window:{minimizeCalls,maximizeCalls,historyReads},checks:['real App router and host CSS','single clipped full-width frame without permanent product sidebar','centered two-area home and actual tool/game cards','compact genuine header menu with no Lumos history read/route','native minimize failure/retry and observed maximize/resize state fences','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock and retained draft through home navigation','managed close failure/retry preserves actual caller lifetime','real chapter busy menu/area/back/close navigation and terminal release']});document.body.append(evidence);
+ // MCP servers: add one, see it connect with a skipped tool, disable, edit and delete it.
+ const mcp=()=>document.querySelector('[data-stardust-mcp-servers]'),card=id=>document.querySelector('[data-stardust-mcp-server="'+id+'"]');
+ const inMcp=text=>Array.from(mcp().querySelectorAll('button')).find(b=>b.textContent.trim()===text);
+ await wait(()=>mcp()&&inMcp('新建 MCP 服务器')&&!inMcp('新建 MCP 服务器').disabled,'the MCP section did not load');
+ inMcp('新建 MCP 服务器').click();await wait(()=>field('MCP 服务器标识'));
+ await input('MCP 服务器标识','files');await input('MCP 服务器名称','Files');await input('MCP 命令','npx');await input('MCP 命令参数','-y\\n@scope/server-files\\n');
+ inMcp('添加环境变量').click();await wait(()=>field('环境变量名 1'));await input('环境变量名 1','GITHUB_TOKEN');await input('环境变量来源 1','ELAINA_GITHUB_TOKEN');
+ inMcp('添加 MCP 服务器').click();
+ await wait(()=>card('files')?.dataset.mcpHealth==='degraded','the new MCP server did not settle through polling');
+ assert(canonical(mcpWrites[0])===canonical({action:'stardust_mcp_server_create',id:'files',server:{name:'Files',enabled:true,timeoutSeconds:60,transport:{kind:'stdio',command:'npx',args:['-y','@scope/server-files'],cwd:null,env:[{name:'GITHUB_TOKEN',from:'ELAINA_GITHUB_TOKEN'}]}}}),'the MCP create payload is wrong: '+JSON.stringify(mcpWrites[0]));
+ assert(card('files').textContent.includes('部分可用 · 1 个工具')&&card('files').textContent.includes('1 个工具无法使用')&&card('files').textContent.includes('linked'),'status, tool count or skipped tool missing');
+ field('启用 MCP 服务器 Files').click();await wait(()=>card('files')?.dataset.mcpHealth==='disabled','disabling did not save');
+ assert(mcpWrites[1].action==='stardust_mcp_server_save'&&mcpWrites[1].expected_revision===1&&mcpWrites[1].server.enabled===false,'the disable payload is wrong');
+ Array.from(card('files').querySelectorAll('button')).find(b=>b.textContent.trim()==='编辑').click();await wait(()=>field('MCP 服务器名称')?.value==='Files'&&field('MCP 命令参数').value==='-y\\n@scope/server-files');
+ await pick('MCP 连接方式','http');await wait(()=>field('MCP 地址'));await input('MCP 地址','https://mcp.example.com/mcp');await input('MCP 令牌环境变量','REMOTE_TOKEN');
+ field('保存后连接').click();await pause();inMcp('保存 MCP 服务器').click();
+ await wait(()=>mcpWrites.length===3&&card('files')?.dataset.mcpHealth==='degraded','the edited server did not reconnect');
+ assert(canonical(mcpWrites[2])===canonical({action:'stardust_mcp_server_save',id:'files',expected_revision:2,server:{name:'Files',enabled:true,timeoutSeconds:60,transport:{kind:'http',url:'https://mcp.example.com/mcp',bearerTokenFrom:'REMOTE_TOKEN'}}}),'the MCP edit payload is wrong: '+JSON.stringify(mcpWrites[2]));
+ Array.from(card('files').querySelectorAll('button')).find(b=>b.textContent.trim()==='重新连接').click();await wait(()=>mcpWrites.at(-1).action==='stardust_mcp_server_refresh'&&card('files')?.dataset.mcpHealth==='degraded');
+ Array.from(card('files').querySelectorAll('button')).find(b=>b.textContent.trim()==='删除').click();await pause();
+ Array.from(card('files').querySelectorAll('button')).find(b=>b.textContent.trim()==='确认删除').click();
+ await wait(()=>!card('files')&&mcp().textContent.includes('还没有 MCP 服务器'),'the MCP server was not deleted');
+ assert(canonical(mcpWrites.at(-1))===canonical({action:'stardust_mcp_server_delete',id:'files',expected_revision:3}),'the MCP delete payload is wrong');
+ assert(historyReads===0,'Stardust accessed Lumos daily history');const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,writes:writes.length,frame:frameMetrics,window:{minimizeCalls,maximizeCalls,historyReads},checks:['MCP servers are added, polled while connecting, disabled, edited to HTTP, reconnected and deleted with exact payloads','real App router and host CSS','single clipped full-width frame without permanent product sidebar','centered two-area home and actual tool/game cards','compact genuine header menu with no Lumos history read/route','native minimize failure/retry and observed maximize/resize state fences','provider-only compare-and-swap write/error/retry','new provider null snapshot and shared overrides','endpoint and initial catalog races','manual model selection','defaults conflict/edit/readback/remount','presets and unrelated owner preservation','save close/native/Escape lock and retained draft through home navigation','managed close failure/retry preserves actual caller lifetime','real chapter busy menu/area/back/close navigation and terminal release']});document.body.append(evidence);
 })().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),status:document.querySelector('[data-stardust-global-settings] [role="status"]')?.textContent});document.body.append(evidence)});
 `);
 let server;

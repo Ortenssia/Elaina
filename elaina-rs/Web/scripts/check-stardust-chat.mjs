@@ -50,7 +50,7 @@ const NativeBlob=Blob;window.Blob=class extends NativeBlob{constructor(parts=[],
 const anchorClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads.push({filename:this.download,blob:blobs.get(this.href)});return}return anchorClick.call(this)};
 const display={renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false};
 const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',assistants:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
-const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read the current local time.',source:'builtin',requiresApproval:false},{id:'capability.stardust_web_search',name:'Web search',description:'Search.',source:'builtin',requiresApproval:false},{id:'capability.plugin.echo.run',name:'Echo',description:'Echo the given text.',source:'plugin',requiresApproval:true}];
+const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read the current local time.',source:'builtin',requiresApproval:false},{id:'capability.stardust_web_search',name:'Web search',description:'Search.',source:'builtin',requiresApproval:false},{id:'capability.plugin.echo.run',name:'Echo',description:'Echo the given text.',source:'plugin',requiresApproval:true},{id:'capability.mcp.files.read',name:'Read file',description:'Read a file.',source:'mcp',serverName:'Files',requiresApproval:true}];
 const toolGrants=new Map([['default',[{tool:'capability.plugin.echo.run',grantedAt:'2026-10-06T00:00:00Z'}]]]),decisions=[];
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
@@ -496,6 +496,7 @@ const checks=[];let layout;
  for(const label of ['数学公式','代码高亮','代码自动换行','代码行号']){const element=field(label);const enabled=['代码自动换行','代码行号'].includes(label);if(isChecked(element)!==enabled)element.click();await pause()}
  assert(!document.querySelector('[data-name="stardust-assistant-search-model"]'),'the search route showed without web search');
  assert(field('聊天工具 Echo')?.closest('label').textContent.includes('调用前需要批准'),'a plugin tool or its approval mark is missing');
+ assert(document.querySelector('[data-stardust-tool-section="MCP · Files"]')?.querySelector('[aria-label="聊天工具 Read file"]'),'MCP tools are not grouped under their server');
  await wait(()=>document.querySelector('[data-stardust-assistant-grants]')?.textContent.includes('Echo'),'granted tools are not listed');
  btn('撤销',document.querySelector('[data-stardust-assistant-grants]')).click();
  await wait(()=>!document.querySelector('[data-stardust-assistant-grants]')&&commands.some(c=>c.payload.action==='stardust_assistant_tool_revoke'&&c.payload.assistant_id==='default'&&c.payload.tool==='capability.plugin.echo.run'),'revoking a grant failed');
@@ -516,7 +517,7 @@ const checks=[];let layout;
  await wait(()=>field('助手')?.dataset.value===named.id&&topicButton(namedThread.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'returning to the named assistant from the palette failed');
  checks.push('the palette opens topics of other assistants and switches back');
  checks.push('assistant settings choose built-in tools in catalog order, a search route only with web search, and a call limit');
- checks.push('assistant settings list plugin tools with their approval mark and revoke a granted tool');
+ checks.push('assistant settings list plugin tools with their approval mark, group MCP tools by server and revoke a granted tool');
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);

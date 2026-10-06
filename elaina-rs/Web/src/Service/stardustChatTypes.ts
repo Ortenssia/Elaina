@@ -41,7 +41,9 @@ export interface StardustChatToolInfo {
   id: string;
   name: string;
   description: string;
-  source: "builtin" | "plugin";
+  source: "builtin" | "plugin" | "mcp";
+  /** The MCP server's name, for an MCP tool. */
+  serverName?: string;
   /** A call waits for the user unless a grant covers it. */
   requiresApproval: boolean;
 }
