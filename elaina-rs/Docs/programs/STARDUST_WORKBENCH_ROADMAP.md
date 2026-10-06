@@ -530,9 +530,9 @@ reliability smoke after every step that changes the app):
    configures and terminates stdio servers and reports `supported` /
    `degraded` / `unsupported`; listed tools register as grant-gated
    capabilities.
-5. **Tool selection.** Assistant settings choose tools by source (built-in,
-   plugins, MCP servers); the composer toggles web search for the next turn;
-   tool-call cards show arguments, results and approval controls.
+5. **Tool selection.** Assistant settings add MCP servers as a tool source
+   (built-in and plugin tools arrive in steps 2 and 3, with approval
+   controls); the composer toggles web search for the next turn.
 6. **Agent merge.** Agent assistants and tasks migrate into Workbench
    assistants and topics with tool rows; the Agent module, service, JSON
    store, tool host and suite are retired.
@@ -634,6 +634,78 @@ Result (2026-10-06):
   Web build; deploy; the smoke (`ok: true`, `built_in_tool_call`).
 - Startup sync result: deployed.
 - Commit: `feat(workbench): call built-in tools from chat answers`.
+
+### 0.5 Step 3: Approvals And Plugin Tools
+
+Status: in progress (2026-10-06).
+
+Scope: grant-gated tools in chat answers wait for the user's decision, and
+installed plugin capabilities become chat tools, so approvals have a real
+source before MCP arrives.
+
+Baseline: chat admits only the six built-in tools, none grant-gated.
+`AppRuntime::authorize_command_with_audit` denies a `requires_grant` or
+dangerous capability to an `agent.*` principal unless a `security_grants`
+row matches; there is no single-use approval. Plugin capabilities carry
+`extra.plugin`, may be `agent_usable`, and Node ones are forced dangerous
+and grant-gated. Ids like `capability.plugin.echo.x` are not valid model
+function names. The explicit loop admits at most 16 tool schemas.
+
+Design:
+
+- Chat tools are capability ids (at most 16, well-formed, each once). The
+  chat tool catalog (`stardust_chat_tool_catalog`) lists the built-in tools
+  and agent-usable plugin capabilities with a `requiresApproval` flag;
+  assistant saves accept only catalog tools, and an answer fails to start
+  when an admitted tool is no longer available.
+- The chat host becomes a trait: `describe` turns admitted ids into model
+  schemas with valid, unique function names (and which tools only read),
+  `needs_approval` asks the runtime's admission without auditing,
+  `grant` stores an "always" grant for the assistant principal, and
+  `execute` runs a call; built-in tools keep their bindings, plugin
+  capabilities run through `dispatch_scoped_capability` directly.
+- A call that needs approval turns its row `pending_approval` and waits,
+  inside the running answer, for `stardust_chat_tool_decision`
+  (`once`, `always`, `deny`): once registers a single-use approval bound
+  to that exact command, which admission consumes and audits; always
+  stores the grant first; deny settles the row `denied` and the model reads
+  the refusal. Each decision is written to `security_audit_log`. Stopping
+  the answer or a restart ends the wait like any active call.
+- Assistant settings list plugin tools beside the built-in ones (marked
+  when they need approval, and kept visible when no longer installed) and
+  the tools the assistant may always use, each revocable
+  (`stardust_assistant_tool_grants`, `stardust_assistant_tool_revoke`).
+  Pending cards show 允许一次, 总是允许 and 拒绝.
+- D2: TypeScript plugins stay a governed tool source beside MCP. They are
+  already registry capabilities forced dangerous and grant-gated, with the
+  sidecar's bounds; wrapping them as MCP servers would add a second process
+  protocol without adding protection. Step 5 keeps MCP servers and the
+  composer's per-turn toggles.
+
+Verification: runtime tests for single-use approval (exact command, once,
+audited) and approval checks; service tests for waiting, each decision,
+stopping while waiting, unavailable tools and function names; settings
+rules; the chat protocol check and suite for the cards, decisions, plugin
+list and grants; Web build; deploy and the smoke with a fixture plugin
+capability approved once, then always, then revoked.
+
+Affected surfaces: `runtime/{mod.rs,stardust_tools.rs}`,
+`runtime/settings/{workbench,workspaces}.rs`,
+`service/stardust/{tools.rs,workbench/chat.rs}`,
+`postgres_workbench/chat/tools.rs`, `domain/stardust/workbench.rs`,
+`ops/stardust_workbench.rs`; Web chat types, events, hook, exchange,
+assistant settings and command bus; the suite and protocol check;
+`BACKEND_PROTOCOL.md`, `CAPABILITY_INVENTORY.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: plugin code runs with host privileges once
+allowed; "always" grants outlive the answer until revoked; an older
+executable rejects assistants that name plugin tools.
+
+Result: pending.
 
 ## Friction Log
 
