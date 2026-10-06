@@ -38,6 +38,30 @@ assert.deepEqual(types.movePinnedStardustChatTopic(listed, "default", "p1", -1),
 for (const [id, offset] of [["p0", -1], ["p1", 1], ["orphan", 1], ["new", 1], ["missing", -1]]) {
   assert.equal(types.movePinnedStardustChatTopic(listed, "default", id, offset), null, `${id} moved ${offset}`);
 }
+// Branch helpers mirror the server: a pointer chase, siblings by parent and the continuation rule.
+const answer = (id, status = "completed", selectedExchangeId = null) => ({ id, route: { provider: "P", model: id }, status, text: id, seq: 1, selectedExchangeId });
+const step = (id, parentResponseId, responses, selectedResponseId = null) => ({ id, input: id, parentResponseId, contextSnapshot: {}, responses, selectedResponseId, createdAt: "t" });
+const tree = { id: "tree", selectedRootId: "e1", exchanges: [
+  step("e1", null, [answer("r1", "completed", "e3"), answer("r1b")], "r1"),
+  step("e2", "r1", [answer("r2")], "r2"),
+  step("e3", "r1", [answer("r3", "failed")], "r3"),
+  step("e4", null, []),
+] };
+const pathOf = (topic) => types.activeStardustChatPath(topic).map((exchange) => exchange.id);
+assert.deepEqual(pathOf(tree), ["e1", "e3"], "The path follows the selected answer's selected continuation");
+assert.deepEqual(types.stardustChatSiblings(tree, tree.exchanges[1]).map((e) => e.id), ["e2", "e3"]);
+assert.deepEqual(types.stardustChatSiblings(tree, tree.exchanges[0]).map((e) => e.id), ["e1", "e4"]);
+assert.deepEqual(types.stardustChatContinuation(types.activeStardustChatPath(tree)), { parentResponseId: "r1", choiceRequired: false }, "A failed last step is retried beside itself");
+const switched = structuredClone(tree);
+switched.exchanges[0].responses[0].selectedExchangeId = "e2";
+assert.deepEqual(pathOf(switched), ["e1", "e2"]);
+assert.deepEqual(types.stardustChatContinuation(types.activeStardustChatPath(switched)), { parentResponseId: "r2", choiceRequired: false });
+const comparing = { selectedRootId: "c1", exchanges: [step("c1", null, [answer("a"), answer("b")])] };
+assert.deepEqual(types.stardustChatContinuation(types.activeStardustChatPath(comparing)), { choiceRequired: true }, "Completed answers wait for a choice");
+const failedRoot = { selectedRootId: "f1", exchanges: [step("f1", null, [answer("x", "failed")], "x")] };
+assert.deepEqual(types.stardustChatContinuation(types.activeStardustChatPath(failedRoot)), { parentResponseId: undefined, choiceRequired: false });
+assert.equal(types.activeStardustChatPath({ selectedRootId: "c", exchanges: [step("c", "cr", [answer("cr", "completed", "c")], "cr")] }).length, 1, "A corrupt cycle must not loop");
+assert.deepEqual(types.stardustChatContinuation([]), { choiceRequired: false });
 assert.deepEqual(types.stardustChatModelRoute({ provider: "Alpha", model: "a", thinking_mode: "disabled", streaming_tools: true }),
   { provider: "Alpha", model: "a", thinking_mode: "disabled" }, "Generic chat must not send chapter tools routing");
 

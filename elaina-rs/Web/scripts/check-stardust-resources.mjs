@@ -3,17 +3,14 @@ import { resolve, join, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { launchTestBrowser } from "./lib/playwright-browser.mjs";
 import { build } from "vite";
 
 // Execute the real App router, React controls, controller and command bus.
 // Only native transport and its durable server records are deterministic.
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = mkdtempSync(join(tmpdir(), "elaina-stardust-resources-"));
-const profile = mkdtempSync(join(tmpdir(), "elaina-stardust-resources-browser-"));
 const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", "/"));
-const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
-  ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
 const assets = join(web, "dist/assets");
 const cssName = readFileSync(join(web, "dist/index.html"), "utf8").match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
 if (!cssName) throw new Error("Build the production Web CSS before running the rendered resources test");
@@ -100,7 +97,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   for(const ref of direct){const r=resources.get(ref.id);if(!r||r.deleted||!r.revisions.some(v=>v.revision===ref.revision))return fail('resource context stale')}
   for(const ref of kb){const k=collections.get(ref.id);if(!k||k.deleted||ref.expectedRevision!==k.revision)return fail('knowledge revision conflict')}
   const snapshot={resources:copy(direct),collections:copy(kb),excerpts:direct.filter(ref=>resources.get(ref.id).kind!=='image').map(ref=>excerpt(ref)),images:direct.filter(ref=>resources.get(ref.id).kind==='image').map(ref=>{const v=resources.get(ref.id).revisions.find(v=>v.revision===ref.revision);return{source:copy(ref),displayName:v.displayName,blobHash:v.contentHash,mimeType:v.mimeType,width:1,height:1}}),retrievalMode:kb.length?'keyword':null};
-  for(const ref of kb)snapshot.excerpts.push(...search(collections.get(ref.id),p.input).excerpts);const t=topics.get(p.topic_id),e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:snapshot,languages:p.languages??null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};t.exchanges.push(e);t.revision++;t.updatedAt=stamp();t.draft='';return ok({topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)});
+  for(const ref of kb)snapshot.excerpts.push(...search(collections.get(ref.id),p.input).excerpts);const t=topics.get(p.topic_id),e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:snapshot,languages:p.languages??null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};t.exchanges.push(e);{let x=e;while(x.parentResponseId){const o=t.exchanges.find(c=>c.responses.some(r=>r.id===x.parentResponseId)),r=o.responses.find(r=>r.id===x.parentResponseId);r.selectedExchangeId=x.id;o.selectedResponseId=r.id;x=o}t.selectedRootId=x.id}t.revision++;t.updatedAt=stamp();t.draft='';return ok({topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)});
  }
  if(p.action==='stardust_chat_cancel'){const t=topics.get(p.topic_id),e=t.exchanges.find(e=>e.id===p.exchange_id);for(const r of e.responses)if(['queued','running'].includes(r.status)){r.status='cancelled';r.seq++}t.revision++;return ok(copy(t))}
  if(p.action==='stardust_chat_open'||p.action==='stardust_chat_draft'){const t=topics.get(p.topic_id);if(!t)return fail('missing topic');if(p.action==='stardust_chat_open')t.openedAt=new Date().toISOString();else t.draft=p.draft;return ok({success:true})}
@@ -159,7 +156,7 @@ const checks=[];
  await checked('聊天附件 '+doc.id);await checked('聊天附件 '+image.id);await checked('聊天笔记 '+note.id);await checked('聊天知识库 '+kb.id);await input('聊天消息','beta');holdSearch=true;btn('预览检索',sourceSection).click();await wait(()=>searchRelease);await input('聊天消息','gamma while preview pending');searchRelease();searchRelease=null;await wait(()=>sourceSection.textContent.includes('关键词预览“beta”'));assert(field('聊天消息').value==='gamma while preview pending','preview overwrote edited composer');await input('聊天消息','beta');
  btn('发送').click();await wait(()=>chat.exchanges.length===1&&!field('聊天消息').disabled);const e=chat.exchanges[0],snapshot=JSON.stringify(e.contextSnapshot),send=actions('stardust_chat_send')[0].payload;
  assert(send.attachment_refs.length===2&&send.note_refs[0].revision===2&&send.knowledge_base_refs[0].expectedRevision===kb.revision,'explicit pinned refs wire changed');assert(e.responses.length===2&&e.contextSnapshot.images[0].mimeType==='image/png'&&e.contextSnapshot.retrievalMode==='keyword','admitted snapshot missing images or lexical mode');
- assert(!isChecked(field('聊天附件 '+doc.id))&&!isChecked(field('聊天笔记 '+note.id)),'accepted refs not cleared');const citations=document.querySelector('[data-stardust-context-snapshot]');citations.open=true;assert(citations.textContent.includes('renamed note')&&citations.textContent.includes('body v2')&&citations.textContent.includes(image.revisions[0].contentHash),'historical citations incomplete');
+ assert(!isChecked(field('聊天附件 '+doc.id))&&!isChecked(field('聊天笔记 '+note.id)),'accepted refs not cleared');await wait(()=>document.querySelector('[data-stardust-context-snapshot]'));const citations=document.querySelector('[data-stardust-context-snapshot]');citations.open=true;assert(citations.textContent.includes('renamed note')&&citations.textContent.includes('body v2')&&citations.textContent.includes(image.revisions[0].contentHash),'historical citations incomplete');
  const frame=document.querySelector('[data-stardust-frame]').getBoundingClientRect(),composer=field('聊天消息').getBoundingClientRect();assert(composer.bottom<=frame.bottom,'expanded reference selector displaced composer outside frame');
  await go('notes');await wait(()=>field('笔记正文'));await input('笔记正文','gamma later edit');btn('保存笔记').click();await wait(()=>note.currentRevision===3&&!close().disabled);btn('删除笔记').click();await wait(()=>btn('确认删除来源'));btn('确认删除来源').click();await wait(()=>note.deleted&&!close().disabled);assert(JSON.stringify(e.contextSnapshot)===snapshot,'source edit/delete rewrote admitted exchange snapshot');
  await go('knowledge');await wait(()=>btn('重新读取知识库'));btn('重新读取知识库').click();await wait(()=>!field('知识库成员 '+note.id));assert(kb.revisions[kb.revisions.length-1].members.every(ref=>ref.id!==note.id),'source deletion did not remove current KB membership');
@@ -190,21 +187,25 @@ try {
     res.end(readFileSync(file));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  let output = "", errors = "";
-  await new Promise((done, fail) => {
-    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--user-data-dir=" + profile,
-      "--virtual-time-budget=24000", "--window-size=1280,1000", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
-    child.on("error", fail);
-    const timer = setTimeout(() => { child.kill(); fail(new Error("Rendered resources browser timeout")); }, 45000);
-    child.on("close", (code) => { clearTimeout(timer); code === 0 ? done() : fail(new Error(`Browser exit ${code}`)); });
-  });
-  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
-  if (!match) throw new Error("No rendered resources evidence: " + errors.slice(-1200));
-  const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
+  // Real time rather than virtual time: the virtualized timeline measures
+  // itself in animation frames, which fast-forwarded timers would outrun.
+  const browser = await launchTestBrowser();
+  let result;
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    const pageErrors = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    const evidence = await page.waitForSelector("#evidence", { state: "attached", timeout: 120000 }).catch(() => null);
+    if (!evidence) throw new Error("No rendered resources evidence: " + pageErrors.slice(0, 5).join("\n"));
+    result = JSON.parse(await evidence.textContent());
+    if (!result.passed && pageErrors.length) result.pageErrors = pageErrors.slice(0, 5);
+  } finally {
+    await browser.close();
+  }
   console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
   if (!result.passed) throw new Error(result.error);
 } finally {
   if (server) await new Promise((done) => server.close(done));
-  for (const dir of [fixture, profile]) try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  try { rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
 }

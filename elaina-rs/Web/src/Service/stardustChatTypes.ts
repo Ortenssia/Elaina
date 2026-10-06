@@ -118,6 +118,39 @@ export const movePinnedStardustChatTopic = (topics: StardustChatTopicSummary[], 
   return pinned;
 };
 
+/** The active path: the selected first exchange, then each selected answer's selected continuation. */
+export const activeStardustChatPath = (topic: StardustChatTopic) => {
+  const byId = new Map(topic.exchanges.map((exchange) => [exchange.id, exchange]));
+  const path: StardustChatExchange[] = [];
+  let next = topic.selectedRootId ? byId.get(topic.selectedRootId) : undefined;
+  // Stored pointers only reach later exchanges; the bound guards a corrupt cycle.
+  while (next && path.length < topic.exchanges.length) {
+    path.push(next);
+    const step: StardustChatExchange = next;
+    const answer = step.responses.find((response) => response.id === step.selectedResponseId);
+    next = answer?.selectedExchangeId ? byId.get(answer.selectedExchangeId) : undefined;
+  }
+  return path;
+};
+
+/** The exchanges continuing the same answer as `exchange` (or all first exchanges), oldest first. */
+export const stardustChatSiblings = (topic: StardustChatTopic, exchange: StardustChatExchange) =>
+  topic.exchanges.filter((candidate) => (candidate.parentResponseId ?? null) === (exchange.parentResponseId ?? null));
+
+/**
+ * Where the next input goes, as the server decides it: after the chosen
+ * completed answer at the end of the path; beside that last step again when
+ * none of its answers completed; nowhere while completed answers wait for a choice.
+ */
+export const stardustChatContinuation = (path: StardustChatExchange[]): { parentResponseId?: string; choiceRequired: boolean } => {
+  const end = path[path.length - 1];
+  if (!end) return { choiceRequired: false };
+  const chosen = end.responses.find((response) => response.id === end.selectedResponseId);
+  if (chosen?.status === "completed") return { parentResponseId: chosen.id, choiceRequired: false };
+  if (end.responses.some((response) => response.status === "completed")) return { choiceRequired: true };
+  return { parentResponseId: end.parentResponseId ?? undefined, choiceRequired: false };
+};
+
 export const isStardustChatResponseActive = (response: StardustChatResponse) => response.status === "queued" || response.status === "running";
 
 export const stardustChatModelRoute = (route: ModelRoute): StardustChatModelRoute => ({

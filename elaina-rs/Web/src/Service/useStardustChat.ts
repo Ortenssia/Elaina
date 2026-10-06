@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commandBus, type ModelCatalogSnapshot } from "./commandBus";
 import { listenObjectEvents } from "./eventBus";
 import { normalizeStardustConfig, type ModelRoute, type ProviderConfig } from "./tts";
 import { connectionKey, matchingCatalog, modelCatalogSourceId } from "./settings/modelCatalogState";
 import type { ModelChoiceGroup } from "./settings/modelRoutePolicy";
 import {
-  isStardustChatResponseActive, movePinnedStardustChatTopic, orderStardustChatTopics as order, reopenStardustChatTopic,
-  stardustChatModelRoute, type StardustChatPurpose, type StardustChatTopic, type StardustChatTopicSummary,
+  activeStardustChatPath, isStardustChatResponseActive, movePinnedStardustChatTopic, orderStardustChatTopics as order,
+  reopenStardustChatTopic, stardustChatContinuation, stardustChatModelRoute,
+  type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatTopic, type StardustChatTopicSummary,
 } from "./stardustChatTypes";
 import { applyStardustChatEvent, parseStardustChatEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
 import { useStardustChatSources } from "./useStardustChatSources";
@@ -41,7 +42,6 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [models, setModels] = useState<ModelRoute[]>([]);
   const [sourceLanguage, setSourceLanguage] = useState("auto");
   const [targetLanguage, setTargetLanguage] = useState("zh");
-  const [parentChoice, setParentChoice] = useState<string | undefined>();
   const [groups, setGroups] = useState<ModelChoiceGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [mutationBusy, setMutationBusy] = useState(false);
@@ -122,11 +122,10 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     if (resetChoices) {
       if (!savedDrafts.current.has(merged.id)) savedDrafts.current.set(merged.id, merged.draft ?? "");
       if (!draftInputs.current.has(merged.id)) setInput(merged.draft ?? "");
-      const last = merged.exchanges[merged.exchanges.length - 1];
+      const shown = activeStardustChatPath(merged), last = shown[shown.length - 1];
       setModels((last?.responses.length ? last.responses.map((answer) => answer.route) : merged.settings.models).map((route) => ({ ...route })));
       setSourceLanguage(last?.languages?.sourceLanguage ?? merged.settings.sourceLanguage);
       setTargetLanguage(last?.languages?.targetLanguage ?? merged.settings.targetLanguage);
-      setParentChoice(undefined);
     }
   }, [purpose, owns]);
 
@@ -154,7 +153,6 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     setInput(draftInputs.current.get(id) ?? "");
     setMessage("");
     setLoading(true);
-    setParentChoice(undefined);
     markOpened(id);
     void refreshTopic(id, true);
   }, [flushDraft, markOpened, refreshTopic]);
@@ -172,7 +170,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
         cancelDraft();
         draftInputs.current.set(activeId.current, inputRef.current);
         ++readRevision.current; activeId.current = ""; topicRef.current = null;
-        setTopic(null); setInput(""); setParentChoice(undefined);
+        setTopic(null); setInput("");
       }
       const reopen = reopenStardustChatTopic(visible);
       if (!activeId.current && reopen) selectTopic(reopen.id);
@@ -276,7 +274,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     if (activeId.current) draftInputs.current.set(activeId.current, inputRef.current);
     ++readRevision.current; ++listRevision.current;
     activeId.current = ""; topicRef.current = null;
-    setTopic(null); setTopics([]); setInput(""); setParentChoice(undefined); setLoading(true);
+    setTopic(null); setTopics([]); setInput(""); setLoading(true);
     if (assistantId) { void refreshList(); void loadOptions(); }
   }, [assistantId, loadOptions, refreshList, flushDraft]);
 
@@ -343,7 +341,6 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     const next = await commandBus.selectStardustChatResponse(id, exchangeId, responseId);
     if (!alive.current || requestedGeneration !== generation.current || activeId.current !== id) return;
     adopt(next);
-    setParentChoice(responseId);
   });
   const adoptList = (next: StardustChatTopicSummary[]) => {
     ++listRevision.current;
@@ -368,20 +365,47 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   });
 
   const activeResponses = topic?.exchanges.flatMap((exchange) => exchange.responses).filter(isStardustChatResponseActive) ?? [];
-  const last = topic?.exchanges[topic.exchanges.length - 1];
-  const parentResponseId = parentChoice ?? last?.selectedResponseId ?? (last?.responses.length === 1 && last.responses[0].status === "completed" ? last.responses[0].id : undefined) ?? last?.parentResponseId ?? undefined;
-  const selectionRequired = !parentChoice && !!last && !last.selectedResponseId && last.responses.length > 1 && last.responses.some((response) => response.status === "completed");
+  const path = useMemo(() => (topic ? activeStardustChatPath(topic) : []), [topic]);
+  const continuation = stardustChatContinuation(path);
+  const selectionRequired = continuation.choiceRequired;
+  const busyTopic = (current: StardustChatTopic) => !listenerReady || current.exchanges.some((exchange) => exchange.responses.some(isStardustChatResponseActive));
 
-  const send = () => perform(async (requestedGeneration) => {
-    const current = topicRef.current;
-    const text = inputRef.current;
-    if (!current || !text.trim() || !listenerReady || current.exchanges.some((exchange) => exchange.responses.some(isStardustChatResponseActive))) return;
-    if (selectionRequired) throw new Error("请先选择一个已完成的回答，再继续对话。");
+  /** The next-answer models and sources a send or an edit carries. */
+  const outgoing = () => {
     const choices = models.map(stardustChatModelRoute);
     if (choices.length < 1 || choices.length > 4 || choices.some((route) => !route.provider.trim() || !route.model.trim())) throw new Error("请选择 1–4 个模型。");
     if (new Set(choices.map((route) => `${route.provider}\n${route.model}`)).size !== choices.length) throw new Error("同一提供方的同一模型只能选择一次。");
     const attachmentRefs = sources.attachmentRefs.map((source) => ({ ...source })), noteRefs = sources.noteRefs.map((source) => ({ ...source })), knowledgeBaseRefs = sources.knowledgeBaseRefs.map((source) => ({ ...source }));
     if (attachmentRefs.length > 8 || noteRefs.length > 8 || knowledgeBaseRefs.length > 4) throw new Error("引用数量超过上限，请减少来源后重试。");
+    return { choices, attachmentRefs, noteRefs, knowledgeBaseRefs };
+  };
+  type Outgoing = ReturnType<typeof outgoing>;
+  const dispatch = (current: StardustChatTopic, text: string, request: Outgoing, target: { parentResponseId?: string; editExchangeId?: string }) => commandBus.sendStardustChat({
+    topicId: current.id, input: text, models: request.choices, ...target,
+    ...(purpose === "translation" ? { languages: { sourceLanguage, targetLanguage } } : {}),
+    ...(request.attachmentRefs.length ? { attachmentRefs: request.attachmentRefs } : {}), ...(request.noteRefs.length ? { noteRefs: request.noteRefs } : {}),
+    ...(request.knowledgeBaseRefs.length ? { knowledgeBaseRefs: request.knowledgeBaseRefs } : {}),
+  });
+  /** Rejects an acknowledgement that does not describe exactly the exchange just sent. */
+  const checkAccepted = (accepted: StardustChatAccepted, current: StardustChatTopic, text: string, { choices, attachmentRefs, noteRefs, knowledgeBaseRefs }: Outgoing) => {
+    const exchange = accepted.topic.exchanges.find((candidate) => candidate.id === accepted.exchangeId);
+    if (accepted.topicId !== current.id || accepted.topic.id !== current.id || accepted.topic.purpose !== purpose
+      || (accepted.topic.assistantId ?? "default") !== (current.assistantId ?? "default")
+      || accepted.revision !== accepted.topic.revision || !exchange || exchange.input !== text
+      || accepted.responseIds.length !== choices.length || new Set(accepted.responseIds).size !== choices.length
+      || exchange.responses.length !== choices.length || new Set(exchange.responses.map((answer) => answer.id)).size !== choices.length || exchange.responses.some((answer, index) =>
+        !accepted.responseIds.includes(answer.id) || answer.route.provider !== choices[index].provider || answer.route.model !== choices[index].model)
+      || [...attachmentRefs, ...noteRefs].some((source) => !exchange.contextSnapshot.resources.some((actual) => actual.id === source.id && actual.revision === source.revision))
+      || knowledgeBaseRefs.some((source) => !exchange.contextSnapshot.collections.some((actual) => actual.id === source.id && actual.expectedRevision === source.expectedRevision)))
+      throw new Error("响应标识不匹配，请重新读取话题。");
+  };
+
+  const send = () => perform(async (requestedGeneration) => {
+    const current = topicRef.current;
+    const text = inputRef.current;
+    if (!current || !text.trim() || busyTopic(current)) return;
+    if (selectionRequired) throw new Error("请先选择一个已完成的回答，再继续对话。");
+    const request = outgoing();
     // The append clears the stored draft: earlier draft writes land first, and
     // none is written while the text is in flight.
     cancelDraft();
@@ -389,28 +413,14 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     let appended = false;
     try {
       await draftChain.current;
-      const accepted = await commandBus.sendStardustChat({
-        topicId: current.id, input: text, models: choices,
-        ...(parentResponseId === undefined ? {} : { parentResponseId }),
-        ...(purpose === "translation" ? { languages: { sourceLanguage, targetLanguage } } : {}),
-        ...(attachmentRefs.length ? { attachmentRefs } : {}), ...(noteRefs.length ? { noteRefs } : {}), ...(knowledgeBaseRefs.length ? { knowledgeBaseRefs } : {}),
-      });
+      const parent = continuation.parentResponseId;
+      const accepted = await dispatch(current, text, request, parent === undefined ? {} : { parentResponseId: parent });
       appended = true;
       if (!alive.current || requestedGeneration !== generation.current || activeId.current !== current.id) return;
-      const exchange = accepted.topic.exchanges.find((candidate) => candidate.id === accepted.exchangeId);
-      if (accepted.topicId !== current.id || accepted.topic.id !== current.id || accepted.topic.purpose !== purpose
-        || (accepted.topic.assistantId ?? "default") !== (current.assistantId ?? "default")
-        || accepted.revision !== accepted.topic.revision || !exchange || exchange.input !== text
-        || accepted.responseIds.length !== choices.length || new Set(accepted.responseIds).size !== choices.length
-        || exchange.responses.length !== choices.length || new Set(exchange.responses.map((answer) => answer.id)).size !== choices.length || exchange.responses.some((answer, index) =>
-          !accepted.responseIds.includes(answer.id) || answer.route.provider !== choices[index].provider || answer.route.model !== choices[index].model)
-        || [...attachmentRefs, ...noteRefs].some((source) => !exchange.contextSnapshot.resources.some((actual) => actual.id === source.id && actual.revision === source.revision))
-        || knowledgeBaseRefs.some((source) => !exchange.contextSnapshot.collections.some((actual) => actual.id === source.id && actual.expectedRevision === source.expectedRevision)))
-        throw new Error("响应标识不匹配，请重新读取话题。");
+      checkAccepted(accepted, current, text, request);
       ++readRevision.current;
       setInput("");
       draftInputs.current.delete(current.id);
-      setParentChoice(undefined);
       sources.clear();
       adopt(accepted.topic);
       void refreshList();
@@ -419,6 +429,53 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
       if (savedDrafts.current.has(current.id)) savedDrafts.current.set(current.id, appended ? "" : null);
       if (alive.current && activeId.current === current.id) scheduleDraft(current.id);
     }
+  });
+  /** Resends an edited input as a new sibling of `exchangeId`, with the panel's models and sources. */
+  const edit = (exchangeId: string, text: string) => perform(async (requestedGeneration) => {
+    const current = topicRef.current;
+    if (!current || !text.trim() || busyTopic(current)) return;
+    const request = outgoing();
+    const accepted = await dispatch(current, text, request, { editExchangeId: exchangeId });
+    if (!alive.current || requestedGeneration !== generation.current || activeId.current !== current.id) return;
+    checkAccepted(accepted, current, text, request);
+    ++readRevision.current;
+    sources.clear();
+    adopt(accepted.topic);
+    void refreshList();
+  });
+  /** Asks `route` for a new answer to an exchange; it becomes the shown answer. */
+  const regenerate = (exchangeId: string, route: StardustChatModelRoute) => perform(async (requestedGeneration) => {
+    const current = topicRef.current;
+    if (!current || busyTopic(current)) return;
+    const requested = stardustChatModelRoute(route);
+    const accepted = await commandBus.regenerateStardustChat(current.id, exchangeId, requested);
+    if (!alive.current || requestedGeneration !== generation.current || activeId.current !== current.id) return;
+    const exchange = accepted.topic.exchanges.find((candidate) => candidate.id === exchangeId);
+    const answer = exchange?.responses.find((candidate) => candidate.id === accepted.responseIds[0]);
+    if (accepted.topicId !== current.id || accepted.topic.id !== current.id || accepted.exchangeId !== exchangeId
+      || accepted.responseIds.length !== 1 || accepted.revision !== accepted.topic.revision || !answer
+      || answer.route.provider !== requested.provider || answer.route.model !== requested.model || exchange?.selectedResponseId !== answer.id)
+      throw new Error("响应标识不匹配，请重新读取话题。");
+    ++readRevision.current;
+    adopt(accepted.topic);
+    void refreshList();
+  });
+  /** Shows another version of an input: that exchange and its remembered continuation. */
+  const selectBranch = (exchangeId: string) => perform(async (requestedGeneration) => {
+    const id = activeId.current;
+    if (!id) return;
+    const next = await commandBus.selectStardustChatBranch(id, exchangeId);
+    if (!alive.current || requestedGeneration !== generation.current || activeId.current !== id) return;
+    adopt(next);
+  });
+  /** Deletes an input or an answer with everything that continues it. */
+  const deleteMessage = (messageId: string) => perform(async (requestedGeneration) => {
+    const id = activeId.current;
+    if (!id) return;
+    const next = await commandBus.deleteStardustChatMessage(id, messageId);
+    if (!alive.current || requestedGeneration !== generation.current || activeId.current !== id) return;
+    adopt(next);
+    void refreshList();
   });
 
   const cancel = async (exchangeId: string, responseId?: string) => {
@@ -452,5 +509,9 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
     selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
+    path, edit, regenerate, selectBranch, deleteMessage,
   };
 }
+
+/** The chat state and actions one chat or translation view works with. */
+export type StardustChat = ReturnType<typeof useStardustChat>;

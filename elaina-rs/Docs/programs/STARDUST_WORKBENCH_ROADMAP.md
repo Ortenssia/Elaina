@@ -647,7 +647,7 @@ Result (2026-10-06):
 
 ### 0.4 Step 5: Branch View
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: the chat and translation views render the active path with branch
 switchers and the step 4 actions, in a virtualized list that follows
@@ -702,7 +702,27 @@ Rollback/follow-up risks: virtualization depends on measured heights, so
 the rendered suite checks it in the headless browser; the layout itself is
 judged by the user.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: the path helpers, the hook actions and the two new components as
+  designed (edit and delete ask inline; regenerate reuses the answer's
+  route). Kept-alive views are hidden with `display: none`, which resets the
+  scroll offset, so the timeline records from scroll events whether the
+  reader was at the end (or which step was on top) and restores it when
+  shown again; the old timeline lost that position too. The chat and
+  resources suites now run on Playwright in real time.
+- Problems: Virtuoso measures in animation frames, and under virtual time
+  500 ms of timers passed with one ResizeObserver delivery and two frames,
+  so the list rendered nothing; hence real time. Virtuoso's bottom callback
+  missed a manual scroll to the end, hence the geometry record. One existing
+  assertion claimed a pending assistant save blocks navigation; chat is a
+  kept-alive view that never locks it, so the suite now returns to chat.
+- Verified: chat suite (39 checks, three consecutive passes), message,
+  resources and workbench suites; protocol check of the helpers; Web build
+  with all gates; a screenshot; knip (nothing new); deploy; the smoke
+  (`ok: true`, 185 embedded assets).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): render the active branch with version switchers`.
 
 ## Friction Log
 

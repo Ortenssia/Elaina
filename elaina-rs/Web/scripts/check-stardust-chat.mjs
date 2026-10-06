@@ -3,17 +3,14 @@ import { resolve, join, sep, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { launchTestBrowser } from "./lib/playwright-browser.mjs";
 import { build } from "vite";
 
 // Execute the real App router, React controls, controller and command bus.
 // Only native transport and its durable server records are deterministic.
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = mkdtempSync(join(tmpdir(), "elaina-stardust-chat-"));
-const profile = mkdtempSync(join(tmpdir(), "elaina-stardust-chat-browser-"));
 const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", "/"));
-const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
-  ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
 const assets = join(web, "dist/assets");
 const cssName = readFileSync(join(web, "dist/index.html"), "utf8").match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
 if (!cssName) throw new Error("Build the production Web CSS before running the rendered chat test");
@@ -27,6 +24,7 @@ writeFileSync(join(fixture, "entry.tsx"), `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
 import App from ${source("App.tsx")};
 import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts")};
+import{activeStardustChatPath,stardustChatContinuation}from ${source("Service/stardustChatTypes.ts")};
 const copy=v=>structuredClone(v),assert=(v,m)=>{if(!v)throw Error(m)},pause=()=>new Promise(r=>setTimeout(r,20));
 const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
 const selectTrigger=target=>typeof target==='string'?Array.from(document.querySelectorAll('[data-name="'+target+'"],[role="combobox"][aria-label="'+target+'"]')).find(e=>!e.closest('[hidden]'))??null:target;
@@ -58,6 +56,9 @@ const active=r=>r.status==='queued'||r.status==='running';
 const summary=t=>({id:t.id,assistantId:t.assistantId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,pinnedPosition:t.pinnedPosition,openedAt:t.openedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
 const listing=purpose=>Array.from(records.values()).filter(t=>!purpose||t.purpose===purpose).map(summary).sort((a,b)=>(a.pinnedPosition==null)-(b.pinnedPosition==null)||(a.pinnedPosition??0)-(b.pinnedPosition??0)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));
 const latest=t=>t.exchanges[t.exchanges.length-1];
+const owning=(t,id)=>{for(const e of t.exchanges){const r=e.responses.find(r=>r.id===id);if(r)return[e,r]}return[]};
+// Like the repository: the touched exchange and its ancestry become the active path.
+const activate=(t,id)=>{let e=t.exchanges.find(x=>x.id===id);while(e.parentResponseId){const[o,r]=owning(t,e.parentResponseId);r.selectedExchangeId=e.id;o.selectedResponseId=r.id;e=o}t.selectedRootId=e.id};
 const entry=async(config,models)=>({host:new URL(config.base_url).host,endpoint:config.base_url,source_id:await modelCatalogSourceId(config),status:'ok',models:models.map(id=>({id,source:'live',capabilities:['capability.text_generation'],confidence:'declared'}))});
 window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
 window.__TAURI_INTERNALS__.transformCallback=fn=>{const id=++nextId;callbacks.set(id,fn);return id};
@@ -101,7 +102,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  }
  if(p.action==='stardust_chat_create'){
   assert(!Object.hasOwn(p,'settings'),'new UI topic should capture fresh server defaults');const defaults=saved.stardust.workbench;const workspace=chatCatalog().assistants.find(w=>w.id===(p.assistant_id??'default'));assert(workspace&&(!p.assistant_revision||p.assistant_revision===workspace.revision),'new chat workspace invalid/stale');
-  const id='topic.'+(++serial),time=stamp(),t={id,assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,pinnedPosition:null,openedAt:null,draft:'',exchanges:[]};
+  const id='topic.'+(++serial),time=stamp(),t={id,assistantId:workspace.id,purpose:p.purpose,title:p.title,settings:{models:copy(p.purpose==='chat'?defaults.chat.defaultModels:defaults.translation.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:p.purpose==='chat'?defaults.chat.systemPrompt:'',maxContextMessages:defaults.chat.maxContextMessages,sourceLanguage:defaults.translation.sourceLanguage,targetLanguage:defaults.translation.targetLanguage},revision:1,createdAt:time,updatedAt:time,pinnedPosition:null,openedAt:null,draft:'',selectedRootId:null,exchanges:[]};
   if(p.purpose==='chat'&&p.assistant_id)t.settings=copy(workspace.settings);
   records.set(id,t);return ok(copy(t));
  }
@@ -130,17 +131,36 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.action==='stardust_chat_send'){
   if(failSend){failSend=false;return fail('provider dispatch failed')}
   assert(p.models.length>=1&&p.models.length<=4&&!p.models.some(r=>Object.hasOwn(r,'streaming_tools')),'explicit bounded text-only choices');
-  const last=latest(t);assert(!t.exchanges.some(e=>e.responses.some(active)),'overlapping send');
-  if(last&&last.responses.length>1&&last.responses.some(r=>r.status==='completed')&&!last.selectedResponseId&&!p.parent_response_id)return fail('select a response first');
-  const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:p.parent_response_id??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0})),selectedResponseId:null,createdAt:stamp()};
-  t.exchanges.push(e);t.revision++;t.updatedAt=stamp();t.draft='';
+  assert(!t.exchanges.some(e=>e.responses.some(active)),'overlapping send');assert(!(p.parent_response_id&&p.edit_exchange_id),'parent and edit together');
+  let parent;
+  if(p.edit_exchange_id){const edited=t.exchanges.find(e=>e.id===p.edit_exchange_id);if(!edited)return fail('missing edited exchange');parent=edited.parentResponseId}
+  else if(p.parent_response_id)parent=p.parent_response_id;
+  else{const next=stardustChatContinuation(activeStardustChatPath(t));if(next.choiceRequired)return fail('select a response first');parent=next.parentResponseId}
+  if(parent&&owning(t,parent)[1]?.status!=='completed')return fail('Continuation parent must be a completed response');
+  const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:parent??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0,selectedExchangeId:null})),selectedResponseId:null,createdAt:stamp()};
+  t.exchanges.push(e);activate(t,e.id);t.revision++;t.updatedAt=stamp();t.draft='';
   const accepted={topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)};
   if(malformedAccepted){malformedAccepted=false;accepted.responseIds.push(accepted.responseIds[0])}
   if(wrongWorkspaceAccepted){wrongWorkspaceAccepted=false;accepted.topic.assistantId='foreign_workspace'}
   if(holdAccepted){holdAccepted=false;return await new Promise(resolve=>acceptedRelease=()=>resolve(ok(accepted)))}return ok(accepted);
  }
  if(p.action==='stardust_chat_select_response'){
-  const e=t.exchanges.find(e=>e.id===p.exchange_id),r=e.responses.find(r=>r.id===p.response_id);assert(r.status==='completed','select incomplete response');e.selectedResponseId=r.id;t.revision++;t.updatedAt=stamp();return ok(copy(t));
+  const e=t.exchanges.find(e=>e.id===p.exchange_id),r=e.responses.find(r=>r.id===p.response_id);assert(r,'select a missing response');e.selectedResponseId=r.id;activate(t,e.id);t.revision++;t.updatedAt=stamp();return ok(copy(t));
+ }
+ if(p.action==='stardust_chat_regenerate'){
+  assert(!t.exchanges.some(e=>e.responses.some(active)),'regenerate while active');const e=t.exchanges.find(e=>e.id===p.exchange_id);if(!e)return fail('missing exchange');
+  const r={id:'response.'+(++serial),route:copy(p.route),status:'queued',text:'',seq:0,selectedExchangeId:null};e.responses.push(r);e.selectedResponseId=r.id;activate(t,e.id);t.revision++;t.updatedAt=stamp();
+  return ok({topicId:t.id,exchangeId:e.id,responseIds:[r.id],revision:t.revision,topic:copy(t)});
+ }
+ if(p.action==='stardust_chat_select_branch'){activate(t,p.exchange_id);t.revision++;t.updatedAt=stamp();return ok(copy(t))}
+ if(p.action==='stardust_chat_delete_message'){
+  const doomed=new Set([p.message_id]);for(let grew=true;grew;){grew=false;for(const e of t.exchanges){if(!doomed.has(e.id)&&doomed.has(e.parentResponseId)){doomed.add(e.id);grew=true}for(const r of e.responses)if(doomed.has(e.id)&&!doomed.has(r.id)){doomed.add(r.id);grew=true}}}
+  if(t.exchanges.some(e=>e.responses.some(r=>doomed.has(r.id)&&active(r))))return fail('Stop the answers in this branch before deleting it');
+  // A deleted selection passes to the newest remaining sibling.
+  t.exchanges=t.exchanges.filter(e=>!doomed.has(e.id));
+  for(const e of t.exchanges){e.responses=e.responses.filter(r=>!doomed.has(r.id));if(doomed.has(e.selectedResponseId))e.selectedResponseId=e.responses.at(-1)?.id??null;for(const r of e.responses)if(doomed.has(r.selectedExchangeId))r.selectedExchangeId=t.exchanges.filter(x=>x.parentResponseId===r.id).at(-1)?.id??null}
+  if(doomed.has(t.selectedRootId))t.selectedRootId=t.exchanges.filter(x=>!x.parentResponseId).at(-1)?.id??null;
+  t.revision++;t.updatedAt=stamp();return ok(copy(t));
  }
  if(p.action==='stardust_chat_cancel'){
   const e=t.exchanges.find(e=>e.id===p.exchange_id);for(const r of e.responses)if(active(r)&&(!p.response_id||r.id===p.response_id)){r.status='cancelled';r.seq++;}t.revision++;t.updatedAt=stamp();return ok(copy(t));
@@ -278,6 +298,66 @@ const checks=[];let layout;
  await menu(first.id,'unpin');await wait(()=>!topicButton(first.id)?.dataset.stardustTopicPinned&&canonical(listed())===canonical([fresh.id,first.id]),'unpin did not close the pinned group');
  checks.push('pin, move and unpin through the topic menu keep revisions','last opened topic and pinned order survive remount','unsent draft saved after a pause and on switch, restored after remount, cleared by send');
 
+ // The view shows the active path; other versions of inputs and answers sit behind switchers.
+ const versions=(scope,label)=>scope?.querySelector('[data-stardust-versions="'+label+'"] [data-stardust-version]')?.dataset.stardustVersion;
+ const article=id=>document.querySelector('[data-stardust-exchange-id="'+id+'"]');
+ const confirmDelete=async scope=>{await wait(()=>btn('确认删除',scope));btn('确认删除',scope).click()};
+ btn('新话题').click();await wait(()=>records.size===3&&field('聊天消息')&&!field('聊天消息').disabled);
+ const tree=Array.from(records.values()).find(t=>![first.id,fresh.id].includes(t.id)&&t.purpose==='chat');
+ await input('聊天消息','tree root');btn('发送').click();await wait(()=>tree.exchanges.length===1&&!field('聊天消息').disabled);
+ const firstStep=tree.exchanges[0],[ra,rb]=firstStep.responses;
+ await advance(tree,firstStep,ra,'completed','root A');await advance(tree,firstStep,rb,'completed','root B');
+ await wait(()=>card(ra.id)?.dataset.responseStatus==='completed'&&card(rb.id)?.dataset.responseStatus==='completed');
+ btn('选择此回答',card(rb.id)).click();await wait(()=>firstStep.selectedResponseId===rb.id&&!card(ra.id)&&versions(card(rb.id),'回答版本')==='2/2','choice did not collapse the comparison');
+ card(rb.id).querySelector('[aria-label="上一个回答版本"]').click();await wait(()=>firstStep.selectedResponseId===ra.id&&card(ra.id)&&!card(rb.id),'answer switcher did not show the sibling');
+ btn('重新生成',card(ra.id)).click();await wait(()=>firstStep.responses.length===3);const regen=firstStep.responses[2];
+ const regenCall=commands.filter(c=>c.payload.action==='stardust_chat_regenerate').at(-1).payload;assert(regenCall.exchange_id===firstStep.id&&canonical(regenCall.route)===canonical(ra.route),'regeneration did not reuse the route');
+ await wait(()=>card(regen.id)&&!card(ra.id)&&versions(card(regen.id),'回答版本')==='3/3','regenerated answer not shown');
+ await advance(tree,firstStep,regen,'running','regen partial');await wait(()=>card(regen.id).textContent.includes('regen partial'));
+ await advance(tree,firstStep,regen,'completed','regen done');await wait(()=>card(regen.id)?.dataset.responseStatus==='completed'&&btn('发送'));
+ await input('聊天消息','second turn');btn('发送').click();await wait(()=>tree.exchanges.length===2&&!field('聊天消息').disabled);
+ const secondStep=tree.exchanges[1];assert(sendCalls().at(-1).payload.parent_response_id===regen.id&&secondStep.parentResponseId===regen.id,'continuation ignored the regenerated answer');
+ for(const r of secondStep.responses)await advance(tree,secondStep,r,'completed','second '+r.id);
+ await wait(()=>secondStep.responses.every(r=>card(r.id)?.dataset.responseStatus==='completed'));btn('选择此回答',card(secondStep.responses[0].id)).click();await wait(()=>secondStep.selectedResponseId===secondStep.responses[0].id);
+ btn('编辑',article(firstStep.id)).click();await wait(()=>field('修改输入'));await input('修改输入','tree firstStep edited');btn('发送修改',article(firstStep.id)).click();
+ await wait(()=>tree.exchanges.length===3&&!article(firstStep.id)&&!article(secondStep.id),'edited firstStep did not replace the path');
+ const editedStep=tree.exchanges[2],editCall=sendCalls().at(-1).payload;assert(editCall.edit_exchange_id===firstStep.id&&!Object.hasOwn(editCall,'parent_response_id')&&editedStep.parentResponseId===null&&editedStep.input==='tree firstStep edited','edit was not sent as a sibling');
+ await wait(()=>versions(article(editedStep.id),'输入版本')==='2/2');
+ for(const r of editedStep.responses)await advance(tree,editedStep,r,'completed','edited '+r.id);
+ await wait(()=>editedStep.responses.every(r=>card(r.id)?.dataset.responseStatus==='completed'));
+ article(editedStep.id).querySelector('[aria-label="上一个输入版本"]').click();
+ await wait(()=>article(firstStep.id)&&article(secondStep.id)&&card(regen.id)&&!article(editedStep.id),'switching versions did not restore the earlier branch');
+ btn('删除',article(secondStep.id)).click();await confirmDelete(article(secondStep.id));
+ await wait(()=>!tree.exchanges.some(e=>e.id===secondStep.id)&&!article(secondStep.id)&&article(firstStep.id),'deleting an input left its branch');
+ btn('删除回答',card(regen.id)).click();await confirmDelete(card(regen.id));
+ await wait(()=>!firstStep.responses.some(r=>r.id===regen.id)&&firstStep.selectedResponseId===rb.id&&card(rb.id),'a deleted answer did not hand over to the newest sibling');
+
+ // A long history opens at its end with a bounded number of rendered steps,
+ // follows streaming at the bottom and keeps a scrolled-up position.
+ const longTopic={id:'topic.long',assistantId:'default',purpose:'chat',title:'long history',settings:copy(tree.settings),revision:1,createdAt:stamp(),updatedAt:stamp(),pinnedPosition:null,openedAt:null,draft:'',selectedRootId:'long.0',exchanges:[]};
+ for(let i=0;i<60;i++){const parent=longTopic.exchanges.at(-1)?.responses[0],running=i===59;const e={id:'long.'+i,input:'long input '+i,parentResponseId:parent?.id??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:null,responses:[{id:'long.r'+i,route:{provider:'Alpha',model:'a'},status:running?'running':'completed',text:'long answer '+i,seq:1,selectedExchangeId:null}],selectedResponseId:running?null:'long.r'+i,createdAt:stamp()};if(parent)parent.selectedExchangeId=e.id;longTopic.exchanges.push(e)}
+ records.set(longTopic.id,longTopic);btn('重新读取').click();await wait(()=>topicButton(longTopic.id));topicButton(longTopic.id).click();
+ await wait(()=>card('long.r59'),'long topic did not open at its end');
+ const timeline=document.querySelector('[data-stardust-timeline]'),scroller=timeline.matches('[data-virtuoso-scroller]')?timeline:timeline.querySelector('[data-virtuoso-scroller]');
+ const atBottom=()=>scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight<4;await wait(atBottom,'long topic did not open at the bottom');
+ const renderedSteps=document.querySelectorAll('[data-stardust-exchange-id]').length;assert(renderedSteps>0&&renderedSteps<40&&!article('long.0'),'virtualized list rendered '+renderedSteps+' of 60 steps');
+ const tail=longTopic.exchanges[59],tailAnswer=tail.responses[0];
+ await advance(longTopic,tail,tailAnswer,'running','line\\n'.repeat(40)+'end of stream');await wait(()=>card(tailAnswer.id)?.textContent.includes('end of stream'));await wait(atBottom,'streaming at the bottom did not follow');
+ // Scroll up, then wait until newly shown steps are measured and the position settles.
+ scroller.scrollTop=Math.max(0,scroller.scrollHeight-scroller.clientHeight-1500);
+ let held=-1;for(let i=0,same=0;i<150&&same<5;i++){await pause();if(scroller.scrollTop===held)same++;else{same=0;held=scroller.scrollTop}}
+ assert(!atBottom(),'scrolling up did not leave the bottom');
+ await advance(longTopic,tail,tailAnswer,'running','line\\n'.repeat(80)+'later text');for(let i=0;i<10;i++)await pause();
+ assert(Math.abs(scroller.scrollTop-held)<4&&!atBottom(),'streaming moved a scrolled-up reader from '+held+' to '+scroller.scrollTop);
+ // Leaving chat hides it; returning restores the reader's step, or the end.
+ const anchor=Array.from(scroller.querySelectorAll('[data-stardust-exchange-id]')).find(e=>e.getBoundingClientRect().bottom>scroller.getBoundingClientRect().top+8)?.dataset.stardustExchangeId;
+ await go('home');await go('chat');await wait(()=>scroller.clientHeight>0&&article(anchor)&&!atBottom(),'returning to chat lost the scrolled-up step');
+ // Let the restore settle, then scroll to the end; newly measured steps can grow the list meanwhile.
+ for(let i=0;i<10;i++)await pause();await wait(()=>{scroller.scrollTop=scroller.scrollHeight;return atBottom()},'could not scroll to the end');for(let i=0;i<5;i++)await pause();
+ await go('home');await go('chat');await wait(()=>scroller.clientHeight>0&&atBottom(),'returning to chat lost the end of the conversation');
+ btn('停止全部').click();await wait(()=>tailAnswer.status==='cancelled');
+ checks.push('returning to a hidden chat restores the end or the step the reader was on','comparison choice collapses to the chosen answer with a version switcher','regeneration streams as the shown answer and the next turn continues it','edit at the root branches beside the input and the version switcher restores the earlier branch','deleting an input or an answer asks first and hands selection to the newest sibling','a 60-step history renders a bounded window, opens at its end, follows streaming at the bottom and keeps a scrolled-up position');
+
  await go('translation');await wait(()=>btn('创建翻译记录'));btn('新翻译').click();await wait(()=>field('翻译原文'));
  const translation=Array.from(records.values()).find(t=>t.purpose==='translation');assert(translation.settings.models.length===1&&translation.settings.models[0].model==='translate'&&translation.settings.systemPrompt==='','translation inherited chat/chapter prompt or model');
  document.querySelector('[data-stardust-request-options]').open=true;await chooseLanguage('源语言','en');await chooseLanguage('目标语言','ja');
@@ -317,7 +397,9 @@ const checks=[];let layout;
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);const namedBackground=latest(namedThread),cancelBaseline=cancelCalls().length,backgroundBefore=copy(namedBackground);
- document.querySelector('[data-stardust-chat-settings]').open=true;await input('助手名称','研究区已保存');holdWorkspace=true;btn('保存助手设置').click();await wait(()=>workspaceRelease);assert(close().disabled,'pending preference CAS did not protect native close');await go('home');await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]')&&field('助手').disabled,'pending preferences allowed navigation/switch');workspaceRelease();workspaceRelease=null;await wait(()=>!close().disabled&&field('助手名称').value==='研究区已保存');assert(canonical(namedBackground)===canonical(backgroundBefore)&&cancelCalls().length===cancelBaseline&&canonical(first.settings)===canonical(oldSettings),'preferences mutated active or existing journal');
+ document.querySelector('[data-stardust-chat-settings]').open=true;await input('助手名称','研究区已保存');holdWorkspace=true;btn('保存助手设置').click();await wait(()=>workspaceRelease);assert(close().disabled,'pending preference CAS did not protect native close');await go('home');await pause();assert(document.querySelector('[data-stardust-chat-workspace="chat"]')&&field('助手').disabled,'pending preferences allowed an assistant switch');workspaceRelease();workspaceRelease=null;await wait(()=>!close().disabled&&field('助手名称').value==='研究区已保存');
+ // Chat stays alive in the background while another view is shown; return to it.
+ await go('chat');await wait(()=>document.querySelector('[data-stardust-workspace="chat"]')&&field('助手')&&!field('助手').disabled);assert(canonical(namedBackground)===canonical(backgroundBefore)&&cancelCalls().length===cancelBaseline&&canonical(first.settings)===canonical(oldSettings),'preferences mutated active or existing journal');
  await chooseLanguage('助手','default');await wait(()=>topicButton(first.id)&&!topicButton(namedThread.id));assert(active(namedBackground.responses[0])&&cancelCalls().length===cancelBaseline,'workspace switch cancelled hidden background answer');await advance(namedThread,namedBackground,namedBackground.responses[0],'completed','completed while hidden');await pause();assert(!card(namedBackground.responses[0].id),'hidden workspace event rendered in default');await chooseLanguage('助手',named.id);await wait(()=>card(namedBackground.responses[0].id)?.dataset.responseStatus==='completed');
  checks.push('preference CAS protects close/navigation and leaves active journals untouched','workspace switch preserves background answer and identity filtering');
 
@@ -326,7 +408,7 @@ const checks=[];let layout;
  assert(saved.stardust.workbench.chat.systemPrompt==='new independent chat prompt'&&saved.stardust.workbench.translation.targetLanguage==='ja'&&canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'workspace mutation leaked into global defaults or owners');
  checks.push('stale CAS preserves editable draft','directory cancel preserves persisted output hint','removing preferences retains orphan histories under default','workspace edits preserve independent defaults and other owners');
  const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,threadCount:records.size,sends:sendCalls().length,cancels:cancelCalls().length,layout,checks});document.body.append(evidence);
-})().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:document.querySelector('[data-stardust-chat-workspace] [role="status"]')?.textContent,lastSend:sendCalls().at(-1)?.payload,malformedAccepted,translationRecords:Array.from(records.values()).filter(t=>t.purpose==='translation'),checks});document.body.append(evidence)});
+})().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),renderedAnswers:Array.from(document.querySelectorAll('[data-stardust-response-id]')).map(c=>c.dataset.stardustResponseId+':'+c.dataset.responseStatus),renderedSteps:Array.from(document.querySelectorAll('[data-stardust-exchange-id]')).map(e=>e.dataset.stardustExchangeId),workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:document.querySelector('[data-stardust-chat-workspace] [role="status"]')?.textContent,lastSend:sendCalls().at(-1)?.payload,malformedAccepted,translationRecords:Array.from(records.values()).filter(t=>t.purpose==='translation'),checks});document.body.append(evidence)});
 `);
 let server;
 try {
@@ -342,21 +424,25 @@ try {
     res.end(readFileSync(file));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  let output = "", errors = "";
-  await new Promise((done, fail) => {
-    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--user-data-dir=" + profile,
-      "--virtual-time-budget=24000", "--window-size=1280,1000", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
-    child.on("error", fail);
-    const timer = setTimeout(() => { child.kill(); fail(new Error("Rendered chat browser timeout")); }, 45000);
-    child.on("close", (code) => { clearTimeout(timer); code === 0 ? done() : fail(new Error(`Browser exit ${code}`)); });
-  });
-  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
-  if (!match) throw new Error("No rendered chat evidence: " + errors.slice(-1200));
-  const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
+  // Real time rather than virtual time: the virtualized timeline measures
+  // itself in animation frames, which fast-forwarded timers would outrun.
+  const browser = await launchTestBrowser();
+  let result;
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    const pageErrors = [];
+    page.on("pageerror", (error) => pageErrors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    const evidence = await page.waitForSelector("#evidence", { state: "attached", timeout: 120000 }).catch(() => null);
+    if (!evidence) throw new Error("No rendered chat evidence: " + pageErrors.slice(0, 5).join("\n"));
+    result = JSON.parse(await evidence.textContent());
+    if (!result.passed && pageErrors.length) result.pageErrors = pageErrors.slice(0, 5);
+  } finally {
+    await browser.close();
+  }
   console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
   if (!result.passed) throw new Error(result.error);
 } finally {
   if (server) await new Promise((done) => server.close(done));
-  for (const dir of [fixture, profile]) try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
+  try { rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
 }

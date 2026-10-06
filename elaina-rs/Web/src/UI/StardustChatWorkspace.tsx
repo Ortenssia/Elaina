@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStardustChat } from "../Service/useStardustChat";
-import { isStardustChatResponseActive, movePinnedStardustChatTopic, type StardustChatPurpose, type StardustChatResponseStatus, type StardustChatTopicSummary } from "../Service/stardustChatTypes";
-import { STARDUST_LANGUAGES, StardustLanguageLabel } from "../Service/stardustLanguages";
+import { movePinnedStardustChatTopic, type StardustChatPurpose, type StardustChatTopicSummary } from "../Service/stardustChatTypes";
+import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import StardustChatSources from "./StardustChatSources";
-import StardustContextCitations from "./StardustContextCitations";
 import { useStardustAssistants } from "../Service/useStardustAssistants";
 import { commandBus } from "../Service/commandBus";
 import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "../Service/stardustWorkspaceTypes";
 import StardustAssistantSettings from "./StardustAssistantSettings";
-import StardustMessage from "./StardustMessage";
+import StardustChatTimeline from "./StardustChatTimeline";
 import { Select } from "./ui/select";
 import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
@@ -21,10 +20,6 @@ const PANEL_KEY = "elaina.stardust.chatPanel";
 const initialPanelOpen = () => {
   try { const saved = localStorage.getItem(PANEL_KEY); if (saved) return saved === "open"; } catch { /* storage unavailable */ }
   return window.innerWidth >= 1100;
-};
-
-const statusLabels: Record<StardustChatResponseStatus, string> = {
-  queued: "等待回答", running: "正在回答", completed: "已完成", failed: "回答失败", cancelled: "已停止", interrupted: "运行中断",
 };
 
 export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpose: StardustChatPurpose; onBusyChange?: (busy: boolean) => void }) {
@@ -66,14 +61,9 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const timeline = useRef<HTMLDivElement | null>(null);
   useEffect(() => { setRenaming(false); setConfirmDelete(false); }, [chat.topic?.id]);
   useEffect(() => { setExportMessage(""); }, [chat.topic?.id]);
   useEffect(() => { if (!renaming) setTitleDraft(chat.topic?.title ?? ""); }, [chat.topic?.title, renaming]);
-  useEffect(() => {
-    const pane = timeline.current;
-    if (pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 160) pane.scrollTop = pane.scrollHeight;
-  }, [chat.topic?.revision]);
 
   const assistantId = spaces.catalog?.selectedId ?? "";
   const isPinned = (topic: StardustChatTopicSummary) => typeof topic.pinnedPosition === "number";
@@ -169,47 +159,17 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         </div>}
       </div>
 
-      <div ref={timeline} className="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-live="polite">
-        {chat.loading && <p role="status" className="py-12 text-center text-xs text-zinc-500">正在读取记录…</p>}
-        {!chat.loading && !chat.topic && <div className="mx-auto mt-16 max-w-md text-center">
-          <div className="text-3xl text-violet-300/70">{translation ? "文" : "✦"}</div>
-          <h3 className="mt-5 font-serif text-lg font-semibold text-zinc-200">{translation ? "保存原文与每个模型的译文" : "开始一个新话题"}</h3>
-          <p className="mt-3 text-xs leading-6 text-zinc-500">{translation ? "选择源语言、目标语言和翻译模型。各模型的结果独立显示。" : "可以同时向多个模型提问，比较回答后选择一个继续。"}</p>
-          <Button variant="primary" className="mt-5" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "创建翻译记录" : "创建话题"}</Button>
+      {chat.topic && chat.path.length > 0 && !chat.loading ? <StardustChatTimeline chat={chat} display={display} busy={busy} />
+        : <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+          {chat.loading && <p role="status" className="py-12 text-center text-xs text-zinc-500">正在读取记录…</p>}
+          {!chat.loading && !chat.topic && <div className="mx-auto mt-16 max-w-md text-center">
+            <div className="text-3xl text-violet-300/70">{translation ? "文" : "✦"}</div>
+            <h3 className="mt-5 font-serif text-lg font-semibold text-zinc-200">{translation ? "保存原文与每个模型的译文" : "开始一个新话题"}</h3>
+            <p className="mt-3 text-xs leading-6 text-zinc-500">{translation ? "选择源语言、目标语言和翻译模型。各模型的结果独立显示。" : "可以同时向多个模型提问，比较回答后选择一个继续。"}</p>
+            <Button variant="primary" className="mt-5" disabled={busy || !spaces.catalog} onClick={() => void chat.create()}>{translation ? "创建翻译记录" : "创建话题"}</Button>
+          </div>}
+          {chat.topic && !chat.loading && <p className="mx-auto mt-12 max-w-md text-center text-xs leading-7 text-zinc-500">{translation ? "在下方输入需要翻译的文本。" : "在下方输入你的问题。"}{chat.models.length === 0 && "请先展开模型设置，选择要使用的模型。"}</p>}
         </div>}
-        {chat.topic && chat.topic.exchanges.length === 0 && !chat.loading && <p className="mx-auto mt-12 max-w-md text-center text-xs leading-7 text-zinc-500">{translation ? "在下方输入需要翻译的文本。" : "在下方输入你的问题。"}{chat.models.length === 0 && "请先展开模型设置，选择要使用的模型。"}</p>}
-        <div className={`mx-auto space-y-8 ${display.contentWidth === "comfortable" ? "max-w-[760px]" : display.contentWidth === "wide" ? "max-w-6xl" : "w-full"}`} data-stardust-chat-width={display.contentWidth}>
-          {chat.topic?.exchanges.map((exchange) => <article key={exchange.id} data-stardust-exchange-id={exchange.id} className="space-y-4">
-            <div className="flex justify-end"><div className="max-w-[90%] rounded-2xl rounded-tr-sm border border-violet-300/15 bg-gradient-to-br from-violet-950/40 to-[#180f2b]/70 px-4.5 py-3.5 text-sm leading-7 text-zinc-100 shadow-md">
-              {exchange.languages && <div className="mb-2 text-[10px] text-amber-200/70 font-semibold">{StardustLanguageLabel(exchange.languages.sourceLanguage)} → {StardustLanguageLabel(exchange.languages.targetLanguage)}</div>}
-              <StardustMessage text={exchange.input} display={display} />
-            </div></div>
-            <StardustContextCitations snapshot={exchange.contextSnapshot} />
-            <div className={`grid gap-4 ${exchange.responses.length > 1 ? "lg:grid-cols-2" : ""}`}>
-              {exchange.responses.map((response) => {
-                const selected = exchange.selectedResponseId === response.id;
-                const active = isStardustChatResponseActive(response);
-                const stopping = chat.cancelling.some((key) => key === `${chat.topic!.id}/${exchange.id}/all` || key === `${chat.topic!.id}/${exchange.id}/${response.id}`);
-                return <section key={response.id} data-stardust-response-id={response.id} data-response-status={response.status}
-                  className={`min-w-0 rounded-2xl border p-4.5 shadow-sm transition-all ${selected ? "border-violet-400/40 bg-gradient-to-br from-violet-950/35 to-violet-900/20 shadow-[0_0_16px_rgba(168,85,247,0.15)]" : "border-violet-300/15 bg-white/[0.02] hover:border-violet-300/25"}`}>
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                    <span className="break-all font-medium text-violet-200">{response.route.model} <span className="text-zinc-500">· {response.route.provider}</span></span>
-                    <span className={active ? "text-violet-300 font-semibold animate-pulse" : response.status === "failed" ? "text-rose-300" : "text-zinc-400"}>{statusLabels[response.status]}</span>
-                  </div>
-                  <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} />
-                  {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
-                  {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。重新提交可再次请求模型。</p>}
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    {active && <Button disabled={stopping} onClick={() => void chat.cancel(exchange.id, response.id)}>{stopping ? "正在停止…" : "停止此回答"}</Button>}
-                    {response.status === "completed" && <Button variant={selected ? "accent" : "secondary"} aria-pressed={selected} disabled={busy || chat.activeResponses.length > 0}
-                      onClick={() => void chat.selectResponse(exchange.id, response.id)}>{selected ? "已选择此回答" : "选择此回答"}</Button>}
-                  </div>
-                </section>;
-              })}
-            </div>
-          </article>)}
-        </div>
-      </div>
 
       <div className="shrink-0 border-t border-violet-300/15 bg-[#0c0813]/95 px-5 py-4 backdrop-blur-xl">
         <p role="status" className="mb-2 min-h-4 text-xs leading-6 text-violet-200">{exportMessage || chat.message || spaces.message || (chat.selectionRequired ? "请选择一个已完成的回答，再继续对话。" : "")}</p>
