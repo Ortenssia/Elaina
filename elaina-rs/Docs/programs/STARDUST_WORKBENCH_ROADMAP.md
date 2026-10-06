@@ -645,6 +645,65 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): regenerate, edit, switch and delete message branches`.
 
+### 0.4 Step 5: Branch View
+
+Status: in progress (2026-10-06).
+
+Scope: the chat and translation views render the active path with branch
+switchers and the step 4 actions, in a virtualized list that follows
+streaming output.
+
+Baseline: the timeline maps every exchange in position order inside one
+scrolling `div`; comparisons show every answer with "选择此回答"; the hook
+continues from the latest exchange by position or a remembered
+`parentChoice`; nothing regenerates, edits, switches or deletes from the UI.
+
+Design:
+
+- Pure helpers in `stardustChatTypes.ts`, mirroring the server:
+  `activeStardustChatPath` (pointer chase), `stardustChatSiblings` (the
+  exchanges sharing a parent, oldest first) and `stardustChatContinuation`
+  (the parent to continue, a retry of the last step, or a required choice).
+- Hook: the path end replaces the latest exchange; `parentChoice` goes away
+  because choosing an answer moves the path. The composer still sends the
+  explicit parent it shows. New actions `regenerate`, `edit`, `selectBranch`
+  and `deleteMessage`, each validating its acknowledgement like `send`.
+- View: new `StardustChatTimeline.tsx` (`react-virtuoso`, keyed by topic so
+  it opens at the end, following output only while at the bottom) and
+  `StardustChatExchange.tsx`. An input shows edit (inline, resent with the
+  panel's models and sources) and delete, plus a "‹ 2/3 ›" switcher over
+  sibling inputs. An exchange without a chosen answer keeps the comparison
+  grid; once chosen it shows that answer with a switcher over its siblings,
+  regenerate (same route) and delete. Deleting asks inline first.
+- `StardustChatWorkspace.tsx` keeps the frame, header and composer.
+
+Verification: protocol check of the helpers on fixed trees (retry, choice,
+memory of a switched branch); the chat suite rewritten around the path, its
+fixture keeping pointers like the repository (activation, edit, regenerate,
+branch, delete with fallback): comparison choice then switcher, regenerate
+streaming as the shown answer, edit at the root and below, switching
+branches, delete with confirmation, a 60-exchange topic opening at its end
+with a bounded number of rendered exchanges, and streaming that follows at
+the bottom but keeps a scrolled-up position; the resources suite fixture
+keeps pointers too; Web build with all gates; screenshots; deploy and the
+reliability smoke.
+
+Affected surfaces: Web `package.json` (`react-virtuoso`),
+`stardustChatTypes.ts`, `useStardustChat.ts`, `StardustChatWorkspace.tsx`,
+new `StardustChatTimeline.tsx` and `StardustChatExchange.tsx`;
+`check-stardust-chat-protocol.mjs`, `check-stardust-chat.mjs`,
+`check-stardust-resources.mjs`.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: virtualization depends on measured heights, so
+the rendered suite checks it in the headless browser; the layout itself is
+judged by the user.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
