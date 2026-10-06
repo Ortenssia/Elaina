@@ -2322,3 +2322,137 @@ Result, second commit (retirement, 2026-10-07):
 - Startup sync result: deployed; the live Agent directory had no state
   file, so nothing was imported there.
 - Commit: `feat(workbench): retire the Agent workspace into chat`.
+
+### 0.5 Plan: Tools
+
+Status: complete (2026-10-07; planned 2026-10-06, release deferred by the
+user).
+
+Baseline (inspected 2026-10-06):
+
+- Workbench chat answers carry text only; the message tree has user and
+  assistant rows.
+- The separate Agent workspace (`service/stardust/agent`, JSON store
+  `json_stardust_agent.rs`) runs tasks through
+  `AgentRuntime::run_explicit_streaming`. Its six read-only tools (time,
+  sources, read source, knowledge search, read webpage, web search) are
+  registry capabilities executed by `runtime/stardust_agent_tools.rs`
+  (`runtime/stardust_tools.rs` since 0.5 step 2)
+  through `dispatch_scoped_capability` under an `agent.stardust.<assistant>`
+  principal, so `SecurityGuard`, grants and `security_audit_log` apply.
+- Approval exists only as persistent `security_grants`; Node plugin
+  capabilities (`agent-tool-sdk`, sidecar) are forced dangerous and
+  grant-gated. There is no single-use approval.
+- Web search: `service/agent/web_search.rs::configured_web_search` and the
+  assistant search route through `deepseek_search`.
+- No MCP client; `rmcp` 3.5 is current.
+
+Steps (each: plan record, verify, update the record, commit; deploy and the
+reliability smoke after every step that changes the app):
+
+1. **Tool rows.** The message tree gains tool-call rows under an answer
+   (name, arguments, result, status, timing); repository, protocol and a
+   read-only rendering in the branch view. Nothing executes yet.
+2. **Built-in tools in chat.** The six Stardust tools become Workbench chat
+   tools under the assistant's principal; assistants gain a tool allow-list,
+   a search route and an iteration limit; the answer worker runs the
+   explicit agent loop, persisting each call as a tool row and streaming its
+   progress. Read-only tools need no approval.
+3. **Approvals.** A grant-gated tool pauses its answer with a pending tool
+   row; the user allows it once (a single-use approval bound to that call),
+   always (a grant for the assistant's principal) or denies it; every
+   decision is audited. Resolves D2 (TypeScript plugins stay a governed
+   tool source beside MCP unless the step finds a reason otherwise).
+4. **MCP client.** `rmcp` over stdio and streamable HTTP; a PostgreSQL
+   server registry with enable/disable and environment values taken from
+   `.env` references, never stored secrets; a platform helper launches,
+   configures and terminates stdio servers and reports `supported` /
+   `degraded` / `unsupported`; listed tools register as grant-gated
+   capabilities.
+5. **Tool selection.** Assistant settings add MCP servers as a tool source
+   (built-in and plugin tools arrive in steps 2 and 3, with approval
+   controls); the composer toggles web search for the next turn.
+6. **Agent merge.** Agent assistants and tasks migrate into Workbench
+   assistants and topics with tool rows; the Agent module, service, JSON
+   store, tool host and suite are retired.
+7. **Acceptance.** A fixture MCP server in the suites and the smoke; the
+   protocol and reference docs; a pass over every 0.5 bullet.
+
+Verification: `cargo check --workspace --tests`; focused `elaina-core`
+tests; Web build with all gates; the Workbench suites (chat grows tool
+scenarios; the agent suite is folded in at step 6); deploy; the reliability
+smoke extended per step.
+
+Rollback/follow-up risks: tool execution reaches the network, files and
+child processes, so every call stays behind the capability registry, the
+assistant's allow-list and the security guard; migrations only add tables,
+columns or rows until step 6 retires the Agent store after its import.
+
+### 0.5 Step 7: Acceptance
+
+Status: complete (2026-10-07).
+
+Scope: a pass over every 0.5 bullet with current evidence, and the docs
+that still describe the Workbench before 0.4 and 0.5.
+
+Baseline: steps 1–6 are complete. The roadmap's status line and
+`STATUS.md` "Now And Next" still describe 0.3 as done and 0.4 as next; the
+known-risk note counts 13 headless-Edge scripts (now 10). Web suites mock
+the backend, so the fixture MCP server runs in the core tests (in process)
+and in the smoke (stdio and HTTP), while the suites cover the MCP commands
+and views against their mocks.
+
+Design:
+
+- Re-run the whole verification once on the final tree: `cargo check
+  --workspace --tests`, all `elaina-core` tests, the Web build with all
+  gates, every Workbench suite, `check:lumos-ui`, knip against its
+  baseline, deploy, the smoke and the live migration level.
+- Record each 0.5 bullet with its evidence or the decision that replaced
+  it: web search uses the DeepSeek search path that `configured_web_search`
+  takes by default, with an explicit per-assistant route; the env-selected
+  Brave backend stays with Lumos, and other search engines can be added as
+  MCP servers.
+- Update the roadmap status line and `STATUS.md` (done on main: 0.3–0.5,
+  releases deferred; next: 0.6 Coding Hub), and the script count.
+- No version change: releases stay deferred by the user's choice.
+
+Verification: the commands above; the docs link check.
+
+Affected surfaces: this roadmap, `Docs/STATUS.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy the final tree before the smoke.
+
+Rollback/follow-up risks: none beyond those recorded by steps 1–6.
+
+Result (2026-10-07):
+
+- MCP client: stdio and streamable HTTP through rmcp, PostgreSQL
+  definitions with enable/disable, `.env` references only, listed tools with
+  skipped ones explained; assistants choose built-in, plugin and per-server
+  MCP tools (step 4 tests, workbench suite, smoke `mcp_servers`).
+- Tool loop: tool rows in the tree, failed calls fed back, usage summed;
+  approvals (once, always, deny) through admission and the audit log
+  (steps 1–3 tests, chat suite, smoke `built_in_tool_call`,
+  `tool_approvals_and_grants`); per-turn choice (step 5).
+- Web search: the built-in tool takes the DeepSeek search path that
+  `configured_web_search` uses by default, with an explicit route per
+  assistant; Brave stays with Lumos; other engines can be MCP servers.
+- Agent merged and retired (smoke `stardust_agent_import`, retirement
+  guard); D2 decided; the platform helper and server health as planned.
+- Gaps: a waiting call does not survive a restart; only fixture MCP
+  servers are tested automatically, real ones are for the user to try; the
+  Web suites test MCP against mocks.
+- Changed here: the chat loop requires a stored row before each call and
+  logs its request and call counts, so the non-test build is warning-free;
+  two file-local MCP types are no longer exported; status docs updated.
+- Problems: the first smoke hit the known DeepSeek harness `initialize`
+  timeout; the rerun passed.
+- Verified: `cargo check --workspace --tests`; 699 `elaina-core` tests;
+  Web build with all gates; chat (49 checks), workbench, resources,
+  drawing, code, Lumos UI and provider setup suites; knip (no 0.5
+  findings); deploy; the smoke (`ok: true`); the live database at 0015.
+- Startup sync result: deployed.
+- Commit: `chore(workbench): accept 0.5 tools`.
