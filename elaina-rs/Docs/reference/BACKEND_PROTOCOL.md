@@ -681,6 +681,11 @@ selected child, except an exchange whose answer is still to be chosen.
   assistant at execution, and a failed call goes back to the model. Text the
   model writes between rounds is kept, separated by a blank line; usage adds
   up over the answer's requests.
+- The Agent workspace and its `stardust_agent_*` commands are retired. On
+  start, its `Data/Runtime/Stardust/agent/state.json` is imported once:
+  each Agent assistant becomes the assistant `agent-<id>` and each task
+  tree a chat topic `chat_agent_<root task id>` with the tasks' answers and
+  tool calls; the file is then renamed to `state.json.imported`.
 - `stardust_chat_send` may carry `tools`: capability ids from the topic's
   tools, each once. That turn's answers offer only the chosen tools the
   assistant still allows; an empty list offers none. The exchange keeps the

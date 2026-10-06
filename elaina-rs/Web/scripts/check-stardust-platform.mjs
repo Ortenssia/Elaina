@@ -391,17 +391,17 @@ if (
 const moduleRows = [...files.registry.matchAll(/\{ id: "([a-z]+)", area: "(workshop|turbulence)"[^\n]*\}/g)];
 const moduleIds = moduleRows.map((row) => row[1]);
 const viewDefinitions = files.registry.match(/^const \w+View = view\("[a-z]+", \(\) => import\("\.\.\/Stardust\w+"\)/gm) ?? [];
-const workspaceImport = /^import (?!type )[^;]*from "\.\.?\/(Stardust(?:Chat|Resource|Drawing|Agent|Code|Activities)Workspace|StardustGlobalSettings|StardustConversation)"/m;
+const workspaceImport = /^import (?!type )[^;]*from "\.\.?\/(Stardust(?:Chat|Resource|Drawing|Code|Activities)Workspace|StardustGlobalSettings|StardustConversation)"/m;
 if (
-  moduleIds.length !== 11
+  moduleIds.length !== 10
   || new Set(moduleIds).size !== moduleIds.length
-  || moduleRows.filter((row) => row[2] === "workshop").length !== 9
+  || moduleRows.filter((row) => row[2] === "workshop").length !== 8
   || moduleRows.filter((row) => row[2] === "turbulence").length !== 2
-  || viewDefinitions.length !== 9
+  || viewDefinitions.length !== 8
   || workspaceImport.test(files.registry)
   || workspaceImport.test(files.platform)
   || workspaceImport.test(files.rail)
-  || /"(chat|translation|drawing|agent|code|files|knowledge|notes|settings|conversation|activities)"/.test(files.platform + files.rail)
+  || /"(chat|translation|drawing|code|files|knowledge|notes|settings|conversation|activities)"/.test(files.platform + files.rail)
   || !/STARDUST_MODULES\.filter\(\(module\) => module\.area === area\)/.test(files.rail)
   || !/data-stardust-navigation=\{item\.id\}/.test(files.rail)
   || !/STARDUST_VIEWS\.map\(/.test(files.platform)

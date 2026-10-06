@@ -210,12 +210,11 @@ async fn run_inner(
         json!({"scope":"action_plans"}),
     )
     .await?;
-    let world = super::stardust_agent::world_snapshot(root)?;
+    let world = world_snapshot(root)?;
     let other_paths = [
         "Config/agent_profiles.json",
         "Data/Runtime/Stardust/workbench.json",
         "Data/Runtime/Stardust/drawing/jobs.json",
-        "Data/Runtime/Stardust/agent/state.json",
     ];
     let other_before = other_paths
         .iter()
@@ -514,7 +513,7 @@ async fn run_inner(
                     json!({"scope":"action_plans"}),
                 )
                 .await?
-            && world == super::stardust_agent::world_snapshot(root)?
+            && world == world_snapshot(root)?
             && other_before
                 == other_paths
                     .iter()
@@ -560,4 +559,46 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         "fixture settings restore failed",
     )?;
     result
+}
+
+/// Every file of the disposable World directory, to prove it is untouched.
+fn world_snapshot(root: &Path) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>> {
+    fn visit(
+        base: &Path,
+        path: &Path,
+        rows: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) -> Result<()> {
+        match std::fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
+                for entry in std::fs::read_dir(path)? {
+                    visit(base, &entry?.path(), rows)?;
+                }
+            }
+            Ok(m)
+                if m.is_file()
+                    && !m.file_type().is_symlink()
+                    && m.len() <= 4 * 1024 * 1024
+                    && rows.len() < 2048 =>
+            {
+                rows.insert(
+                    path.strip_prefix(base)
+                        .map_err(|e| AppError::Other(e.to_string()))?
+                        .to_owned(),
+                    std::fs::read(path)?,
+                );
+            }
+            Ok(_) => {
+                return Err(AppError::Other(
+                    "Unsupported disposable World snapshot entry".into(),
+                ))
+            }
+        }
+        Ok(())
+    }
+    let base = root.join("Characters/Elaina/World");
+    let mut rows = std::collections::BTreeMap::new();
+    visit(&base, &base, &mut rows)?;
+    Ok(rows)
 }

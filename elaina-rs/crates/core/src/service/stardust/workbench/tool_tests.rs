@@ -183,6 +183,10 @@ async fn answer_calls_an_admitted_tool_then_answers_from_its_receipt() {
 
     let first = server.next().await;
     assert_eq!(offered(&first), ["stardust_time"]);
+    assert!(
+        first.headers.to_ascii_lowercase().contains("authorization: bearer tool-key"),
+        "the tool loop did not use the topic's provider key"
+    );
     first
         .reply(
             200,

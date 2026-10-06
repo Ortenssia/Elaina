@@ -244,19 +244,6 @@ impl AppRuntime {
         };
         // Chat, resources and drawing are composed when PostgreSQL Workbench
         // storage is attached.
-        let agent_config = runtime.config.clone();
-        runtime
-            .stardust
-            .compose_agent(crate::service::stardust::agent::StardustAgentService::new(
-                project_root,
-                Arc::new(move || {
-                    agent_config
-                        .read()
-                        .map(|config| config.clone())
-                        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-                }),
-                None,
-            ));
         let code_config = runtime.config.clone();
         runtime.stardust.compose_code(
             crate::infra::stardust_code::StardustCodeHarness::new(

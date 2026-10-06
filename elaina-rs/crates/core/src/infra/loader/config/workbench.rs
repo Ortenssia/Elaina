@@ -4,7 +4,6 @@ use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatSettin
 use crate::domain::stardust::workspaces::{
     validate_models, AssistantCatalog, DrawingWorkspaceCatalog,
 };
-use crate::interface::stardust_agent::AgentModelRoute;
 use crate::interface::stardust_code::CodeModelRoute;
 use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
@@ -16,7 +15,6 @@ pub struct StardustWorkbenchConfig {
     pub chat: StardustChatDefaults,
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
-    pub agent: StardustAgentDefaults,
     pub code: StardustCodeDefaults,
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
@@ -36,7 +34,9 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             chat: StardustChatDefaults,
             translation: StardustTranslationDefaults,
             drawing: StardustDrawingDefaults,
-            agent: StardustAgentDefaults,
+            /// The retired Agent workspace's defaults: accepted, never kept.
+            #[serde(rename = "agent")]
+            _retired_agent: serde::de::IgnoredAny,
             code: StardustCodeDefaults,
             #[serde(default, deserialize_with = "present_catalog")]
             chat_workspaces: Option<AssistantCatalog>,
@@ -68,7 +68,6 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             chat: wire.chat,
             translation: wire.translation,
             drawing: wire.drawing,
-            agent: wire.agent,
             code: wire.code,
             legacy_chat_workspaces,
             legacy_drawing_workspaces,
@@ -82,12 +81,6 @@ pub struct StardustCodeDefaults {
     pub default_plugin_id: String,
     pub default_model: Option<CodeModelRoute>,
     pub default_reasoning: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct StardustAgentDefaults {
-    pub default_model: Option<AgentModelRoute>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -162,13 +155,6 @@ impl StardustWorkbenchConfig {
     pub fn validate(&self) -> Result<()> {
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
-        if let Some(route) = &self.agent.default_model {
-            validate_models(&[ChatModelRoute {
-                provider: route.provider.clone(),
-                model: route.model.clone(),
-                thinking_mode: route.thinking_mode.clone(),
-            }])?;
-        }
         if !self.code.default_plugin_id.is_empty()
             && (self.code.default_plugin_id.len() > 128
                 || !self
@@ -260,7 +246,6 @@ mod tests {
             serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
         assert_eq!(restored.chat.default_models[0].model, "chat");
         assert!(restored.drawing.default_model.is_none());
-        assert!(restored.agent.default_model.is_none());
         assert!(restored.code.default_model.is_none());
         assert!(restored.code.default_plugin_id.is_empty());
         assert!(restored.code.default_reasoning.is_none());
@@ -291,20 +276,16 @@ mod tests {
             model: "image".into(),
         });
         config.validate().unwrap();
-        config.agent.default_model = Some(AgentModelRoute {
-            provider: "fixture".into(),
-            model: "agent".into(),
-            thinking_mode: Some("enabled".into()),
-        });
-        config.validate().unwrap();
         let restored: StardustWorkbenchConfig =
             serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         assert_eq!(restored.drawing.default_model.unwrap().model, "image");
-        assert_eq!(restored.agent.default_model.unwrap().model, "agent");
         assert_eq!(restored.chat.system_prompt, config.chat.system_prompt);
-        config.agent.default_model.as_mut().unwrap().thinking_mode = Some("unknown".into());
-        assert!(config.validate().is_err());
-        config.agent.default_model.as_mut().unwrap().thinking_mode = None;
+        // Settings files from before the Agent's retirement still load.
+        let retired: StardustWorkbenchConfig = serde_json::from_value(serde_json::json!({
+            "agent": {"defaultModel": {"provider": "fixture", "model": "agent"}}
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(retired).unwrap().get("agent").is_none());
         config.code.default_model = Some(CodeModelRoute {
             provider: "fixture".into(),
             model: "code".into(),

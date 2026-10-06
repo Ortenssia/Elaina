@@ -141,8 +141,8 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     {
         tracing::error!("Stardust workbench storage is unavailable: {error}");
     }
-    if let Err(error) = runtime.attach_stardust_tool_hosts() {
-        tracing::warn!("Stardust built-in tools are not fully available: {error}");
+    if let Err(error) = runtime.attach_stardust_tool_host() {
+        tracing::warn!("Stardust chat tools are unavailable: {error}");
     }
     if let Err(error) = runtime.stardust.mcp().and_then(|mcp| mcp.start()) {
         tracing::warn!("Stardust MCP servers did not start: {error}");

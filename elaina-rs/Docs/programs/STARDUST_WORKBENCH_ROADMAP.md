@@ -551,7 +551,7 @@ columns or rows until step 6 retires the Agent store after its import.
 
 ### 0.5 Step 6: Agent Merge
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: the Agent workspace's assistants and tasks move into Workbench
 assistants and chat topics, and the Agent module, service, JSON store,
@@ -622,7 +622,24 @@ Result, first commit (importer, 2026-10-07):
 - Startup sync result: not deployed (the importer is not called yet).
 - Commit: `feat(workbench): import Agent assistants and tasks into chat`.
 
-Result, second commit (retirement): pending.
+Result, second commit (retirement, 2026-10-07):
+
+- Changed: as designed. The tool host serves chat only (bindings hold the
+  chat call, `attach_stardust_tool_host`); `interface::stardust_tools`
+  holds the built-in ids; settings files with `workbench.agent` still
+  load and drop it; the Web keeps unknown `workbench` keys, so an old
+  `agent` entry survives a settings save until the backend drops it. The
+  World snapshot helper moved to the code smoke; the retirement check now
+  guards the removed Agent files, symbols and commands.
+- Problems: the platform check and the workbench suite counted nine
+  workshop tools; both now count eight.
+- Verified: 699 `elaina-core` tests; Web build with all gates (the
+  retirement guard included); chat, workbench, resources, drawing, code,
+  Lumos UI and provider setup suites; deploy; the smoke (`ok: true`,
+  `stardust_agent_import`: a fixture Agent file imported and renamed).
+- Startup sync result: deployed; the live Agent directory had no state
+  file, so nothing was imported there.
+- Commit: `feat(workbench): retire the Agent workspace into chat`.
 
 ## Friction Log
 

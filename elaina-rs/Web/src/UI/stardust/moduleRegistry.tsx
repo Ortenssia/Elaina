@@ -55,9 +55,6 @@ const translationView = view("translation", () => import("../StardustChatWorkspa
 const drawingView = view("drawing", () => import("../StardustDrawingWorkspace").then(({ default: Drawing }) => ({
   default: ({ onBusyChange }: StardustModuleViewProps) => <Drawing onBusyChange={onBusyChange} />,
 })));
-const agentView = view("agent", () => import("../StardustAgentWorkspace").then(({ default: Agent }) => ({
-  default: ({ onBusyChange }: StardustModuleViewProps) => <Agent onBusyChange={onBusyChange} />,
-})));
 const codeView = view("code", () => import("../StardustCodeWorkspace").then(({ default: Code }) => ({
   default: ({ onBusyChange }: StardustModuleViewProps) => <Code onBusyChange={onBusyChange} />,
 })));
@@ -83,7 +80,6 @@ export const STARDUST_MODULES: readonly StardustModule[] = [
   { id: "chat", area: "workshop", name: "普通聊天", icon: "◌", description: "与模型对话，比较回答，继续你的思考。", view: chatView, ...kept },
   { id: "translation", area: "workshop", name: "翻译", icon: "文", description: "选择语言，比较译文，找到合适的表达。", view: translationView, ...kept },
   { id: "drawing", area: "workshop", name: "绘图", icon: "▧", description: "描述想象中的画面，生成并收藏作品。", view: drawingView, ...kept },
-  { id: "agent", area: "workshop", name: "Agent 助手", icon: "◇", description: "配置助手与工具，让它协助完成任务。", view: agentView, ...kept },
   { id: "code", area: "workshop", name: "Agent Code", icon: "⌘", description: "选择编码插件与项目，开始一段编码工作。", view: codeView, ...kept },
   { id: "files", area: "workshop", name: "文件", icon: "▤", description: "导入文档与图片，整理对话所需的资料。", view: resourcesView, ...kept },
   { id: "knowledge", area: "workshop", name: "知识库", icon: "⌕", description: "归集资料，查找相关内容和来源。", view: resourcesView, ...kept },

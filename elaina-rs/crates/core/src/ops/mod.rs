@@ -23,6 +23,7 @@ pub mod stardust_global_settings;
 
 #[cfg(debug_assertions)]
 pub mod stardust_workbench;
+mod stardust_agent_import;
 mod stardust_mcp;
 
 #[cfg(debug_assertions)]
@@ -35,7 +36,6 @@ pub mod stardust_resources;
 pub mod stardust_drawing;
 
 #[cfg(debug_assertions)]
-pub mod stardust_agent;
 
 #[cfg(debug_assertions)]
 pub mod stardust_code;

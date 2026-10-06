@@ -13,7 +13,7 @@ export interface StardustMcpServerDraft {
   transport: StardustMcpTransport;
 }
 export type StardustMcpHealth = "connecting" | "supported" | "degraded" | "unsupported" | "disabled";
-export interface StardustMcpServerStatus {
+interface StardustMcpServerStatus {
   health: StardustMcpHealth;
   /** Capability ids of the registered tools. */
   tools: string[];

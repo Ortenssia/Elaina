@@ -68,7 +68,7 @@ impl ChatSettings {
     /// 1–32 calls per answer. Whether a tool is installed is checked when an
     /// assistant is saved and when an answer starts.
     pub fn validate_tools(&self) -> crate::Result<()> {
-        use crate::interface::stardust_agent::WEB_SEARCH_TOOL;
+        use crate::interface::stardust_tools::WEB_SEARCH_TOOL;
         let well_formed = |id: &str| {
             id.len() <= 128
                 && id.strip_prefix("capability.").is_some_and(|rest| !rest.is_empty())

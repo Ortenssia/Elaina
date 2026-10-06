@@ -102,7 +102,6 @@ pub(super) struct Server {
     pub(super) base_url: String,
     requests: mpsc::Receiver<Captured>,
     task: tokio::task::JoinHandle<()>,
-    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Drop for Server {
     fn drop(&mut self) {
@@ -114,17 +113,12 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}/v1", listener.local_addr()?);
         let (tx, requests) = mpsc::channel(16);
-        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = count.clone();
         let task = tokio::spawn(async move {
             let mut jobs = tokio::task::JoinSet::new();
             while let Ok((stream, _)) = listener.accept().await {
                 let tx = tx.clone();
-                let counter = counter.clone();
                 jobs.spawn(async move {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(6), serve(stream, tx, counter))
-                            .await;
+                    let _ = tokio::time::timeout(Duration::from_secs(6), serve(stream, tx)).await;
                 });
             }
         });
@@ -132,7 +126,6 @@ impl Server {
             base_url,
             requests,
             task,
-            count,
         })
     }
     pub(super) async fn next(&mut self) -> Result<Captured> {
@@ -141,14 +134,10 @@ impl Server {
             .map_err(|_| AppError::Other("Missing loopback chat request".into()))?
             .ok_or_else(|| AppError::Other("Loopback chat server stopped".into()))
     }
-    pub(super) fn request_count(&self) -> usize {
-        self.count.load(std::sync::atomic::Ordering::SeqCst)
-    }
 }
 async fn serve(
     mut stream: tokio::net::TcpStream,
     tx: mpsc::Sender<Captured>,
-    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> Result<()> {
     let mut bytes = Vec::new();
     let (offset, length, headers) = loop {
@@ -179,7 +168,6 @@ async fn serve(
         bytes.extend_from_slice(&part[..count]);
     }
     let body = serde_json::from_slice(&bytes[offset..offset + length])?;
-    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (reply, rx) = oneshot::channel();
     let (done, delivery) = oneshot::channel();
     tx.send(Captured {

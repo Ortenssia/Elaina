@@ -138,9 +138,9 @@ pub async fn run(quick: bool) -> Result<Value> {
     #[cfg(not(debug_assertions))]
     let stardust_drawing = Value::Null;
     #[cfg(debug_assertions)]
-    let mut stardust_agent = Value::Null;
+    let mut stardust_agent_import = Value::Null;
     #[cfg(not(debug_assertions))]
-    let stardust_agent = Value::Null;
+    let stardust_agent_import = Value::Null;
     #[cfg(debug_assertions)]
     let mut stardust_code = Value::Null;
     #[cfg(not(debug_assertions))]
@@ -164,6 +164,8 @@ pub async fn run(quick: bool) -> Result<Value> {
                     _root.path.join("Config"),
                 )),
             );
+            #[cfg(debug_assertions)]
+            crate::ops::stardust_agent_import::write_fixture(&_root.path)?;
             let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
                 config.clone(),
                 repo.clone(),
@@ -185,7 +187,7 @@ pub async fn run(quick: bool) -> Result<Value> {
                 ),
                 &_root.path,
             )?;
-            runtime.attach_stardust_tool_hosts()?;
+            runtime.attach_stardust_tool_host()?;
             runtime.attach_stardust_code_host()?;
             let result = runtime
                 .dispatch(
@@ -206,6 +208,9 @@ pub async fn run(quick: bool) -> Result<Value> {
             }
             #[cfg(debug_assertions)]
             {
+                // Before the other smokes, which delete every topic they find.
+                stardust_agent_import =
+                    crate::ops::stardust_agent_import::verify(&runtime, &_root.path)?;
                 stardust_image_cards =
                     crate::ops::stardust_image_cards::run(&runtime, &_root.path, &config).await?;
                 stardust_global_settings =
@@ -217,7 +222,6 @@ pub async fn run(quick: bool) -> Result<Value> {
                 stardust_drawing = crate::ops::stardust_drawing::run(&runtime, &_root.path).await?;
                 stardust_workspaces =
                     crate::ops::stardust_workspaces::run(&runtime, &_root.path).await?;
-                stardust_agent = crate::ops::stardust_agent::run(&runtime, &_root.path).await?;
                 stardust_code = crate::ops::stardust_code::run(&runtime, &_root.path).await?;
             }
         }
@@ -293,7 +297,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent":stardust_agent,"stardust_code":stardust_code,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"stardust_code":stardust_code,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
     )
 }
 

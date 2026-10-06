@@ -1,11 +1,10 @@
-//! The built-in Stardust tools that Agent tasks and chat answers call: their
-//! catalog, model schemas and web search route rule, and the contract between
-//! a chat answer and the host that executes its calls
-//! (`runtime::stardust_tools`).
+//! The built-in Stardust tools chat answers call: their catalog, model
+//! schemas and web search route rule, and the contract between a chat answer
+//! and the host that executes its calls (`runtime::stardust_tools`).
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatSettings};
 use crate::infra::loader::config::{ModelRoute, RuntimeConfig};
-use crate::interface::stardust_agent::{AgentToolInfo, AGENT_TOOL_IDS};
-pub use crate::interface::stardust_agent::WEB_SEARCH_TOOL as WEB_SEARCH;
+use crate::interface::stardust_tools::BUILT_IN_TOOL_IDS;
+pub use crate::interface::stardust_tools::WEB_SEARCH_TOOL as WEB_SEARCH;
 use crate::{AppError, Result};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,14 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub fn catalog() -> Vec<AgentToolInfo> {
+/// A built-in tool as the registry describes it.
+pub struct BuiltInTool {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+}
+
+pub fn catalog() -> Vec<BuiltInTool> {
     let descriptions = [
         ("Time", "Read the current local time."),
         (
@@ -34,17 +40,16 @@ pub fn catalog() -> Vec<AgentToolInfo> {
         ),
         (
             "Web search",
-            "Search with the assistant's explicit official DeepSeek search route.",
+            "Search with the assistant's official DeepSeek search route.",
         ),
     ];
-    AGENT_TOOL_IDS
+    BUILT_IN_TOOL_IDS
         .iter()
         .zip(descriptions)
-        .map(|(id, (name, description))| AgentToolInfo {
-            id: (*id).into(),
-            name: name.into(),
-            description: description.into(),
-            requires_search_route: *id == WEB_SEARCH,
+        .map(|(id, (name, description))| BuiltInTool {
+            id,
+            name,
+            description,
         })
         .collect()
 }

@@ -17,7 +17,7 @@ use crate::domain::stardust::workbench::{
 use crate::domain::stardust::workspaces::{
     validate_catalog_id, Assistant, AssistantCatalog, ChatDisplayPreferences,
 };
-use crate::interface::stardust_agent::WEB_SEARCH_TOOL;
+use crate::interface::stardust_tools::WEB_SEARCH_TOOL;
 use crate::{AppError, Result};
 
 const AGENT_SCHEMA: &str = "elaina.stardust.agent.v1";

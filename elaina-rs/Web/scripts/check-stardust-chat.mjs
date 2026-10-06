@@ -187,7 +187,7 @@ const advance=async(t,e,r,status,text,seq=r.seq+1,revision=t.revision+1)=>{r.sta
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
 const nav=id=>{const node=document.querySelector('[data-stardust-navigation="'+id+'"]');return node},close=()=>document.querySelector('[data-conversation-navigation="close"]');
-const AREA_OF={chat:'workshop',translation:'workshop',drawing:'workshop',agent:'workshop',code:'workshop',files:'workshop',knowledge:'workshop',notes:'workshop',settings:'workshop',conversation:'turbulence',activities:'turbulence'};
+const AREA_OF={chat:'workshop',translation:'workshop',drawing:'workshop',code:'workshop',files:'workshop',knowledge:'workshop',notes:'workshop',settings:'workshop',conversation:'turbulence',activities:'turbulence'};
 // Navigate like a user: the rail inside 魔女工坊, back buttons elsewhere, area cards from home.
 const go=async id=>{
  await pause();
