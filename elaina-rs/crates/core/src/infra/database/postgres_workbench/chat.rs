@@ -16,6 +16,10 @@ use crate::domain::stardust::workbench::{
 use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
 
+#[cfg(test)]
+mod fixtures;
+mod tree;
+
 /// Conflict code when an exchange is appended against a stale topic revision.
 pub const TOPIC_REVISION_CONFLICT: &str = "WORKBENCH_TOPIC_REVISION_CONFLICT";
 pub const PINNED_SET_CONFLICT: &str = "WORKBENCH_PINNED_SET_CONFLICT";
@@ -24,7 +28,7 @@ pub const RESPONSE_INACTIVE: &str = "WORKBENCH_RESPONSE_INACTIVE";
 
 const MESSAGE_COLUMNS: &str = "id,role,parent_id,position,content,route,status,error,seq,\
                                context,languages,selected_child_id,created_at";
-const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq";
+const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq,selected_child_id";
 
 /// One change applied to an active response.
 #[derive(Debug, Clone)]
@@ -52,10 +56,16 @@ impl PostgresWorkbenchRepository {
     pub fn insert_topic(&self, topic: &ChatTopic) -> Result<()> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
+        reject_nul(&topic.draft)?;
+        let pinned = topic
+            .pinned_position
+            .map(|position| to_i32(position as usize))
+            .transpose()?;
         tx.execute(
             "INSERT INTO workbench_topics
-             (id,assistant_id,purpose,title,settings,revision,created_at,updated_at)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+             (id,assistant_id,purpose,title,settings,revision,created_at,updated_at,
+              pinned_position,opened_at,draft)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             &[
                 &topic.id,
                 &topic.assistant_id,
@@ -65,11 +75,26 @@ impl PostgresWorkbenchRepository {
                 &to_i64(topic.revision)?,
                 &topic.created_at,
                 &topic.updated_at,
+                &pinned,
+                &topic.opened_at,
+                &topic.draft,
             ],
         )?;
         for (position, exchange) in topic.exchanges.iter().enumerate() {
             insert_exchange(&mut tx, &topic.id, to_i32(position)?, exchange)?;
         }
+        // Continuations exist only once every exchange is stored.
+        for exchange in &topic.exchanges {
+            for response in &exchange.responses {
+                if let Some(child) = &response.selected_exchange_id {
+                    tree::select_continuation(&mut tx, &topic.id, &response.id, child)?;
+                }
+            }
+        }
+        if let Some(root) = &topic.selected_root_id {
+            tree::select_root(&mut tx, &topic.id, root)?;
+        }
+        tree::fill_selected_branches(&mut tx, &topic.id)?;
         tx.commit()
     }
 
@@ -262,17 +287,7 @@ impl PostgresWorkbenchRepository {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         let (_, revision) = lock_topic(&mut tx, topic_id)?;
-        if revision != expected_revision {
-            return Err(AppError::Conflict {
-                code: TOPIC_REVISION_CONFLICT.into(),
-                message: "Chat changed while preparing resources; refresh and send again".into(),
-                details: json!({
-                    "topic_id": topic_id,
-                    "expected_revision": expected_revision,
-                    "revision": revision,
-                }),
-            });
-        }
+        ensure_revision(topic_id, expected_revision, revision)?;
         let position: i32 = tx
             .query_opt(
                 "SELECT coalesce(max(position)+1,0) FROM workbench_messages
@@ -282,6 +297,7 @@ impl PostgresWorkbenchRepository {
             .map(|row| row.get(0))
             .unwrap_or(0);
         insert_exchange(&mut tx, topic_id, position, exchange)?;
+        tree::activate_path(&mut tx, topic_id, &exchange.id)?;
         tx.execute("UPDATE workbench_topics SET draft='' WHERE id=$1", &[&topic_id])?;
         bump_revision(&mut tx, topic_id)?;
         let topic = load_topic(&mut tx, topic_id)?;
@@ -393,33 +409,6 @@ impl PostgresWorkbenchRepository {
         Ok((topic, cancelled.into_iter().map(|(_, id)| id).collect()))
     }
 
-    /// Marks a completed response as the continuation point of its exchange.
-    pub fn select_response(
-        &self,
-        topic_id: &str,
-        exchange_id: &str,
-        response_id: &str,
-    ) -> Result<ChatTopic> {
-        let mut connection = self.database.connection()?;
-        let mut tx = connection.transaction()?;
-        lock_topic(&mut tx, topic_id)?;
-        if response_status(&mut tx, topic_id, exchange_id, response_id)?
-            != ChatResponseStatus::Completed
-        {
-            return Err(AppError::Parse(
-                "Only a completed response can be selected for continuation".into(),
-            ));
-        }
-        tx.execute(
-            "UPDATE workbench_messages SET selected_child_id=$1 WHERE id=$2",
-            &[&response_id, &exchange_id],
-        )?;
-        bump_revision(&mut tx, topic_id)?;
-        let topic = load_topic(&mut tx, topic_id)?;
-        tx.commit()?;
-        Ok(topic)
-    }
-
     /// Interrupts the listed responses of one topic that are still active.
     pub fn interrupt_responses(
         &self,
@@ -499,23 +488,13 @@ fn insert_exchange(
         ],
     )?;
     for (index, response) in exchange.responses.iter().enumerate() {
-        reject_nul(&response.text)?;
-        tx.execute(
-            "INSERT INTO workbench_messages
-             (id,topic_id,role,parent_id,position,content,route,status,error,seq,created_at)
-             VALUES($1,$2,'assistant',$3,$4,$5,$6,$7,$8,$9,$10)",
-            &[
-                &response.id,
-                &topic_id,
-                &exchange.id,
-                &to_i32(index)?,
-                &response.text,
-                &to_json(&response.route)?,
-                &status_text(response.status),
-                &response.error,
-                &to_i64(response.seq)?,
-                &exchange.created_at,
-            ],
+        insert_response(
+            tx,
+            topic_id,
+            &exchange.id,
+            to_i32(index)?,
+            response,
+            &exchange.created_at,
         )?;
     }
     if let Some(selected) = &exchange.selected_response_id {
@@ -535,11 +514,56 @@ fn insert_exchange(
     Ok(())
 }
 
+fn insert_response(
+    tx: &mut PgTransaction<'_>,
+    topic_id: &str,
+    exchange_id: &str,
+    position: i32,
+    response: &ChatResponse,
+    created_at: &str,
+) -> Result<()> {
+    reject_nul(&response.text)?;
+    tx.execute(
+        "INSERT INTO workbench_messages
+         (id,topic_id,role,parent_id,position,content,route,status,error,seq,created_at)
+         VALUES($1,$2,'assistant',$3,$4,$5,$6,$7,$8,$9,$10)",
+        &[
+            &response.id,
+            &topic_id,
+            &exchange_id,
+            &position,
+            &response.text,
+            &to_json(&response.route)?,
+            &status_text(response.status),
+            &response.error,
+            &to_i64(response.seq)?,
+            &created_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Rejects a write prepared against an older topic revision.
+fn ensure_revision(topic_id: &str, expected_revision: u64, revision: u64) -> Result<()> {
+    if revision == expected_revision {
+        return Ok(());
+    }
+    Err(AppError::Conflict {
+        code: TOPIC_REVISION_CONFLICT.into(),
+        message: "Chat changed while preparing the request; refresh and try again".into(),
+        details: json!({
+            "topic_id": topic_id,
+            "expected_revision": expected_revision,
+            "revision": revision,
+        }),
+    })
+}
+
 fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
     let topic = tx
         .query_opt(
             "SELECT id,assistant_id,purpose,title,settings,revision,created_at,updated_at,
-                    pinned_position,opened_at,draft
+                    pinned_position,opened_at,draft,selected_root_id
              FROM workbench_topics WHERE id=$1",
             &[&id],
         )?
@@ -575,6 +599,7 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
                     text: row.get(4),
                     error: row.get(7),
                     seq: to_u64(row.get(8))?,
+                    selected_exchange_id: row.get(11),
                 })
             }
             other => {
@@ -604,6 +629,7 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
         pinned_position: to_position(topic.get(8))?,
         opened_at: topic.get(9),
         draft: topic.get(10),
+        selected_root_id: topic.get(11),
         exchanges,
     })
 }
@@ -685,6 +711,7 @@ fn response_from_row(row: &Row) -> Result<ChatResponse> {
         text: row.get(3),
         error: row.get(4),
         seq: to_u64(row.get(5))?,
+        selected_exchange_id: row.get(6),
     })
 }
 
@@ -747,77 +774,9 @@ fn parse_status(value: &str) -> Result<ChatResponseStatus> {
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::*;
     use super::*;
-    use crate::domain::stardust::workbench::{
-        ChatModelRoute, ChatSettings, ResourceContextSnapshot, TranslationLanguages,
-    };
-
-    const T0: &str = "2026-10-05T00:00:00+00:00";
-
-    /// A test schema whose catalog holds the default assistant, which every
-    /// fixture topic belongs to.
-    fn seeded() -> PostgresWorkbenchRepository {
-        let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
-        repo.import_assistant_catalog(&crate::domain::stardust::workspaces::AssistantCatalog::default())
-            .unwrap();
-        repo
-    }
-
-    fn route(model: &str) -> ChatModelRoute {
-        ChatModelRoute {
-            provider: "fixture".into(),
-            model: model.into(),
-            thinking_mode: None,
-        }
-    }
-
-    fn response(id: &str, status: ChatResponseStatus, text: &str) -> ChatResponse {
-        ChatResponse {
-            id: id.into(),
-            route: route(id),
-            status,
-            text: text.into(),
-            error: None,
-            seq: 0,
-        }
-    }
-
-    fn exchange(id: &str, parent: Option<&str>, responses: Vec<ChatResponse>) -> ChatExchange {
-        ChatExchange {
-            id: id.into(),
-            input: format!("input of {id}"),
-            parent_response_id: parent.map(Into::into),
-            context_snapshot: ResourceContextSnapshot::default(),
-            languages: None,
-            responses,
-            selected_response_id: None,
-            created_at: T0.into(),
-        }
-    }
-
-    fn topic(id: &str, exchanges: Vec<ChatExchange>) -> ChatTopic {
-        ChatTopic {
-            id: id.into(),
-            assistant_id: "default".into(),
-            purpose: ChatPurpose::Chat,
-            title: format!("Topic {id}"),
-            settings: ChatSettings::default(),
-            revision: 1,
-            created_at: T0.into(),
-            updated_at: T0.into(),
-            pinned_position: None,
-            opened_at: None,
-            draft: String::new(),
-            exchanges,
-        }
-    }
-
-    fn same(left: &ChatTopic, right: &ChatTopic) {
-        assert_eq!(
-            serde_json::to_value(left).unwrap(),
-            serde_json::to_value(right).unwrap()
-        );
-    }
+    use crate::domain::stardust::workbench::{ChatModelRoute, TranslationLanguages};
 
     #[test]
     fn whole_topics_round_trip_including_json_fields() {
@@ -835,6 +794,7 @@ mod tests {
             ],
         );
         first.selected_response_id = Some("r1".into());
+        first.responses[0].selected_exchange_id = Some("ex2".into());
         first.context_snapshot.retrieval_mode = Some("keyword".into());
         let mut second = exchange(
             "ex2",
@@ -846,6 +806,10 @@ mod tests {
             target_language: "ja".into(),
         });
         let mut original = topic("t1", vec![first, second]);
+        original.selected_root_id = Some("ex1".into());
+        original.pinned_position = Some(0);
+        original.opened_at = Some(T0.into());
+        original.draft = "unsent".into();
         original.purpose = ChatPurpose::Translation;
         original.settings.system_prompt = "Be brief.".into();
         original.settings.models = vec![ChatModelRoute {
@@ -1028,8 +992,8 @@ mod tests {
             Err(AppError::NotFound(_))
         ));
         assert!(matches!(
-            repo.select_response("t", "e", "a"),
-            Err(AppError::Parse(_))
+            repo.select_response("t", "e", "zz"),
+            Err(AppError::NotFound(_))
         ));
         let selected = repo.select_response("t", "e", "c").unwrap();
         assert_eq!(

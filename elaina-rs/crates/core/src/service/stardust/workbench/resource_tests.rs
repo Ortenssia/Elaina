@@ -371,6 +371,7 @@ fn seed_selected_image(
                     text: "old image answer".into(),
                     error: None,
                     seq: 2,
+                    selected_exchange_id: None,
                 }],
                 selected_response_id: Some(format!("{}-seed-response", topic.id)),
                 created_at: chrono::Utc::now().to_rfc3339(),

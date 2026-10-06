@@ -16,7 +16,7 @@ export interface MemoryJobsSnapshot {
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
-import type { StardustChatAccepted, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
+import type { StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSendRequest, StardustChatSettings, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
@@ -1430,6 +1430,7 @@ export const commandBus = {
       action: "stardust_chat_send", topic_id: request.topicId,
       input: request.input, models: request.models,
       ...(request.parentResponseId === undefined ? {} : { parent_response_id: request.parentResponseId }),
+      ...(request.editExchangeId === undefined ? {} : { edit_exchange_id: request.editExchangeId }),
       ...(request.languages === undefined ? {} : { languages: request.languages }),
       ...(request.attachmentRefs === undefined ? {} : { attachment_refs: request.attachmentRefs }),
       ...(request.noteRefs === undefined ? {} : { note_refs: request.noteRefs }),
@@ -1440,6 +1441,23 @@ export const commandBus = {
     dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
       action: "stardust_chat_select_response", topic_id: topicId,
       exchange_id: exchangeId, response_id: responseId,
+    }),
+
+  // Message tree: each makes the touched node part of the active path.
+  regenerateStardustChat: (topicId: string, exchangeId: string, route: StardustChatModelRoute) =>
+    dispatchProtocolPayload<StardustChatAccepted>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_regenerate", topic_id: topicId, exchange_id: exchangeId, route,
+    }),
+
+  selectStardustChatBranch: (topicId: string, exchangeId: string) =>
+    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_select_branch", topic_id: topicId, exchange_id: exchangeId,
+    }),
+
+  /** Deletes an exchange or a response with everything that continues it. */
+  deleteStardustChatMessage: (topicId: string, messageId: string) =>
+    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
+      action: "stardust_chat_delete_message", topic_id: topicId, message_id: messageId,
     }),
 
   cancelStardustChat: (topicId: string, exchangeId: string, responseId?: string) =>

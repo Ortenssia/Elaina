@@ -3,7 +3,7 @@ use crate::domain::stardust::workbench::*;
 use serde_json::json;
 fn topic() -> ChatTopic {
     serde_json::from_value(json!({
-        "id":"owned-topic","assistantId":"export-workspace","purpose":"chat","title":"<script>alert(1)</script>","settings":{},"revision":4,"createdAt":"now","updatedAt":"now",
+        "id":"owned-topic","assistantId":"export-workspace","purpose":"chat","title":"<script>alert(1)</script>","settings":{},"revision":4,"createdAt":"now","updatedAt":"now","selectedRootId":"exchange",
         "exchanges":[{"id":"exchange","input":" literal user \n<script src=evil></script>","responses":[{"id":"answer","route":{"provider":"explicit","model":"fixture"},"status":"completed","text":"```rust\nlet x = 1;\n```\n数学 $x^2$ <img src=x onerror=alert(1)>","seq":2}],"selectedResponseId":"answer","createdAt":"now"}]
     })).unwrap()
 }
@@ -63,4 +63,21 @@ fn export_requests_accept_native_save_flag_and_reject_client_supplied_bytes_or_p
     )
     .is_err());
     assert!(serde_json::from_value::<Request>(json!({"action":"stardust_chat_export","topic_id":"one","format":"json","path":"arbitrary"})).is_err());
+}
+#[test]
+fn readable_exports_follow_the_active_path_and_json_keeps_every_branch() {
+    let mut topic = topic();
+    let mut branch = topic.exchanges[0].clone();
+    branch.id = "abandoned".into();
+    branch.input = "ABANDONED_BRANCH_INPUT".into();
+    branch.responses[0].id = "abandoned-answer".into();
+    topic.exchanges.insert(0, branch);
+    for format in [ChatExportFormat::Markdown, ChatExportFormat::Html] {
+        let (bytes, _, _) = chat_bytes(&topic, format).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("ABANDONED_BRANCH_INPUT"));
+        assert!(text.contains("用户 1") && !text.contains("用户 2"));
+    }
+    let (bytes, _, _) = chat_bytes(&topic, ChatExportFormat::Json).unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("ABANDONED_BRANCH_INPUT"));
 }

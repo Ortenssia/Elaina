@@ -546,7 +546,7 @@ indexes and an older executable ignores them.
 
 ### 0.4 Step 4: Message Tree Operations
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-06).
 
 Scope: regenerate, edit and resend, branch selection and subtree deletion in
 storage, service and protocol, with an explicit active path. The chat view
@@ -621,7 +621,29 @@ is deliberate:
 selecting an older answer now moves the default continuation to it. The chat
 view shows every exchange until step 5.
 
-Result: pending.
+Result (2026-10-06):
+
+- Changed: migration 0010 and `ChatTopic::active_path()`; branch writes in
+  `postgres_workbench/chat/tree.rs` (one recursive statement activates a
+  path) with shared test fixtures in `chat/fixtures.rs`; parent resolution
+  and ancestry in `service/.../tree.rs`; send and regenerate share one
+  launcher; `context::build` replays a frozen snapshot; three new actions
+  and `edit_exchange_id`; readable exports follow the path; `insert_topic`
+  now stores pin, opening, draft and branch pointers (filling missing ones).
+  Web: types and command-bus methods only; the view waits for step 5.
+- Problems: the CodeGraph index was corrupt, so exploration used direct
+  reads. Five existing tests asserted the old rules (selection only of
+  completed answers, continuation by position, imports and round trips
+  without pointers) and were updated to the path rule deliberately.
+- Verified: 682 `elaina-core` tests (new: path memory, activation,
+  regeneration order, cap and stale revision, delete fallbacks and refusal,
+  migration backfill, regeneration and edit requests, branch switch then
+  send, path exports); chat protocol check; Web build; chat, message and
+  resources suites (Chrome); deploy; the smoke with all four operations
+  through the runtime path (`ok: true`); the live database migrated with
+  every branch pointer filled.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): regenerate, edit, switch and delete message branches`.
 
 ## Friction Log
 

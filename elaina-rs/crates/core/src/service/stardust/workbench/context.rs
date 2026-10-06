@@ -18,12 +18,13 @@ pub(super) struct PreparedContext {
     pub system: String,
     pub snapshot: ResourceContextSnapshot,
 }
+/// Resolves the requested sources into a snapshot, then builds the messages.
 pub(super) fn prepare(
     resources: Option<&dyn StardustResourceContext>,
     history: Vec<(ChatExchange, String)>,
     input: &str,
     request: ResourceContextRequest,
-    mut system: String,
+    system: String,
 ) -> Result<PreparedContext> {
     let requested = !request.attachment_refs.is_empty()
         || !request.note_refs.is_empty()
@@ -36,6 +37,18 @@ pub(super) fn prepare(
     } else {
         ResourceContextSnapshot::default()
     };
+    build(resources, history, input, snapshot, system)
+}
+
+/// Builds the provider messages for an input whose sources are already
+/// frozen in `snapshot`; a regeneration replays its exchange's snapshot.
+pub(super) fn build(
+    resources: Option<&dyn StardustResourceContext>,
+    history: Vec<(ChatExchange, String)>,
+    input: &str,
+    snapshot: ResourceContextSnapshot,
+    mut system: String,
+) -> Result<PreparedContext> {
     let has_sources = has_context(&snapshot)
         || history
             .iter()

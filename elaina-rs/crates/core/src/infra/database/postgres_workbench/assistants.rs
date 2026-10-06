@@ -266,6 +266,7 @@ mod tests {
             pinned_position: None,
             opened_at: None,
             draft: String::new(),
+            selected_root_id: None,
             exchanges: vec![],
         })
         .unwrap();
@@ -305,6 +306,7 @@ mod tests {
             pinned_position: None,
             opened_at: None,
             draft: String::new(),
+            selected_root_id: None,
             exchanges: vec![],
         };
         assert!(matches!(

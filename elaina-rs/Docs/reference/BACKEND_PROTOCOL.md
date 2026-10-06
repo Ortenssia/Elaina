@@ -621,6 +621,36 @@ sends and exports never conflict with it:
 - A topic JSON export carries the conversation only: no `pinnedPosition`,
   `openedAt` or `draft`.
 
+Messages form a tree. An exchange continues a response
+(`parentResponseId`, none for a first exchange) and its responses are
+siblings. The active path starts at the topic's `selectedRootId` and follows
+each exchange's `selectedResponseId` and each response's
+`selectedExchangeId` until one is empty; a node with children always has a
+selected child, except an exchange whose answer is still to be chosen.
+
+| `settings_write` action | Payload | Result |
+|---|---|---|
+| `stardust_chat_send` | as before, plus optional `edit_exchange_id` (exclusive with `parent_response_id`) | the acceptance |
+| `stardust_chat_regenerate` | `topic_id`, `exchange_id`, `route` | the acceptance |
+| `stardust_chat_select_response` | `topic_id`, `exchange_id`, `response_id` | the topic |
+| `stardust_chat_select_branch` | `topic_id`, `exchange_id` | the topic |
+| `stardust_chat_delete_message` | `topic_id`, `message_id` (an exchange or a response) | the topic |
+
+- Each of these bumps the revision and makes the node it touches part of the
+  active path, selecting every ancestor on the way.
+- A send continues `parent_response_id`, which must be a completed response;
+  with `edit_exchange_id` it becomes a sibling of that exchange; otherwise it
+  continues the end of the active path: its selected completed response, the
+  same parent again when nothing there completed, or an error when completed
+  answers wait for a choice.
+- Selection accepts a response of any status; continuing needs a completed
+  one. A regeneration adds a response to the exchange (at most 16), selects it
+  and streams it from the exchange's ancestry and frozen source snapshot.
+- Deleting removes the message with everything that continues it, refuses a
+  subtree with an active answer, and hands a deleted selection to the newest
+  remaining sibling.
+- Markdown and HTML exports follow the active path; JSON keeps every branch.
+
 | Command | Storage | Payload |
 |---|---|---|
 | `settings_read` scope `stardust_assistants` | PostgreSQL (`workbench_assistants`, `workbench_assistant_catalog`) | `{revision, selectedId, assistants:[{id, name, revision, settings, display, outputDirectory}]}` |

@@ -479,6 +479,82 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
             && restored.revision == renamed.revision,
         "topic state did not persist without a revision change",
     )?;
+    // Tree operations: regenerate, edit and resend, switch branch, delete.
+    let continued = restored
+        .exchanges
+        .iter()
+        .find(|e| e.input == "follow selected answer")
+        .ok_or_else(|| AppError::Other("continuation exchange missing".into()))?
+        .id
+        .clone();
+    let regenerated: ChatSendAccepted = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_regenerate","topic_id":chat.id,"exchange_id":continued,"route":models[0].clone()}),
+        )
+        .await?,
+    )?;
+    let replay = server.next().await?;
+    require(
+        replay.body["messages"][2]["content"] == "answer-plain-b"
+            && replay.body["messages"][3]["content"] == "follow selected answer"
+            && replay.body["messages"].as_array().map(Vec::len) == Some(4),
+        "regeneration lost its ancestry",
+    )?;
+    answer(replay, "regenerated plain text").await?;
+    let tree = settled(runtime, &chat.id).await?;
+    let path: Vec<String> = tree.active_path().iter().map(|e| e.id.clone()).collect();
+    require(
+        path.last() == Some(&continued)
+            && tree.exchanges.iter().any(|e| {
+                e.id == continued
+                    && e.selected_response_id.as_ref() == Some(&regenerated.response_ids[0])
+            }),
+        "regenerated answer was not selected",
+    )?;
+    let edited = send(
+        runtime,
+        &chat.id,
+        "follow edited",
+        json!([models[0].clone()]),
+        json!({"edit_exchange_id":continued}),
+    )
+    .await?;
+    let resent = server.next().await?;
+    require(
+        resent.body["messages"][3]["content"] == "follow edited"
+            && !resent.body.to_string().contains("follow selected answer"),
+        "edit and resend did not branch beside the edited input",
+    )?;
+    answer(resent, "edited plain text").await?;
+    let tree = settled(runtime, &chat.id).await?;
+    require(
+        tree.active_path().last().map(|e| e.id.as_str()) == Some(edited.exchange_id.as_str()),
+        "edited branch did not become current",
+    )?;
+    let switched: ChatTopic = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_select_branch","topic_id":chat.id,"exchange_id":continued}),
+        )
+        .await?,
+    )?;
+    require(
+        switched.active_path().iter().any(|e| e.id == continued),
+        "branch switch did not restore the earlier input",
+    )?;
+    let pruned: ChatTopic = serde_json::from_value(
+        write(
+            runtime,
+            json!({"action":"stardust_chat_delete_message","topic_id":chat.id,"message_id":edited.exchange_id}),
+        )
+        .await?,
+    )?;
+    require(
+        pruned.exchanges.len() + 1 == tree.exchanges.len()
+            && pruned.active_path().iter().any(|e| e.id == continued),
+        "deleting a branch changed the active path",
+    )?;
     let summaries = command(
         runtime,
         CommandKind::SettingsRead,
@@ -536,7 +612,7 @@ async fn run_inner(runtime: &AppRuntime, baseline: &RuntimeConfig) -> Result<Val
         json!({"runtime_command_path":true,"captured_independent_defaults":true,"durable_queued_acceptance":true,
         "plain_streaming_requests":true,"simultaneous_model_identity":true,"rejected_sends_byte_identical":true,
         "selected_answer_ancestry":true,"fresh_provider_after_settings_write":true,"translation_languages_and_output":true,
-        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"lumos_memory_and_settings_unchanged":true,
+        "exact_response_cancel_and_late_fence":true,"rename_read_reopen_delete":true,"message_tree_operations":true,"lumos_memory_and_settings_unchanged":true,
         "authorization_audit_ledger_retained":true}),
     )
 }

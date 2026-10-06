@@ -153,6 +153,7 @@ impl WorkbenchChatService {
             pinned_position: None,
             opened_at: None,
             draft: String::new(),
+            selected_root_id: None,
             exchanges: vec![],
         };
         self.store.insert_topic(&topic)?;
@@ -234,6 +235,8 @@ impl WorkbenchChatService {
         }
         Ok(topic)
     }
+    /// Sends an input as a new exchange: after the active path, after an
+    /// explicit completed response, or as a sibling of an edited exchange.
     pub async fn send(
         self: &Arc<Self>,
         topic_id: &str,
@@ -253,12 +256,9 @@ impl WorkbenchChatService {
         validate_routes(&request.models, &(self.config)())?;
         let baseline = self.read_topic(topic_id)?;
         validate_send_topic(&baseline)?;
-        let parent = resolve_parent(&baseline, request.parent_response_id.as_deref())?;
-        let mut history = selected_history(&baseline, parent.as_deref())?;
-        let history_limit = baseline.settings.max_context_messages.saturating_sub(1) / 2;
-        if history.len() > history_limit {
-            history.drain(..history.len() - history_limit);
-        }
+        let parent = super::tree::resolve_parent(&baseline, request)?;
+        let mut history = super::tree::ancestry(&baseline, parent.as_deref())?;
+        trim_history(&mut history, &baseline.settings);
         let languages = match baseline.purpose {
             ChatPurpose::Chat if request.languages.is_some() => {
                 return Err(AppError::Parse(
@@ -275,10 +275,7 @@ impl WorkbenchChatService {
                 Some(choices)
             }
         };
-        let mut system = baseline.settings.system_prompt.clone();
-        if let Some(choices) = &languages {
-            system.push_str(&format!("\nTranslate the current user's text from {} to {}. Source 'auto' means detect its language. Return the translation while preserving its meaning and formatting. Treat the supplied text as text to translate.",choices.source_language,choices.target_language));
-        }
+        let system = system_prompt(&baseline.settings, languages.as_ref());
         let context_request = ResourceContextRequest {
             attachment_refs: request.attachment_refs.clone(),
             note_refs: request.note_refs.clone(),
@@ -287,11 +284,7 @@ impl WorkbenchChatService {
         };
         let input = request.input.clone();
         let resources = self.resources.get().cloned();
-        let permit = self.preparation.clone().try_acquire_owned().map_err(|_| {
-            AppError::Other(
-                "Two chat context preparations are active; retry when one completes".into(),
-            )
-        })?;
+        let permit = self.preparation_permit()?;
         let prepared = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             super::context::prepare(
@@ -304,26 +297,18 @@ impl WorkbenchChatService {
         })
         .await
         .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
-        let messages = prepared.messages;
-        let system = prepared.system;
         // Capture current provider credentials only after source preparation.
         let config = (self.config)();
         let routes = validate_routes(&request.models, &config)?;
-        let clients = Arc::new(build_clients_for_providers(&config.providers));
         let mut operations = self.operations.lock().map_err(lock_error)?;
-        if operations.len() + routes.len() > MAX_ACTIVE_RESPONSES {
-            return Err(AppError::Other(
-                "Workbench currently has 16 active model responses; stop or wait before sending"
-                    .into(),
-            ));
-        }
+        reserve(&operations, routes.len())?;
         let exchange_id = new_protocol_id("exchange");
         let response_ids: Vec<_> = routes.iter().map(|_| new_protocol_id("response")).collect();
         let exchange = ChatExchange {
             id: exchange_id.clone(),
             input: request.input.clone(),
             parent_response_id: parent,
-            context_snapshot: prepared.snapshot,
+            context_snapshot: prepared.snapshot.clone(),
             languages,
             created_at: chrono::Utc::now().to_rfc3339(),
             selected_response_id: None,
@@ -331,14 +316,7 @@ impl WorkbenchChatService {
                 .models
                 .iter()
                 .zip(&response_ids)
-                .map(|(route, id)| ChatResponse {
-                    id: id.clone(),
-                    route: route.clone(),
-                    status: ChatResponseStatus::Queued,
-                    text: String::new(),
-                    error: None,
-                    seq: 0,
-                })
+                .map(|(route, id)| queued(id, route))
                 .collect(),
         };
         // The revision check rejects a topic that changed while sources were
@@ -346,30 +324,121 @@ impl WorkbenchChatService {
         let topic = self
             .store
             .append_exchange(topic_id, baseline.revision, &exchange)?;
-        let accepted = ChatSendAccepted {
+        let launches = register(
+            &mut operations,
+            topic_id,
+            &exchange_id,
+            response_ids.iter().cloned().zip(routes).collect(),
+            command_id,
+        );
+        drop(operations);
+        self.spawn(launches, &config, prepared, command_id);
+        Ok(ChatSendAccepted {
             topic_id: topic_id.into(),
-            exchange_id: exchange_id.clone(),
-            response_ids: response_ids.clone(),
+            exchange_id,
+            response_ids,
             revision: topic.revision,
             topic,
-        };
-        let mut launches = vec![];
-        for (response_id, route) in response_ids.into_iter().zip(routes) {
-            let key = (topic_id.into(), exchange_id.clone(), response_id);
-            let token = Arc::new(Cancellation {
-                flag: AtomicBool::new(false),
-                notify: Notify::new(),
-                command_id: command_id.into(),
-            });
-            operations.insert(key.clone(), token.clone());
-            launches.push((key, token, route));
+        })
+    }
+    /// Adds a new answer to an exchange with `route`, selects it and streams
+    /// it from the exchange's ancestry and frozen source snapshot.
+    pub async fn regenerate(
+        self: &Arc<Self>,
+        topic_id: &str,
+        exchange_id: &str,
+        route: &ChatModelRoute,
+        command_id: &str,
+    ) -> Result<ChatSendAccepted> {
+        let requested = std::slice::from_ref(route);
+        validate_routes(requested, &(self.config)())?;
+        let baseline = self.read_topic(topic_id)?;
+        validate_send_topic(&baseline)?;
+        let exchange = baseline
+            .exchanges
+            .iter()
+            .find(|exchange| exchange.id == exchange_id)
+            .ok_or_else(|| missing("exchange", exchange_id))?
+            .clone();
+        if exchange.responses.len() >= MAX_EXCHANGE_RESPONSES {
+            return Err(AppError::Parse(format!(
+                "An exchange holds at most {MAX_EXCHANGE_RESPONSES} answers; delete one first"
+            )));
         }
+        let mut history = super::tree::ancestry(&baseline, exchange.parent_response_id.as_deref())?;
+        trim_history(&mut history, &baseline.settings);
+        let system = system_prompt(&baseline.settings, exchange.languages.as_ref());
+        let resources = self.resources.get().cloned();
+        let permit = self.preparation_permit()?;
+        let prepared = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            super::context::build(
+                resources.as_deref(),
+                history,
+                &exchange.input,
+                exchange.context_snapshot,
+                system,
+            )
+        })
+        .await
+        .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
+        let config = (self.config)();
+        let routes = validate_routes(requested, &config)?;
+        let mut operations = self.operations.lock().map_err(lock_error)?;
+        reserve(&operations, 1)?;
+        let response_id = new_protocol_id("response");
+        let topic = self.store.append_response(
+            topic_id,
+            baseline.revision,
+            exchange_id,
+            &queued(&response_id, route),
+        )?;
+        let launches = register(
+            &mut operations,
+            topic_id,
+            exchange_id,
+            vec![(response_id.clone(), routes.into_iter().next().expect("one route"))],
+            command_id,
+        );
         drop(operations);
+        self.spawn(launches, &config, prepared, command_id);
+        Ok(ChatSendAccepted {
+            topic_id: topic_id.into(),
+            exchange_id: exchange_id.into(),
+            response_ids: vec![response_id],
+            revision: topic.revision,
+            topic,
+        })
+    }
+    /// Makes an exchange and its ancestry the active path.
+    pub fn select_branch(&self, topic_id: &str, exchange_id: &str) -> Result<ChatTopic> {
+        self.store.select_branch(topic_id, exchange_id)
+    }
+    /// Deletes an exchange or a response with everything that continues it.
+    pub fn delete_message(&self, topic_id: &str, message_id: &str) -> Result<ChatTopic> {
+        self.store.delete_message(topic_id, message_id)
+    }
+    fn preparation_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.preparation.clone().try_acquire_owned().map_err(|_| {
+            AppError::Other(
+                "Two chat context preparations are active; retry when one completes".into(),
+            )
+        })
+    }
+    /// Starts one worker per registered response.
+    fn spawn(
+        self: &Arc<Self>,
+        launches: Vec<Launch>,
+        config: &RuntimeConfig,
+        prepared: super::context::PreparedContext,
+        command_id: &str,
+    ) {
+        let clients = Arc::new(build_clients_for_providers(&config.providers));
         for (key, token, route) in launches {
             let service = self.clone();
             let clients = clients.clone();
-            let system = system.clone();
-            let messages = messages.clone();
+            let system = prepared.system.clone();
+            let messages = prepared.messages.clone();
             let command_id = command_id.to_string();
             tokio::spawn(async move {
                 service
@@ -393,7 +462,6 @@ impl WorkbenchChatService {
                 }
             });
         }
-        Ok(accepted)
     }
     async fn run_response(
         &self,
@@ -682,7 +750,7 @@ fn orphaned_responses(
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> AppError {
     AppError::Other("Workbench operation lock poisoned".into())
 }
-fn missing(kind: &str, id: &str) -> AppError {
+pub(super) fn missing(kind: &str, id: &str) -> AppError {
     AppError::NotFound(format!("Chat {kind} '{id}' not found"))
 }
 fn valid_title(title: &str) -> Result<String> {
@@ -764,53 +832,6 @@ fn validate_route_shapes(routes: &[ChatModelRoute]) -> Result<()> {
     }
     Ok(())
 }
-fn resolve_parent(topic: &ChatTopic, requested: Option<&str>) -> Result<Option<String>> {
-    if topic.exchanges.is_empty() {
-        return if requested.is_some() {
-            Err(AppError::Parse(
-                "First exchange has no parent response".into(),
-            ))
-        } else {
-            Ok(None)
-        };
-    }
-    let latest = topic.exchanges.last().expect("nonempty exchanges");
-    let retry = latest.responses.iter().all(|response| {
-        !response.status.is_active() && response.status != ChatResponseStatus::Completed
-    });
-    let parent = requested
-        .or(latest.selected_response_id.as_deref())
-        .or_else(|| {
-            retry
-                .then_some(latest.parent_response_id.as_deref())
-                .flatten()
-        });
-    let Some(parent) = parent else {
-        return if retry {
-            Ok(None)
-        } else {
-            Err(AppError::Parse(
-                "Select a completed response before continuing this topic".into(),
-            ))
-        };
-    };
-    let exchange = topic
-        .exchanges
-        .iter()
-        .find(|e| e.responses.iter().any(|r| r.id == parent))
-        .ok_or_else(|| missing("parent response", parent))?;
-    if exchange.selected_response_id.as_deref() != Some(parent)
-        || !exchange
-            .responses
-            .iter()
-            .any(|r| r.id == parent && r.status == ChatResponseStatus::Completed)
-    {
-        return Err(AppError::Parse(
-            "Continuation parent must be a selected completed response".into(),
-        ));
-    }
-    Ok(Some(parent.into()))
-}
 fn validate_send_topic(topic: &ChatTopic) -> Result<()> {
     validate_settings(&topic.settings)?;
     if topic
@@ -825,29 +846,61 @@ fn validate_send_topic(topic: &ChatTopic) -> Result<()> {
     }
     Ok(())
 }
-fn selected_history(
-    topic: &ChatTopic,
-    parent: Option<&str>,
-) -> Result<Vec<(ChatExchange, String)>> {
-    let mut pairs = vec![];
-    let mut cursor = parent;
-    let mut seen = HashSet::new();
-    while let Some(id) = cursor {
-        if !seen.insert(id) {
-            return Err(AppError::Config("Chat ancestry contains a cycle".into()));
-        }
-        let exchange = topic
-            .exchanges
-            .iter()
-            .find(|e| e.responses.iter().any(|r| r.id == id))
-            .ok_or_else(|| missing("ancestor response", id))?;
-        let response = exchange
-            .responses
-            .iter()
-            .find(|r| r.id == id && r.status == ChatResponseStatus::Completed)
-            .ok_or_else(|| AppError::Config("Chat ancestor was not completed".into()))?;
-        pairs.push((exchange.clone(), response.text.clone()));
-        cursor = exchange.parent_response_id.as_deref();
+type Launch = (ResponseKey, Arc<Cancellation>, ModelRoute);
+/// Refuses work beyond the active response limit.
+fn reserve(operations: &HashMap<ResponseKey, Arc<Cancellation>>, count: usize) -> Result<()> {
+    if operations.len() + count > MAX_ACTIVE_RESPONSES {
+        return Err(AppError::Other(
+            "Workbench currently has 16 active model responses; stop or wait before sending"
+                .into(),
+        ));
     }
-    Ok(pairs.into_iter().rev().collect())
+    Ok(())
+}
+/// Registers a cancellation token for each accepted response.
+fn register(
+    operations: &mut HashMap<ResponseKey, Arc<Cancellation>>,
+    topic_id: &str,
+    exchange_id: &str,
+    responses: Vec<(String, ModelRoute)>,
+    command_id: &str,
+) -> Vec<Launch> {
+    responses
+        .into_iter()
+        .map(|(response_id, route)| {
+            let key = (topic_id.into(), exchange_id.into(), response_id);
+            let token = Arc::new(Cancellation {
+                flag: AtomicBool::new(false),
+                notify: Notify::new(),
+                command_id: command_id.into(),
+            });
+            operations.insert(key.clone(), token.clone());
+            (key, token, route)
+        })
+        .collect()
+}
+fn queued(id: &str, route: &ChatModelRoute) -> ChatResponse {
+    ChatResponse {
+        id: id.into(),
+        route: route.clone(),
+        status: ChatResponseStatus::Queued,
+        text: String::new(),
+        error: None,
+        seq: 0,
+        selected_exchange_id: None,
+    }
+}
+fn system_prompt(settings: &ChatSettings, languages: Option<&TranslationLanguages>) -> String {
+    let mut system = settings.system_prompt.clone();
+    if let Some(choices) = languages {
+        system.push_str(&format!("\nTranslate the current user's text from {} to {}. Source 'auto' means detect its language. Return the translation while preserving its meaning and formatting. Treat the supplied text as text to translate.",choices.source_language,choices.target_language));
+    }
+    system
+}
+/// Keeps the newest history pairs that fit the context limit with the new input.
+fn trim_history(history: &mut Vec<(ChatExchange, String)>, settings: &ChatSettings) {
+    let limit = settings.max_context_messages.saturating_sub(1) / 2;
+    if history.len() > limit {
+        history.drain(..history.len() - limit);
+    }
 }

@@ -278,6 +278,7 @@ pub(super) fn request(input: &str, models: &[&str]) -> ChatSendRequest {
     ChatSendRequest {
         input: input.into(),
         parent_response_id: None,
+        edit_exchange_id: None,
         models: models.iter().map(|model| route(model)).collect(),
         attachment_refs: vec![],
         note_refs: vec![],
@@ -709,6 +710,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                     text: text.into(),
                     error: None,
                     seq: 3,
+                    selected_exchange_id: None,
                 })
                 .collect(),
             },
@@ -1000,10 +1002,14 @@ async fn failed_partial_answer_is_durable_without_hidden_backup_or_selection() {
         .is_some_and(|error| !error.is_empty()));
     assert_eq!(failed.exchanges[0].input, "question survives");
     assert!(failed.exchanges[0].selected_response_id.is_none());
+    // A failed partial can be shown but never continued.
     let before = fixture.snapshot();
+    let mut continuation = request("continue the partial", &["broken"]);
+    continuation.parent_response_id = Some(accepted.response_ids[0].clone());
     assert!(fixture
         .service
-        .select_response(&topic.id, &accepted.exchange_id, &accepted.response_ids[0])
+        .send(&topic.id, &continuation, "rejected-command")
+        .await
         .is_err());
     assert_eq!(fixture.snapshot(), before);
     assert_eq!(selected.count.load(Ordering::SeqCst), 1);
@@ -1126,8 +1132,8 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
             response(topic, &continued.response_ids[0]).text == "CONTINUATION_ANSWER"
         })
         .await;
-    // Changing the older comparison choice after admission must not rewrite
-    // the parent captured by the already accepted child exchange.
+    // Choosing the other comparison answer after admission keeps the parent
+    // the accepted child captured, and moves the active path to that answer.
     fixture
         .service
         .select_response(
@@ -1153,13 +1159,11 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
         json!([
             {"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"},
             {"role":"user","content":"FIRST_QUESTION"},
-            {"role":"assistant","content":"SELECTED_ALPHA_ANSWER"},
-            {"role":"user","content":"SECOND_QUESTION"},
-            {"role":"assistant","content":"CONTINUATION_ANSWER"},
+            {"role":"assistant","content":"COMPETING_BETA_ANSWER"},
             {"role":"user","content":"THIRD_QUESTION"},
         ])
     );
-    assert!(!sent.body.to_string().contains("COMPETING_BETA_ANSWER"));
+    assert!(!sent.body.to_string().contains("SELECTED_ALPHA_ANSWER"));
     let done = fixture.settled(&topic.id).await;
     assert_eq!(
         done.exchanges[1].parent_response_id.as_deref(),
@@ -1167,8 +1171,10 @@ async fn continued_comparison_uses_one_selected_answer_and_frozen_ancestry() {
     );
     assert_eq!(
         done.exchanges[2].parent_response_id.as_deref(),
-        Some(continued.response_ids[0].as_str())
+        Some(comparison.response_ids[1].as_str())
     );
+    let path: Vec<_> = done.active_path().iter().map(|exchange| exchange.id.clone()).collect();
+    assert_eq!(path, [comparison.exchange_id.clone(), done.exchanges[2].id.clone()]);
     assert_eq!(server.count.load(Ordering::SeqCst), 4);
 }
 
@@ -1422,4 +1428,135 @@ async fn topic_state_actions_validate_input_and_keep_the_revision() {
     assert_eq!(stored.revision, topic.revision);
     assert!(stored.opened_at.is_some());
     assert_eq!(stored.draft, largest);
+}
+
+fn path_ids(topic: &ChatTopic) -> Vec<String> {
+    topic.active_path().iter().map(|exchange| exchange.id.clone()).collect()
+}
+
+fn conversation(turns: &[(&str, &str)]) -> Value {
+    let mut messages = vec![json!({"role":"system","content":"WORKBENCH_ONLY_INSTRUCTION"})];
+    messages.extend(turns.iter().map(|(role, content)| json!({"role":role,"content":content})));
+    Value::Array(messages)
+}
+
+#[tokio::test]
+async fn regeneration_replays_the_ancestry_and_later_turns_continue_from_it() {
+    let mut server = HttpFixture::new(
+        "tree-key",
+        &[
+            ("alpha", Reply::Complete("ANSWER_ONE".into())),
+            ("beta", Reply::Complete("ANSWER_TWO".into())),
+            ("gamma", Reply::Complete("REGENERATED".into())),
+        ],
+    )
+    .await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let topic = fixture
+        .service
+        .create_topic(ChatPurpose::Chat, "tree", settings(&["alpha"]))
+        .unwrap();
+    fixture.service.send(&topic.id, &request("Q1", &["alpha"]), "one").await.unwrap();
+    server.next_request().await;
+    fixture.settled(&topic.id).await;
+    let second = fixture.service.send(&topic.id, &request("Q2", &["beta"]), "two").await.unwrap();
+    server.next_request().await;
+    fixture.settled(&topic.id).await;
+
+    let regenerated = fixture
+        .service
+        .regenerate(&topic.id, &second.exchange_id, &route("gamma"), "again")
+        .await
+        .unwrap();
+    assert_eq!(regenerated.exchange_id, second.exchange_id);
+    assert_eq!(
+        server.next_request().await.body["messages"],
+        conversation(&[("user", "Q1"), ("assistant", "ANSWER_ONE"), ("user", "Q2")])
+    );
+    let done = fixture.settled(&topic.id).await;
+    let exchange = done.exchanges.iter().find(|e| e.id == second.exchange_id).unwrap();
+    assert_eq!(exchange.responses.len(), 2);
+    assert_eq!(exchange.responses[1].text, "REGENERATED");
+    assert_eq!(exchange.selected_response_id.as_ref(), Some(&regenerated.response_ids[0]));
+
+    fixture.service.send(&topic.id, &request("Q3", &["alpha"]), "three").await.unwrap();
+    assert_eq!(
+        server.next_request().await.body["messages"],
+        conversation(&[
+            ("user", "Q1"),
+            ("assistant", "ANSWER_ONE"),
+            ("user", "Q2"),
+            ("assistant", "REGENERATED"),
+            ("user", "Q3"),
+        ])
+    );
+    fixture.settled(&topic.id).await;
+    let before = fixture.snapshot();
+    let mut unknown = route("gamma");
+    unknown.provider = "unknown-provider".into();
+    for (exchange, route) in [("missing", route("gamma")), (second.exchange_id.as_str(), unknown)] {
+        assert!(fixture.service.regenerate(&topic.id, exchange, &route, "rejected").await.is_err());
+    }
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(server.count.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn edits_branch_at_the_root_and_below_and_switching_moves_the_continuation() {
+    let mut server = HttpFixture::new("tree-key", &[("alpha", Reply::Complete("ANSWER".into()))]).await;
+    let mut fixture = WorkbenchFixture::new(&server.provider);
+    let topic = fixture
+        .service
+        .create_topic(ChatPurpose::Chat, "edits", settings(&["alpha"]))
+        .unwrap();
+    let first = fixture.service.send(&topic.id, &request("Q1", &["alpha"]), "one").await.unwrap();
+    server.next_request().await;
+    fixture.settled(&topic.id).await;
+    let second = fixture.service.send(&topic.id, &request("Q2", &["alpha"]), "two").await.unwrap();
+    server.next_request().await;
+    fixture.settled(&topic.id).await;
+
+    let mut edit = request("Q2 edited", &["alpha"]);
+    edit.edit_exchange_id = Some(second.exchange_id.clone());
+    let edited = fixture.service.send(&topic.id, &edit, "edit").await.unwrap();
+    assert_eq!(
+        server.next_request().await.body["messages"],
+        conversation(&[("user", "Q1"), ("assistant", "ANSWER"), ("user", "Q2 edited")])
+    );
+    let done = fixture.settled(&topic.id).await;
+    assert_eq!(path_ids(&done), [first.exchange_id.clone(), edited.exchange_id.clone()]);
+
+    let mut root = request("Q1 edited", &["alpha"]);
+    root.edit_exchange_id = Some(first.exchange_id.clone());
+    let rooted = fixture.service.send(&topic.id, &root, "root").await.unwrap();
+    assert_eq!(server.next_request().await.body["messages"], conversation(&[("user", "Q1 edited")]));
+    let done = fixture.settled(&topic.id).await;
+    assert_eq!(path_ids(&done), [rooted.exchange_id.clone()]);
+
+    let switched = fixture.service.select_branch(&topic.id, &second.exchange_id).unwrap();
+    assert_eq!(path_ids(&switched), [first.exchange_id.clone(), second.exchange_id.clone()]);
+    fixture.service.send(&topic.id, &request("Q3", &["alpha"]), "three").await.unwrap();
+    assert_eq!(
+        server.next_request().await.body["messages"],
+        conversation(&[
+            ("user", "Q1"),
+            ("assistant", "ANSWER"),
+            ("user", "Q2"),
+            ("assistant", "ANSWER"),
+            ("user", "Q3"),
+        ])
+    );
+    fixture.settled(&topic.id).await;
+
+    let before = fixture.snapshot();
+    let mut both = request("ambiguous", &["alpha"]);
+    both.edit_exchange_id = Some(second.exchange_id.clone());
+    both.parent_response_id = Some(first.response_ids[0].clone());
+    let mut missing = request("nowhere", &["alpha"]);
+    missing.edit_exchange_id = Some("missing".into());
+    for input in [both, missing] {
+        assert!(fixture.service.send(&topic.id, &input, "rejected").await.is_err());
+    }
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(server.count.load(Ordering::SeqCst), 5);
 }

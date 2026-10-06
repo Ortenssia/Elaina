@@ -202,6 +202,7 @@ mod tests {
             pinned_position: None,
             opened_at: None,
             draft: String::new(),
+            selected_root_id: None,
             exchanges: vec![ChatExchange {
                 id: format!("{id}-exchange"),
                 input: "question".into(),
@@ -219,6 +220,7 @@ mod tests {
                     text: "partial".into(),
                     error: None,
                     seq: 2,
+                    selected_exchange_id: None,
                 }],
                 selected_response_id: None,
                 created_at: "2026-10-01T00:00:00+00:00".into(),
@@ -258,9 +260,12 @@ mod tests {
             Some(dir.0.join("workbench.json.imported").as_path())
         );
         assert!(!dir.file().exists());
+        // An imported topic gets its active path: the newest root exchange.
+        let mut expected = done.clone();
+        expected.selected_root_id = Some("done-exchange".into());
         assert_eq!(
             serde_json::to_value(repo.get_topic("done").unwrap()).unwrap(),
-            serde_json::to_value(&done).unwrap()
+            serde_json::to_value(&expected).unwrap()
         );
         let recovered = repo.get_topic("running").unwrap();
         let response = &recovered.exchanges[0].responses[0];

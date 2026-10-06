@@ -23,6 +23,8 @@ export interface StardustChatResponse {
   text: string;
   error?: string | null;
   seq: number;
+  /** The selected continuation; a response with continuations always has one. */
+  selectedExchangeId?: string | null;
 }
 export interface StardustChatExchange {
   id: string;
@@ -48,6 +50,9 @@ export interface StardustChatTopic {
   openedAt?: string | null;
   /** Unsent composer text; sending clears it. */
   draft?: string;
+  /** The first exchange of the active path; set whenever the topic has one. */
+  selectedRootId?: string | null;
+  /** Every exchange of every branch, oldest first. */
   exchanges: StardustChatExchange[];
 }
 export interface StardustChatTopicSummary {
@@ -68,6 +73,8 @@ export interface StardustChatSendRequest {
   input: string;
   models: StardustChatModelRoute[];
   parentResponseId?: string;
+  /** Sends the input as a new sibling of this exchange; excludes `parentResponseId`. */
+  editExchangeId?: string;
   languages?: StardustChatLanguages;
   attachmentRefs?: StardustResourceRef[];
   noteRefs?: StardustResourceRef[];

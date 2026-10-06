@@ -110,11 +110,12 @@ fn chat_bytes(
             })?;
             Ok((output.0, "application/json", "json"))
         }
+        // Readable exports follow the active path; JSON keeps every branch.
         ChatExportFormat::Markdown => {
             output.append("# ")?;
             output.append(&topic.title)?;
             output.append("\n\n")?;
-            for (index, exchange) in topic.exchanges.iter().enumerate() {
+            for (index, exchange) in topic.active_path().into_iter().enumerate() {
                 output.append(&format!("## 用户 {}\n\n", index + 1))?;
                 output.append(&exchange.input)?;
                 output.append("\n\n")?;
@@ -149,7 +150,7 @@ fn chat_bytes(
             output.append("</title><style>body{max-width:960px;margin:40px auto;padding:0 24px;font:16px/1.7 system-ui,sans-serif;background:#fafafa;color:#202124}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#fff;padding:16px;border:1px solid #ddd;border-radius:8px}small{color:#555}</style></head><body><h1>")?;
             output.html(&topic.title)?;
             output.append("</h1>")?;
-            for (index, exchange) in topic.exchanges.iter().enumerate() {
+            for (index, exchange) in topic.active_path().into_iter().enumerate() {
                 output.append(&format!("<h2>用户 {}</h2><pre>", index + 1))?;
                 output.html(&exchange.input)?;
                 output.append("</pre>")?;

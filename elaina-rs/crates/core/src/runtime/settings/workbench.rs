@@ -57,6 +57,8 @@ struct SendPayload {
     #[serde(default)]
     parent_response_id: Option<String>,
     #[serde(default)]
+    edit_exchange_id: Option<String>,
+    #[serde(default)]
     attachment_refs: Vec<ResourceRef>,
     #[serde(default)]
     note_refs: Vec<ResourceRef>,
@@ -64,6 +66,31 @@ struct SendPayload {
     knowledge_base_refs: Vec<CollectionRef>,
     #[serde(default)]
     languages: Option<TranslationLanguages>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegeneratePayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    exchange_id: String,
+    route: ChatModelRoute,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchPayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    exchange_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteMessagePayload {
+    #[serde(rename = "action")]
+    _action: String,
+    topic_id: String,
+    message_id: String,
 }
 
 fn parse_payload<T: serde::de::DeserializeOwned>(command: &AppCommand) -> Result<T> {
@@ -119,6 +146,9 @@ impl super::super::AppRuntime {
                 | "stardust_chat_reorder"
                 | "stardust_chat_open"
                 | "stardust_chat_draft"
+                | "stardust_chat_regenerate"
+                | "stardust_chat_select_branch"
+                | "stardust_chat_delete_message"
         ) {
             return None;
         }
@@ -177,6 +207,7 @@ impl super::super::AppRuntime {
                             input: payload.input,
                             models: payload.models,
                             parent_response_id: payload.parent_response_id,
+                            edit_exchange_id: payload.edit_exchange_id,
                             attachment_refs: payload.attachment_refs,
                             note_refs: payload.note_refs,
                             knowledge_base_refs: payload.knowledge_base_refs,
@@ -236,6 +267,34 @@ impl super::super::AppRuntime {
                         let payload: DraftPayload = parse_payload(command)?;
                         service.save_draft(&payload.topic_id, &payload.draft)?;
                         Ok(serde_json::json!({"success":true}))
+                    }
+                    "stardust_chat_regenerate" => {
+                        let payload: RegeneratePayload = parse_payload(command)?;
+                        serde_json::to_value(
+                            service
+                                .regenerate(
+                                    &payload.topic_id,
+                                    &payload.exchange_id,
+                                    &payload.route,
+                                    &command.id,
+                                )
+                                .await?,
+                        )
+                        .map_err(AppError::from)
+                    }
+                    "stardust_chat_select_branch" => {
+                        let payload: BranchPayload = parse_payload(command)?;
+                        serde_json::to_value(
+                            service.select_branch(&payload.topic_id, &payload.exchange_id)?,
+                        )
+                        .map_err(AppError::from)
+                    }
+                    "stardust_chat_delete_message" => {
+                        let payload: DeleteMessagePayload = parse_payload(command)?;
+                        serde_json::to_value(
+                            service.delete_message(&payload.topic_id, &payload.message_id)?,
+                        )
+                        .map_err(AppError::from)
                     }
                     _ => unreachable!(),
                 }

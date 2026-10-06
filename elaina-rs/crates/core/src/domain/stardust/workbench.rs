@@ -1,5 +1,6 @@
 //! Durable ordinary-chat records. No provider, character, or Lumos dependency.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +55,8 @@ pub struct TranslationLanguages {
 
 /// Longest unsent draft a topic keeps, in characters.
 pub const MAX_DRAFT_CHARS: usize = 65_536;
+/// Answers one exchange may hold, comparisons and regenerations together.
+pub const MAX_EXCHANGE_RESPONSES: usize = 16;
 
 /// Error text for a response that a restart interrupted.
 pub const RESTART_INTERRUPTED_MESSAGE: &str =
@@ -85,6 +88,9 @@ pub struct ChatResponse {
     #[serde(default)]
     pub error: Option<String>,
     pub seq: u64,
+    /// The selected continuation; a response with continuations always has one.
+    #[serde(default)]
+    pub selected_exchange_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -123,9 +129,35 @@ pub struct ChatTopic {
     /// Unsent composer text; sending an exchange clears it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub draft: String,
+    /// The first exchange of the active path; set whenever the topic has one.
+    #[serde(default)]
+    pub selected_root_id: Option<String>,
+    /// Every exchange of every branch, oldest first.
     pub exchanges: Vec<ChatExchange>,
 }
 impl ChatTopic {
+    /// The active path: the selected root exchange, then each selected
+    /// response's selected continuation, until a pointer is empty.
+    pub fn active_path(&self) -> Vec<&ChatExchange> {
+        let by_id: HashMap<&str, &ChatExchange> =
+            self.exchanges.iter().map(|exchange| (exchange.id.as_str(), exchange)).collect();
+        let mut path = Vec::new();
+        let mut next = self.selected_root_id.as_deref();
+        // Stored pointers only reach later exchanges; the bound guards a corrupt cycle.
+        while let Some(exchange) = next.and_then(|id| by_id.get(id)) {
+            if path.len() == self.exchanges.len() {
+                break;
+            }
+            path.push(*exchange);
+            next = exchange
+                .selected_response_id
+                .as_deref()
+                .and_then(|id| exchange.responses.iter().find(|response| response.id == id))
+                .and_then(|response| response.selected_exchange_id.as_deref());
+        }
+        path
+    }
+
     /// The conversation without local list state (pin position, last opening
     /// and the unsent draft), as exports carry it.
     pub fn record(&self) -> Self {
@@ -186,6 +218,10 @@ pub struct ChatSendRequest {
     pub input: String,
     #[serde(default)]
     pub parent_response_id: Option<String>,
+    /// Sends the input as a new sibling of this exchange (edit and resend);
+    /// excludes `parent_response_id`.
+    #[serde(default)]
+    pub edit_exchange_id: Option<String>,
     pub models: Vec<ChatModelRoute>,
     #[serde(default)]
     pub attachment_refs: Vec<ResourceRef>,

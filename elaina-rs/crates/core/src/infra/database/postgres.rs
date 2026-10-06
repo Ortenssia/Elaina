@@ -510,6 +510,10 @@ impl PostgresDatabase {
                 "0009_workbench_topic_state",
                 include_str!("../../../migrations/postgres/0009_workbench_topic_state.sql"),
             ),
+            (
+                "0010_workbench_message_tree",
+                include_str!("../../../migrations/postgres/0010_workbench_message_tree.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction
