@@ -717,6 +717,68 @@ Result (2026-10-07):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): choose the tools of each chat turn`.
 
+### 0.5 Step 6: Agent Merge
+
+Status: in progress (2026-10-07).
+
+Scope: the Agent workspace's assistants and tasks move into Workbench
+assistants and chat topics, and the Agent module, service, JSON store,
+tool host, commands, view and suites are retired.
+
+Baseline: the Agent keeps assistants and tasks in
+`Data/Runtime/Stardust/agent/state.json` (`elaina.stardust.agent.v1`);
+tasks chain through `parentId`, keep a frozen history, and record tool
+calls. Chat now does everything the Agent did: built-in, plugin and MCP
+tools, approvals, per-turn choices. The live installation's Agent
+directory holds no state file.
+
+Design:
+
+- First commit, the importer (`postgres_workbench/agent_import.rs`), not
+  yet called: each Agent assistant becomes a Workbench assistant
+  `agent-<id>` (its route as the default model, prompt, context limit,
+  tools, search route, iterations as tool calls), archived when the
+  catalog is full; each root task (no parent, or a deleted one) starts a
+  topic whose exchanges follow the task tree, with each task's prompt,
+  answer, status and tool calls as tool rows. A task whose parent was
+  deleted brings its frozen history as earlier exchanges. Statuses map to
+  chat statuses (budget exhausted completes; needs input, pending approval
+  and unknown outcome fail with their reason; active tasks become
+  interrupted). Assistants and topics already imported are skipped; the
+  file is renamed to `state.json.imported` once everything is stored.
+- Second commit, the retirement: the store's attach step runs the import;
+  the Agent service, store, commands (`stardust_agent_*`), its tool-host
+  half, the `workbench.agent` defaults (still read, no longer written),
+  the Agent view and its suites go; the built-in tool constants move from
+  `interface::stardust_agent` to `interface::stardust_tools`. The smoke
+  imports a fixture state file instead of running the Agent.
+
+Verification: importer tests (assistant mapping, tree and branches,
+history, statuses, tool rows, a full catalog, re-run skipping, rename,
+an unsupported file left in place); `cargo check`; all `elaina-core`
+tests; Web build with all gates; the remaining suites; deploy and the
+smoke.
+
+Affected surfaces: `postgres_workbench/agent_import.rs`,
+`runtime/{stardust.rs,stardust_tools.rs,mod.rs,settings/agent.rs}`,
+`service/stardust/{agent/,tools.rs}`, `infra/database/json_stardust_agent.rs`,
+`interface/{stardust_agent.rs,stardust_tools.rs}`,
+`infra/loader/config/workbench.rs`, `ops/{stardust_agent.rs,reliability.rs,
+stardust_code.rs}`; Web Agent view, hook, types, state, command bus,
+module registry, defaults and suites; `BACKEND_PROTOCOL.md` and the other
+docs naming the Agent.
+
+Path/OS compatibility check: the state file path comes from the runtime
+root, as before.
+
+Startup sync plan: deploy after the second commit.
+
+Rollback/follow-up risks: an older executable finds no Agent data after the
+rename (the file stays as `state.json.imported`); the Agent view's
+commands are gone.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
