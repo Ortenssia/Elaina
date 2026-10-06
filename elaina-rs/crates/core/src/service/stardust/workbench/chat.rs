@@ -183,23 +183,35 @@ impl WorkbenchChatService {
             search_route: admission.search_route.clone(),
         })
     }
-    /// The tools an answer in `topic` may call: the topic's choices that its
-    /// assistant still allows. Translation topics never call tools.
+    /// The tools an answer in `topic` may call: the turn's choice (or all the
+    /// topic's tools) that its assistant still allows. Translations never
+    /// call tools.
     fn admit_tools(
         &self,
         topic: &ChatTopic,
+        choice: Option<&[String]>,
         config: &RuntimeConfig,
     ) -> Result<Option<Arc<ToolAdmission>>> {
-        if topic.purpose != ChatPurpose::Chat || topic.settings.tools.is_empty() {
+        if let Some(choice) = choice {
+            let mut seen = HashSet::new();
+            if choice
+                .iter()
+                .any(|id| !topic.settings.tools.contains(id) || !seen.insert(id))
+            {
+                return Err(AppError::Parse(
+                    "A turn may only choose the topic's tools, each once".into(),
+                ));
+            }
+        }
+        let chosen = choice.unwrap_or(&topic.settings.tools);
+        if topic.purpose != ChatPurpose::Chat || chosen.is_empty() {
             return Ok(None);
         }
         let catalog = self.store.assistant_catalog()?.unwrap_or_default();
         let Ok(assistant) = catalog.find(&topic.assistant_id) else {
             return Ok(None);
         };
-        let admitted: Vec<String> = topic
-            .settings
-            .tools
+        let admitted: Vec<String> = chosen
             .iter()
             .filter(|id| assistant.settings.tools.contains(id))
             .cloned()
@@ -407,6 +419,9 @@ impl WorkbenchChatService {
                 ))
             }
             ChatPurpose::Chat => None,
+            ChatPurpose::Translation if request.tools.is_some() => {
+                return Err(AppError::Parse("Tool choices apply to chat topics".into()))
+            }
             ChatPurpose::Translation => {
                 let choices = request.languages.clone().unwrap_or(TranslationLanguages {
                     source_language: baseline.settings.source_language.clone(),
@@ -441,7 +456,7 @@ impl WorkbenchChatService {
         // Capture current provider credentials only after source preparation.
         let config = Arc::new((self.config)());
         let routes = validate_routes(&request.models, &config)?;
-        let tools = self.admit_tools(&baseline, &config)?;
+        let tools = self.admit_tools(&baseline, request.tools.as_deref(), &config)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
         reserve(&operations, routes.len())?;
         let exchange_id = new_protocol_id("exchange");
@@ -452,6 +467,7 @@ impl WorkbenchChatService {
             parent_response_id: parent,
             context_snapshot: prepared.snapshot.clone(),
             languages,
+            tools: request.tools.clone(),
             created_at: chrono::Utc::now().to_rfc3339(),
             selected_response_id: None,
             responses: request
@@ -511,6 +527,7 @@ impl WorkbenchChatService {
         let mut history = super::tree::ancestry(&baseline, exchange.parent_response_id.as_deref())?;
         trim_history(&mut history, &baseline.settings);
         let system = system_prompt(&baseline.settings, exchange.languages.as_ref());
+        let choice = exchange.tools.clone();
         let resources = self.resources.get().cloned();
         let permit = self.preparation_permit()?;
         let prepared = tokio::task::spawn_blocking(move || {
@@ -527,7 +544,7 @@ impl WorkbenchChatService {
         .map_err(|error| AppError::Other(format!("Could not prepare source context: {error}")))??;
         let config = Arc::new((self.config)());
         let routes = validate_routes(requested, &config)?;
-        let tools = self.admit_tools(&baseline, &config)?;
+        let tools = self.admit_tools(&baseline, choice.as_deref(), &config)?;
         let mut operations = self.operations.lock().map_err(lock_error)?;
         reserve(&operations, 1)?;
         let response_id = new_protocol_id("response");

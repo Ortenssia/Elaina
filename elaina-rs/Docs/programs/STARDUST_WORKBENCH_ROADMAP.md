@@ -659,7 +659,7 @@ Result, second commit (Web, 2026-10-06):
 
 ### 0.5 Step 5: Tools For One Turn
 
-Status: in progress (2026-10-06).
+Status: complete (2026-10-07).
 
 Scope: the composer chooses which of the topic's tools the next answer may
 call, web search included; regenerating an answer keeps that turn's choice.
@@ -702,7 +702,20 @@ Rollback/follow-up risks: an older executable ignores a stored choice, and
 its importer refuses a JSON export whose inputs carry `tools`; the chip
 state is not saved across reloads.
 
-Result: pending.
+Result (2026-10-07):
+
+- Changed: as designed. A choice is checked against the topic's tools when
+  the answer is admitted, so a bad choice stores nothing. The view checks
+  that the acknowledged exchange carries the choice it sent.
+- Problems: none.
+- Verified: 712 `elaina-core` tests (new: a narrowed turn, its
+  regeneration, an empty choice, refused choices); chat protocol check
+  (an empty choice passes through); chat suite (49 checks: chips, the sent
+  choice, all on sending none); workbench, resources, agent and Lumos UI
+  suites; Web build; deploy; the smoke (`ok: true`); the live database at
+  0015.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): choose the tools of each chat turn`.
 
 ## Friction Log
 

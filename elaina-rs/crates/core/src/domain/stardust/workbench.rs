@@ -281,6 +281,10 @@ pub struct ChatExchange {
     pub context_snapshot: ResourceContextSnapshot,
     #[serde(default)]
     pub languages: Option<TranslationLanguages>,
+    /// The tools this turn's answers may call, when the user narrowed them;
+    /// absent offers every tool the topic admits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
     pub responses: Vec<ChatResponse>,
     #[serde(default)]
     pub selected_response_id: Option<String>,
@@ -409,6 +413,9 @@ pub struct ChatSendRequest {
     pub knowledge_base_refs: Vec<CollectionRef>,
     #[serde(default)]
     pub languages: Option<TranslationLanguages>,
+    /// Narrows this turn to some of the topic's tools; empty offers none.
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

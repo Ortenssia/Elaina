@@ -45,6 +45,8 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [targetLanguage, setTargetLanguage] = useState("zh");
   const [groups, setGroups] = useState<ModelChoiceGroup[]>([]);
   const [toolCatalog, setToolCatalog] = useState<StardustChatToolInfo[]>([]);
+  // Tools turned off for the following sends, by topic; a reload turns them on.
+  const [toolsOff, setToolsOff] = useState<Record<string, string[]>>({});
   const [deciding, setDeciding] = useState<string[]>([]);
   const decisionLocks = useRef(new Set<string>());
   const [loading, setLoading] = useState(true);
@@ -390,13 +392,30 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const busyTopic = (current: StardustChatTopic) => !listenerReady || current.exchanges.some((exchange) => exchange.responses.some(isStardustChatResponseActive));
 
   /** The next-answer models and sources a send or an edit carries. */
+  /** The topic's tools its assistant still allows: what a turn may choose from. */
+  const turnTools = useMemo(() => {
+    if (purpose !== "chat" || !topic) return [];
+    const allowed = catalog?.assistants.find((item) => item.id === (topic.assistantId ?? "default"))?.settings.tools ?? [];
+    return (topic.settings.tools ?? []).filter((id) => allowed.includes(id));
+  }, [purpose, topic, catalog]);
+  const turnOff = topic ? toolsOff[topic.id] ?? [] : [];
+  const toggleTurnTool = (id: string) => {
+    const topicId = activeId.current;
+    if (!topicId) return;
+    setToolsOff((previous) => {
+      const off = previous[topicId] ?? [];
+      return { ...previous, [topicId]: off.includes(id) ? off.filter((tool) => tool !== id) : [...off, id] };
+    });
+  };
   const outgoing = () => {
     const choices = models.map(stardustChatModelRoute);
     if (choices.length < 1 || choices.length > 4 || choices.some((route) => !route.provider.trim() || !route.model.trim())) throw new Error("请选择 1–4 个模型。");
     if (new Set(choices.map((route) => `${route.provider}\n${route.model}`)).size !== choices.length) throw new Error("同一提供方的同一模型只能选择一次。");
     const attachmentRefs = sources.attachmentRefs.map((source) => ({ ...source })), noteRefs = sources.noteRefs.map((source) => ({ ...source })), knowledgeBaseRefs = sources.knowledgeBaseRefs.map((source) => ({ ...source }));
     if (attachmentRefs.length > 8 || noteRefs.length > 8 || knowledgeBaseRefs.length > 4) throw new Error("引用数量超过上限，请减少来源后重试。");
-    return { choices, attachmentRefs, noteRefs, knowledgeBaseRefs };
+    // Every tool on sends no choice, so the topic's full set applies.
+    const tools = turnOff.some((id) => turnTools.includes(id)) ? turnTools.filter((id) => !turnOff.includes(id)) : undefined;
+    return { choices, attachmentRefs, noteRefs, knowledgeBaseRefs, tools };
   };
   type Outgoing = ReturnType<typeof outgoing>;
   const dispatch = (current: StardustChatTopic, text: string, request: Outgoing, target: { parentResponseId?: string; editExchangeId?: string }) => commandBus.sendStardustChat({
@@ -404,9 +423,10 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     ...(purpose === "translation" ? { languages: { sourceLanguage, targetLanguage } } : {}),
     ...(request.attachmentRefs.length ? { attachmentRefs: request.attachmentRefs } : {}), ...(request.noteRefs.length ? { noteRefs: request.noteRefs } : {}),
     ...(request.knowledgeBaseRefs.length ? { knowledgeBaseRefs: request.knowledgeBaseRefs } : {}),
+    ...(request.tools ? { tools: request.tools } : {}),
   });
   /** Rejects an acknowledgement that does not describe exactly the exchange just sent. */
-  const checkAccepted = (accepted: StardustChatAccepted, current: StardustChatTopic, text: string, { choices, attachmentRefs, noteRefs, knowledgeBaseRefs }: Outgoing) => {
+  const checkAccepted = (accepted: StardustChatAccepted, current: StardustChatTopic, text: string, { choices, attachmentRefs, noteRefs, knowledgeBaseRefs, tools }: Outgoing) => {
     const exchange = accepted.topic.exchanges.find((candidate) => candidate.id === accepted.exchangeId);
     if (accepted.topicId !== current.id || accepted.topic.id !== current.id || accepted.topic.purpose !== purpose
       || (accepted.topic.assistantId ?? "default") !== (current.assistantId ?? "default")
@@ -415,7 +435,8 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
       || exchange.responses.length !== choices.length || new Set(exchange.responses.map((answer) => answer.id)).size !== choices.length || exchange.responses.some((answer, index) =>
         !accepted.responseIds.includes(answer.id) || answer.route.provider !== choices[index].provider || answer.route.model !== choices[index].model)
       || [...attachmentRefs, ...noteRefs].some((source) => !exchange.contextSnapshot.resources.some((actual) => actual.id === source.id && actual.revision === source.revision))
-      || knowledgeBaseRefs.some((source) => !exchange.contextSnapshot.collections.some((actual) => actual.id === source.id && actual.expectedRevision === source.expectedRevision)))
+      || knowledgeBaseRefs.some((source) => !exchange.contextSnapshot.collections.some((actual) => actual.id === source.id && actual.expectedRevision === source.expectedRevision))
+      || JSON.stringify(exchange.tools ?? null) !== JSON.stringify(tools ?? null))
       throw new Error("响应标识不匹配，请重新读取话题。");
   };
 
@@ -565,6 +586,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
     selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
     path, edit, regenerate, selectBranch, deleteMessage, open, focus, toolCatalog, decideTool, deciding,
+    turnTools, turnOff, toggleTurnTool,
   };
 }
 

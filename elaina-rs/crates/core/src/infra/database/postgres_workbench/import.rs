@@ -209,6 +209,7 @@ mod tests {
                 parent_response_id: None,
                 context_snapshot: Default::default(),
                 languages: None,
+                tools: None,
                 responses: vec![ChatResponse {
                     id: format!("{id}-response"),
                     route: crate::domain::stardust::workbench::ChatModelRoute {

@@ -1442,6 +1442,7 @@ export const commandBus = {
       ...(request.attachmentRefs === undefined ? {} : { attachment_refs: request.attachmentRefs }),
       ...(request.noteRefs === undefined ? {} : { note_refs: request.noteRefs }),
       ...(request.knowledgeBaseRefs === undefined ? {} : { knowledge_base_refs: request.knowledgeBaseRefs }),
+      ...(request.tools === undefined ? {} : { tools: request.tools }),
     }),
 
   selectStardustChatResponse: (topicId: string, exchangeId: string, responseId: string) =>

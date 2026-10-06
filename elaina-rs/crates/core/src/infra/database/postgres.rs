@@ -547,6 +547,10 @@ impl PostgresDatabase {
                 "0014_workbench_mcp_servers",
                 include_str!("../../../migrations/postgres/0014_workbench_mcp_servers.sql"),
             ),
+            (
+                "0015_workbench_tool_choice",
+                include_str!("../../../migrations/postgres/0015_workbench_tool_choice.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction

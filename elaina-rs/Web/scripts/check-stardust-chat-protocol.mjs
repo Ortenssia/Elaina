@@ -149,7 +149,7 @@ await bus.saveStardustChatDraft("topic", "  draft\n");
 await bus.regenerateStardustChat("topic", "exchange", { provider: "Alpha", model: "a", thinking_mode: "disabled" });
 await bus.selectStardustChatBranch("topic", "exchange");
 await bus.deleteStardustChatMessage("topic", "response");
-await bus.sendStardustChat({ topicId: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], editExchangeId: "exchange" });
+await bus.sendStardustChat({ topicId: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], editExchangeId: "exchange", tools: [] });
 await bus.searchStardustChat("  raw  query ");
 await bus.getStardustChatToolCatalog();
 await bus.decideStardustChatTool("topic", "response", "tool", "always");
@@ -176,7 +176,7 @@ assert.deepEqual(writes.slice(13, 17).map((c) => c.payload), [
   { action: "stardust_chat_regenerate", topic_id: "topic", exchange_id: "exchange", route: { provider: "Alpha", model: "a", thinking_mode: "disabled" } },
   { action: "stardust_chat_select_branch", topic_id: "topic", exchange_id: "exchange" },
   { action: "stardust_chat_delete_message", topic_id: "topic", message_id: "response" },
-  { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange" },
+  { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange", tools: [] },
 ], "Tree commands must name their node exactly");
 assert.deepEqual(writes[17].payload, { scope: "stardust_chat_search", query: "  raw  query " }, "Search sends the query as typed");
 assert.deepEqual(writes.slice(22).map((c) => c.payload), [

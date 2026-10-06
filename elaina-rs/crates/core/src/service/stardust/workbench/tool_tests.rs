@@ -506,3 +506,81 @@ async fn stopping_a_waiting_answer_ends_the_wait_and_missing_tools_refuse_to_sta
     assert!(matches!(refused, Err(AppError::NotFound(message)) if message.contains("not available")));
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn a_turn_narrows_the_tools_and_its_regeneration_repeats_the_choice() {
+    let mut server = HttpFixture::new().await;
+    let mut fixture = WorkbenchFixture::new(&scripted(&server.url));
+    allow(&fixture, &["stardust_time", "stardust_read_webpage"]);
+    attach_host(&fixture);
+    let topic = fixture
+        .service
+        .create_topic(
+            ChatPurpose::Chat,
+            "choice",
+            with_tools(&["stardust_time", "stardust_read_webpage"]),
+        )
+        .unwrap();
+    let mut narrowed = request("time only", &["tool-model"]);
+    narrowed.tools = Some(ids(&["stardust_time"]));
+    let accepted = fixture
+        .service
+        .send(&topic.id, &narrowed, "cmd-narrow")
+        .await
+        .unwrap();
+    let first = server.next().await;
+    assert_eq!(offered(&first), ["stardust_time"], "the turn offered unchosen tools");
+    first.text("No tool needed.").await;
+    let done = fixture.settled(&topic.id).await;
+    assert_eq!(done.exchanges[0].tools, Some(ids(&["stardust_time"])));
+    fixture.idle().await;
+
+    let route = ChatModelRoute {
+        provider: "selected".into(),
+        model: "tool-model".into(),
+        thinking_mode: None,
+    };
+    fixture
+        .service
+        .regenerate(&topic.id, &accepted.exchange_id, &route, "cmd-again")
+        .await
+        .unwrap();
+    let again = server.next().await;
+    assert_eq!(offered(&again), ["stardust_time"], "a regeneration forgot the turn's choice");
+    again.text("Still no tool.").await;
+    fixture.settled(&topic.id).await;
+    fixture.idle().await;
+
+    let mut plain = request("no tools", &["tool-model"]);
+    plain.tools = Some(vec![]);
+    fixture.service.send(&topic.id, &plain, "cmd-plain").await.unwrap();
+    let bare = server.next().await;
+    assert!(bare.body.get("tools").is_none(), "an empty choice offered tools");
+    bare.text("Plain.").await;
+    let stored = fixture.settled(&topic.id).await;
+    assert_eq!(stored.exchanges.last().unwrap().tools, Some(vec![]));
+    fixture.idle().await;
+
+    for choice in [
+        ids(&["stardust_web_search"]),
+        ids(&["stardust_time", "stardust_time"]),
+    ] {
+        let mut refused = request("refused", &["tool-model"]);
+        refused.tools = Some(choice);
+        assert!(matches!(
+            fixture.service.send(&topic.id, &refused, "cmd-refused").await,
+            Err(AppError::Parse(_))
+        ));
+    }
+    let translation = fixture
+        .service
+        .create_topic(ChatPurpose::Translation, "t", with_tools(&["stardust_time"]))
+        .unwrap();
+    let mut translated = request("hello", &["tool-model"]);
+    translated.tools = Some(ids(&["stardust_time"]));
+    assert!(matches!(
+        fixture.service.send(&translation.id, &translated, "cmd-t").await,
+        Err(AppError::Parse(message)) if message.contains("chat topics")
+    ));
+    assert_eq!(server.count.load(Ordering::SeqCst), 3);
+}

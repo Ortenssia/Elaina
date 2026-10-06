@@ -293,6 +293,7 @@ pub(super) fn request(input: &str, models: &[&str]) -> ChatSendRequest {
         note_refs: vec![],
         knowledge_base_refs: vec![],
         languages: None,
+        tools: None,
     }
 }
 
@@ -699,6 +700,7 @@ async fn reopening_interrupts_only_unfinished_answers_without_replaying_network(
                 parent_response_id: None,
                 context_snapshot: Default::default(),
                 languages: None,
+                tools: None,
                 selected_response_id: Some("finished".into()),
                 created_at: topic.created_at.clone(),
                 responses: [

@@ -43,6 +43,7 @@ pub(super) fn exchange(id: &str, parent: Option<&str>, responses: Vec<ChatRespon
         parent_response_id: parent.map(Into::into),
         context_snapshot: ResourceContextSnapshot::default(),
         languages: None,
+        tools: None,
         responses,
         selected_response_id: None,
         created_at: T0.into(),

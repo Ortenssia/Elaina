@@ -681,6 +681,11 @@ selected child, except an exchange whose answer is still to be chosen.
   assistant at execution, and a failed call goes back to the model. Text the
   model writes between rounds is kept, separated by a blank line; usage adds
   up over the answer's requests.
+- `stardust_chat_send` may carry `tools`: capability ids from the topic's
+  tools, each once. That turn's answers offer only the chosen tools the
+  assistant still allows; an empty list offers none. The exchange keeps the
+  choice as `tools` (absent when the turn offered every tool) and a
+  regeneration repeats it. Translations refuse a choice.
 - A call that admission would refuse for want of a grant waits: its row
   turns `pending_approval` and the answer keeps running until
   `settings_write` action `stardust_chat_tool_decision` (`topic_id`,

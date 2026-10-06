@@ -68,6 +68,8 @@ struct SendPayload {
     knowledge_base_refs: Vec<CollectionRef>,
     #[serde(default)]
     languages: Option<TranslationLanguages>,
+    #[serde(default)]
+    tools: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +254,7 @@ impl super::super::AppRuntime {
                             note_refs: payload.note_refs,
                             knowledge_base_refs: payload.knowledge_base_refs,
                             languages: payload.languages,
+                            tools: payload.tools,
                         };
                         serde_json::to_value(
                             service

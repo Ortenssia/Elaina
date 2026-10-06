@@ -364,6 +364,7 @@ fn seed_selected_image(
                 parent_response_id: None,
                 context_snapshot: snapshot,
                 languages: None,
+                tools: None,
                 responses: vec![ChatResponse {
                     id: format!("{}-seed-response", topic.id),
                     route: topic.settings.models[0].clone(),

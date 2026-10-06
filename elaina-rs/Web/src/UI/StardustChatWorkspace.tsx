@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { stardustToolName } from "../Service/stardustTools";
 import { useStardustChat } from "../Service/useStardustChat";
 import { movePinnedStardustChatTopic, type StardustChatPurpose, type StardustChatTopicSummary } from "../Service/stardustChatTypes";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
@@ -221,6 +222,15 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         <p role="status" className="mb-2 min-h-4 text-xs leading-6 text-violet-200">{exportMessage || chat.message || spaces.message || (chat.selectionRequired ? "请选择一个已完成的回答，再继续对话。" : "")}</p>
         {chat.topic && <>
           <StardustModelChips models={chat.models} disabled={busy || chat.loading || !spaces.catalog} onChange={chat.setModels} onMention={mention.start} />
+          {chat.turnTools.length > 0 && <div role="group" aria-label="本轮工具" data-stardust-turn-tools className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-zinc-500">本轮工具</span>
+            {chat.turnTools.map((id) => {
+              const on = !chat.turnOff.includes(id);
+              return <button key={id} type="button" aria-pressed={on} data-stardust-turn-tool={id} disabled={busy || chat.loading} onClick={() => chat.toggleTurnTool(id)}
+                className={`rounded-full border px-2.5 py-0.5 transition-colors duration-150 ${on ? "border-violet-300/40 bg-violet-500/15 text-violet-100" : "border-white/10 text-zinc-500 line-through"}`}>
+                {stardustToolName(id, chat.toolCatalog.find((tool) => tool.id === id)?.name ?? id)}</button>;
+            })}
+          </div>}
           <div className="relative flex items-end gap-3">
             <StardustModelMentionList state={mention} id={mentionId} />
             <Textarea ref={composer} className="resize-none" aria-label={translation ? "翻译原文" : "聊天消息"} rows={3} value={chat.input} disabled={busy || chat.loading}

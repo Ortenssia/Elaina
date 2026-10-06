@@ -32,7 +32,8 @@ pub const PINNED_SET_CONFLICT: &str = "WORKBENCH_PINNED_SET_CONFLICT";
 pub const RESPONSE_INACTIVE: &str = "WORKBENCH_RESPONSE_INACTIVE";
 
 const MESSAGE_COLUMNS: &str = "id,role,parent_id,position,content,route,status,error,seq,\
-                               context,languages,selected_child_id,created_at,usage,tool";
+                               context,languages,selected_child_id,created_at,usage,tool,\
+                               tool_choice";
 const RESPONSE_COLUMNS: &str = "id,route,status,content,error,seq,selected_child_id,usage";
 
 /// One change applied to an active response.
@@ -493,10 +494,11 @@ fn insert_exchange(
         }
     }
     let languages = exchange.languages.as_ref().map(to_json).transpose()?;
+    let tool_choice = exchange.tools.as_ref().map(to_json).transpose()?;
     tx.execute(
         "INSERT INTO workbench_messages
-         (id,topic_id,role,parent_id,position,content,context,languages,created_at)
-         VALUES($1,$2,'user',$3,$4,$5,$6,$7,$8)",
+         (id,topic_id,role,parent_id,position,content,context,languages,created_at,tool_choice)
+         VALUES($1,$2,'user',$3,$4,$5,$6,$7,$8,$9)",
         &[
             &exchange.id,
             &topic_id,
@@ -506,6 +508,7 @@ fn insert_exchange(
             &to_json(&exchange.context_snapshot)?,
             &languages,
             &exchange.created_at,
+            &tool_choice,
         ],
     )?;
     for (index, response) in exchange.responses.iter().enumerate() {
@@ -627,6 +630,7 @@ fn load_topic(tx: &mut PgTransaction<'_>, id: &str) -> Result<ChatTopic> {
                 parent_response_id: row.get(2),
                 context_snapshot: from_json(row.get(9))?,
                 languages: row.get::<_, Option<Value>>(10).map(from_json).transpose()?,
+                tools: row.get::<_, Option<Value>>(15).map(from_json).transpose()?,
                 responses: Vec::new(),
                 selected_response_id: row.get(11),
                 created_at: row.get(12),

@@ -79,6 +79,8 @@ export interface StardustChatExchange {
   parentResponseId?: string | null;
   contextSnapshot: StardustResourceContextSnapshot;
   languages?: StardustChatLanguages | null;
+  /** The tools this turn's answers may call, when the user narrowed them. */
+  tools?: string[] | null;
   responses: StardustChatResponse[];
   selectedResponseId?: string | null;
   createdAt: string;
@@ -138,6 +140,8 @@ export interface StardustChatSendRequest {
   attachmentRefs?: StardustResourceRef[];
   noteRefs?: StardustResourceRef[];
   knowledgeBaseRefs?: StardustKnowledgeRef[];
+  /** Narrows this turn to some of the topic's tools; empty offers none. */
+  tools?: string[];
 }
 export interface StardustChatAccepted {
   topicId: string;
