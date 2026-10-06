@@ -682,6 +682,61 @@ Result (2026-10-06):
 - Startup sync result: deployed.
 - Commit: `feat(workbench): add the workshop rail and chat parameter panel`.
 
+### 0.4 Step 3: Topic Management
+
+Status: in progress (2026-10-06).
+
+Scope: pin, reorder, reopen and draft handling for chat and translation
+topics, plus the stored default assistant's name.
+
+Baseline: topics list newest-first per assistant; opening the view selects
+the most recently updated topic; unsent input lives only in memory, so a
+restart loses it; the topic context menu is a hand-rolled overlay (rename,
+export, delete); the stored default assistant is still named 默认聊天工作区.
+
+Design:
+
+- Migration `0009_workbench_topic_state.sql`: `workbench_topics` gains
+  `pinned_position` (null when not pinned), `opened_at` and `draft` (at most
+  64 KiB characters). The default assistant is renamed to 默认助手, with its
+  and the catalog's revision bumped, only while it still has the old built-in
+  name.
+- Order: pinned topics by `pinned_position`, then the rest by last update.
+  Reordering applies to pinned topics; unpinned ones follow activity.
+- Commands (`settings_write`): `stardust_chat_pin` (`topic_id`, `pinned`),
+  `stardust_chat_reorder` (`assistant_id`, `purpose`, `topic_ids` = exactly
+  the pinned set in its new order), `stardust_chat_open` (`topic_id`),
+  `stardust_chat_draft` (`topic_id`, `draft`). They do not bump the topic
+  revision, so exports and sends never conflict with them. Appending an
+  exchange clears the draft in the same transaction.
+- UI: the topic list shows a pinned group; a Radix context menu on each topic
+  (pin or unpin, move up or down among pinned, rename, export, delete)
+  replaces the overlay. Opening the chat view reopens the last opened topic
+  of the selected assistant; the composer restores the saved draft and saves
+  edits after a short pause and when switching topics.
+
+Verification: repository and service tests (pin order, reorder validation,
+open and draft without revision change, draft cleared by send, default
+name migration only when unchanged); the chat protocol check; the chat and
+message suites extended with pin, reorder, reopen-after-remount and draft
+restore; Web build with all gates; deploy and the reliability smoke.
+
+Affected surfaces: the new migration;
+`infra/database/postgres_workbench/chat.rs`, `service/stardust/workbench/chat.rs`,
+`runtime/settings/workbench.rs`, `domain/stardust/workbench.rs`; Web
+`commandBus.ts`, `stardustChatTypes.ts`, `useStardustChat.ts`,
+`StardustChatWorkspace.tsx`, new `ui/context-menu.tsx`; the chat suites;
+`BACKEND_PROTOCOL.md` section 12.3.
+
+Path/OS compatibility check: no paths or platform behavior.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the migration only adds nullable or defaulted
+columns; an older executable ignores them.
+
+Result: pending.
+
 ## Friction Log
 
 Empty until daily use begins.
