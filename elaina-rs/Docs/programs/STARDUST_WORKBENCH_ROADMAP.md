@@ -708,6 +708,17 @@ Progress:
   manifest declares only its settings. Verified: 724 `elaina-core` tests
   (new: manifest, preset, choice and repository tests); deploy; the smoke;
   the live database at 0017.
+- (b) done 2026-10-07, `feat(workbench): install, detect and launch worker
+  plugins`: the installer moved to `infra/hub_worker` and takes a pin
+  (Node versions checked per pin); `detect` resolves a managed install, a
+  `PATH` command (version from its npm package or version arguments) or a
+  custom executable; `launch` builds both login modes (own: home and
+  configuration directories only; provider: owned home, declared
+  variables, Pi's models file); `platform` holds the Git environment,
+  managed `PATH` and Git Bash probe. The Code workspace writes Pi's home
+  through the same helpers. Verified: 732 `elaina-core` tests (new:
+  installer, detection, launch); both builds warning-free; deploy; the
+  smoke with real Pi runs.
 
 Result: pending.
 

@@ -6,8 +6,12 @@ use std::path::{Path, PathBuf};
 /// also see npm `.ps1` shims. Prefer executable shims first because Rust's
 /// `Command::new()` can spawn them directly.
 pub fn find_command(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    let paths = std::env::split_paths(&path_var);
+    find_command_in(name, &std::env::var_os("PATH")?)
+}
+
+/// `find_command`, searching `path_var` instead of the process `PATH`.
+pub fn find_command_in(name: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    let paths = std::env::split_paths(path_var);
     let mut candidates = Vec::new();
 
     #[cfg(target_os = "windows")]
@@ -111,8 +115,14 @@ mod tests {
             preferred_command_path(names.iter().map(PathBuf::from).collect())
                 .map(|path| path.to_string_lossy().into_owned())
         };
-        assert_eq!(pick(&["bin/tool.ps1", "bin/tool", "bin/tool.cmd"]).as_deref(), Some("bin/tool.cmd"));
-        assert_eq!(pick(&["bin/tool.ps1", "bin/tool"]).as_deref(), Some("bin/tool"));
+        assert_eq!(
+            pick(&["bin/tool.ps1", "bin/tool", "bin/tool.cmd"]).as_deref(),
+            Some("bin/tool.cmd")
+        );
+        assert_eq!(
+            pick(&["bin/tool.ps1", "bin/tool"]).as_deref(),
+            Some("bin/tool")
+        );
         assert_eq!(pick(&["bin/tool.ps1"]).as_deref(), Some("bin/tool.ps1"));
         assert_eq!(pick(&[]), None);
     }

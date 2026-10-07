@@ -1,4 +1,5 @@
 use super::installer::{bounded_command, essential_env};
+pub(super) use crate::infra::hub_worker::platform::isolated_git_environment;
 use crate::infra::hub_worker::paths::external_path;
 use anyhow::{bail, Context, Result};
 use std::{
@@ -42,18 +43,6 @@ pub(super) fn exact_git_directory(directory: &Path) -> Result<String> {
         bail!("Git trust directory cannot contain control characters");
     }
     Ok(value.to_owned())
-}
-
-pub(super) fn isolated_git_environment(control: &Path) -> Result<BTreeMap<String, String>> {
-    std::fs::create_dir_all(control)?;
-    let empty = control.join("empty.gitconfig");
-    std::fs::write(&empty, "")?;
-    let empty = external_path(&empty).to_string_lossy().into_owned();
-    Ok(BTreeMap::from([
-        ("GIT_CONFIG_GLOBAL".into(), empty.clone()),
-        ("GIT_CONFIG_SYSTEM".into(), empty),
-        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-    ]))
 }
 
 pub(super) fn scoped_git_environment(

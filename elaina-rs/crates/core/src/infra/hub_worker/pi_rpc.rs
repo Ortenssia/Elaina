@@ -5,10 +5,11 @@ use super::{
     connection::{native_id, text_content, WorkerConnection, HANDSHAKE},
     paths::{external_path, require_owned_native_path},
 };
+use crate::infra::loader::config::{ProviderApiType, ProviderConfig};
 use crate::interface::hub_worker::*;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
 use tokio::sync::oneshot;
 
 /// The extension a Pi launch loads explicitly (with automatic extensions
@@ -30,6 +31,112 @@ pub(crate) const PERMISSION_EXTENSION: &str = r#"export default function(pi) {
 const CONFIRM_TITLE: &str = "Stardust code permission";
 const ALLOW: &str = "allow-once";
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The provider id Pi's owned models file declares.
+pub(crate) const PROVIDER_ID: &str = "stardust-route";
+
+/// Pi's wire name for a Workbench provider API.
+pub(crate) fn wire(api: ProviderApiType) -> Result<&'static str> {
+    match api {
+        ProviderApiType::OpenaiChat => Ok("openai-completions"),
+        ProviderApiType::OpenaiResponses => Ok("openai-responses"),
+        ProviderApiType::Anthropic => Ok("anthropic-messages"),
+        _ => bail!("Pi supports OpenAI Chat, OpenAI Responses or Anthropic providers"),
+    }
+}
+
+/// Writes Pi's owned models and settings files for a provider login. The
+/// key stays in the environment (`$STARDUST_HARNESS_API_KEY`).
+pub(crate) fn write_provider_home(
+    home: &Path,
+    provider: &ProviderConfig,
+    model: &str,
+    timeout: u64,
+    native_shell: Option<&Path>,
+) -> Result<()> {
+    let models = json!({"providers": {PROVIDER_ID: {
+        "api": wire(provider.api_type)?,
+        "baseUrl": provider.base_url,
+        "apiKey": "$STARDUST_HARNESS_API_KEY",
+        "models": [{
+            "id": model, "name": model, "reasoning": true, "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 65536, "maxTokens": provider.max_tokens.clamp(1, 32768)
+        }]
+    }}});
+    std::fs::write(
+        home.join("models.json"),
+        serde_json::to_vec_pretty(&models)?,
+    )?;
+    let mut settings = json!({
+        "defaultProvider": PROVIDER_ID, "defaultModel": model,
+        "httpIdleTimeoutMs": timeout * 1000,
+        "retry": {"enabled": false, "provider": {"maxRetries": 0, "timeoutMs": timeout * 1000}},
+        "cacheWarming": {"enabled": false}, "enableInstallTelemetry": false,
+        "analytics": false, "defaultProjectTrust": "never"
+    });
+    if cfg!(windows) {
+        let shell = native_shell
+            .ok_or_else(|| anyhow!("Pi on Windows requires a verified native Git Bash shell"))?;
+        settings["shellPath"] = json!(external_path(shell));
+    }
+    std::fs::write(
+        home.join("settings.json"),
+        serde_json::to_vec_pretty(&settings)?,
+    )?;
+    Ok(())
+}
+
+/// The environment of a provider login: Pi reads its owned home, stays
+/// offline and finds the key where its models file points.
+pub(crate) fn provider_environment(home: &Path, key: &str) -> BTreeMap<String, String> {
+    let owned = |path: &Path| external_path(path).to_string_lossy().into_owned();
+    BTreeMap::from([
+        ("PI_CODING_AGENT_DIR".into(), owned(home)),
+        (
+            "PI_CODING_AGENT_SESSION_DIR".into(),
+            owned(&home.join("sessions")),
+        ),
+        ("PI_OFFLINE".into(), "1".into()),
+        ("PI_SKIP_VERSION_CHECK".into(), "1".into()),
+        ("PI_TELEMETRY".into(), "0".into()),
+        // Pi needs a nonempty key even for an unauthenticated local model;
+        // this public placeholder is no credential.
+        (
+            "STARDUST_HARNESS_API_KEY".into(),
+            if key.is_empty() {
+                "stardust-anonymous".into()
+            } else {
+                key.into()
+            },
+        ),
+    ])
+}
+
+pub(crate) fn provider_args(home: &Path, model: &str) -> Vec<OsString> {
+    vec![
+        "--provider".into(),
+        PROVIDER_ID.into(),
+        "--model".into(),
+        model.into(),
+        "--session-dir".into(),
+        external_path(&home.join("sessions")).into(),
+    ]
+}
+
+/// Arguments every Pi launch needs: the permission extension, written into
+/// the session's owned directory, and the session to resume.
+pub(crate) fn launch_args(directory: &Path, resume: Option<&str>) -> Result<Vec<OsString>> {
+    std::fs::create_dir_all(directory)?;
+    let extension = directory.join("stardust-permissions.ts");
+    std::fs::write(&extension, PERMISSION_EXTENSION)?;
+    let mut args: Vec<OsString> = vec!["-e".into(), external_path(&extension).into()];
+    if let Some(session) = resume {
+        args.push("--session".into());
+        args.push(external_path(&Path::new(session).canonicalize()?).into());
+    }
+    Ok(args)
+}
 
 pub(super) async fn configure(this: &WorkerConnection, launch: &WorkerLaunch) -> Result<()> {
     let WorkerProtocol::PiRpc {

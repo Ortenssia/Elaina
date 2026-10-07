@@ -92,7 +92,7 @@ impl StardustCodeHarness {
             });
         }
         let installed = self.installed(plugin)?;
-        let version = installed.toolchain.validate().await?;
+        let version = installer::validate(&installed.toolchain).await?;
         let directory = self
             .root
             .join("Data/Runtime/Stardust/code/probes")
@@ -154,7 +154,7 @@ impl CodeHarnessPort for StardustCodeHarness {
                     selection.node_executable.as_deref(),
                     selection.npm_executable.as_deref(),
                 )?;
-                let version = toolchain.validate().await?;
+                let version = installer::validate(&toolchain).await?;
                 let directory = self.root.join("Data/Runtime/Stardust/code/toolchain");
                 std::fs::create_dir_all(&directory)?;
                 let npm = installer::bounded_command(
@@ -302,7 +302,7 @@ impl CodeHarnessPort for StardustCodeHarness {
                 None
             } else {
                 let package = self.installed(&launch.plugin)?;
-                package.toolchain.validate().await?;
+                installer::validate(&package.toolchain).await?;
                 Some(package)
             };
             let connection = driver::CodeConnection::open(

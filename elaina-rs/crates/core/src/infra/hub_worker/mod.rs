@@ -3,13 +3,16 @@
 //! process whose whole tree ends with the session.
 mod acp;
 mod connection;
+pub mod detect;
 pub mod fixture;
+pub mod installer;
+pub mod launch;
 pub(crate) mod paths;
-mod pi_rpc;
+pub(crate) mod pi_rpc;
+pub(crate) mod platform;
 pub mod presets;
 pub(crate) mod process;
 
-pub(crate) use pi_rpc::PERMISSION_EXTENSION as PI_PERMISSION_EXTENSION;
 
 use crate::interface::hub_worker::{
     WorkerCommand, WorkerLaunch, WorkerObserver, WorkerPort, WorkerSession,

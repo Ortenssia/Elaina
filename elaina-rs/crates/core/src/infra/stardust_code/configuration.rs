@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     infra::{
-        hub_worker::{paths::external_path, PI_PERMISSION_EXTENSION},
+        hub_worker::{paths::external_path, pi_rpc},
         loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig},
     },
     interface::{hub_worker::*, stardust_code::*},
@@ -16,7 +16,6 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-use tokio::process::Command;
 
 pub(super) struct Captured {
     pub route: CodeModelRoute,
@@ -113,94 +112,15 @@ pub(super) fn probe_capture() -> Captured {
     }
 }
 
-pub(super) fn selected_runtime_path(node: &Path, ambient: &str) -> Result<String> {
-    let directory = node
-        .parent()
-        .ok_or_else(|| anyhow!("Selected managed Node executable has no parent directory"))?;
-    let paths = std::iter::once(external_path(directory))
-        .chain(std::env::split_paths(ambient).filter(|path| !path.as_os_str().is_empty()));
-    std::env::join_paths(paths)?
-        .into_string()
-        .map_err(|_| anyhow!("Selected managed runtime PATH must be representable"))
-}
+pub(super) use crate::infra::hub_worker::platform::selected_runtime_path;
+/// The Git Bash Pi needs on Windows, probed in the workspace's control area.
 #[cfg(windows)]
 pub(super) async fn discover_native_git_bash(root: &Path, node: &Path) -> Result<PathBuf> {
-    use super::{installer::bounded_command, worktree::isolated_git_environment};
-    use std::time::Duration;
-    let control = root.join("Data/Runtime/Stardust/code/git-control/shell-probe");
-    std::fs::create_dir_all(&control)?;
-    let mut env = essential_env(&control);
-    env.extend(isolated_git_environment(&control)?);
-    env.insert(
-        "PATH".into(),
-        selected_runtime_path(node, env.get("PATH").map_or("", String::as_str))?,
-    );
-    let mut git = Command::new("git");
-    git.arg("--exec-path")
-        .current_dir(external_path(&control))
-        .env_clear()
-        .envs(&env);
-    let exec = bounded_command(&mut git, Duration::from_secs(10)).await?;
-    let exec = Path::new(exec.trim());
-    if !exec.is_absolute() {
-        bail!("Native Git did not report an absolute executable directory");
-    }
-    let exec = exec.canonicalize()?;
-    let libexec = exec
-        .parent()
-        .ok_or_else(|| anyhow!("Native Git executable directory is incomplete"))?;
-    let architecture = libexec
-        .parent()
-        .ok_or_else(|| anyhow!("Native Git installation is incomplete"))?;
-    if exec.file_name().and_then(|s| s.to_str()) != Some("git-core")
-        || libexec.file_name().and_then(|s| s.to_str()) != Some("libexec")
-        || !matches!(
-            architecture.file_name().and_then(|s| s.to_str()),
-            Some("mingw32" | "mingw64")
-        )
-    {
-        bail!("Pi on Windows requires a native Git for Windows installation with Git Bash; the discovered Git layout is unsupported");
-    }
-    let installation = architecture
-        .parent()
-        .ok_or_else(|| anyhow!("Native Git installation root is unavailable"))?
-        .canonicalize()?;
-    let bash = installation
-        .join("bin/bash.exe")
-        .canonicalize()
-        .map_err(|_| {
-            anyhow!("Pi on Windows requires the existing Git installation's bin/bash.exe")
-        })?;
-    if !bash.is_file() || !bash.starts_with(&installation) {
-        bail!(
-            "Native Git Bash must be an existing executable inside the discovered Git installation"
-        );
-    }
-    let node = external_path(node).to_string_lossy().replace('\\', "/");
-    let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-    let script = format!(
-        "printf 'stardust-native-shell:%s\\n' \"$OSTYPE\"; {} -e {}",
-        quote(&node),
-        quote("console.log('stardust-native-node:'+process.platform)")
-    );
-    let mut probe = Command::new(external_path(&bash));
-    probe
-        .args(["--noprofile", "--norc", "-c"])
-        .arg(script)
-        .current_dir(external_path(&control))
-        .env_clear()
-        .envs(env);
-    let report = bounded_command(&mut probe, Duration::from_secs(10)).await?;
-    if !report
-        .lines()
-        .any(|line| line == "stardust-native-shell:msys")
-        || !report
-            .lines()
-            .any(|line| line == "stardust-native-node:win32")
-    {
-        bail!("Discovered Git Bash did not execute the selected native Windows Node runtime");
-    }
-    Ok(bash)
+    crate::infra::hub_worker::platform::discover_native_git_bash(
+        &root.join("Data/Runtime/Stardust/code/git-control/shell-probe"),
+        node,
+    )
+    .await
 }
 pub(super) fn command(
     root: &Path,
@@ -265,42 +185,14 @@ pub(super) fn command(
         match launch.plugin.kind {
             CodeHarnessKind::PiRpc => {
                 let installed = installed.ok_or_else(|| anyhow!("Pi is not installed"))?;
-                let models = json!({"providers":{"stardust-route":{"api":captured.wire,"baseUrl":captured.provider.base_url,"apiKey":"$STARDUST_HARNESS_API_KEY","models":[{"id":captured.route.model,"name":captured.route.model,"reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":65536,"maxTokens":captured.provider.max_tokens.clamp(1,32768)}]}}});
-                std::fs::write(
-                    home.join("models.json"),
-                    serde_json::to_vec_pretty(&models)?,
+                pi_rpc::write_provider_home(
+                    &home,
+                    &captured.provider,
+                    &captured.route.model,
+                    captured.timeout,
+                    native_shell,
                 )?;
-                let settings = json!({"defaultProvider":"stardust-route","defaultModel":captured.route.model,"httpIdleTimeoutMs":captured.timeout*1000,"retry":{"enabled":false,"provider":{"maxRetries":0,"timeoutMs":captured.timeout*1000}},"cacheWarming":{"enabled":false},"enableInstallTelemetry":false,"analytics":false,"defaultProjectTrust":"never"});
-                #[cfg(windows)]
-                let settings = {
-                    let mut settings = settings;
-                    let shell = native_shell.ok_or_else(|| {
-                        anyhow!("Pi on Windows requires a verified native Git Bash shell")
-                    })?;
-                    settings["shellPath"] = json!(external_path(shell));
-                    settings
-                };
-                #[cfg(not(windows))]
-                let _ = native_shell;
-                std::fs::write(
-                    home.join("settings.json"),
-                    serde_json::to_vec_pretty(&settings)?,
-                )?;
-                let extension = directory.join("stardust-permissions.ts");
-                std::fs::write(&extension, PI_PERMISSION_EXTENSION)?;
-                env.insert(
-                    "PI_CODING_AGENT_DIR".into(),
-                    external_path(&home).to_string_lossy().into(),
-                );
-                env.insert(
-                    "PI_CODING_AGENT_SESSION_DIR".into(),
-                    external_path(&home.join("sessions"))
-                        .to_string_lossy()
-                        .into(),
-                );
-                env.insert("PI_OFFLINE".into(), "1".into());
-                env.insert("PI_SKIP_VERSION_CHECK".into(), "1".into());
-                env.insert("PI_TELEMETRY".into(), "0".into());
+                env.extend(pi_rpc::provider_environment(&home, &captured.provider.api_key));
                 let mut args: Vec<OsString> = vec![external_path(&installed.entry).into()];
                 args.extend(
                     ["--mode", "rpc", "--provider", "stardust-route", "--model"]
@@ -314,11 +206,10 @@ pub(super) fn command(
                         "--no-skills",
                         "--no-prompt-templates",
                         "--no-themes",
-                        "-e",
                     ]
                     .map(OsString::from),
                 );
-                args.push(external_path(&extension).into());
+                args.extend(pi_rpc::launch_args(&directory, None)?);
                 args.push("--session-dir".into());
                 args.push(external_path(&home.join("sessions")).into());
                 if !launch.plugin.config.project_resources {
@@ -511,9 +402,9 @@ mod tests {
     use super::*;
     #[test]
     fn configuration_has_no_literal_key() {
-        assert!(PI_PERMISSION_EXTENSION.contains("ctx.ui.confirm"));
-        assert!(PI_PERMISSION_EXTENSION.contains("powershell"));
-        assert!(PI_PERMISSION_EXTENSION.contains("unknown tool"));
+        assert!(pi_rpc::PERMISSION_EXTENSION.contains("ctx.ui.confirm"));
+        assert!(pi_rpc::PERMISSION_EXTENSION.contains("powershell"));
+        assert!(pi_rpc::PERMISSION_EXTENSION.contains("unknown tool"));
     }
     #[test]
     fn managed_process_paths_and_git_scope_are_owned() {

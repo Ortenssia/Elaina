@@ -448,7 +448,7 @@ async fn turn_with_identity(
 async fn verify(root: &Path) -> Result<Value> {
     let assets=PathBuf::from(std::env::var_os("ELAINA_CODE_HARNESS_FIXTURE_ROOT").ok_or_else(||anyhow!("ELAINA_CODE_HARNESS_FIXTURE_ROOT must identify actual pinned package installations"))?).canonicalize()?;
     let toolchain = Toolchain::discover(None, None)?;
-    let node = toolchain.validate().await?;
+    let node = installer::validate(&toolchain).await?;
     let model = LocalModel::new(&toolchain.node).await?;
     let mut captured = configuration::probe_capture();
     captured.route = CodeModelRoute {
