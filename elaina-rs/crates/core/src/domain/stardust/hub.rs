@@ -49,6 +49,12 @@ pub fn valid_identifier(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_IDENTIFIER_BYTES && id.chars().all(|c| c.is_ascii_graphic())
 }
 
+/// An id a worker chose (a native session, request or option id): one
+/// bounded line. Pi's session id is a file path and may hold spaces.
+pub fn valid_native_id(id: &str, max: usize) -> bool {
+    !id.trim().is_empty() && id.len() <= max && !id.chars().any(char::is_control)
+}
+
 fn require_identifier(id: &str, what: &str) -> Result<()> {
     if !valid_identifier(id) {
         return Err(invalid(&format!("无效的{what}标识")));
@@ -203,6 +209,14 @@ pub enum HubRunStatus {
     Cancelled,
     Interrupted,
 }
+
+/// Runs that hold or wait for a worker.
+pub const ACTIVE_RUN_STATUSES: [HubRunStatus; 4] = [
+    HubRunStatus::Queued,
+    HubRunStatus::Starting,
+    HubRunStatus::Running,
+    HubRunStatus::Waiting,
+];
 
 const RUN_STATUSES: [(HubRunStatus, &str); 8] = [
     (HubRunStatus::Queued, "queued"),
@@ -359,8 +373,14 @@ impl HubRun {
                 "Only failed or interrupted hub runs carry an error".into(),
             ));
         }
+        if after
+            .native_session_id
+            .as_deref()
+            .is_some_and(|id| !valid_native_id(id, MAX_PATH_BYTES))
+        {
+            return Err(invalid("无效的原生会话标识"));
+        }
         for (value, what) in [
-            (&after.native_session_id, "原生会话"),
             (&after.process_generation, "进程代"),
             (&after.current_turn_id, "轮次"),
         ] {
@@ -377,6 +397,8 @@ impl HubRun {
 pub enum HubToolOutcome {
     Succeeded,
     Failed,
+    /// A permission gate refused the call before it ran.
+    Denied,
     /// The worker never reported how the call ended.
     Unknown,
 }
@@ -602,7 +624,9 @@ impl HubInboxDraft {
         require_identifier(&self.turn_id, "轮次")?;
         require_identifier(&self.process_generation, "进程代")?;
         if let HubNativeRequestId::String(id) = &self.request_id {
-            require_identifier(id, "请求")?;
+            if !valid_native_id(id, MAX_IDENTIFIER_BYTES) {
+                return Err(invalid("无效的请求标识"));
+            }
         }
         let request = &self.request;
         if !label(&request.title, MAX_LABEL_BYTES)
@@ -614,7 +638,7 @@ impl HubInboxDraft {
         }
         let mut ids = std::collections::HashSet::new();
         for option in &request.options {
-            if !valid_identifier(&option.id)
+            if !valid_native_id(&option.id, MAX_IDENTIFIER_BYTES)
                 || !ids.insert(option.id.as_str())
                 || !label(&option.name, MAX_LABEL_BYTES)
                 || option.kind.len() > 64

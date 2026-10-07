@@ -569,6 +569,23 @@ impl PostgresWorkbenchRepository {
         run_from_row(&row)
     }
 
+    /// Runs in any of `statuses`, oldest first.
+    pub fn hub_runs_with_status(&self, statuses: &[HubRunStatus]) -> Result<Vec<HubRun>> {
+        let names: Vec<&str> = statuses.iter().map(|status| status.as_str()).collect();
+        let mut connection = self.database.connection()?;
+        connection
+            .query(
+                &format!(
+                    "SELECT {RUN_COLUMNS} FROM workbench_hub_runs WHERE status=ANY($1)
+                     ORDER BY created_at,id"
+                ),
+                &[&names],
+            )?
+            .iter()
+            .map(run_from_row)
+            .collect()
+    }
+
     /// A task's runs, first attempt first.
     pub fn hub_runs(&self, task_id: &str) -> Result<Vec<HubRun>> {
         let mut connection = self.database.connection()?;
@@ -803,6 +820,20 @@ impl PostgresWorkbenchRepository {
         let marked = lock_item(&mut tx, id)?;
         tx.commit()?;
         Ok(marked)
+    }
+
+    pub fn hub_inbox_item(&self, id: &str) -> Result<HubInboxItem> {
+        let mut connection = self.database.connection()?;
+        let row = connection
+            .query_opt(
+                &format!(
+                    "SELECT {INBOX_COLUMNS} FROM workbench_hub_inbox i
+                     JOIN workbench_hub_runs r ON r.id=i.run_id WHERE i.id=$1"
+                ),
+                &[&id],
+            )?
+            .ok_or_else(|| missing("收件", id))?;
+        item_from_row(&row)
     }
 
     /// Every pending item across runs, oldest first.

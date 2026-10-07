@@ -714,6 +714,16 @@ Progress:
   merge into checked-out and other branches, conflict, refusal over local
   edits, removal, shell runner); both builds warning-free; deploy; the
   smoke (first run hit the known DeepSeek Harness timeout, rerun passed).
+- (b) done 2026-10-07, `feat(workbench): add the Coding Hub service`:
+  `service/stardust/hub/` (plugins, tasks, runs) with the queue, sessions,
+  transcript (text streams as `hub_run_text` deltas), inbox, checks,
+  follow-ups, resume, merge and discard; `workbench.hub` config
+  (`maxParallelRuns` 2, `turnTimeoutMinutes` 60); domain `denied` outcome
+  and looser checks for worker-chosen ids (a Pi session id is a path);
+  repository lookups by status and inbox item. Follow-up turns start at
+  once and do not wait for a queue slot. Verified: 745 `elaina-core` tests
+  (new: six service tests over a fake port, real Git and PostgreSQL,
+  stable over three runs); both builds warning-free; deploy; the smoke.
 
 Result: pending.
 

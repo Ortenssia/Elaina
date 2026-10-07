@@ -16,6 +16,7 @@ pub struct StardustWorkbenchConfig {
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
     pub code: StardustCodeDefaults,
+    pub hub: StardustHubDefaults,
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
@@ -38,6 +39,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             #[serde(rename = "agent")]
             _retired_agent: serde::de::IgnoredAny,
             code: StardustCodeDefaults,
+            hub: StardustHubDefaults,
             #[serde(default, deserialize_with = "present_catalog")]
             chat_workspaces: Option<AssistantCatalog>,
             #[serde(default, deserialize_with = "present_catalog")]
@@ -69,6 +71,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             translation: wire.translation,
             drawing: wire.drawing,
             code: wire.code,
+            hub: wire.hub,
             legacy_chat_workspaces,
             legacy_drawing_workspaces,
         })
@@ -81,6 +84,22 @@ pub struct StardustCodeDefaults {
     pub default_plugin_id: String,
     pub default_model: Option<CodeModelRoute>,
     pub default_reasoning: Option<String>,
+}
+
+/// How many Coding Hub runs work at once, and how long one turn may take.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustHubDefaults {
+    pub max_parallel_runs: u8,
+    pub turn_timeout_minutes: u32,
+}
+impl Default for StardustHubDefaults {
+    fn default() -> Self {
+        Self {
+            max_parallel_runs: 2,
+            turn_timeout_minutes: 60,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -218,7 +237,6 @@ impl StardustWorkbenchConfig {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,7 +303,10 @@ mod tests {
             "agent": {"defaultModel": {"provider": "fixture", "model": "agent"}}
         }))
         .unwrap();
-        assert!(serde_json::to_value(retired).unwrap().get("agent").is_none());
+        assert!(serde_json::to_value(retired)
+            .unwrap()
+            .get("agent")
+            .is_none());
         config.code.default_model = Some(CodeModelRoute {
             provider: "fixture".into(),
             model: "code".into(),
