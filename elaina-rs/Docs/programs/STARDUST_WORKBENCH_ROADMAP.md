@@ -622,125 +622,86 @@ Rollback/follow-up risks:
 - Migrations only add tables until step 5 deletes the Code workspace,
   whose live store is empty.
 
-### 0.6 Step 3: Worker Plugins
+### 0.6 Step 4: Hub Service And Protocol
 
-Status: complete (2026-10-07).
+Status: in progress (2026-10-07).
 
-Scope: worker manifests, the four presets, custom ACP plugins, plugin state
-in PostgreSQL, detection, managed installs, both login modes and the preset
-check. No hub service, protocol or UI (steps 4 and 5).
-
-Layering (the concrete conflict the plan asked about): `service` may not
-import `plugin`, and the hub service needs manifests. The worker section is
-therefore an `interface` type, `WorkerManifest`, which `PluginManifest`
-embeds as an optional `worker` field and validates; presets are files in
-`PluginManifest` format that `infra` reads. One schema, no second system.
-`scan_plugins` skips manifests with a worker section: the hub owns them.
+Scope: the hub service over steps 1–3 and its settings protocol. No UI
+(step 5); the Code workspace still runs beside it.
 
 Design:
 
-- `WorkerManifest`: protocol; arguments; a program source — a pinned npm
-  install (package, version, integrity, entry, accepted Node versions), a
-  command found on `PATH` with its tested version range, or (custom only)
-  an absolute executable; login modes; features (resume, model choice,
-  reasoning); settings the UI renders, limited to `model` and `reasoning`.
-- Presets (D3): Pi 1.0.0 (already verified by the smoke), Claude Code
-  through `claude-agent-acp` 0.86.0, Codex through `codex-acp` 2.1.1, Gemini
-  CLI 0.62.0 (`gemini --acp`). Provider login is declared only where the
-  agent documents it: Pi (its models file) and Claude Code
-  (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`). Codex has
-  no documented model variable and Gemini CLI needs its own settings file
-  for key auth, so both start with their own login only.
-- Own login passes the user's home and configuration directories and no
-  credential variables; provider login uses an owned home with the
-  selected Workbench provider in the declared variables. Custom plugins are
-  ACP executables with the old custom rules (absolute path, no shell, no
-  credential arguments, ordinary variable names).
-- Storage: migration 0017 `workbench_hub_worker_plugins` (preset rows hold
-  state only; custom rows also hold name and manifest; enabled, login,
-  settings, installation and last probe). Domain types and repository in
-  the hub modules.
-- `infra/hub_worker`: the installer moves here and takes a pin (the Code
-  workspace passes its own pins until step 5); detection resolves a managed
-  install, a `PATH` command or a custom executable and reports
-  `supported`, `degraded` (untested version or custom) or `unsupported`;
-  launch preparation turns manifest, login and settings into a
-  `WorkerLaunch`. The Windows Git Bash probe and the Git environment helper
-  it needs move here too; worktrees still move in step 4.
-- The preset check (`--hub-worker-preset-check`, debug only): install each
-  pin into the runtime root's `Plugins/HubWorkers`, detect it, then
-  handshake (ACP `initialize`; Pi `get_state` against an unreachable
-  loopback provider) without model calls. It downloads about 800 MB
-  unpacked (Codex's Windows binary alone is 450 MB), so it runs only with
-  the user's explicit permission.
+- Git (`infra/hub_worker/worktree.rs`, moved from the Code workspace with
+  its area and branch prefix as parameters; the workspace keeps thin
+  wrappers): one worktree per run under `Data/Runtime/Stardust/hub/worktrees`
+  on branch `stardust/hub/<run>`; a resumed run continues in the worktree
+  it resumes. A snapshot writes the worktree (committed, uncommitted and
+  untracked files, honoring `.gitignore`) through a temporary index into a
+  commit object without touching the worker's index or branch, and yields
+  the diff statistics against the base commit.
+- Merge, only on the user's action: `git merge-tree` combines the base
+  branch tip with the snapshot in memory; conflicts are reported with their
+  files and nothing changes; otherwise one squash commit (the task title,
+  authored with the user's Git identity) lands on the base branch. If the
+  branch is checked out, that checkout fast-forwards with `git merge
+  --ff-only`, which refuses rather than overwrite local changes; otherwise
+  the ref moves by compare-and-swap. Nothing is stashed or reset; hooks
+  stay disabled. Done or discarded tasks remove their worktrees and branches.
+- Runs: a run waits `queued` until a slot frees (`workbench.hub.
+  maxParallelRuns`, default 2); launching resolves the plugin's program,
+  login and settings into a launch (Pi on Windows gets the Git Bash probe),
+  records the process generation and sends the goal. Worker events become
+  transcript events; permission requests become inbox items bound to the
+  process and turn; answers reach the live session or are marked
+  undelivered; an exit fails the run. A settled run keeps its process for
+  follow-up turns (interactive mode) and resumes its native session once
+  the process is gone; after each settled turn the hub records the
+  worker's closing text, the snapshot's diff and the acceptance commands'
+  output (run in the worktree through the platform shell, bounded output,
+  `workbench.hub.turnTimeoutMinutes` per turn). Cancel stops the turn and
+  the process. Startup runs `recover_hub`.
+- Plugins: presets and custom plugins merged with their stored state; save
+  a choice (checked against the manifest), install or remove a pin, probe
+  (detection, plus an ACP `initialize` that records resume support).
+- Protocol: read scopes `stardust_hub_tasks`, `stardust_hub_task`,
+  `stardust_hub_run_events`, `stardust_hub_inbox`, `stardust_hub_workers`;
+  `stardust_hub_*` actions for tasks, runs, answers, checks, merge, discard
+  and plugins; workspace events `hub_task`, `hub_run`, `hub_run_event`,
+  `hub_inbox`, `hub_worker`. Plugin choices, installs, run starts, answers
+  and merges are audited in the settings layer, as tool decisions are.
+  `BACKEND_PROTOCOL.md` records them; the Web settings type carries
+  `workbench.hub`.
 
-Commits: (a) manifests, presets and storage; (b) installer, detection and
-launch preparation; (c) the preset check and its recorded run.
+Commits: (a) worktree, snapshot, merge and acceptance helpers; (b) the
+hub service; (c) protocol, composition, recovery and the smoke.
 
-Verification: manifest and preset validation tests; repository tests on
-isolated schemas; detection tests (fake `PATH` commands, version ranges,
-managed installs from fixtures); launch tests for both login modes and
-both protocols; the remaining Code tests; `cargo check --workspace
---tests`; all `elaina-core` tests; deploy; the smoke; the preset check.
+Verification: Git tests on temporary repositories (prepare, snapshot of
+uncommitted and untracked work, clean merge into a checked-out and a
+not-checked-out branch, conflict, refusal over conflicting local edits,
+removal); service tests with an in-process fake worker port (queue limit,
+events, inbox answers and stale answers, cancel, follow-up, resume after
+exit, settle results, merge and discard, recovery); `cargo check
+--workspace --tests`; all `elaina-core` tests; Web build; deploy; the smoke
+with two parallel fixture workers on a temporary repository (allowed edit,
+denied edit, merge, conflict, discard).
 
-Affected surfaces: `interface/hub_worker.rs`, `plugin/{manifest,runtime}.rs`,
-`domain/stardust/hub.rs`, migration 0017, `postgres_workbench/`,
-`infra/hub_worker/`, `infra/stardust_code/{installer,configuration}.rs`,
-`ops/`, the Tauri flag.
+Affected surfaces: `infra/hub_worker/{worktree,platform}.rs`,
+`infra/stardust_code/worktree.rs`, `domain/stardust/hub.rs`,
+`postgres_workbench/hub.rs`, `service/stardust/hub/`, `runtime/`,
+`infra/loader/config/workbench.rs`, `Web/src/Service/tts.ts`, `ops/`,
+`Docs/reference/BACKEND_PROTOCOL.md`.
 
-Path/OS compatibility check: `PATH` detection follows the existing
-Windows suffix rules (`.exe`, `.cmd`); Windows npm shims run through the
-standard library's batch handling; Git Bash stays Windows only.
+Path/OS compatibility check: acceptance commands run through `cmd /d /s
+/c` on Windows and `/bin/sh -c` elsewhere; worktree and managed paths join
+one component at a time; Git Bash stays Windows only.
 
-Startup sync plan: deploy after (a) and (b); (c) changes no app behavior.
+Startup sync plan: deploy after (a), (b) and (c).
 
-Rollback/follow-up risks: the presets' provider and resume behavior is
-unexercised until real runs in step 4 and daily use; pins change only with
-a recorded preset check.
+Rollback/follow-up risks: merging writes to the user's repository; the
+design above never discards local changes, and the smoke proves it on a
+temporary repository only.
 
-Progress:
-
-- (a) done 2026-10-07, `feat(workbench): add worker plugin manifests and
-  presets`: interface manifest types, the `worker` field and scan skip,
-  four preset files, domain choice and state types, migration 0017 and
-  `postgres_workbench/hub_workers.rs`. Refined: features such as resume
-  come from the handshake (ACP advertises them), not manifest claims; the
-  manifest declares only its settings. Verified: 724 `elaina-core` tests
-  (new: manifest, preset, choice and repository tests); deploy; the smoke;
-  the live database at 0017.
-- (b) done 2026-10-07, `feat(workbench): install, detect and launch worker
-  plugins`: the installer moved to `infra/hub_worker` and takes a pin
-  (Node versions checked per pin); `detect` resolves a managed install, a
-  `PATH` command (version from its npm package or version arguments) or a
-  custom executable; `launch` builds both login modes (own: home and
-  configuration directories only; provider: owned home, declared
-  variables, Pi's models file); `platform` holds the Git environment,
-  managed `PATH` and Git Bash probe. The Code workspace writes Pi's home
-  through the same helpers. Verified: 732 `elaina-core` tests (new:
-  installer, detection, launch); both builds warning-free; deploy; the
-  smoke with real Pi runs.
-- (c) command done 2026-10-07, `feat(workbench): add the worker preset
-  check`: `ops/hub_worker_presets.rs` behind `--hub-worker-preset-check
-  [id ...]`; the ACP handshake now reports what the agent advertises
-  (resume, load, close, login methods). Verified: 733 `elaina-core` tests;
-  both builds warning-free; deploy; the smoke. The run itself waits for the
-  user's permission to download the packages.
-
-Result (2026-10-07):
-
-- The user approved the download; `--hub-worker-preset-check` passed for
-  all four pins (installed, detected as managed and `supported`,
-  handshake complete, no model call): Pi 1.0.0 (state and session file,
-  99 s); Claude Code adapter 0.86.0 (resume, load, close; no login methods
-  advertised, 174 s); Codex adapter 2.1.1 (resume, load, close; `api-key`,
-  `chat-gpt`, 152 s); Gemini CLI 0.62.0 (load only; `oauth-personal`,
-  `gemini-api-key`, `vertex-ai`, `gateway`, 116 s).
-- The installs stay in `E:\Elaina\Plugins\HubWorkers` (about 1.3 GB with
-  each plugin's npm cache) so the hub needs no second download.
-- Follow-ups for step 4: managed paths join `Plugins/HubWorkers` with a
-  forward slash (Windows accepts it, but stored paths should use one
-  separator); a waiting Gemini resume uses `session/load`.
-- Startup sync result: deployed with (c).
+Result: pending.
 
 ## Friction Log
 

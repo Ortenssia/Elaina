@@ -2637,3 +2637,123 @@ Result (2026-10-07):
   through the mapper).
 - Startup sync result: deployed.
 - Commit: `feat(workbench): add the coding worker port and adapters`.
+
+### 0.6 Step 3: Worker Plugins
+
+Status: complete (2026-10-07).
+
+Scope: worker manifests, the four presets, custom ACP plugins, plugin state
+in PostgreSQL, detection, managed installs, both login modes and the preset
+check. No hub service, protocol or UI (steps 4 and 5).
+
+Layering (the concrete conflict the plan asked about): `service` may not
+import `plugin`, and the hub service needs manifests. The worker section is
+therefore an `interface` type, `WorkerManifest`, which `PluginManifest`
+embeds as an optional `worker` field and validates; presets are files in
+`PluginManifest` format that `infra` reads. One schema, no second system.
+`scan_plugins` skips manifests with a worker section: the hub owns them.
+
+Design:
+
+- `WorkerManifest`: protocol; arguments; a program source — a pinned npm
+  install (package, version, integrity, entry, accepted Node versions), a
+  command found on `PATH` with its tested version range, or (custom only)
+  an absolute executable; login modes; features (resume, model choice,
+  reasoning); settings the UI renders, limited to `model` and `reasoning`.
+- Presets (D3): Pi 1.0.0 (already verified by the smoke), Claude Code
+  through `claude-agent-acp` 0.86.0, Codex through `codex-acp` 2.1.1, Gemini
+  CLI 0.62.0 (`gemini --acp`). Provider login is declared only where the
+  agent documents it: Pi (its models file) and Claude Code
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`). Codex has
+  no documented model variable and Gemini CLI needs its own settings file
+  for key auth, so both start with their own login only.
+- Own login passes the user's home and configuration directories and no
+  credential variables; provider login uses an owned home with the
+  selected Workbench provider in the declared variables. Custom plugins are
+  ACP executables with the old custom rules (absolute path, no shell, no
+  credential arguments, ordinary variable names).
+- Storage: migration 0017 `workbench_hub_worker_plugins` (preset rows hold
+  state only; custom rows also hold name and manifest; enabled, login,
+  settings, installation and last probe). Domain types and repository in
+  the hub modules.
+- `infra/hub_worker`: the installer moves here and takes a pin (the Code
+  workspace passes its own pins until step 5); detection resolves a managed
+  install, a `PATH` command or a custom executable and reports
+  `supported`, `degraded` (untested version or custom) or `unsupported`;
+  launch preparation turns manifest, login and settings into a
+  `WorkerLaunch`. The Windows Git Bash probe and the Git environment helper
+  it needs move here too; worktrees still move in step 4.
+- The preset check (`--hub-worker-preset-check`, debug only): install each
+  pin into the runtime root's `Plugins/HubWorkers`, detect it, then
+  handshake (ACP `initialize`; Pi `get_state` against an unreachable
+  loopback provider) without model calls. It downloads about 800 MB
+  unpacked (Codex's Windows binary alone is 450 MB), so it runs only with
+  the user's explicit permission.
+
+Commits: (a) manifests, presets and storage; (b) installer, detection and
+launch preparation; (c) the preset check and its recorded run.
+
+Verification: manifest and preset validation tests; repository tests on
+isolated schemas; detection tests (fake `PATH` commands, version ranges,
+managed installs from fixtures); launch tests for both login modes and
+both protocols; the remaining Code tests; `cargo check --workspace
+--tests`; all `elaina-core` tests; deploy; the smoke; the preset check.
+
+Affected surfaces: `interface/hub_worker.rs`, `plugin/{manifest,runtime}.rs`,
+`domain/stardust/hub.rs`, migration 0017, `postgres_workbench/`,
+`infra/hub_worker/`, `infra/stardust_code/{installer,configuration}.rs`,
+`ops/`, the Tauri flag.
+
+Path/OS compatibility check: `PATH` detection follows the existing
+Windows suffix rules (`.exe`, `.cmd`); Windows npm shims run through the
+standard library's batch handling; Git Bash stays Windows only.
+
+Startup sync plan: deploy after (a) and (b); (c) changes no app behavior.
+
+Rollback/follow-up risks: the presets' provider and resume behavior is
+unexercised until real runs in step 4 and daily use; pins change only with
+a recorded preset check.
+
+Progress:
+
+- (a) done 2026-10-07, `feat(workbench): add worker plugin manifests and
+  presets`: interface manifest types, the `worker` field and scan skip,
+  four preset files, domain choice and state types, migration 0017 and
+  `postgres_workbench/hub_workers.rs`. Refined: features such as resume
+  come from the handshake (ACP advertises them), not manifest claims; the
+  manifest declares only its settings. Verified: 724 `elaina-core` tests
+  (new: manifest, preset, choice and repository tests); deploy; the smoke;
+  the live database at 0017.
+- (b) done 2026-10-07, `feat(workbench): install, detect and launch worker
+  plugins`: the installer moved to `infra/hub_worker` and takes a pin
+  (Node versions checked per pin); `detect` resolves a managed install, a
+  `PATH` command (version from its npm package or version arguments) or a
+  custom executable; `launch` builds both login modes (own: home and
+  configuration directories only; provider: owned home, declared
+  variables, Pi's models file); `platform` holds the Git environment,
+  managed `PATH` and Git Bash probe. The Code workspace writes Pi's home
+  through the same helpers. Verified: 732 `elaina-core` tests (new:
+  installer, detection, launch); both builds warning-free; deploy; the
+  smoke with real Pi runs.
+- (c) command done 2026-10-07, `feat(workbench): add the worker preset
+  check`: `ops/hub_worker_presets.rs` behind `--hub-worker-preset-check
+  [id ...]`; the ACP handshake now reports what the agent advertises
+  (resume, load, close, login methods). Verified: 733 `elaina-core` tests;
+  both builds warning-free; deploy; the smoke. The run itself waits for the
+  user's permission to download the packages.
+
+Result (2026-10-07):
+
+- The user approved the download; `--hub-worker-preset-check` passed for
+  all four pins (installed, detected as managed and `supported`,
+  handshake complete, no model call): Pi 1.0.0 (state and session file,
+  99 s); Claude Code adapter 0.86.0 (resume, load, close; no login methods
+  advertised, 174 s); Codex adapter 2.1.1 (resume, load, close; `api-key`,
+  `chat-gpt`, 152 s); Gemini CLI 0.62.0 (load only; `oauth-personal`,
+  `gemini-api-key`, `vertex-ai`, `gateway`, 116 s).
+- The installs stay in `E:\Elaina\Plugins\HubWorkers` (about 1.3 GB with
+  each plugin's npm cache) so the hub needs no second download.
+- Follow-ups for step 4: managed paths join `Plugins/HubWorkers` with a
+  forward slash (Windows accepts it, but stored paths should use one
+  separator); a waiting Gemini resume uses `session/load`.
+- Startup sync result: deployed with (c).
