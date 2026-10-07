@@ -2757,3 +2757,130 @@ Result (2026-10-07):
   forward slash (Windows accepts it, but stored paths should use one
   separator); a waiting Gemini resume uses `session/load`.
 - Startup sync result: deployed with (c).
+
+### 0.6 Step 4: Hub Service And Protocol
+
+Status: complete (2026-10-07).
+
+Scope: the hub service over steps 1–3 and its settings protocol. No UI
+(step 5); the Code workspace still runs beside it.
+
+Design:
+
+- Git (`infra/hub_worker/worktree.rs`, moved from the Code workspace with
+  its area and branch prefix as parameters; the workspace keeps thin
+  wrappers): one worktree per run under `Data/Runtime/Stardust/hub/worktrees`
+  on branch `stardust/hub/<run>`; a resumed run continues in the worktree
+  it resumes. A snapshot writes the worktree (committed, uncommitted and
+  untracked files, honoring `.gitignore`) through a temporary index into a
+  commit object without touching the worker's index or branch, and yields
+  the diff statistics against the base commit.
+- Merge, only on the user's action: `git merge-tree` combines the base
+  branch tip with the snapshot in memory; conflicts are reported with their
+  files and nothing changes; otherwise one squash commit (the task title,
+  authored with the user's Git identity) lands on the base branch. If the
+  branch is checked out, that checkout fast-forwards with `git merge
+  --ff-only`, which refuses rather than overwrite local changes; otherwise
+  the ref moves by compare-and-swap. Nothing is stashed or reset; hooks
+  stay disabled. Done or discarded tasks remove their worktrees and branches.
+- Runs: a run waits `queued` until a slot frees (`workbench.hub.
+  maxParallelRuns`, default 2); launching resolves the plugin's program,
+  login and settings into a launch (Pi on Windows gets the Git Bash probe),
+  records the process generation and sends the goal. Worker events become
+  transcript events; permission requests become inbox items bound to the
+  process and turn; answers reach the live session or are marked
+  undelivered; an exit fails the run. A settled run keeps its process for
+  follow-up turns (interactive mode) and resumes its native session once
+  the process is gone; after each settled turn the hub records the
+  worker's closing text, the snapshot's diff and the acceptance commands'
+  output (run in the worktree through the platform shell, bounded output,
+  `workbench.hub.turnTimeoutMinutes` per turn). Cancel stops the turn and
+  the process. Startup runs `recover_hub`.
+- Plugins: presets and custom plugins merged with their stored state; save
+  a choice (checked against the manifest), install or remove a pin, probe
+  (detection, plus an ACP `initialize` that records resume support).
+- Protocol: read scopes `stardust_hub_tasks`, `stardust_hub_task`,
+  `stardust_hub_run_events`, `stardust_hub_inbox`, `stardust_hub_workers`;
+  `stardust_hub_*` actions for tasks, runs, answers, checks, merge, discard
+  and plugins; workspace events `hub_task`, `hub_run`, `hub_run_event`,
+  `hub_inbox`, `hub_worker`. Plugin choices, installs, run starts, answers
+  and merges are audited in the settings layer, as tool decisions are.
+  `BACKEND_PROTOCOL.md` records them; the Web settings type carries
+  `workbench.hub`.
+
+Commits: (a) worktree, snapshot, merge and acceptance helpers; (b) the
+hub service; (c) protocol, composition, recovery and the smoke.
+
+Verification: Git tests on temporary repositories (prepare, snapshot of
+uncommitted and untracked work, clean merge into a checked-out and a
+not-checked-out branch, conflict, refusal over conflicting local edits,
+removal); service tests with an in-process fake worker port (queue limit,
+events, inbox answers and stale answers, cancel, follow-up, resume after
+exit, settle results, merge and discard, recovery); `cargo check
+--workspace --tests`; all `elaina-core` tests; Web build; deploy; the smoke
+with two parallel fixture workers on a temporary repository (allowed edit,
+denied edit, merge, conflict, discard).
+
+Affected surfaces: `infra/hub_worker/{worktree,platform}.rs`,
+`infra/stardust_code/worktree.rs`, `domain/stardust/hub.rs`,
+`postgres_workbench/hub.rs`, `service/stardust/hub/`, `runtime/`,
+`infra/loader/config/workbench.rs`, `Web/src/Service/tts.ts`, `ops/`,
+`Docs/reference/BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: acceptance commands run through `cmd /d /s
+/c` on Windows and `/bin/sh -c` elsewhere; worktree and managed paths join
+one component at a time; Git Bash stays Windows only.
+
+Startup sync plan: deploy after (a), (b) and (c).
+
+Rollback/follow-up risks: merging writes to the user's repository; the
+design above never discards local changes, and the smoke proves it on a
+temporary repository only.
+
+Progress:
+
+- (a) done 2026-10-07, `feat(workbench): add hub worktrees, snapshots and
+  merges`: `infra/hub_worker/worktree.rs` (moved; areas choose isolated or
+  user Git configuration, hooks always off), snapshot, squash merge,
+  removal and the user's Git identity; `platform` gains the shared
+  environments and the bounded shell runner. Refined: hub areas use the
+  user's Git configuration so line endings, filters (such as LFS) and
+  identity behave as in the user's own Git; the Code workspace keeps its
+  isolated one. Verified: 739 `elaina-core` tests (new: prepare, snapshot,
+  merge into checked-out and other branches, conflict, refusal over local
+  edits, removal, shell runner); both builds warning-free; deploy; the
+  smoke (first run hit the known DeepSeek Harness timeout, rerun passed).
+- (b) done 2026-10-07, `feat(workbench): add the Coding Hub service`:
+  `service/stardust/hub/` (plugins, tasks, runs) with the queue, sessions,
+  transcript (text streams as `hub_run_text` deltas), inbox, checks,
+  follow-ups, resume, merge and discard; `workbench.hub` config
+  (`maxParallelRuns` 2, `turnTimeoutMinutes` 60); domain `denied` outcome
+  and looser checks for worker-chosen ids (a Pi session id is a path);
+  repository lookups by status and inbox item. Follow-up turns start at
+  once and do not wait for a queue slot. Verified: 745 `elaina-core` tests
+  (new: six service tests over a fake port, real Git and PostgreSQL,
+  stable over three runs); both builds warning-free; deploy; the smoke.
+
+Result (2026-10-07):
+
+- (c) `feat(workbench): expose the Coding Hub over settings`: the hub is
+  composed with Workbench storage (recovery at startup);
+  `runtime/settings/hub.rs` serves 5 scopes and 15 actions and writes six
+  audit kinds; `BACKEND_PROTOCOL.md` 12.5 records scopes, actions, events
+  and rules; the Web settings type carries `workbench.hub`; the smoke part
+  `stardust_hub` drives this executable as a custom ACP plugin: two
+  parallel runs (allowed and denied edit), merge, nothing to merge,
+  conflict (`tracked.txt`) and two discards, with no hub branch left.
+- Problems: the Linux compatibility gate still named
+  `infra/stardust_code/process.rs`, moved in step 2; deploys since then
+  skipped the Web build (no Web change), so the gate first ran now. It now
+  checks `infra/hub_worker/process.rs` and the new shell runner.
+- Verified: `cargo check --workspace --tests`; 745 `elaina-core` tests;
+  Web build with all gates; deploy; the smoke (`ok: true`, first run).
+- Startup sync result: deployed; the live app composes the hub at start.
+- Follow-up `chore: ignore managed worker installations`: the root
+  `.gitignore` now ignores `Plugins/HubWorkers/` (the preset check's 1.3 GB)
+  and `Plugins/StardustCoding/`.
+- Commits: `feat(workbench): add hub worktrees, snapshots and merges`,
+  `feat(workbench): add the Coding Hub service`, `feat(workbench): expose
+  the Coding Hub over settings`.
