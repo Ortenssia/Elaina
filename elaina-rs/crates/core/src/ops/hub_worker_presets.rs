@@ -40,7 +40,7 @@ async fn check_one(root: &Path, id: &str) -> Result<Value> {
         .ok_or_else(|| AppError::Config(format!("Preset {id} has no pin")))?;
     let started = Instant::now();
     let toolchain = Toolchain::discover(None, None)?;
-    let managed = root.join("Plugins/HubWorkers").join(id);
+    let managed = root.join("Plugins").join("HubWorkers").join(id);
     let installed = install_package(&managed, pin, toolchain).await?;
     let search = std::env::var_os("PATH").unwrap_or_default();
     let detection = detect(manifest, &managed, &search).await;

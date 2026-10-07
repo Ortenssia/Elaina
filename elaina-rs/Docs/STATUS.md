@@ -49,8 +49,12 @@ This table is the authoritative list. A plan not listed here is historical.
   detached from the companion), 0.4.0 conversation core (topics, message
   tree and branches, `@` models, search and palette, usage, shortcuts) and
   0.5.0 tools (tool calls in chat, approvals and grants, plugin and MCP tool
-  sources, per-turn tool choice; the Agent workspace merged into chat).
-- **Next**: Workbench 0.6.0 Coding Hub.
+  sources, per-turn tool choice; the Agent workspace merged into chat) and
+  0.6.0 Coding Hub (tasks run by external coding agents in their own
+  worktrees, four pinned presets and custom ACP plugins, the Hub view in
+  place of the Code workspace, hub tools with a conductor assistant,
+  companion notices).
+- **Next**: Workbench 0.7.0 Knowledge.
 
 ## Paused
 

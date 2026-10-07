@@ -1,7 +1,7 @@
 # Stardust Workbench Roadmap
 
-Status: 0.3, 0.4 and 0.5 complete on main (2026-10-07; releases deferred by
-the user); 0.6 Coding Hub in progress.
+Status: 0.3, 0.4, 0.5 and 0.6 complete on main (2026-10-07; releases
+deferred by the user); next: 0.7 Knowledge.
 
 Route: Stardust Workbench (魔女工坊) from product version `0.2.0` to `1.0.0`.
 
@@ -465,6 +465,7 @@ the D3 decision are in the [0.6 plan record](#06-plan-coding-hub):
 - Hub: task dependency graphs, a dedicated reviewer agent, automatic retry on
   failed acceptance checks, spending and time budgets.
 - Quick-ask hosted by the desktop companion.
+- The desktop companion calling hub tools (it announces hub moments).
 - Serve hub operations to external MCP clients.
 - Resume Stardust Activities, including their PostgreSQL migration.
 
@@ -477,8 +478,8 @@ when this file nears its 800-line cap; all 0.3, 0.4 and 0.5 records and the
 
 ### 0.6 Plan: Coding Hub
 
-Status: planned (2026-10-07); 0.3–0.5 are complete on main, releases
-deferred by the user.
+Status: complete (2026-10-07; planned the same day, release deferred by
+the user).
 
 Baseline (inspected 2026-10-07):
 
@@ -685,6 +686,77 @@ Result (2026-10-07):
   wording reads on the desktop is for the user to judge.
 - Startup sync result: deployed.
 - Commit: `feat(workbench): announce Coding Hub moments on the companion`.
+
+### 0.6 Step 8: Acceptance
+
+Status: done (2026-10-07).
+
+Scope: a pass over every 0.6 bullet (the Coding Hub design and the 0.6
+plan) with current evidence, the gaps named, and the status docs.
+
+Baseline: steps 1–7 are complete. The roadmap status line and `STATUS.md`
+still call 0.6 in progress or next. The preset check still joins
+`Plugins/HubWorkers` with a forward slash (a step 3 follow-up the hub
+service fixed but the check did not). The Pi RPC adapter's last real-Pi
+turns ran in the Code workspace's smoke (step 3 (b)); the adapter has not
+changed since, but that smoke part is gone with the Code workspace.
+
+Design:
+
+- Re-run the whole verification once on the final tree: `cargo check
+  --workspace --tests`, all `elaina-core` tests, the Web build with all
+  gates, every Workbench suite, `check:lumos-ui`, knip, deploy, the smoke
+  and the live migration level.
+- Record each bullet with its evidence or the decision that replaced it,
+  and the gaps: no adapter emits a worker question yet; a real Pi run
+  through the hub and the three ACP presets' real turns are for daily use;
+  the companion announces but does not call hub tools (moved to the
+  post-1.0 backlog).
+- The preset check joins path components separately.
+- Roadmap status line and `STATUS.md`: 0.3–0.6 done on main, releases
+  deferred; next: 0.7 Knowledge. No version change.
+
+Verification: the commands above; the docs link check.
+
+Affected surfaces: this roadmap, `Docs/STATUS.md`,
+`ops/hub_worker_presets.rs`.
+
+Path/OS compatibility check: the preset check's managed directory is
+built from separate components.
+
+Startup sync plan: deploy the final tree before the smoke.
+
+Rollback/follow-up risks: none beyond those recorded by steps 1–7.
+
+Result (2026-10-07):
+
+- Hub: tasks, runs, the inbox (answers bound to run, process generation,
+  turn, request and revision), results with diff, acceptance output and
+  summary, merges only on approval with conflicts reported, follow-ups as
+  interactive mode, bounded transcripts and native sessions for resume
+  (steps 1 and 4 tests; smoke `stardust_hub`).
+- Workers: one Pi RPC and one ACP adapter behind the worker port with
+  normalized events; the `worker` section of `PluginManifest`; four pinned
+  presets (preset check, step 3), custom ACP plugins, both login modes,
+  platform helpers reporting support (steps 2–3; smoke `hub_worker`).
+- The Hub view replaced the Code workspace, deleted with DeepSeek Harness
+  (step 5); hub tools and the conductor preset (step 6, smoke
+  `hub_conductor`); companion notices (step 7). Enabling plugins, starting
+  runs and tool calls are audited; the view says workers run with the
+  user's permissions and a worktree is not a sandbox.
+- Gaps: no adapter emits a worker question yet; real Pi turns last ran in
+  step 3 (b)'s smoke (the adapter is unchanged since) and the hub has run
+  only the fixture agent, so real agents are for daily use; a failed check
+  goes back to a worker only as a follow-up the user or the conductor
+  writes; the companion announces but does not call hub tools (backlog).
+- Changed here: the preset check builds its managed path from separate
+  components; the roadmap status, backlog and `STATUS.md`.
+- Verified: `cargo check --workspace --tests` (warning-free library); 717
+  `elaina-core` tests; Web build with all gates; chat, resources, drawing,
+  hub, workbench, Lumos UI and provider setup suites; knip (no 0.6
+  findings); deploy; the smoke (`ok: true`); no migration after 0017.
+- Startup sync result: deployed. Commit: `chore(workbench): accept 0.6
+  Coding Hub`.
 
 ## Friction Log
 
