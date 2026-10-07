@@ -18,7 +18,7 @@ use crate::infra::database::postgres::{PgExecutor, PgTransaction};
 use crate::{AppError, Result};
 
 #[cfg(test)]
-mod fixtures;
+pub(super) mod fixtures;
 mod search;
 mod tools;
 mod tree;

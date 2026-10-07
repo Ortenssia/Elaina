@@ -935,6 +935,32 @@ revision pins member revisions (`{id, revision}`).
   was, and the system prompt then says that an excerpt is not by itself
   evidence that it answers the question.
 
+### 12.7. Workbench Backups
+
+Archives of the whole Workbench (`runtime/settings/backup.rs`; the format is
+owned by `postgres_workbench/backup.rs`).
+
+| `settings_write` action | Payload | Result |
+|---|---|---|
+| `stardust_backup_create` | `directory` (an absolute path to an existing directory) | `{path, createdAt, appVersion, tables, rows, blobs, blobBytes, archiveBytes}` |
+
+- The archive `elaina-workbench-<UTC yyyymmddThhmmssZ>.zip` holds
+  `tables/<table>.jsonl` (one `row_to_json` object per line, deflated),
+  `blobs/<sha256>` (each registered blob file, stored) and
+  `manifest.json`: `{format: "elaina-workbench-backup", version: 1,
+  appVersion, createdAt, migrations, tables: [{name, rows, sha256}],
+  blobs: [{hash, byteLen}], skipped}`. `migrations` lists every applied
+  migration id; `tables` is in restore order; `skipped` names the derived
+  `workbench_chunk_embeddings`, which the knowledge indexer rebuilds.
+- Every table and blob comes from one repeatable-read snapshot. A blob
+  release (deleting the resource or drawing that held its last reference)
+  waits for a running backup and fails after the 5 s lock timeout, so it
+  can be retried; each blob's bytes are checked against its hash and size
+  as they are copied.
+- The archive is written as `<name>.partial` and renamed when complete;
+  an existing file is never overwritten and a failed backup leaves
+  nothing behind.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

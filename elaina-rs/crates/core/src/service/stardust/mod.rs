@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod conversation;
 pub mod drawing;
 pub mod hub;

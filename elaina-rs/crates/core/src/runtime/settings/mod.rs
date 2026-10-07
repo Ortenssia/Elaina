@@ -11,6 +11,7 @@ use super::helpers::*;
 
 mod activity;
 mod agent_profiles;
+mod backup;
 mod character;
 pub(crate) mod config;
 mod conversation;

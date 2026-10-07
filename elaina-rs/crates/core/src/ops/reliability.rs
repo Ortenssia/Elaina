@@ -153,6 +153,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     let mut hub_conductor = Value::Null;
     #[cfg(not(debug_assertions))]
     let hub_conductor = Value::Null;
+    #[cfg(debug_assertions)]
+    let mut stardust_backup = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_backup = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -238,6 +242,8 @@ pub async fn run(quick: bool) -> Result<Value> {
                 stardust_hub = crate::ops::stardust_hub::run(&runtime, &_root.path).await?;
                 hub_conductor =
                     crate::ops::stardust_hub_conductor::run(&runtime, &_root.path).await?;
+                // Last, so the archive holds what the other smokes wrote.
+                stardust_backup = crate::ops::stardust_backup::run(&runtime, &_root.path).await?;
             }
         }
 
@@ -312,7 +318,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"hub_worker":hub_worker,"stardust_hub":stardust_hub,"hub_conductor":hub_conductor,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"hub_worker":hub_worker,"stardust_hub":stardust_hub,"hub_conductor":hub_conductor,"stardust_backup":stardust_backup,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
     )
 }
 

@@ -43,6 +43,8 @@ mod stardust_hub;
 mod stardust_hub_conductor;
 #[cfg(debug_assertions)]
 mod stardust_hub_worker;
+#[cfg(debug_assertions)]
+mod stardust_backup;
 
 #[cfg(debug_assertions)]
 pub mod hub_worker_presets;

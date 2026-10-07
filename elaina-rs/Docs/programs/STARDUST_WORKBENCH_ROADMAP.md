@@ -595,6 +595,83 @@ Rollback/follow-up risks:
 - A shortcut that another program holds stays unregistered and the
   settings say so.
 
+### 0.8 Step 1: Backup Archive
+
+Status: complete (2026-10-08).
+
+Scope: writing a Workbench backup archive to a chosen directory. Restore
+is step 2; the schedule and the settings view are step 3.
+
+Baseline: 21 `workbench_` tables; foreign keys form one cycle (topics'
+`selected_root_id` and messages' `topic_id`) and two self-references
+(messages' `parent_id` and `selected_child_id`, hub runs' `resume_of`);
+a CHECK requires an assistant message's `parent_id`, so it cannot be
+filled in after its row. Live blob files are registered in
+`workbench_blobs`; the blob store hides file paths.
+
+Design:
+
+- `postgres_workbench/backup.rs` holds the backup plan: every Workbench
+  table in restore order with its rule (plain, parents first by a column,
+  or columns filled in after all rows), and the skipped derived table
+  (`workbench_chunk_embeddings`). A test reads the catalog and fails when
+  a Workbench table or foreign key is not covered, so a new migration
+  must extend the plan.
+- The export runs in one repeatable-read transaction that first locks
+  the blob rows (`FOR SHARE`), so no blob file can be released while it
+  is copied; tables stream through a cursor as `row_to_json` lines.
+- The archive is a zip: `tables/<name>.jsonl`, `blobs/<hash>` (stored)
+  and `manifest.json` (format and version, app version, creation time,
+  migration ids, per-table row counts and SHA-256, blob hashes and sizes,
+  skipped tables). It is written to a `.partial` file and renamed when
+  complete.
+- `service/stardust/backup.rs` names archives
+  (`elaina-workbench-<UTC time>.zip`) and checks the directory; settings
+  action `stardust_backup_create` (`directory`) runs it off the async
+  path and returns the report.
+
+Verification: repository tests on isolated schemas (the plan matches the
+catalog; an archive's manifest, table lines and blob bytes match the
+database; no partial file remains); `cargo check --workspace --tests`;
+all `elaina-core` tests; deploy; the smoke (a backup of the smoke's
+Workbench in its disposable root, checked against the database).
+
+Affected surfaces: `infra/blob_store.rs` (read access to a blob file),
+`postgres_workbench/{mod,backup}.rs`, `service/stardust/{mod,backup}.rs`,
+`runtime/settings/` (the action), `ops/` (smoke); `BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: the archive path joins the chosen directory
+with a generated file name; entry names use `/` as zip requires.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: a large table is held in memory one cursor page
+at a time only; an archive needs free space about the size of the blobs.
+
+Result (2026-10-08):
+
+- Changed: the backup plan and archive writer
+  (`postgres_workbench/backup.rs`, 20 tables in restore order, the chunk
+  vectors skipped), `BlobStore::open_file`, `service/stardust/backup.rs`,
+  the `stardust_backup_create` action, the smoke part
+  `ops/stardust_backup.rs`, `BACKEND_PROTOCOL.md` 12.7. Blob rows are
+  locked `FOR KEY SHARE` (releases wait, new references do not) and each
+  blob is hashed while it is copied.
+- Verified: `cargo check --workspace --tests` (warning-free library); 729
+  `elaina-core` tests (4 new: the plan matches the catalog's tables and
+  foreign keys; an archive's manifest, lines, hashes and blob bytes match
+  the database and no partial file remains; archive names; directory
+  checks); `check:core-boundaries`; deploy; the smoke (22 s): a missing
+  directory refused, 20 tables, 81 rows and 3 blobs checked against the
+  manifest, the database and their hashes.
+- Problems: `cargo fmt -p elaina-core` rewrote the whole (not rustfmt-clean)
+  crate; restored, only new files formatted. The other smokes clean up,
+  so the backup smoke imports its own file.
+- Risks: a resource or drawing delete that releases a blob fails after the
+  5 s lock timeout while a long backup runs; it can be retried.
+- Startup sync: deployed and verified (SHA-256) before the smoke.
+- Commit: `feat(workbench): back up the Workbench to an archive`.
+
 ## Friction Log
 
 Empty until daily use begins.

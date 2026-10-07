@@ -3,18 +3,18 @@
 use super::*;
 use crate::domain::stardust::workbench::{ChatModelRoute, ChatSettings, ResourceContextSnapshot};
 
-pub(super) const T0: &str = "2026-10-05T00:00:00+00:00";
+pub(in crate::infra::database::postgres_workbench) const T0: &str = "2026-10-05T00:00:00+00:00";
 
 /// A test schema whose catalog holds the default assistant, which every
 /// fixture topic belongs to.
-pub(super) fn seeded() -> PostgresWorkbenchRepository {
+pub(in crate::infra::database::postgres_workbench) fn seeded() -> PostgresWorkbenchRepository {
     let repo = PostgresWorkbenchRepository::new_for_tests().unwrap();
     repo.import_assistant_catalog(&crate::domain::stardust::workspaces::AssistantCatalog::default())
         .unwrap();
     repo
 }
 
-pub(super) fn route(model: &str) -> ChatModelRoute {
+pub(in crate::infra::database::postgres_workbench) fn route(model: &str) -> ChatModelRoute {
     ChatModelRoute {
         provider: "fixture".into(),
         model: model.into(),
@@ -22,7 +22,7 @@ pub(super) fn route(model: &str) -> ChatModelRoute {
     }
 }
 
-pub(super) fn response(id: &str, status: ChatResponseStatus, text: &str) -> ChatResponse {
+pub(in crate::infra::database::postgres_workbench) fn response(id: &str, status: ChatResponseStatus, text: &str) -> ChatResponse {
     ChatResponse {
         id: id.into(),
         route: route(id),
@@ -36,7 +36,7 @@ pub(super) fn response(id: &str, status: ChatResponseStatus, text: &str) -> Chat
     }
 }
 
-pub(super) fn exchange(id: &str, parent: Option<&str>, responses: Vec<ChatResponse>) -> ChatExchange {
+pub(in crate::infra::database::postgres_workbench) fn exchange(id: &str, parent: Option<&str>, responses: Vec<ChatResponse>) -> ChatExchange {
     ChatExchange {
         id: id.into(),
         input: format!("input of {id}"),
@@ -50,7 +50,7 @@ pub(super) fn exchange(id: &str, parent: Option<&str>, responses: Vec<ChatRespon
     }
 }
 
-pub(super) fn topic(id: &str, exchanges: Vec<ChatExchange>) -> ChatTopic {
+pub(in crate::infra::database::postgres_workbench) fn topic(id: &str, exchanges: Vec<ChatExchange>) -> ChatTopic {
     ChatTopic {
         id: id.into(),
         assistant_id: "default".into(),
@@ -68,7 +68,7 @@ pub(super) fn topic(id: &str, exchanges: Vec<ChatExchange>) -> ChatTopic {
     }
 }
 
-pub(super) fn same(left: &ChatTopic, right: &ChatTopic) {
+pub(in crate::infra::database::postgres_workbench) fn same(left: &ChatTopic, right: &ChatTopic) {
     assert_eq!(
         serde_json::to_value(left).unwrap(),
         serde_json::to_value(right).unwrap()

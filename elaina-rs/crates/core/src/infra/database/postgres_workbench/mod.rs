@@ -9,6 +9,9 @@
 
 pub mod agent_import;
 pub mod assistants;
+pub mod backup;
+#[cfg(test)]
+mod backup_tests;
 pub mod blobs;
 pub mod chat;
 pub mod drawing;

@@ -130,6 +130,19 @@ impl BlobStore {
         Ok(bytes)
     }
 
+    /// Opens a blob file for streaming. Unlike `get` it does not verify the
+    /// content; the reader hashes what it reads.
+    pub fn open_file(&self, hash: &str) -> Result<std::fs::File> {
+        let path = self.path(hash)?;
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(AppError::Config(format!(
+                "Blob {hash} is missing or not a file"
+            )));
+        }
+        Ok(std::fs::File::open(&path)?)
+    }
+
     /// Moves a blob aside; `None` when it does not exist.
     pub fn stage_removal(&self, hash: &str) -> Result<Option<StagedRemoval>> {
         let blob = self.path(hash)?;
