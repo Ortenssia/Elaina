@@ -10,6 +10,8 @@ import { commandBus } from "../Service/commandBus";
 import { DEFAULT_STARDUST_CHAT_DISPLAY, type StardustChatExportFormat } from "../Service/stardustWorkspaceTypes";
 import StardustAssistantSettings from "./StardustAssistantSettings";
 import StardustChatTimeline from "./StardustChatTimeline";
+import StardustCitationPreview, { StardustCitationContext } from "./StardustCitationPreview";
+import type { StardustResourceExcerpt } from "../Service/stardustResourceTypes";
 import { subscribeStardustChatOpen, takeStardustChatOpen, type StardustChatOpenRequest } from "../Service/stardustChatOpen";
 import { stardustWorkspaceOwner } from "../Service/stardustWorkspaceTypes";
 import { useStardustChatShortcuts } from "../Service/useStardustChatShortcuts";
@@ -87,6 +89,10 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     try { localStorage.setItem(PANEL_KEY, next ? "open" : "closed"); } catch { /* storage unavailable */ }
   };
   const panelId = `stardust-${purpose}-panel`;
+  // The cited excerpt shown at the top of the panel.
+  const [citation, setCitation] = useState<StardustResourceExcerpt | null>(null);
+  const openCitation = useCallback((excerpt: StardustResourceExcerpt) => { setCitation(excerpt); setPanelOpen(true); }, []);
+  useEffect(() => { setCitation(null); }, [chat.topic?.id]);
   const busy = chat.mutationBusy || spaces.busy || exportBusy || guardBusy;
   const mentionId = `stardust-${purpose}-turn-models`;
   const mention = useStardustModelMention({
@@ -206,7 +212,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
         </div>}
       </div>
 
-      {chat.topic && chat.path.length > 0 && !chat.loading ? <StardustChatTimeline chat={chat} display={display} busy={busy} />
+      {chat.topic && chat.path.length > 0 && !chat.loading ? <StardustCitationContext.Provider value={openCitation}><StardustChatTimeline chat={chat} display={display} busy={busy} /></StardustCitationContext.Provider>
         : <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
           {chat.loading && <p role="status" className="py-12 text-center text-xs text-zinc-500">正在读取记录…</p>}
           {!chat.loading && !chat.topic && <div className="mx-auto mt-16 max-w-md text-center">
@@ -248,6 +254,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
 
     {/* Kept mounted while collapsed so unsaved assistant drafts survive. */}
     <aside id={panelId} aria-label="参数面板" data-stardust-chat-panel hidden={!panelOpen} className="w-80 shrink-0 space-y-3 overflow-y-auto border-l border-line bg-gradient-to-b from-surface-raised/90 to-surface/95 p-4 xl:w-96">
+        {citation && <StardustCitationPreview excerpt={citation} onClose={() => setCitation(null)} />}
         {chat.topic && <Disclosure data-stardust-request-options summary={<>{translation ? "翻译模型与语言" : "下一次回答使用的模型"} · {chat.models.length} 个模型</>}>
           <div className="mt-3 space-y-3">
             <StardustModelSetPicker name={`stardust-${purpose}-model`} models={chat.models} groups={chat.groups} disabled={busy || !spaces.catalog} onChange={chat.setModels} />

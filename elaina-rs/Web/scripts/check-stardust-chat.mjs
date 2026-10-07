@@ -54,6 +54,10 @@ const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read 
 const conductorPreset={id:'conductor',name:'编码指挥',description:'Dispatch coding work.',systemPrompt:'CONDUCTOR PROMPT',tools:['capability.hub_list_tasks','capability.hub_create_task'],maxToolCalls:16};
 const toolGrants=new Map([['default',[{tool:'capability.plugin.echo.run',grantedAt:'2026-10-06T00:00:00Z'}]]]),decisions=[];
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
+// One send carries cited excerpts; their source can be made unreadable.
+let citeNext=false,contentFails=false;
+const ALPHA_TEXT='line one\\nline two\\nline three cited\\nline four cited\\nline five\\nline six\\nline seven\\nline eight';
+const citedExcerpt=(citationId,id,displayName,lineStart,lineEnd,text)=>({citationId,source:{id,revision:2},displayName,text,contentHash:'h'.repeat(64),page:null,collectionId:null,collectionRevision:null,lineStart,lineEnd});
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
 const active=r=>r.status==='queued'||r.status==='running';
 const summary=t=>({id:t.id,assistantId:t.assistantId,purpose:t.purpose,title:t.title,revision:t.revision,createdAt:t.createdAt,updatedAt:t.updatedAt,pinnedPosition:t.pinnedPosition,openedAt:t.openedAt,exchangeCount:t.exchanges.length,activeResponses:t.exchanges.flatMap(e=>e.responses).filter(active).length});
@@ -109,6 +113,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   }
   return ok(hits.sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||(b.responseId??b.exchangeId).localeCompare(a.responseId??a.exchangeId)).slice(0,50));
  }
+ if(p.scope==='stardust_resource_content'){if(contentFails)return fail('source unreadable');assert(p.resource_id==='res.alpha'&&p.revision===2,'the preview read another revision');return ok({resource:{id:'res.alpha'},revision:{revision:2},text:ALPHA_TEXT,pages:[{page:null,text:ALPHA_TEXT}]})}
  if(p.scope==='stardust_chat_topic'){
   const snapshot=copy(records.get(p.topic_id));assert(snapshot,'missing topic read');
   if(holdRead){holdRead=false;return await new Promise(resolve=>heldRead=(failure=false)=>resolve(failure?fail('obsolete topic failure'):ok(snapshot)))}return ok(snapshot);
@@ -153,7 +158,8 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   else if(p.parent_response_id)parent=p.parent_response_id;
   else{const next=stardustChatContinuation(activeStardustChatPath(t));if(next.choiceRequired)return fail('select a response first');parent=next.parentResponseId}
   if(parent&&owning(t,parent)[1]?.status!=='completed')return fail('Continuation parent must be a completed response');
-  const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:parent??null,contextSnapshot:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,...(p.tools?{tools:copy(p.tools)}:{}),responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0,selectedExchangeId:null})),selectedResponseId:null,createdAt:stamp()};
+  const cites=citeNext;citeNext=false;
+  const e={id:'exchange.'+(++serial),input:p.input,parentResponseId:parent??null,contextSnapshot:cites?{resources:[{id:'res.alpha',revision:2},{id:'res.beta',revision:2}],collections:[],excerpts:[citedExcerpt('cite.alpha','res.alpha','Alpha source',3,4,'line three cited\\nline four cited'),citedExcerpt('cite.beta','res.beta','Beta source',1,1,'beta excerpt text')]}:{resources:[],collections:[],excerpts:[]},languages:p.languages?copy(p.languages):null,...(p.tools?{tools:copy(p.tools)}:{}),responses:p.models.map(route=>({id:'response.'+(++serial),route:copy(route),status:'queued',text:'',seq:0,selectedExchangeId:null})),selectedResponseId:null,createdAt:stamp()};
   t.exchanges.push(e);activate(t,e.id);t.revision++;t.updatedAt=stamp();t.draft='';
   const accepted={topicId:t.id,exchangeId:e.id,responseIds:e.responses.map(r=>r.id),revision:t.revision,topic:copy(t)};
   if(malformedAccepted){malformedAccepted=false;accepted.responseIds.push(accepted.responseIds[0])}
@@ -245,6 +251,23 @@ const checks=[];let layout;
  const retry=latest(first);await advance(first,retry,retry.responses[0],'completed','retry A');await advance(first,retry,retry.responses[1],'completed','retry B');
  await wait(()=>card(retry.responses[1].id)?.dataset.responseStatus==='completed');btn('选择此回答',card(retry.responses[1].id)).click();await wait(()=>retry.selectedResponseId===retry.responses[1].id);
  checks.push('verbatim input and explicit independent model choices','pre-ack and per-response streaming sequence merge','owner/topic/exchange/response/provider event fences','comparison selection and exact continuation ancestry','partial errors, individual/all stop and failed-only retry');
+ // Cited excerpts become numbered chips that open their source in the right panel.
+ citeNext=true;await input('聊天消息','cite the sources');btn('发送').click();await wait(()=>first.exchanges.length===4&&!field('聊天消息').disabled);
+ const cited=latest(first);await advance(first,cited,cited.responses[0],'completed','答案见 [cite.alpha]，也见 [citationId: cite.beta, cite.alpha] 与 [cite.unknown]。');await advance(first,cited,cited.responses[1],'completed','B');
+ await wait(()=>card(cited.responses[0].id)?.querySelector('[data-stardust-citation="cite.alpha"]'),'citation chips not rendered');
+ const citationChips=Array.from(card(cited.responses[0].id).querySelectorAll('[data-stardust-citation]')).map(c=>c.dataset.stardustCitation+':'+c.textContent);
+ assert(JSON.stringify(citationChips)===JSON.stringify(['cite.alpha:1','cite.beta:2','cite.alpha:1'])&&card(cited.responses[0].id).textContent.includes('[cite.unknown]'),'citation chips wrong: '+citationChips);
+ card(cited.responses[0].id).querySelector('[data-stardust-citation="cite.alpha"]').click();
+ await wait(()=>document.querySelector('[data-stardust-citation-preview="cite.alpha"] [data-cited-line]'),'the citation preview did not open');
+ const citedPreview=document.querySelector('[data-stardust-citation-preview="cite.alpha"]');
+ assert(!document.querySelector('[data-stardust-chat-panel]').hidden&&citedPreview.querySelectorAll('[data-cited-line]').length===2&&citedPreview.textContent.includes('line three cited')&&citedPreview.textContent.includes('line one')&&!citedPreview.textContent.includes('line eight'),'cited lines or their context are wrong');
+ btn('关闭',citedPreview).click();await wait(()=>!document.querySelector('[data-stardust-citation-preview]'));contentFails=true;
+ card(cited.responses[0].id).querySelector('[data-stardust-citation="cite.beta"]').click();
+ await wait(()=>document.querySelector('[data-stardust-citation-preview="cite.beta"] [data-stardust-citation-excerpt]'),'the unreadable source did not fall back to the excerpt');
+ assert(document.querySelector('[data-stardust-citation-preview="cite.beta"]').textContent.includes('beta excerpt text'),'fallback excerpt missing');contentFails=false;
+ btn('关闭',document.querySelector('[data-stardust-citation-preview]')).click();
+ btn('选择此回答',card(cited.responses[0].id)).click();await wait(()=>cited.selectedResponseId===cited.responses[0].id);
+ checks.push('cited excerpts render as numbered chips that open their lines in the right panel, or the excerpt when the source cannot be read');
 
  // The server keeps jobs across workspace and window lifetimes; old UI replies
  // must not clear a newly mounted composer or cancel a background request.

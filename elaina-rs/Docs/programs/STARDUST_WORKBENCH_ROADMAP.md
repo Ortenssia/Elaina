@@ -872,7 +872,7 @@ Result (2026-10-08):
 
 ### 0.7 Step 5: Knowledge View And Citations
 
-Status: in progress (2026-10-08).
+Status: done (2026-10-08).
 
 Scope: the knowledge view shows the semantic index of the selected base
 (progress, loading, failure with its reason, retry); answers turn cited
@@ -932,7 +932,27 @@ failure and retry driven by events), chat and workbench suites, Web build
 with all gates, knip, deploy, the smoke (`ok: true`). Commit:
 `feat(knowledge): show the semantic index in the knowledge view`.
 
-Result: pending (b).
+Result (2026-10-08):
+
+- (a) as recorded above.
+- (b) Answers turn bracketed citation ids the topic knows (input snapshots
+  and completed knowledge search results; `citationId:` prefixes and
+  several ids per bracket allowed) into chips numbered by first
+  appearance, in markdown and plain text; a chip opens the source preview
+  at the top of the right panel with the cited lines highlighted in their
+  page of the pinned revision, or the excerpt with the reason when the
+  revision cannot be read. Unknown ids stay plain text.
+- Verified: resources protocol check (citation parsing, numbering, cited
+  line windows, tool-result excerpts); chat suite (chips, the preview with
+  its context lines, the fallback); resources, workbench and hub suites;
+  Web build with all gates; knip at its baseline; deploy; the smoke
+  (`ok: true`).
+- Remaining: plain-text chips are covered by code review and the shared
+  splitter, not a rendered check; how real models cite is for daily use.
+- Problems: none.
+- Startup sync result: deployed after (a) and (b).
+- Commits: `feat(knowledge): show the semantic index in the knowledge
+  view`, `feat(knowledge): open cited sources from answers`.
 
 ## Friction Log
 

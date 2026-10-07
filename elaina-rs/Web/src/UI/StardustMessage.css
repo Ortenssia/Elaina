@@ -30,3 +30,5 @@
 .stardust-message .hljs-number,.stardust-message .hljs-literal { color: #fdba74; }
 .stardust-message .hljs-title,.stardust-message .hljs-built_in { color: #93c5fd; }
 .stardust-message .hljs-comment { color: #71717a; font-style: italic; }
+.stardust-message .stardust-citation { display: inline-flex; align-items: center; justify-content: center; min-width: 1.35em; height: 1.35em; margin: 0 .12em; padding: 0 .3em; vertical-align: super; font-size: .68em; font-weight: 600; line-height: 1; color: #ddd6fe; background: #8b5cf633; border: 1px solid #a78bfa66; border-radius: 999px; cursor: pointer; }
+.stardust-message .stardust-citation:hover, .stardust-message .stardust-citation:focus-visible { background: #8b5cf666; outline: none; }

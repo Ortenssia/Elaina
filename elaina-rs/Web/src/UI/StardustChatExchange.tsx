@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useContext, useMemo, useState } from "react";
 import type { StardustChat } from "../Service/useStardustChat";
 import { isStardustChatResponseActive, stardustChatSiblings, type StardustChatExchange as Exchange, type StardustChatResponseStatus, type StardustChatToolCall, type StardustChatToolDecision, type StardustChatToolStatus } from "../Service/stardustChatTypes";
 import { StardustLanguageLabel } from "../Service/stardustLanguages";
 import { stardustToolName } from "../Service/stardustTools";
 import type { StardustChatDisplay } from "../Service/stardustWorkspaceTypes";
 import StardustMessage from "./StardustMessage";
+import { StardustCitationContext } from "./StardustCitationPreview";
+import { topicExcerpts } from "../Service/stardustCitations";
 import StardustContextCitations from "./StardustContextCitations";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/input";
@@ -71,6 +73,10 @@ function ConfirmDelete({ text, disabled, onConfirm, onCancel }: { text: string; 
  */
 export default function StardustChatExchange({ chat, exchange, display, busy }: { chat: StardustChat; exchange: Exchange; display: StardustChatDisplay; busy: boolean }) {
   const topic = chat.topic!;
+  // Excerpts the answers may cite open in the right panel.
+  const openCitation = useContext(StardustCitationContext);
+  const known = useMemo(() => topicExcerpts(topic.exchanges), [topic.exchanges]);
+  const citations = useMemo(() => openCitation && known.size ? { known, open: openCitation } : undefined, [openCitation, known]);
   /** Catalog names, so hub, plugin and MCP calls read like their settings. */
   const toolName = (id: string) => stardustToolName(id, chat.toolCatalog.find((tool) => tool.id === (id.startsWith("capability.") ? id : `capability.${id}`))?.name ?? id.replace(/^capability\./, ""));
   const siblings = stardustChatSiblings(topic, exchange);
@@ -123,7 +129,7 @@ export default function StardustChatExchange({ chat, exchange, display, busy }: 
             </span>
           </div>
           {response.toolCalls?.length ? <ToolCalls calls={response.toolCalls} deciding={chat.deciding} name={toolName} onDecide={(toolId, decision) => void chat.decideTool(response.id, toolId, decision)} /> : null}
-          <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} />
+          <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} citations={citations} />
           {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
           {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。可以重新生成这个回答。</p>}
           <div className="mt-4 flex flex-wrap gap-2">

@@ -60,4 +60,26 @@ assert.equal(index.knowledgeIndexView({ ...status, state: "loading" }, "kb").tex
 assert.equal(index.knowledgeIndexView({ ...status, state: "idle", knowledge: [{ knowledgeId: "kb", revision: 2, chunks: 8, embedded: 8 }] }, "kb").tone, "done");
 assert.equal(index.knowledgeIndexView({ ...status, state: "unavailable", error: "no python" }, "kb").text, "语义索引暂不可用：no python。检索暂时只用关键词。");
 assert.equal(index.knowledgeIndexView(status, "other").tone, "empty");
-console.log("Stardust resources protocol passed: intact bounded bytes, safe image previews, owned CRUD/CAS, explicit pinned chat references and the semantic index status");
+// Citations: excerpts a topic knows, bracketed ids in answers, the cited lines.
+const cite = load("../src/Service/stardustCitations.ts");
+const quote = (citationId, lineStart = 2, lineEnd = 3, page = null) => ({ citationId, source: { id: "doc", revision: 4 }, displayName: "Doc", text: "t", contentHash: "h", page, collectionId: null, collectionRevision: null, lineStart, lineEnd });
+const searchResult = (excerpts) => JSON.stringify({ status: "succeeded", result: { search: { excerpts }, trust: "untrusted_source_data" } });
+const known = cite.topicExcerpts([
+  { contextSnapshot: { excerpts: [quote("a")] }, responses: [{ toolCalls: [
+    { name: "capability.stardust_search_knowledge", status: "completed", result: searchResult([quote("b"), quote("a", 9, 9), { citationId: "broken" }]) },
+    { name: "capability.stardust_search_knowledge", status: "failed", result: searchResult([quote("failed")]) },
+    { name: "capability.stardust_read_source", status: "completed", result: searchResult([quote("other tool")]) },
+    { name: "capability.stardust_search_knowledge", status: "completed", result: "not json" },
+  ] }] },
+]);
+assert.deepEqual([...known.keys()], ["a", "b"], "snapshot excerpts first, then completed search results, valid ones only");
+assert.equal(known.get("a").lineStart, 2, "an earlier excerpt keeps its id");
+assert.deepEqual(cite.splitCitations("见 [a]，[citationId: b, a] 与 [c] [a b]", known), ["见 ", { ids: ["a"] }, "，", { ids: ["b", "a"] }, " 与 [c] ", { ids: ["a", "b"] }]);
+assert.deepEqual([...cite.citationNumbers("[b] then [a] and [b]", known)], [["b", 1], ["a", 2]]);
+assert.deepEqual(cite.splitCitations("no citations", known), ["no citations"]);
+const cited = { pages: [{ page: null, text: "1\n2\n3\n4\n5\n6\n7\n8\n9" }] };
+assert.deepEqual(cite.citedLines(cited, quote("a", 5, 6)).map((line) => `${line.number}${line.cited ? "*" : ""}`), ["2", "3", "4", "5*", "6*", "7", "8", "9"]);
+assert.equal(cite.citedLines(cited, quote("a", 9, 10)), null, "lines past the page");
+assert.equal(cite.citedLines({ pages: [{ page: 1, text: "x" }, { page: 2, text: "y" }] }, quote("a", 1, 1, 3)), null, "an unknown page");
+assert.equal(cite.citedLines({ pages: [{ page: 1, text: "x" }, { page: 2, text: "y\nz" }] }, quote("a", 2, 2, 2))[1].text, "z");
+console.log("Stardust resources protocol passed: intact bounded bytes, safe image previews, owned CRUD/CAS, explicit pinned chat references, the semantic index status and citations");
