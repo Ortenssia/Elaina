@@ -1,6 +1,7 @@
-//! Platform helpers for worker launches: an isolated Git configuration, the
-//! managed Node runtime first on `PATH`, and (Windows only) the native Git
-//! Bash that Pi needs as its shell.
+//! Platform helpers for workers and the hub: the environments they get, an
+//! isolated Git configuration, the managed Node runtime first on `PATH`, the
+//! shell acceptance commands run in, and (Windows only) the native Git Bash
+//! that Pi needs as its shell.
 use super::paths::external_path;
 use anyhow::{anyhow, Result};
 use std::{collections::BTreeMap, path::Path};
@@ -115,4 +116,219 @@ pub(crate) async fn discover_native_git_bash(
         bail!("Discovered Git Bash did not execute the selected native Windows Node runtime");
     }
     Ok(bash)
+}
+
+/// Variables every worker and hub command gets from the process environment.
+pub const BASE_VARIABLES: [&str; 14] = [
+    "PATH",
+    "SystemRoot",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TERM",
+    "COLORTERM",
+];
+/// Where the user's tools find their configuration.
+pub const HOME_VARIABLES: [&str; 10] = [
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+];
+
+/// The named variables that are set in this process.
+pub fn variables(names: &[&str]) -> BTreeMap<String, String> {
+    names
+        .iter()
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| ((*name).to_owned(), value))
+        })
+        .collect()
+}
+
+/// The user's environment without credentials: base variables and the home
+/// and configuration directories.
+pub fn user_environment() -> BTreeMap<String, String> {
+    let mut env = variables(&BASE_VARIABLES);
+    env.extend(variables(&HOME_VARIABLES));
+    env
+}
+
+/// How a shell command line ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellOutcome {
+    /// `None` when the command timed out or was killed by a signal.
+    pub exit_code: Option<i32>,
+    /// The tail of standard output, then standard error, within the limit.
+    pub output: String,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+}
+
+/// Keeps the last `limit` bytes of a stream.
+async fn tail(mut reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while let Ok(count) = reader.read(&mut chunk).await {
+        if count == 0 {
+            break;
+        }
+        kept.extend_from_slice(&chunk[..count]);
+        if kept.len() > limit * 2 {
+            kept.drain(..kept.len() - limit);
+        }
+    }
+    if kept.len() > limit {
+        kept.drain(..kept.len() - limit);
+    }
+    kept
+}
+
+/// Runs one command line through the platform shell (`cmd /d /s /c` on
+/// Windows, `/bin/sh -c` elsewhere) in `cwd`, killing its whole process
+/// tree at `timeout`.
+pub async fn run_shell_line(
+    line: &str,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    timeout: std::time::Duration,
+    limit: usize,
+) -> Result<ShellOutcome> {
+    use std::process::Stdio;
+    use tokio::process::Command;
+    if line.trim().is_empty() || line.chars().any(|c| c.is_control() && c != '\t') {
+        anyhow::bail!("A command line is one nonempty line");
+    }
+    #[cfg(windows)]
+    let mut command = {
+        let shell = env
+            .get("COMSPEC")
+            .cloned()
+            .unwrap_or_else(|| "cmd.exe".into());
+        let mut command = Command::new(shell);
+        command
+            .args(["/d", "/s", "/c"])
+            .raw_arg(format!("\"{line}\""));
+        command.creation_flags(0x08000000);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(line).process_group(0);
+        command
+    };
+    command
+        .current_dir(external_path(cwd))
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let started = std::time::Instant::now();
+    let mut child = command.spawn()?;
+    let tree = super::process::ProcessTree::attach(&mut child)?;
+    let stdout = tokio::spawn(tail(child.stdout.take().unwrap(), limit));
+    let stderr = tokio::spawn(tail(child.stderr.take().unwrap(), limit));
+    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => (status?.code(), false),
+        Err(_) => {
+            let _ = tree.terminate();
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            (None, true)
+        }
+    };
+    let _ = tree.terminate();
+    let out = stdout.await.unwrap_or_default();
+    let err = stderr.await.unwrap_or_default();
+    let mut output = String::from_utf8_lossy(&out).into_owned();
+    if !err.is_empty() {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(&String::from_utf8_lossy(&err));
+    }
+    if output.len() > limit {
+        let mut start = output.len() - limit;
+        while !output.is_char_boundary(start) {
+            start += 1;
+        }
+        output = output[start..].to_owned();
+    }
+    Ok(ShellOutcome {
+        exit_code,
+        output,
+        duration_ms: started.elapsed().as_millis() as u64,
+        timed_out,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shell_lines_report_exit_codes_output_and_timeouts() {
+        let dir = std::env::temp_dir();
+        let env = user_environment();
+        let second = std::time::Duration::from_secs(20);
+        let ok = run_shell_line("echo hub-check", &dir, &env, second, 4096)
+            .await
+            .unwrap();
+        assert_eq!(ok.exit_code, Some(0));
+        assert!(ok.output.contains("hub-check"));
+        let failed = run_shell_line("exit 3", &dir, &env, second, 4096)
+            .await
+            .unwrap();
+        assert_eq!(failed.exit_code, Some(3));
+        let chained = run_shell_line("echo first&& echo second", &dir, &env, second, 4096)
+            .await
+            .unwrap();
+        assert!(chained.output.contains("first") && chained.output.contains("second"));
+        let slow = if cfg!(windows) {
+            "ping -n 30 127.0.0.1"
+        } else {
+            "sleep 30"
+        };
+        let stopped = run_shell_line(slow, &dir, &env, std::time::Duration::from_secs(1), 4096)
+            .await
+            .unwrap();
+        assert!(stopped.timed_out && stopped.exit_code.is_none());
+        assert!(stopped.duration_ms < 15_000);
+        let long = run_shell_line(
+            if cfg!(windows) {
+                "for /l %i in (1,1,400) do @echo line-%i"
+            } else {
+                "for i in $(seq 1 400); do echo line-$i; done"
+            },
+            &dir,
+            &env,
+            second,
+            64,
+        )
+        .await
+        .unwrap();
+        assert!(long.output.len() <= 64 && long.output.contains("line-400"));
+        assert!(run_shell_line("", &dir, &env, second, 64).await.is_err());
+        let credentials = user_environment();
+        assert!(!credentials.contains_key("OPENAI_API_KEY"));
+    }
 }

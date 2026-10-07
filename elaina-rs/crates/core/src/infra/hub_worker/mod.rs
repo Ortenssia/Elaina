@@ -9,9 +9,10 @@ pub mod installer;
 pub mod launch;
 pub(crate) mod paths;
 pub(crate) mod pi_rpc;
-pub(crate) mod platform;
+pub mod platform;
 pub mod presets;
 pub(crate) mod process;
+pub mod worktree;
 
 use crate::interface::hub_worker::{
     WorkerCommand, WorkerLaunch, WorkerObserver, WorkerPort, WorkerSession,

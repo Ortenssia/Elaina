@@ -2,7 +2,12 @@
 //! settings — into a `WorkerLaunch`. Own login passes the user's home and
 //! configuration directories and no credential variables; provider login
 //! runs in an owned home with the selected Workbench provider.
-use super::{detect::WorkerProgram, paths::external_path, pi_rpc, platform::selected_runtime_path};
+use super::{
+    detect::WorkerProgram,
+    paths::external_path,
+    pi_rpc,
+    platform::{selected_runtime_path, variables, BASE_VARIABLES, HOME_VARIABLES},
+};
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig};
 use crate::interface::hub_worker::*;
 use anyhow::{anyhow, bail, Result};
@@ -11,37 +16,6 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
-
-/// Variables every worker gets from the process environment.
-const BASE_VARIABLES: [&str; 14] = [
-    "PATH",
-    "SystemRoot",
-    "SYSTEMROOT",
-    "WINDIR",
-    "COMSPEC",
-    "PATHEXT",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "LANG",
-    "LC_ALL",
-    "TZ",
-    "TERM",
-    "COLORTERM",
-];
-/// Where an agent with its own login finds its configuration.
-const HOME_VARIABLES: [&str; 10] = [
-    "HOME",
-    "USERPROFILE",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_STATE_HOME",
-];
 
 pub enum LaunchLogin<'a> {
     Own,
@@ -65,17 +39,6 @@ pub struct LaunchRequest<'a> {
     pub turn_timeout_seconds: u64,
     /// Pi on Windows with a provider login needs Git Bash as its shell.
     pub native_shell: Option<&'a Path>,
-}
-
-fn variables(names: &[&str]) -> BTreeMap<String, String> {
-    names
-        .iter()
-        .filter_map(|name| {
-            std::env::var(name)
-                .ok()
-                .map(|value| ((*name).to_owned(), value))
-        })
-        .collect()
 }
 
 fn api_name(api: ProviderApiType) -> &'static str {

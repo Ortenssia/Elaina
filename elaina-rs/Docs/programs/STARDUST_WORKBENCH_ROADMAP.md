@@ -701,6 +701,20 @@ Rollback/follow-up risks: merging writes to the user's repository; the
 design above never discards local changes, and the smoke proves it on a
 temporary repository only.
 
+Progress:
+
+- (a) done 2026-10-07, `feat(workbench): add hub worktrees, snapshots and
+  merges`: `infra/hub_worker/worktree.rs` (moved; areas choose isolated or
+  user Git configuration, hooks always off), snapshot, squash merge,
+  removal and the user's Git identity; `platform` gains the shared
+  environments and the bounded shell runner. Refined: hub areas use the
+  user's Git configuration so line endings, filters (such as LFS) and
+  identity behave as in the user's own Git; the Code workspace keeps its
+  isolated one. Verified: 739 `elaina-core` tests (new: prepare, snapshot,
+  merge into checked-out and other branches, conflict, refusal over local
+  edits, removal, shell runner); both builds warning-free; deploy; the
+  smoke (first run hit the known DeepSeek Harness timeout, rerun passed).
+
 Result: pending.
 
 ## Friction Log
