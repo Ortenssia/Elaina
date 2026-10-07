@@ -1,26 +1,36 @@
 //! Local keyword retrieval over explicit immutable collection membership.
 use super::service::StardustResourcesService;
 use crate::domain::stardust::resources::*;
-use crate::infra::database::postgres_workbench::resources::ResourceReader;
+use crate::infra::database::postgres_workbench::knowledge_index::ChunkVector;
+use crate::infra::database::postgres_workbench::resources::{CandidateChunk, ResourceReader};
 use crate::interface::stardust_resources::StardustResourceContext;
 use crate::Result;
+use futures::future::BoxFuture;
 use std::collections::{HashMap, HashSet};
 
 /// Most chunks one keyword query may match before it must be narrowed.
 const MAX_SEARCH_CANDIDATES: usize = 8192;
-struct Chunk {
+/// Chunks each ranking contributes to a hybrid fusion.
+const FUSION_DEPTH: usize = 40;
+/// Reciprocal rank fusion constant.
+const RRF_K: f64 = 60.0;
+/// A ranked chunk: its index in its revision and its excerpt.
+struct Ranked {
+    chunk_index: usize,
     excerpt: ResourceExcerpt,
-    hits: HashMap<String, usize>,
 }
-/// Ranks the chunks of a knowledge base's current members against `query`.
-/// The store returns only chunks containing a query term plus the corpus size,
-/// so scores equal a full scan of every member chunk.
+/// Searches a knowledge base's current members for `query`. Without a query
+/// vector, or when no member chunk has a vector from its embedder, chunks are
+/// ranked by keyword; otherwise the keyword and vector rankings are fused
+/// with reciprocal rank fusion. The store returns only chunks containing a
+/// query term plus the corpus size, so keyword scores equal a full scan.
 pub(super) fn search_in(
     reader: &mut ResourceReader<'_>,
     id: &str,
     expected_revision: Option<u64>,
     query: &str,
     limit: usize,
+    query_vector: Option<&QueryVector>,
 ) -> Result<KnowledgeSearchResult> {
     if query.trim().is_empty() || query.chars().count() > 4096 || !(1..=12).contains(&limit) {
         return Err(invalid(
@@ -45,14 +55,154 @@ pub(super) fn search_in(
     let mut ordered_terms: Vec<String> = terms.iter().cloned().collect();
     ordered_terms.sort();
     let corpus = reader.search_corpus(members, &ordered_terms, MAX_SEARCH_CANDIDATES + 1)?;
-    if corpus.candidates.len() > MAX_SEARCH_CANDIDATES {
-        return Err(invalid(
-            "Keyword query matches more than 8192 chunks; use more specific terms",
-        ));
+    let vectors = match query_vector {
+        Some(query) => reader.member_vectors(members, &query.embedder)?,
+        None => vec![],
+    };
+    let hybrid = query_vector.filter(|_| !vectors.is_empty());
+    let collection = CollectionRef {
+        id: id.into(),
+        expected_revision: Some(knowledge.revision),
+    };
+    let over_cap = corpus.candidates.len() > MAX_SEARCH_CANDIDATES;
+    let Some(query_vector) = hybrid else {
+        if over_cap {
+            return Err(invalid(
+                "Keyword query matches more than 8192 chunks; use more specific terms",
+            ));
+        }
+        let keyword = keyword_ranking(
+            id,
+            knowledge.revision,
+            &terms,
+            corpus.candidates,
+            corpus.total_chunks,
+        );
+        return Ok(KnowledgeSearchResult {
+            collection,
+            retrieval_mode: "keyword".into(),
+            excerpts: keyword
+                .into_iter()
+                .take(limit)
+                .map(|ranked| ranked.excerpt)
+                .collect(),
+            coverage: None,
+        });
+    };
+    // A keyword match set over the cap drops out; vectors still rank.
+    let keyword = if over_cap {
+        vec![]
+    } else {
+        keyword_ranking(
+            id,
+            knowledge.revision,
+            &terms,
+            corpus.candidates,
+            corpus.total_chunks,
+        )
+    };
+    let mut semantic: Vec<(f32, &ChunkVector)> = vectors
+        .iter()
+        .filter_map(|row| cosine(&query_vector.vector, &row.vector).map(|score| (score, row)))
+        .collect();
+    semantic.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.source.id.cmp(&b.1.source.id))
+            .then_with(|| a.1.source.revision.cmp(&b.1.source.revision))
+            .then_with(|| a.1.chunk_index.cmp(&b.1.chunk_index))
+    });
+    let mut fused: HashMap<(String, u64, usize), (f64, Option<ResourceExcerpt>)> = HashMap::new();
+    for (rank, ranked) in keyword.into_iter().take(FUSION_DEPTH).enumerate() {
+        let key = (
+            ranked.excerpt.source.id.clone(),
+            ranked.excerpt.source.revision,
+            ranked.chunk_index,
+        );
+        fused.insert(
+            key,
+            (1.0 / (RRF_K + rank as f64 + 1.0), Some(ranked.excerpt)),
+        );
     }
+    for (rank, (_, row)) in semantic.iter().take(FUSION_DEPTH).enumerate() {
+        let entry = fused
+            .entry((row.source.id.clone(), row.source.revision, row.chunk_index))
+            .or_insert((0.0, None));
+        entry.0 += 1.0 / (RRF_K + rank as f64 + 1.0);
+    }
+    // Chunks only the vectors found are read for their excerpts.
+    let unread: Vec<(ResourceRef, usize)> = fused
+        .iter()
+        .filter(|(_, (_, excerpt))| excerpt.is_none())
+        .map(|((id, revision, chunk_index), _)| {
+            (
+                ResourceRef {
+                    id: id.clone(),
+                    revision: *revision,
+                },
+                *chunk_index,
+            )
+        })
+        .collect();
+    for chunk in reader.member_chunks(&unread)? {
+        if let Some(entry) = fused.get_mut(&(
+            chunk.source.id.clone(),
+            chunk.source.revision,
+            chunk.chunk_index,
+        )) {
+            entry.1 = Some(make_excerpt(
+                &chunk.source,
+                &chunk.display_name,
+                &chunk.content_hash,
+                chunk.chunk_index,
+                chunk.chunk,
+                Some((id, knowledge.revision)),
+            ));
+        }
+    }
+    let mut ranked: Vec<(f64, ResourceExcerpt)> = fused
+        .into_values()
+        .filter_map(|(score, excerpt)| excerpt.map(|excerpt| (score, excerpt)))
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(a.1.citation_id.cmp(&b.1.citation_id))
+    });
+    ranked.truncate(limit);
+    Ok(KnowledgeSearchResult {
+        collection,
+        retrieval_mode: "hybrid".into(),
+        excerpts: ranked.into_iter().map(|(_, excerpt)| excerpt).collect(),
+        coverage: Some(SearchCoverage {
+            embedded: vectors.len(),
+            chunks: corpus.total_chunks,
+        }),
+    })
+}
+/// Cosine similarity, or `None` for vectors that cannot be compared.
+fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let (dot, a_norm, b_norm) = a
+        .iter()
+        .zip(b)
+        .fold((0.0_f32, 0.0_f32, 0.0_f32), |sum, (a, b)| {
+            (sum.0 + a * b, sum.1 + a * a, sum.2 + b * b)
+        });
+    let score = dot / (a_norm.sqrt() * b_norm.sqrt());
+    score.is_finite().then_some(score)
+}
+/// Keyword candidates ranked by term frequency times rarity, best first.
+fn keyword_ranking(
+    id: &str,
+    knowledge_revision: u64,
+    terms: &HashSet<String>,
+    candidates: Vec<CandidateChunk>,
+    total_chunks: usize,
+) -> Vec<Ranked> {
     let mut chunks = Vec::new();
     let mut document_frequency: HashMap<String, usize> = HashMap::new();
-    for candidate in corpus.candidates {
+    for candidate in candidates {
         let mut hits = HashMap::new();
         for token in tokens(&candidate.chunk.text) {
             if terms.contains(&token) {
@@ -68,17 +218,16 @@ pub(super) fn search_in(
             &candidate.content_hash,
             candidate.chunk_index,
             candidate.chunk,
-            Some((id, knowledge.revision)),
+            Some((id, knowledge_revision)),
         );
-        chunks.push(Chunk { excerpt, hits });
+        chunks.push((candidate.chunk_index, excerpt, hits));
     }
-    let count = corpus.total_chunks as f64;
-    let mut ranked: Vec<_> = chunks
+    let count = total_chunks as f64;
+    let mut ranked: Vec<(f64, Ranked)> = chunks
         .into_iter()
-        .filter(|chunk| !chunk.hits.is_empty())
-        .map(|chunk| {
-            let score: f64 = chunk
-                .hits
+        .filter(|(_, _, hits)| !hits.is_empty())
+        .map(|(chunk_index, excerpt, hits)| {
+            let score: f64 = hits
                 .iter()
                 .map(|(term, hits)| {
                     let rarity = ((count + 1.0)
@@ -88,22 +237,20 @@ pub(super) fn search_in(
                     rarity * (1.0 + ((*hits).min(8) as f64).ln())
                 })
                 .sum();
-            (score, chunk.excerpt)
+            (
+                score,
+                Ranked {
+                    chunk_index,
+                    excerpt,
+                },
+            )
         })
         .collect();
     ranked.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
-            .then(a.1.citation_id.cmp(&b.1.citation_id))
+            .then(a.1.excerpt.citation_id.cmp(&b.1.excerpt.citation_id))
     });
-    ranked.truncate(limit);
-    Ok(KnowledgeSearchResult {
-        collection: CollectionRef {
-            id: id.into(),
-            expected_revision: Some(knowledge.revision),
-        },
-        retrieval_mode: "keyword".into(),
-        excerpts: ranked.into_iter().map(|(_, excerpt)| excerpt).collect(),
-    })
+    ranked.into_iter().map(|(_, ranked)| ranked).collect()
 }
 impl StardustResourceContext for StardustResourcesService {
     fn resolve_context(&self, request: &ResourceContextRequest) -> Result<ResolvedResourceContext> {
@@ -178,9 +325,13 @@ impl StardustResourceContext for StardustResourcesService {
                     collection.expected_revision,
                     &request.query,
                     6,
+                    request.query_vector.as_ref(),
                 )?;
                 snapshot.collections.push(result.collection);
-                snapshot.retrieval_mode = Some("keyword".into());
+                // One hybrid collection makes the snapshot hybrid.
+                if snapshot.retrieval_mode.as_deref() != Some("hybrid") {
+                    snapshot.retrieval_mode = Some(result.retrieval_mode);
+                }
                 for excerpt in result.excerpts {
                     if !snapshot.resources.contains(&excerpt.source) {
                         snapshot.resources.push(excerpt.source.clone());
@@ -190,6 +341,9 @@ impl StardustResourceContext for StardustResourcesService {
             }
             Ok(ResolvedResourceContext { snapshot })
         })
+    }
+    fn embed_query<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Option<QueryVector>> {
+        Box::pin(self.query_vector(query))
     }
     fn image_bytes(&self, reference: &ResourceImageRef) -> Result<Vec<u8>> {
         let record = self

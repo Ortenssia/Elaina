@@ -3,11 +3,16 @@ use super::indexer::{KnowledgeIndexStatus, KnowledgeIndexer};
 use crate::domain::stardust::resources::*;
 use crate::infra::blob_store::content_hash;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
+use crate::interface::embedding::EmbedRole;
 use crate::interface::new_protocol_id;
 use crate::{AppError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::sync::Semaphore;
+
+/// How long a search waits for its query vector before ranking by keyword.
+const QUERY_EMBED_WAIT: Duration = Duration::from_secs(3);
 
 /// Files, notes and knowledge bases. Records live in PostgreSQL; original
 /// bytes of documents and images live in the repository's blob store. A note's
@@ -238,16 +243,42 @@ impl StardustResourcesService {
         }
         Ok(record)
     }
-    pub fn search(
+    /// Searches a knowledge base: hybrid when the query could be embedded and
+    /// members have vectors, keyword otherwise.
+    pub async fn search(
         &self,
         id: &str,
         expected_revision: Option<u64>,
         query: &str,
         limit: usize,
     ) -> Result<KnowledgeSearchResult> {
+        let query_vector = self.query_vector(query).await;
         self.store.read_resources(|reader| {
-            super::resolver::search_in(reader, id, expected_revision, query, limit)
+            super::resolver::search_in(
+                reader,
+                id,
+                expected_revision,
+                query,
+                limit,
+                query_vector.as_ref(),
+            )
         })
+    }
+    /// `query` embedded by the indexer's embedder within `QUERY_EMBED_WAIT`.
+    /// `None` (no indexer, a model that is loading or failed, a timeout)
+    /// means a keyword search; a request to an unloaded model starts it.
+    pub(super) async fn query_vector(&self, query: &str) -> Option<QueryVector> {
+        let embedder = self.indexer.get()?.embedder().clone();
+        let texts = [query.to_owned()];
+        match tokio::time::timeout(QUERY_EMBED_WAIT, embedder.embed(EmbedRole::Query, &texts))
+            .await
+        {
+            Ok(Ok(mut vectors)) if vectors.len() == 1 => Some(QueryVector {
+                embedder: embedder.identity().to_owned(),
+                vector: vectors.remove(0),
+            }),
+            _ => None,
+        }
     }
     /// Original bytes of a revision, checked against its hash and length.
     /// `text` is the revision's extracted text, which is a note's original.

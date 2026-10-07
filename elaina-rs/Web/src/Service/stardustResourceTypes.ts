@@ -69,12 +69,16 @@ export interface StardustResourceContextSnapshot {
   collections: StardustKnowledgeRef[];
   excerpts: StardustResourceExcerpt[];
   images?: StardustResourceImageRef[];
-  retrievalMode?: "keyword" | null;
+  /** `hybrid` when any knowledge base ranked by vectors beside keywords. */
+  retrievalMode?: StardustRetrievalMode | null;
 }
+type StardustRetrievalMode = "keyword" | "hybrid";
 export interface StardustKnowledgeSearch {
   collection: StardustKnowledgeRef;
-  retrievalMode: "keyword";
+  retrievalMode: StardustRetrievalMode;
   excerpts: StardustResourceExcerpt[];
+  /** Member chunks with a vector, for a hybrid search. */
+  coverage?: { embedded: number; chunks: number };
 }
 
 export const stardustResourceKindLabel = (kind: StardustResourceKind) => ({ document: "文档", image: "图片", note: "笔记" })[kind];

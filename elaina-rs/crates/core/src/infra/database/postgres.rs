@@ -563,6 +563,10 @@ impl PostgresDatabase {
                 "0018_workbench_chunk_embeddings",
                 include_str!("../../../migrations/postgres/0018_workbench_chunk_embeddings.sql"),
             ),
+            (
+                "0019_workbench_chunk_embedding_bytes",
+                include_str!("../../../migrations/postgres/0019_workbench_chunk_embedding_bytes.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction

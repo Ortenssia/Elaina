@@ -126,7 +126,8 @@ async fn run_inner(
     require(indexed, "the knowledge base was not indexed in the background")?;
     let search:KnowledgeSearchResult=serde_json::from_value(read(runtime,json!({"scope":"stardust_knowledge_search","knowledge_base_id":knowledge.id,"expected_revision":1,"query":"amber comet","limit":6})).await?)?;
     require(
-        search.retrieval_mode == "keyword"
+        search.retrieval_mode == "hybrid"
+            && search.coverage == Some(SearchCoverage { embedded: 2, chunks: 2 })
             && search.collection.expected_revision == Some(1)
             && search.excerpts.len() == 2
             && search.excerpts.iter().all(|e| {
@@ -134,7 +135,7 @@ async fn run_inner(
                     && e.content_hash.len() == 64
                     && e.line_start == Some(1)
             }),
-        "keyword result lacked explicit membership/provenance",
+        "the hybrid result lacked coverage or explicit membership/provenance",
     )?;
     rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":"!"}),stored_resources).await?;
     rejected_unchanged(runtime,json!({"action":"stardust_resource_import","display_name":"bad.png","mime_type":"image/png","file_base64":STANDARD.encode(b"not a PNG")}),stored_resources).await?;

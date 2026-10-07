@@ -1,5 +1,6 @@
 //! Neutral Stardust resource contracts and immutable context port.
 use crate::Result;
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +182,27 @@ pub struct KnowledgeSummary {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct KnowledgeSearchResult {
     pub collection: CollectionRef,
+    /// `hybrid` when member vectors ranked beside keywords, else `keyword`.
     pub retrieval_mode: String,
     pub excerpts: Vec<ResourceExcerpt>,
+    /// How many member chunks had a vector, for a hybrid search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<SearchCoverage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SearchCoverage {
+    pub embedded: usize,
+    pub chunks: usize,
+}
+
+/// A query embedded by a named embedder; only that embedder's vectors are
+/// compared with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryVector {
+    pub embedder: String,
+    pub vector: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -191,6 +211,9 @@ pub struct ResourceContextRequest {
     pub note_refs: Vec<ResourceRef>,
     pub knowledge_base_refs: Vec<CollectionRef>,
     pub query: String,
+    /// The query's vector for hybrid knowledge searches; keyword only when
+    /// absent.
+    pub query_vector: Option<QueryVector>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,4 +224,9 @@ pub struct ResolvedResourceContext {
 pub trait StardustResourceContext: Send + Sync {
     fn resolve_context(&self, request: &ResourceContextRequest) -> Result<ResolvedResourceContext>;
     fn image_bytes(&self, reference: &ResourceImageRef) -> Result<Vec<u8>>;
+    /// The query's vector for hybrid knowledge searches, if an embedder can
+    /// answer now; resolved before `resolve_context`.
+    fn embed_query<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Option<QueryVector>> {
+        Box::pin(async { None })
+    }
 }

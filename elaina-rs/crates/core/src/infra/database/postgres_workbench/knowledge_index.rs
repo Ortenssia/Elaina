@@ -3,7 +3,7 @@
 //! search: this table is the Workbench's embedding cache. Only chunks of the
 //! current members of live knowledge bases are indexed.
 
-use super::resources::ResourceReader;
+use super::resources::{candidate_from_row, CandidateChunk, ResourceReader, CANDIDATE_COLUMNS};
 use super::{to_i32, to_i64, to_u64, to_usize, PostgresWorkbenchRepository};
 use crate::domain::stardust::resources::ResourceRef;
 use crate::infra::database::postgres::PgExecutor;
@@ -39,6 +39,26 @@ pub struct ChunkVector {
 
 fn invalid(message: &str) -> AppError {
     AppError::Config(message.into())
+}
+
+/// A vector as stored: little-endian `f32` values.
+fn to_bytes(vector: &[f32]) -> Vec<u8> {
+    vector
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect()
+}
+
+fn from_bytes(bytes: &[u8]) -> Result<Vec<f32>> {
+    if bytes.len() % 4 != 0 {
+        return Err(AppError::Database(
+            "A stored vector is not whole f32 values".into(),
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]))
+        .collect())
 }
 
 /// Chunks of the current members of live knowledge bases, once each.
@@ -144,7 +164,7 @@ impl PostgresWorkbenchRepository {
         // One writer per embedder at a time keeps the dimension check exact.
         tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&embedder])?;
         if let Some(row) = tx.query_opt(
-            "SELECT cardinality(embedding) FROM workbench_chunk_embeddings
+            "SELECT octet_length(embedding) / 4 FROM workbench_chunk_embeddings
              WHERE embedder=$1 LIMIT 1",
             &[&embedder],
         )? {
@@ -167,7 +187,7 @@ impl PostgresWorkbenchRepository {
                     &to_i64(row.source.revision)?,
                     &to_i32(row.chunk_index)?,
                     &embedder,
-                    &row.vector,
+                    &to_bytes(&row.vector),
                     &now,
                 ],
             )? as usize;
@@ -190,6 +210,39 @@ impl PostgresWorkbenchRepository {
 }
 
 impl ResourceReader<'_> {
+    /// The chunks at `keys` with their revision's name and hash, for
+    /// excerpts; absent keys are skipped.
+    pub fn member_chunks(&mut self, keys: &[(ResourceRef, usize)]) -> Result<Vec<CandidateChunk>> {
+        if keys.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids: Vec<&str> = keys.iter().map(|(source, _)| source.id.as_str()).collect();
+        let revisions = keys
+            .iter()
+            .map(|(source, _)| to_i64(source.revision))
+            .collect::<Result<Vec<_>>>()?;
+        let indexes = keys
+            .iter()
+            .map(|(_, index)| to_i32(*index))
+            .collect::<Result<Vec<_>>>()?;
+        self.tx
+            .query(
+                &format!(
+                    "SELECT {CANDIDATE_COLUMNS}
+                     FROM workbench_resource_chunks c
+                     JOIN unnest($1::text[], $2::bigint[], $3::int[])
+                       AS k(resource_id, revision, chunk_index)
+                       USING (resource_id, revision, chunk_index)
+                     JOIN workbench_resource_revisions v
+                       ON v.resource_id=c.resource_id AND v.revision=c.revision
+                     ORDER BY c.resource_id, c.revision, c.chunk_index"
+                ),
+                &[&ids, &revisions, &indexes],
+            )?
+            .iter()
+            .map(candidate_from_row)
+            .collect()
+    }
     /// The vectors `embedder` made for the chunks of `members`, in chunk
     /// order; chunks without one are absent.
     pub fn member_vectors(
@@ -220,7 +273,7 @@ impl ResourceReader<'_> {
                         revision: to_u64(row.get(1))?,
                     },
                     chunk_index: to_usize(i64::from(row.get::<_, i32>(2)))?,
-                    vector: row.get(3),
+                    vector: from_bytes(row.get(3))?,
                 })
             })
             .collect()

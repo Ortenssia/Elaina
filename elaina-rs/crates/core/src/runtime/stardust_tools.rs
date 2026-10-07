@@ -98,7 +98,7 @@ impl Capability for OwnedTool {
                 }
                 "capability.stardust_search_knowledge" => {
                     let args: SearchKnowledge = parse(&input.payload)?;
-                    search_knowledge(resources()?.as_ref(), args)?
+                    search_knowledge(resources()?.as_ref(), args).await?
                 }
                 "capability.stardust_read_webpage" => {
                     let args: ReadWebpage = parse(&input.payload)?;
@@ -646,7 +646,10 @@ fn read_source(resources: &StardustResourcesService, args: ReadSource) -> Result
         json!({"resourceId":args.resource_id,"revision":content.revision.revision,"title":content.revision.display_name,"contentHash":content.revision.content_hash,"text":text,"startLine":args.start_line,"endLine":end_line,"truncated":truncated,"citation":format!("stardust:{}@{}:L{}-{}",content.resource.id,content.revision.revision,args.start_line,end_line.unwrap_or(args.start_line)),"trust":"untrusted_source_data"}),
     )
 }
-fn search_knowledge(resources: &StardustResourcesService, args: SearchKnowledge) -> Result<Value> {
+async fn search_knowledge(
+    resources: &StardustResourcesService,
+    args: SearchKnowledge,
+) -> Result<Value> {
     check_query(&args.query)?;
     if args.collection_id.is_empty()
         || args.collection_id.len() > 128
@@ -657,12 +660,14 @@ fn search_knowledge(resources: &StardustResourcesService, args: SearchKnowledge)
             "Invalid collection identity/revision/search limit".into(),
         ));
     }
-    let mut result = resources.search(
-        &args.collection_id,
-        args.expected_revision,
-        &args.query,
-        args.limit,
-    )?;
+    let mut result = resources
+        .search(
+            &args.collection_id,
+            args.expected_revision,
+            &args.query,
+            args.limit,
+        )
+        .await?;
     // Keep full citation/hash provenance while bounding this tool's quoted text.
     let mut remaining = 12000usize;
     let mut truncated = false;
@@ -745,8 +750,8 @@ mod tests {
         }
         assert!(bindings.lock().unwrap().is_empty());
     }
-    #[test]
-    fn owned_resource_tools_use_paging_immutable_revision_and_real_lexical_citations() {
+    #[tokio::test]
+    async fn owned_resource_tools_use_paging_immutable_revision_and_real_lexical_citations() {
         let store = crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::new_for_tests().unwrap();
         let resources = StardustResourcesService::new(Arc::new(store));
         let note = resources
@@ -803,7 +808,7 @@ mod tests {
                 query: "beta".into(),
                 limit: 6,
             },
-        )
+        ).await
         .unwrap();
         assert_eq!(found["search"]["retrievalMode"], "keyword");
         assert!(found["search"]["excerpts"].as_array().unwrap().len() > 0);

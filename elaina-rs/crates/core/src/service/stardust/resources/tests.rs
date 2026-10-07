@@ -62,8 +62,8 @@ fn reference(record: &ResourceRecord) -> ResourceRef {
     }
 }
 
-#[test]
-fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete() {
+#[tokio::test]
+async fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete() {
     let fixture = Fixture::new();
     let service = fixture.service();
     let first = service
@@ -98,7 +98,7 @@ fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete()
     assert_eq!(old.revision.display_name, "original title");
     assert_eq!(old.resource.display_name, "new title");
     let search = service
-        .search(&knowledge.id, Some(1), "amber quantum", 6)
+        .search(&knowledge.id, Some(1), "amber quantum", 6).await
         .unwrap();
     assert_eq!(search.retrieval_mode, "keyword");
     assert_eq!(search.collection.expected_revision, Some(1));
@@ -116,10 +116,10 @@ fn notes_cas_immutable_titles_and_pinned_membership_survive_restart_and_delete()
         .update_knowledge(&knowledge.id, 1, "science", vec![reference(&second)])
         .unwrap();
     assert_eq!(updated.revision, 2);
-    assert!(service.search(&knowledge.id, Some(1), "green", 6).is_err());
+    assert!(service.search(&knowledge.id, Some(1), "green", 6).await.is_err());
     assert_eq!(
         service
-            .search(&knowledge.id, Some(2), "green pulsar", 6)
+            .search(&knowledge.id, Some(2), "green pulsar", 6).await
             .unwrap()
             .excerpts[0]
             .source,
@@ -279,8 +279,8 @@ fn concurrent_note_saves_admit_one_revision_and_preserve_loser_bytes() {
     );
 }
 
-#[test]
-fn real_keyword_ranking_has_stable_provenance_and_no_semantic_claim() {
+#[tokio::test]
+async fn real_keyword_ranking_has_stable_provenance_and_no_semantic_claim() {
     let fixture = Fixture::new();
     let service = fixture.service();
     let astronomy = service
@@ -295,7 +295,7 @@ fn real_keyword_ranking_has_stable_provenance_and_no_semantic_claim() {
             vec![reference(&unrelated), reference(&astronomy)],
         )
         .unwrap();
-    let result = service.search(&kb.id, None, "blue comet", 2).unwrap();
+    let result = service.search(&kb.id, None, "blue comet", 2).await.unwrap();
     assert_eq!(result.excerpts[0].source.id, astronomy.id);
     assert_eq!(
         result.excerpts[0].content_hash,
@@ -304,14 +304,14 @@ fn real_keyword_ranking_has_stable_provenance_and_no_semantic_claim() {
     assert_eq!(result.excerpts[0].page, None);
     assert_eq!(result.excerpts[0].line_start, Some(1));
     assert_eq!(result.excerpts[0].line_end, Some(2));
-    let chinese = service.search(&kb.id, Some(1), "银河观测", 2).unwrap();
+    let chinese = service.search(&kb.id, Some(1), "银河观测", 2).await.unwrap();
     assert_eq!(chinese.excerpts.len(), 1);
     assert_eq!(chinese.excerpts[0].source.id, astronomy.id);
     assert_eq!(
         chinese.excerpts[0].citation_id,
         result.excerpts[0].citation_id
     );
-    let no_hits = service.search(&kb.id, None, "xylophone", 6).unwrap();
+    let no_hits = service.search(&kb.id, None, "xylophone", 6).await.unwrap();
     assert!(no_hits.excerpts.is_empty());
     assert_eq!(no_hits.retrieval_mode, "keyword");
     let snapshot = service
@@ -391,8 +391,8 @@ fn full_scan_ranking(
         .collect()
 }
 
-#[test]
-fn prefiltered_search_ranks_exactly_like_a_full_scan() {
+#[tokio::test]
+async fn prefiltered_search_ranks_exactly_like_a_full_scan() {
     let fixture = Fixture::new();
     let service = fixture.service();
     let texts = [
@@ -413,7 +413,7 @@ fn prefiltered_search_ranks_exactly_like_a_full_scan() {
     for query in ["cat dog", "银河 恒星", "category", "σοφια dog", "absent", "cat"] {
         let expected = full_scan_ranking(&service, &members, (&kb.id, 1), query, 12);
         let actual: Vec<String> = service
-            .search(&kb.id, Some(1), query, 12)
+            .search(&kb.id, Some(1), query, 12).await
             .unwrap()
             .excerpts
             .into_iter()
@@ -424,8 +424,8 @@ fn prefiltered_search_ranks_exactly_like_a_full_scan() {
     }
 }
 
-#[test]
-fn direct_context_budget_rejects_without_truncation_and_keyword_retrieval_still_works() {
+#[tokio::test]
+async fn direct_context_budget_rejects_without_truncation_and_keyword_retrieval_still_works() {
     let fixture = Fixture::new();
     let service = fixture.service();
     let text = format!("rareword\n{}", "ordinary ".repeat(5000));
@@ -457,7 +457,7 @@ fn direct_context_budget_rejects_without_truncation_and_keyword_retrieval_still_
     assert_eq!(context.excerpts.len(), 1);
     assert!(context.excerpts[0].text.starts_with("rareword"));
     assert!(context.excerpts[0].text.chars().count() <= 1024);
-    assert!(service.search(&kb.id, None, &"x".repeat(4097), 6).is_err());
+    assert!(service.search(&kb.id, None, &"x".repeat(4097), 6).await.is_err());
     let saved = fixture.stored(&service);
     assert!(service
         .create_note("oversized", &"x".repeat(MAX_TEXT_BYTES + 1))

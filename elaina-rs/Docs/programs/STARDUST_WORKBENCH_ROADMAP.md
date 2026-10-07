@@ -783,6 +783,93 @@ Result (2026-10-07):
 - Startup sync result: deployed.
 - Commit: `feat(knowledge): index knowledge chunks in the background`.
 
+### 0.7 Step 4: Hybrid Retrieval
+
+Status: done (2026-10-08).
+
+Scope: knowledge searches fuse the keyword ranking with a vector ranking,
+wherever they run: chat context, the `stardust_search_knowledge` tool and
+the `stardust_knowledge_search` scope.
+
+Baseline: `resolver::search_in` ranks keyword candidates (term frequency
+times rarity) and fails when more than 8192 chunks match; all three
+callers reach it synchronously (chat inside a blocking preparation task,
+the tool inside its async execution, the scope through the synchronous
+settings read that the readiness gate also uses). Snapshots record one
+`retrievalMode`, and the chat system prompt describes keyword results.
+
+Design:
+
+- The query is embedded first, asynchronously, by the attached indexer's
+  embedder (`query:` role), waiting at most 3 s; no indexer, a loading or
+  failed model, or a timeout means a keyword search. A model that is not
+  loaded starts loading, so later searches are hybrid.
+- `ResourceContextRequest` carries the query vector (embedder identity and
+  values); `StardustResourceContext` gains `embed_query`, which chat calls
+  before preparation when knowledge bases are referenced.
+  `StardustResourcesService::search` becomes async; the settings scope runs
+  through an async read hook in the resources module (the synchronous read
+  no longer handles it).
+- Ranking: when member vectors of that embedder exist, cosine similarity
+  ranks them; the top 40 of each ranking are fused with reciprocal rank
+  fusion (k = 60), ties broken by citation id; chunks found only by
+  vectors are read for their excerpts. A keyword match set over the cap
+  drops out of a hybrid search instead of failing it. Results report
+  `retrievalMode` (`hybrid` or `keyword`) and, when hybrid, `coverage`
+  (`embedded`, `chunks`). A snapshot is `hybrid` when any of its
+  collections was, and the system prompt then says that results combine
+  keyword and semantic matches, so an excerpt is not evidence by itself.
+- No vector cache: vectors of a membership are read inside the search
+  snapshot; a measurement with a large library decides whether that stays
+  true.
+
+Verification: resolver tests with a concept embedder (a semantic-only
+match found, keyword-only without vectors, fallback when the model fails,
+partial coverage, the cap no longer failing a hybrid search, fusion order);
+chat context and tool tests; an ignored test with the real model on a small
+Chinese and Japanese paraphrase fixture, run explicitly; an ignored timing
+test for reading a large library's vectors, run explicitly; `cargo check
+--workspace --tests`; all `elaina-core` tests; deploy; the smoke (its
+resources search becomes hybrid with the fixture embedder).
+
+Affected surfaces: `interface/stardust_resources.rs`,
+`service/stardust/resources/{service,resolver,indexer,tests}.rs`,
+`postgres_workbench/knowledge_index.rs`,
+`service/stardust/workbench/{chat,context}.rs`,
+`runtime/{mod.rs,stardust_tools.rs,settings/{mod,resources}.rs}`,
+`ops/stardust_resources.rs`; `BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the first search after start may be keyword-only
+while the model loads; nearest-neighbour excerpts can be unrelated when a
+base has nothing relevant, which the prompt now states.
+
+Result (2026-10-08):
+
+- Changed: as designed, plus two findings. The timing test measured 1.9 s
+  to decode 8,500 `REAL[]` vectors in the debug build the app runs, so
+  migration 0019 recreates the (derived, refillable) vector table with
+  little-endian `f32` bytes: the worst case (8,500 chunks, every keyword
+  match over the cap) now searches in 0.70 s, with no cache. The Web
+  rejected any mode but `keyword` in the knowledge search and the chat
+  source preview; both accept `hybrid`, and the wording shows the mode and
+  a partial vector coverage. Reciprocal rank fusion counts ranks, so a
+  chunk matching only a stopword keeps its keyword rank.
+- Verified: 725 `elaina-core` tests (new: a semantic-only match ranked
+  first, the keyword baseline, fused order, hybrid and keyword snapshots,
+  partial coverage); explicitly, the real E5 model on a Chinese, Japanese
+  and English library (hybrid adds both right notes that keywords miss,
+  66 s with the model load) and the 8,500-chunk timing test; Web build
+  with all gates; resources (new hybrid check), chat and workbench suites;
+  knip; `cargo check --workspace --tests` (no new warnings); deploy; the
+  smoke (`ok: true`, its search `hybrid` with full coverage).
+- Startup sync result: deployed; the live database migrates through 0019
+  when the app next starts, and the indexer refills the vectors.
+- Commit: `feat(knowledge): fuse keyword and vector rankings`.
+
 ## Friction Log
 
 Empty until daily use begins.

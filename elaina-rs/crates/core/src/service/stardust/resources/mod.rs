@@ -1,4 +1,6 @@
 pub mod extractors;
+#[cfg(test)]
+mod hybrid_tests;
 pub mod indexer;
 #[cfg(test)]
 mod indexer_tests;

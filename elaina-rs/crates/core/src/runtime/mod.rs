@@ -1138,7 +1138,7 @@ impl CommandHandler for AppRuntime {
     ) -> futures::future::BoxFuture<'a, Result<CommandResult>> {
         Box::pin(async move {
             let payload = match command.kind {
-                CommandKind::SettingsRead => self.handle_settings_read(&command)?,
+                CommandKind::SettingsRead => self.handle_settings_read_async(&command).await?,
                 CommandKind::SettingsWrite => self.handle_settings_write(&command).await?,
                 CommandKind::StateUpdate => self.handle_state_update(&command)?,
                 CommandKind::KnowledgeSearch => self.handle_knowledge_command(&command)?,

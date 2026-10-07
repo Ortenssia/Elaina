@@ -432,14 +432,18 @@ impl WorkbenchChatService {
             }
         };
         let system = system_prompt(&baseline.settings, languages.as_ref());
-        let context_request = ResourceContextRequest {
+        let mut context_request = ResourceContextRequest {
             attachment_refs: request.attachment_refs.clone(),
             note_refs: request.note_refs.clone(),
             knowledge_base_refs: request.knowledge_base_refs.clone(),
             query: request.input.clone(),
+            query_vector: None,
         };
         let input = request.input.clone();
         let resources = self.resources.get().cloned();
+        if let (Some(port), false) = (&resources, context_request.knowledge_base_refs.is_empty()) {
+            context_request.query_vector = port.embed_query(&context_request.query).await;
+        }
         let permit = self.preparation_permit()?;
         let prepared = tokio::task::spawn_blocking(move || {
             let _permit = permit;

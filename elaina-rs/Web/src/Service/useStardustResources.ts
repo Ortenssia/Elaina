@@ -185,10 +185,10 @@ export function useStardustResources(onBusyChange?: (busy: boolean) => void) {
     try {
       const result = await commandBus.searchStardustKnowledgeBase(id, revision, query, 6);
       if (!isCurrent(requestedGeneration) || token !== searchRead.current || knowledgeId.current !== id) return;
-      if (result.collection.id !== id || result.collection.expectedRevision !== revision || result.retrievalMode !== "keyword") throw new Error("检索结果版本不匹配。");
+      if (result.collection.id !== id || result.collection.expectedRevision !== revision || !["keyword", "hybrid"].includes(result.retrievalMode)) throw new Error("检索结果版本不匹配。");
       setSearchResult(result);
       setSearchedQuery(query);
-    } catch (error) { if (isCurrent(requestedGeneration) && token === searchRead.current) setMessage(`关键词检索失败：${String(error)}`); }
+    } catch (error) { if (isCurrent(requestedGeneration) && token === searchRead.current) setMessage(`检索失败：${String(error)}`); }
     finally { if (isCurrent(requestedGeneration) && token === searchRead.current) setSearching(false); }
   };
   const selectUpload = (next: File | null) => { if (!writeLock.current) { imported.current = null; setFile(next); setFileName(next?.name ?? ""); } };

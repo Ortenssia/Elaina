@@ -36,7 +36,7 @@ export function useStardustChatSources(topicId: string | undefined) {
     try {
       const result = await commandBus.searchStardustKnowledgeBase(id, revision, query, 6);
       if (!alive.current || requestedGeneration !== generation.current || token !== previewRead.current) return;
-      if (result.collection.id !== id || result.collection.expectedRevision !== revision || result.retrievalMode !== "keyword") throw new Error("知识库预览版本不匹配。");
+      if (result.collection.id !== id || result.collection.expectedRevision !== revision || !["keyword", "hybrid"].includes(result.retrievalMode)) throw new Error("知识库预览版本不匹配。");
       setSearchPreview(result);
       setSearchPreviewQuery(query);
     } catch (error) { if (alive.current && requestedGeneration === generation.current && token === previewRead.current) setMessage(`检索预览失败：${String(error)}`); }

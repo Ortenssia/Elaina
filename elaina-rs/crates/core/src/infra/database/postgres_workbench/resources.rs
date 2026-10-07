@@ -401,42 +401,48 @@ impl ResourceReader<'_> {
         let candidates = self
             .tx
             .query(
-                "SELECT c.resource_id,c.revision,v.display_name,v.content_hash,
-                        c.chunk_index,c.page,c.line_start,c.line_end,c.text
-                 FROM workbench_resource_chunks c
-                 JOIN unnest($1::text[], $2::bigint[]) AS m(resource_id, revision)
-                   USING (resource_id, revision)
-                 JOIN workbench_resource_revisions v
-                   ON v.resource_id=c.resource_id AND v.revision=c.revision
-                 WHERE c.search_text LIKE ANY($3::text[])
-                 ORDER BY c.resource_id, c.revision, c.chunk_index
-                 LIMIT $4",
+                &format!(
+                    "SELECT {CANDIDATE_COLUMNS}
+                     FROM workbench_resource_chunks c
+                     JOIN unnest($1::text[], $2::bigint[]) AS m(resource_id, revision)
+                       USING (resource_id, revision)
+                     JOIN workbench_resource_revisions v
+                       ON v.resource_id=c.resource_id AND v.revision=c.revision
+                     WHERE c.search_text LIKE ANY($3::text[])
+                     ORDER BY c.resource_id, c.revision, c.chunk_index
+                     LIMIT $4"
+                ),
                 &[&ids, &revisions, &patterns, &to_i64(limit as u64)?],
             )?
             .iter()
-            .map(|row| {
-                Ok(CandidateChunk {
-                    source: ResourceRef {
-                        id: row.get(0),
-                        revision: to_u64(row.get(1))?,
-                    },
-                    display_name: row.get(2),
-                    content_hash: row.get(3),
-                    chunk_index: to_usize(i64::from(row.get::<_, i32>(4)))?,
-                    chunk: TextChunk {
-                        page: row.get::<_, Option<i32>>(5).map(to_u32).transpose()?,
-                        line_start: to_u32(row.get(6))?,
-                        line_end: to_u32(row.get(7))?,
-                        text: row.get(8),
-                    },
-                })
-            })
+            .map(candidate_from_row)
             .collect::<Result<Vec<_>>>()?;
         Ok(SearchCorpus {
             total_chunks: to_usize(total)?,
             candidates,
         })
     }
+}
+
+/// The chunk columns `CANDIDATE_COLUMNS` selects, in that order.
+pub(super) const CANDIDATE_COLUMNS: &str = "c.resource_id,c.revision,v.display_name,v.content_hash,\
+    c.chunk_index,c.page,c.line_start,c.line_end,c.text";
+pub(super) fn candidate_from_row(row: &Row) -> Result<CandidateChunk> {
+    Ok(CandidateChunk {
+        source: ResourceRef {
+            id: row.get(0),
+            revision: to_u64(row.get(1))?,
+        },
+        display_name: row.get(2),
+        content_hash: row.get(3),
+        chunk_index: to_usize(i64::from(row.get::<_, i32>(4)))?,
+        chunk: TextChunk {
+            page: row.get::<_, Option<i32>>(5).map(to_u32).transpose()?,
+            line_start: to_u32(row.get(6))?,
+            line_end: to_u32(row.get(7))?,
+            text: row.get(8),
+        },
+    })
 }
 
 fn insert_revision(

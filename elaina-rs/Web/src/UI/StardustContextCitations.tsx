@@ -17,7 +17,7 @@ export default function StardustContextCitations({ snapshot }: { snapshot: Stard
   return <details data-stardust-context-snapshot className="rounded-xl border border-white/10 px-4 py-3">
     <summary className="cursor-pointer text-xs text-violet-200">引用快照 · {snapshot.resources.length} 个来源 · {snapshot.collections.length} 个知识库 · {images.length} 张图片</summary>
     <div className="mt-3 space-y-3">
-      <p className="text-[10px] leading-5 text-zinc-500">保留提交时使用的版本，后续编辑或删除来源不会改变这里的内容。{snapshot.retrievalMode === "keyword" && "知识库使用本地关键词检索。"}</p>
+      <p className="text-[10px] leading-5 text-zinc-500">保留提交时使用的版本，后续编辑或删除来源不会改变这里的内容。{snapshot.retrievalMode === "keyword" && "知识库使用本地关键词检索。"}{snapshot.retrievalMode === "hybrid" && "知识库使用关键词与本地语义向量混合检索。"}</p>
       <div className="space-y-1 break-all text-[10px] text-zinc-500">{snapshot.resources.map((source) => <div key={`${source.id}/${source.revision}`}>来源 {source.id} · v{source.revision}</div>)}
         {snapshot.collections.map((source) => <div key={`${source.id}/${source.expectedRevision}`}>知识库 {source.id} · v{source.expectedRevision}</div>)}
       </div>

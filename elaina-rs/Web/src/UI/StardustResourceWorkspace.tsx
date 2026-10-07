@@ -107,12 +107,12 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
         </fieldset>
         {data.knowledge && <section className="space-y-3.5 border-t border-white/10 pt-5.5">
           <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
-            <span className="text-purple-400">✦</span> 本地关键词检索 · v{data.knowledge.revision}
+            <span className="text-purple-400">✦</span> 知识库检索 · v{data.knowledge.revision}
           </h3>
-          <div className="flex gap-3"><Input aria-label="知识库检索词" maxLength={4096} value={data.query} onChange={(event) => data.setQuery(event.target.value)} placeholder="输入关键词" />
+          <div className="flex gap-3"><Input aria-label="知识库检索词" maxLength={4096} value={data.query} onChange={(event) => data.setQuery(event.target.value)} placeholder="输入问题或关键词" />
             <Button variant="accent" disabled={locked || data.searching || !data.query.trim()} onClick={() => void data.search()}>{data.searching ? "正在检索…" : "检索"}</Button></div>
-          {data.searchResult && <div data-stardust-knowledge-search className="space-y-3"><p className="break-words text-xs text-zinc-400">关键词“{data.searchedQuery}” · {data.searchResult.excerpts.length} 条结果 · 知识库 v{data.searchResult.collection.expectedRevision}</p>
-            <StardustSourceExcerpts excerpts={data.searchResult.excerpts} />{!data.searchResult.excerpts.length && <p className="text-xs text-zinc-500">没有匹配的内容，请尝试其他关键词。</p>}</div>}
+          {data.searchResult && <div data-stardust-knowledge-search className="space-y-3"><p data-stardust-retrieval-mode={data.searchResult.retrievalMode} className="break-words text-xs text-zinc-400">“{data.searchedQuery}” · {data.searchResult.retrievalMode === "hybrid" ? "关键词与语义混合检索" : "关键词检索"} · {data.searchResult.excerpts.length} 条结果 · 知识库 v{data.searchResult.collection.expectedRevision}{data.searchResult.coverage && data.searchResult.coverage.embedded < data.searchResult.coverage.chunks && ` · 语义索引 ${data.searchResult.coverage.embedded}/${data.searchResult.coverage.chunks} 段`}</p>
+            <StardustSourceExcerpts excerpts={data.searchResult.excerpts} />{!data.searchResult.excerpts.length && <p className="text-xs text-zinc-500">没有匹配的内容，请换个说法再试。</p>}</div>}
         </section>}
       </section>}
 

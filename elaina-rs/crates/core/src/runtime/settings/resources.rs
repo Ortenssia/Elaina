@@ -26,6 +26,11 @@ enum Read {
     KnowledgeBase { knowledge_base_id: String },
     #[serde(rename = "stardust_knowledge_index")]
     IndexStatus,
+}
+/// Reads that wait on other work: a search embeds its query first.
+#[derive(Deserialize)]
+#[serde(tag = "scope", deny_unknown_fields)]
+enum AsyncRead {
     #[serde(rename = "stardust_knowledge_search")]
     Search {
         knowledge_base_id: String,
@@ -102,7 +107,6 @@ impl super::super::AppRuntime {
                 | "stardust_knowledgebases"
                 | "stardust_knowledgebase"
                 | "stardust_knowledge_index"
-                | "stardust_knowledge_search"
         ) {
             return None;
         }
@@ -122,14 +126,34 @@ impl super::super::AppRuntime {
                     value(service.read_knowledge(&knowledge_base_id)?)
                 }
                 Read::IndexStatus => value(service.knowledge_index_status()?),
-                Read::Search {
+            }
+        })())
+    }
+    pub(super) async fn dispatch_resources_read_async(
+        &self,
+        scope: &str,
+        command: &AppCommand,
+    ) -> Option<Result<Value>> {
+        if scope != "stardust_knowledge_search" {
+            return None;
+        }
+        Some(
+            async {
+                let AsyncRead::Search {
                     knowledge_base_id,
                     expected_revision,
                     query,
                     limit,
-                } => value(service.search(&knowledge_base_id, expected_revision, &query, limit)?),
+                } = parse(command)?;
+                value(
+                    self.stardust
+                        .resources()?
+                        .search(&knowledge_base_id, expected_revision, &query, limit)
+                        .await?,
+                )
             }
-        })())
+            .await,
+        )
     }
     pub(super) async fn dispatch_resources_write(
         &self,

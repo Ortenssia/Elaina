@@ -896,7 +896,7 @@ revision pins member revisions (`{id, revision}`).
 | `stardust_resource_content` | `resource_id`, `revision?`, `include_original` (false) | extracted text and pages; the original bytes as base64 when asked |
 | `stardust_knowledgebases` | — | knowledge-base summaries with current members |
 | `stardust_knowledgebase` | `knowledge_base_id` | the base with its revisions |
-| `stardust_knowledge_search` | `knowledge_base_id`, `expected_revision?`, `query` (1–4096 characters), `limit` (1–12, default 6) | `{collection, retrievalMode, excerpts}` with `citationId`, page and line range per excerpt |
+| `stardust_knowledge_search` | `knowledge_base_id`, `expected_revision?`, `query` (1–4096 characters), `limit` (1–12, default 6) | `{collection, retrievalMode, excerpts, coverage?}` with `citationId`, page and line range per excerpt |
 | `stardust_knowledge_index` | — | the index status below |
 
 | `settings_write` action | Payload |
@@ -923,6 +923,17 @@ revision pins member revisions (`{id, revision}`).
 - Event `knowledge_index` (`OutputDelta`, source
   `service.stardust.resources`, payload `owner: "stardust"`, `workspace:
   "resources"`, `status`) carries the status whenever it changes.
+- Searches (the scope, chat context and the `stardust_search_knowledge`
+  tool) embed the query first, waiting at most 3 s. When that works and
+  member chunks have vectors from the same embedder, the keyword ranking
+  and a cosine ranking (top 40 each) are fused with reciprocal rank fusion
+  (k = 60): `retrievalMode` is `hybrid` and `coverage` is `{embedded,
+  chunks}`. Otherwise (no indexer, a model that is loading or failed, no
+  vectors yet) the search is `keyword`. A keyword match set over 8192
+  chunks fails a keyword search and drops out of a hybrid one. A chat
+  snapshot's `retrievalMode` is `hybrid` when any of its knowledge bases
+  was, and the system prompt then says that an excerpt is not by itself
+  evidence that it answers the question.
 
 ## 13. Plugin Descriptors
 

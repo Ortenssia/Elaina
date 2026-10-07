@@ -44,7 +44,7 @@ export default function StardustChatSources({ sources, disabled, query }: { sour
       {sources.knowledgeBaseRefs.filter((ref) => !sources.collections.some((item) => item.id === ref.id)).map((ref) => <div key={ref.id} className="flex items-center gap-2 text-xs text-amber-200"><span className="break-all">知识库 {ref.id} 不在当前列表中</span><Button size="sm" disabled={disabled} onClick={() => sources.setKnowledgeBaseRefs(sources.knowledgeBaseRefs.filter((item) => item.id !== ref.id))}>移除引用</Button></div>)}
       {sources.previewing && <p className="text-xs text-zinc-500">正在读取预览…</p>}
       {sources.preview && <div className="max-h-96 overflow-y-auto"><StardustResourcePreview content={sources.preview} /></div>}
-      {sources.searchPreview && <div className="max-h-96 overflow-y-auto"><p className="mb-2 break-words text-[10px] text-zinc-500">关键词预览“{sources.searchPreviewQuery}” · 知识库 v{sources.searchPreview.collection.expectedRevision}。提交时按发送的输入检索并固定实际引用片段。</p><StardustSourceExcerpts excerpts={sources.searchPreview.excerpts} /></div>}
+      {sources.searchPreview && <div className="max-h-96 overflow-y-auto"><p className="mb-2 break-words text-[10px] text-zinc-500">检索预览“{sources.searchPreviewQuery}” · {sources.searchPreview.retrievalMode === "hybrid" ? "混合检索" : "关键词检索"} · 知识库 v{sources.searchPreview.collection.expectedRevision}。提交时按发送的输入检索并固定实际引用片段。</p><StardustSourceExcerpts excerpts={sources.searchPreview.excerpts} /></div>}
     </div>
   </Disclosure>;
 }

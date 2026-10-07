@@ -97,6 +97,10 @@ impl KnowledgeIndexer {
         indexer
     }
 
+    pub fn embedder(&self) -> &Arc<dyn TextEmbedder> {
+        &self.embedder
+    }
+
     /// Runs a pass soon: the membership changed or the user asked to retry.
     pub fn wake(&self) {
         self.wake.notify_one();
