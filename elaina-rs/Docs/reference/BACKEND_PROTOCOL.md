@@ -844,8 +844,9 @@ run, with the transcript, inbox and results in PostgreSQL.
   records whether an `initialize` handshake offers resume.
 - Events (`OutputDelta`, payload `owner: "stardust"`, `workspace: "hub"`):
   `hub_task` `{task}`, `hub_run` `{run}`, `hub_run_event` `{runId, events}`,
-  `hub_run_text` `{runId, seq, turnId, delta}` (append to the text event
-  `seq`), `hub_inbox` `{item}` and `hub_worker` `{worker}`.
+  `hub_run_text` `{runId, seq, turnId, delta, length}` (append to the text
+  event `seq`; `length` is its whole text in UTF-16 units, so a view that
+  does not end up at that length reads the transcript again), `hub_inbox` `{item}` and `hub_worker` `{worker}`.
 - Plugin choices, installs, run starts, permission answers, merges and
   discards are written to `security_audit_log` with kinds `hub_worker_choice`,
   `hub_worker_install`, `hub_run_start`, `hub_permission_answer`, `hub_merge`

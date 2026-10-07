@@ -117,7 +117,7 @@ const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
 const nav=id=>{const element=document.querySelector('[data-stardust-navigation="'+id+'"]');return element};
-const AREA_OF={chat:'workshop',translation:'workshop',drawing:'workshop',code:'workshop',files:'workshop',knowledge:'workshop',notes:'workshop',settings:'workshop',conversation:'turbulence',activities:'turbulence'};
+const AREA_OF={chat:'workshop',translation:'workshop',drawing:'workshop',hub:'workshop',files:'workshop',knowledge:'workshop',notes:'workshop',settings:'workshop',conversation:'turbulence',activities:'turbulence'};
 // Navigate like a user: the rail inside 魔女工坊, back buttons elsewhere, area cards from home.
 const go=async id=>{
  await pause();

@@ -678,7 +678,18 @@ Startup sync plan: deploy after (a) and (b).
 Rollback/follow-up risks: the Code workspace's sessions are not migrated
 (its live store is empty); real agents are exercised only in daily use.
 
-Result: pending.
+Progress (a), 2026-10-07: the Hub view, client and suites landed and the Web
+Code files are gone. `hub_run_text` now carries the row's full UTF-16
+length: the view appends a delta only when it lines up and rereads the
+transcript otherwise; task events refresh the open task's status at once.
+Verified: Web build with all gates, `check:stardust-hub` (15 checks), the
+workbench, chat and drawing suites, knip with no hub findings, `cargo
+check --workspace --tests`, 745 `elaina-core` tests, deploy, smoke `ok`.
+Headless Edge prints no DOM while its own update is pending, so the
+rendered suites ran with `ELAINA_TEST_BROWSER` set to the installed Chrome.
+Startup synced. Commit: `feat(workbench): add the Coding Hub view`.
+
+Result: pending (b).
 
 ## Friction Log
 

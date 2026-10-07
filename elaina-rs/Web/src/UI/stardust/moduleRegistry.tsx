@@ -55,8 +55,8 @@ const translationView = view("translation", () => import("../StardustChatWorkspa
 const drawingView = view("drawing", () => import("../StardustDrawingWorkspace").then(({ default: Drawing }) => ({
   default: ({ onBusyChange }: StardustModuleViewProps) => <Drawing onBusyChange={onBusyChange} />,
 })));
-const codeView = view("code", () => import("../StardustCodeWorkspace").then(({ default: Code }) => ({
-  default: ({ onBusyChange }: StardustModuleViewProps) => <Code onBusyChange={onBusyChange} />,
+const hubView = view("hub", () => import("../StardustHubWorkspace").then(({ default: Hub }) => ({
+  default: ({ onBusyChange }: StardustModuleViewProps) => <Hub onBusyChange={onBusyChange} />,
 })));
 const resourcesView = view("resources", () => import("../StardustResourceWorkspace").then(({ default: Resources }) => ({
   default: ({ moduleId, onBusyChange }: StardustModuleViewProps) => <Resources mode={resourceMode(moduleId)} onBusyChange={onBusyChange} />,
@@ -80,7 +80,7 @@ export const STARDUST_MODULES: readonly StardustModule[] = [
   { id: "chat", area: "workshop", name: "普通聊天", icon: "◌", description: "与模型对话，比较回答，继续你的思考。", view: chatView, ...kept },
   { id: "translation", area: "workshop", name: "翻译", icon: "文", description: "选择语言，比较译文，找到合适的表达。", view: translationView, ...kept },
   { id: "drawing", area: "workshop", name: "绘图", icon: "▧", description: "描述想象中的画面，生成并收藏作品。", view: drawingView, ...kept },
-  { id: "code", area: "workshop", name: "Agent Code", icon: "⌘", description: "选择编码插件与项目，开始一段编码工作。", view: codeView, ...kept },
+  { id: "hub", area: "workshop", name: "编码中枢", icon: "⌘", description: "把编码任务交给外部 agent，审阅并合并它们的工作。", view: hubView, ...kept },
   { id: "files", area: "workshop", name: "文件", icon: "▤", description: "导入文档与图片，整理对话所需的资料。", view: resourcesView, ...kept },
   { id: "knowledge", area: "workshop", name: "知识库", icon: "⌕", description: "归集资料，查找相关内容和来源。", view: resourcesView, ...kept },
   { id: "notes", area: "workshop", name: "笔记", icon: "✎", description: "记录想法，编辑并保存你的笔记。", view: resourcesView, ...kept },

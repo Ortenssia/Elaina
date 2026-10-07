@@ -154,12 +154,6 @@ export interface StardustDrawingDefaults {
   defaultModel: { provider: string; model: string } | null;
 }
 
-export interface StardustCodeDefaults {
-  defaultPluginId: string;
-  defaultModel: { provider: string; model: string } | null;
-  defaultReasoning: string | null;
-}
-
 /** How many Coding Hub runs work at once, and how long one turn may take. */
 export interface StardustHubDefaults {
   maxParallelRuns: number;
@@ -170,7 +164,6 @@ export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
-  code: StardustCodeDefaults;
   hub: StardustHubDefaults;
 }
 
@@ -417,12 +410,6 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
       drawing: {
         ...config.workbench?.drawing,
         defaultModel: config.workbench?.drawing?.defaultModel ? { ...config.workbench.drawing.defaultModel } : null,
-      },
-      code: {
-        ...config.workbench?.code,
-        defaultPluginId: config.workbench?.code?.defaultPluginId ?? "",
-        defaultModel: config.workbench?.code?.defaultModel ? { ...config.workbench.code.defaultModel } : null,
-        defaultReasoning: config.workbench?.code?.defaultReasoning ?? null,
       },
       hub: {
         ...config.workbench?.hub,

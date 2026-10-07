@@ -5,7 +5,6 @@ import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
 import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
-import StardustCodeDefaultPlugin from "./StardustCodeDefaultPlugin";
 import StardustMcpServers from "./StardustMcpServers";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -172,16 +171,14 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               <p className="text-xs leading-6 text-zinc-500">绘图使用独立模型。所选连接须支持 OpenAI 兼容 Images API；模型和尺寸、质量选项是否可用取决于服务商。</p>
             </div>
             <div className="space-y-4 lg:col-span-2 rounded-2xl border border-violet-300/10 bg-black/25 p-4.5">
-              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>⌘</span> Agent Code</h4>
-              <StardustCodeDefaultPlugin value={draft.workbench.code.defaultPluginId} disabled={locked}
-                onChange={(defaultPluginId) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultPluginId } } })} />
-              <ModelRouteSelect name="stardust-default-code-model" route={draft.workbench.code.defaultModel ?? { provider: "", model: "" }}
-                groups={settings.groups.map((group) => ({ provider: group.provider, models: group.models.map((model) => ({ id: model.id })) }))}
-                optional emptyLabel="准备编码会话时选择模型" emptyHint="未指定编码默认模型。" disabled={locked}
-                onChange={(route) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultModel: route.provider && route.model ? route : null } } })} />
-              <label className="block space-y-1.5"><span className="text-xs text-zinc-300">默认编码推理选项</span><Input aria-label="默认编码推理选项" value={draft.workbench.code.defaultReasoning ?? ""}
-                onChange={(event) => settings.update({ workbench: { ...draft.workbench, code: { ...draft.workbench.code, defaultReasoning: event.target.value || null } } })} /></label>
-              <p className="text-xs leading-6 text-zinc-500">仅填入新编码会话的表单。留空采用插件默认推理选项，可用选项以插件实际返回为准；不会启动或安装插件。</p>
+              <h4 className="font-serif text-sm font-semibold text-violet-200/90 flex items-center gap-1.5"><span>⌘</span> 编码中枢</h4>
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="block space-y-1.5"><span className="text-xs text-zinc-300">同时进行的运行数（1–8）</span><Input aria-label="同时进行的编码运行数" type="number" min={1} max={8} step={1} value={draft.workbench.hub.maxParallelRuns} disabled={locked}
+                  onChange={(event) => settings.update({ workbench: { ...draft.workbench, hub: { ...draft.workbench.hub, maxParallelRuns: Math.round(Number(event.target.value)) } } })} /></label>
+                <label className="block space-y-1.5"><span className="text-xs text-zinc-300">每轮最长时间（分钟，5–480）</span><Input aria-label="编码每轮最长时间" type="number" min={5} max={480} step={1} value={draft.workbench.hub.turnTimeoutMinutes} disabled={locked}
+                  onChange={(event) => settings.update({ workbench: { ...draft.workbench, hub: { ...draft.workbench.hub, turnTimeoutMinutes: Math.round(Number(event.target.value)) } } })} /></label>
+              </div>
+              <p className="text-xs leading-6 text-zinc-500">超出数量的运行会排队，前面的结束后自动开始；追问不受这个限制。一轮超过时间会被停止。</p>
             </div>
           </fieldset>
         </section>}

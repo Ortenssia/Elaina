@@ -364,8 +364,14 @@ impl HubService {
                         },
                     )],
                 )?;
-                if let Some(row) = written.last() {
-                    self.emit_text(run_id, row.seq, row.turn_id.as_deref(), &delta);
+                if let Some(HubRunEvent {
+                    seq,
+                    turn_id,
+                    event: HubRunEventKind::Text { text },
+                    ..
+                }) = written.last()
+                {
+                    self.emit_text(run_id, *seq, turn_id.as_deref(), &delta, text.encode_utf16().count());
                 }
                 return Ok(());
             }
@@ -903,11 +909,13 @@ impl HubService {
         this.begin_turn(&live, run_id, text.to_owned()).await
     }
 
-    fn emit_text(&self, run_id: &str, seq: u64, turn: Option<&str>, delta: &str) {
+    /// A text delta; `length` is the row's whole text in UTF-16 units, so a
+    /// view can tell whether the delta extends what it shows.
+    fn emit_text(&self, run_id: &str, seq: u64, turn: Option<&str>, delta: &str, length: usize) {
         self.emit(
             "hub_run_text",
             run_id,
-            serde_json::json!({"runId": run_id, "seq": seq, "turnId": turn, "delta": delta}),
+            serde_json::json!({"runId": run_id, "seq": seq, "turnId": turn, "delta": delta, "length": length}),
         );
     }
 }

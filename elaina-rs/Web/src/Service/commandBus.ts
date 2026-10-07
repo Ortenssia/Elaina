@@ -21,7 +21,7 @@ import type { StardustAssistantToolGrant, StardustChatAccepted, StardustChatMode
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
-import type { StardustCodeCatalogEntry, StardustCodeCustomRegisterRequest, StardustCodeHistoryPage, StardustCodeInstallRequest, StardustCodePermissionAnswer, StardustCodePlugin, StardustCodePluginSaveRequest, StardustCodeRuntimeDiscovery, StardustCodeRuntimeSelection, StardustCodeSendRequest, StardustCodeSession, StardustCodeSessionSummary, StardustCodeStartRequest, StardustCodeWorkspace, StardustCodeWorkspaceRequest } from "./stardustCodeTypes";
+import type { HubInboxItem, HubMergeReport, HubRun, HubRunEvent, HubTaskDetail, HubTaskDraft, HubTaskOverview, HubWorker, HubWorkerChoice, HubWorkerManifest } from "./stardustHubTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -1560,26 +1560,26 @@ export const commandBus = {
     }),
 
   getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
-  getStardustCodeCatalog: () => dispatchProtocolPayload<StardustCodeCatalogEntry[]>("runtime.elaina", "settings_read", { scope: "stardust_code_catalog" }),
-  getStardustCodePlugins: () => dispatchProtocolPayload<StardustCodePlugin[]>("runtime.elaina", "settings_read", { scope: "stardust_code_plugins" }),
-  getStardustCodeWorkspaces: () => dispatchProtocolPayload<StardustCodeWorkspace[]>("runtime.elaina", "settings_read", { scope: "stardust_code_workspaces" }),
-  getStardustCodeSessions: () => dispatchProtocolPayload<StardustCodeSessionSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_code_sessions" }),
-  getStardustCodeSession: (sessionId: string) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_read", { scope: "stardust_code_session", session_id: sessionId }),
-  getStardustCodeHistory: (sessionId: string, afterSeq = 0, limit = 64) => dispatchProtocolPayload<StardustCodeHistoryPage>("runtime.elaina", "settings_read", { scope: "stardust_code_history", session_id: sessionId, after_seq: afterSeq, limit }),
-  discoverStardustCodeRuntime: (runtime: StardustCodeRuntimeSelection) => dispatchProtocolPayload<StardustCodeRuntimeDiscovery>("runtime.elaina", "settings_write", { action: "stardust_code_runtime_discover", runtime }),
-  installStardustCodePlugin: (request: StardustCodeInstallRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_install", request }),
-  registerStardustCodeCustom: (request: StardustCodeCustomRegisterRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_custom_register", request }),
-  saveStardustCodePlugin: (request: StardustCodePluginSaveRequest) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_save", request }),
-  probeStardustCodePlugin: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodePlugin>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_probe", plugin_id: pluginId, expected_revision: expectedRevision }),
-  removeStardustCodePlugin: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean; removed: boolean }>("runtime.elaina", "settings_write", { action: "stardust_code_plugin_remove", plugin_id: pluginId, expected_revision: expectedRevision }),
-  prepareStardustCodeWorkspace: (request: StardustCodeWorkspaceRequest) => dispatchProtocolPayload<StardustCodeWorkspace>("runtime.elaina", "settings_write", { action: "stardust_code_workspace_prepare", request }),
-  startStardustCodeSession: (request: StardustCodeStartRequest) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_start", request }),
-  sendStardustCodePrompt: (request: StardustCodeSendRequest) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_send", request }),
-  answerStardustCodePermission: (request: StardustCodePermissionAnswer) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_permission_answer", request }),
-  cancelStardustCodeTurn: (sessionId: string, turnId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_cancel", session_id: sessionId, turn_id: turnId, expected_revision: expectedRevision }),
-  closeStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_close", session_id: sessionId, expected_revision: expectedRevision }),
-  resumeStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<StardustCodeSession>("runtime.elaina", "settings_write", { action: "stardust_code_resume", session_id: sessionId, expected_revision: expectedRevision }),
-  deleteStardustCodeSession: (sessionId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean; removed: boolean }>("runtime.elaina", "settings_write", { action: "stardust_code_session_delete", session_id: sessionId, expected_revision: expectedRevision }),
+  getStardustHubTasks: () => dispatchProtocolPayload<HubTaskOverview[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_tasks" }),
+  getStardustHubTask: (taskId: string) => dispatchProtocolPayload<HubTaskDetail>("runtime.elaina", "settings_read", { scope: "stardust_hub_task", task_id: taskId }),
+  getStardustHubRunEvents: (runId: string, afterSeq = 0, limit = 500) => dispatchProtocolPayload<HubRunEvent[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_run_events", run_id: runId, after_seq: afterSeq, limit }),
+  getStardustHubInbox: () => dispatchProtocolPayload<HubInboxItem[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_inbox" }),
+  getStardustHubWorkers: () => dispatchProtocolPayload<HubWorker[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_workers" }),
+  createStardustHubTask: (task: HubTaskDraft) => dispatchProtocolPayload<HubTaskOverview>("runtime.elaina", "settings_write", { action: "stardust_hub_task_create", task }),
+  startStardustHubRun: (taskId: string, pluginId: string, resumeOf: string | null) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_start", task_id: taskId, plugin_id: pluginId, resume_of: resumeOf }),
+  cancelStardustHubRun: (runId: string, expectedRevision: number) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_cancel", run_id: runId, expected_revision: expectedRevision }),
+  promptStardustHubRun: (runId: string, expectedRevision: number, text: string) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_prompt", run_id: runId, expected_revision: expectedRevision, text }),
+  checkStardustHubRun: (runId: string) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_check", run_id: runId }),
+  answerStardustHubInbox: (itemId: string, expectedRevision: number, optionId: string) => dispatchProtocolPayload<HubInboxItem>("runtime.elaina", "settings_write", { action: "stardust_hub_inbox_answer", item_id: itemId, expected_revision: expectedRevision, answer: { optionId, text: null } }),
+  mergeStardustHubTask: (taskId: string, expectedRevision: number, runId: string) => dispatchProtocolPayload<HubMergeReport>("runtime.elaina", "settings_write", { action: "stardust_hub_task_merge", task_id: taskId, expected_revision: expectedRevision, run_id: runId }),
+  discardStardustHubTask: (taskId: string, expectedRevision: number) => dispatchProtocolPayload<HubTaskOverview>("runtime.elaina", "settings_write", { action: "stardust_hub_task_discard", task_id: taskId, expected_revision: expectedRevision }),
+  deleteStardustHubTask: (taskId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "stardust_hub_task_delete", task_id: taskId, expected_revision: expectedRevision }),
+  saveStardustHubWorker: (pluginId: string, expectedRevision: number | null, choice: HubWorkerChoice) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_save", plugin_id: pluginId, expected_revision: expectedRevision, choice }),
+  saveStardustHubCustomWorker: (pluginId: string, expectedRevision: number | null, custom: { name: string; manifest: HubWorkerManifest }, choice: HubWorkerChoice) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_custom_save", plugin_id: pluginId, expected_revision: expectedRevision, custom, choice }),
+  deleteStardustHubWorker: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_delete", plugin_id: pluginId, expected_revision: expectedRevision }),
+  installStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_install", plugin_id: pluginId }),
+  uninstallStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_uninstall", plugin_id: pluginId }),
+  probeStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_probe", plugin_id: pluginId }),
 
   getStardustDrawingJob: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_read", { scope: "stardust_drawing_job", job_id: jobId }),
   getStardustDrawingImage: (jobId: string) => dispatchProtocolPayload<StardustDrawingImage>("runtime.elaina", "settings_read", { scope: "stardust_drawing_image", job_id: jobId }),
