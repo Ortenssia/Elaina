@@ -599,6 +599,13 @@ topic commands use `topic_id` (`stardust_chat_topics`, `stardust_chat_topic`,
 `stardust_chat_select_response`, `stardust_chat_cancel`, `stardust_chat_export`),
 and response events carry `topic_id`.
 
+`settings_read` scope `stardust_assistant_presets` lists
+`[{id, name, description, systemPrompt, tools, maxToolCalls}]`, the presets
+whose tools are all available: today the Coding Hub conductor
+(`conductor`). Creating an assistant from a preset is an ordinary
+`stardust_assistants_save` that takes the preset's prompt, tools and call
+limit and keeps the current assistant's models and display.
+
 Topic list state is kept beside each topic and never changes its revision, so
 sends and exports never conflict with it:
 
@@ -668,8 +675,9 @@ selected child, except an exchange whose answer is still to be chosen.
   Each is omitted when empty or default. `settings_read` scope
   `stardust_chat_tool_catalog` lists the tools answers may call:
   `[{id, name, description, source, requiresApproval}]`, the six built-in
-  tools (`source: builtin`) and then installed plugins' agent-usable
-  capabilities (`plugin`). Saving an assistant refuses a newly chosen tool
+  tools (`source: builtin`), the Coding Hub's tools while the hub is
+  available (`hub`), then installed plugins' agent-usable capabilities
+  (`plugin`). Saving an assistant refuses a newly chosen tool
   that is not in the catalog; an answer whose tool is no longer installed
   does not start.
 - A chat topic's answer may call the topic's tools that its assistant still
@@ -851,6 +859,23 @@ run, with the transcript, inbox and results in PostgreSQL.
   discards are written to `security_audit_log` with kinds `hub_worker_choice`,
   `hub_worker_install`, `hub_run_start`, `hub_permission_answer`, `hub_merge`
   and `hub_discard`.
+- Chat answers reach the hub through tools (camelCase arguments, unknown
+  ones refused; results bounded below 64 KiB). Reads:
+  `capability.hub_list_tasks` (`includeClosed`, `limit` 1–50),
+  `capability.hub_read_task` (`taskId`, `transcript` 0–30 recent entries of
+  the latest run; runs with summaries, diff sizes and acceptance results
+  whose output keeps its last KiB, and pending requests with their options
+  and revisions), `capability.hub_read_diff` (`runId`; the worktree's whole
+  state as a patch against the base commit, clipped to 48 KiB) and
+  `capability.hub_list_plugins`. Effects: `capability.hub_create_task`
+  (`title`, `goal`, `repository`, `baseRef`, `acceptance`, `pluginId`;
+  creates the task and starts its first run), `capability.hub_start_run`
+  (`taskId`, `pluginId`, `resumeOf`), `capability.hub_follow_up` (`runId`,
+  `expectedRevision`, `text`), `capability.hub_answer` (`itemId`,
+  `expectedRevision`, `optionId` or `text`), `capability.hub_cancel_run`
+  (`runId`, `expectedRevision`), `capability.hub_check_run` (`runId`) and
+  `capability.hub_merge` (`taskId`, `expectedRevision`, `runId`). Discard
+  and delete stay in the Hub view.
 
 ## 13. Plugin Descriptors
 

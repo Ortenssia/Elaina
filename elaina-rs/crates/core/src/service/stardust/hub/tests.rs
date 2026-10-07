@@ -196,10 +196,10 @@ impl WorkerSession for FakeSession {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     root: PathBuf,
-    source: PathBuf,
-    hub: Arc<HubService>,
+    pub(super) source: PathBuf,
+    pub(super) hub: Arc<HubService>,
     log: Arc<Mutex<FakeLog>>,
 }
 impl Drop for Fixture {
@@ -239,7 +239,7 @@ async fn commit_all(root: &Path, directory: &Path, message: &str) {
     .unwrap();
 }
 
-async fn fixture(limit: u8) -> Fixture {
+pub(super) async fn fixture(limit: u8) -> Fixture {
     let root = std::env::temp_dir().join(new_protocol_id("hub_service"));
     std::fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
@@ -314,7 +314,7 @@ impl Fixture {
             })
             .unwrap()
     }
-    async fn wait(&self, run_id: &str, what: &str, done: impl Fn(&HubRun) -> bool) -> HubRun {
+    pub(super) async fn wait(&self, run_id: &str, what: &str, done: impl Fn(&HubRun) -> bool) -> HubRun {
         for _ in 0..400 {
             let run = self.hub.store.hub_run(run_id).unwrap();
             if done(&run) {
@@ -327,7 +327,7 @@ impl Fixture {
             self.hub.store.hub_run(run_id).unwrap()
         );
     }
-    async fn checked(&self, run_id: &str, commands: usize) -> HubRun {
+    pub(super) async fn checked(&self, run_id: &str, commands: usize) -> HubRun {
         let run = self
             .wait(run_id, "checked", |run| {
                 run.result.as_ref().is_some_and(|result| {

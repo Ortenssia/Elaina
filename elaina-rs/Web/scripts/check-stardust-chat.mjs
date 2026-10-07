@@ -50,7 +50,8 @@ const NativeBlob=Blob;window.Blob=class extends NativeBlob{constructor(parts=[],
 const anchorClick=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){if(this.download){downloads.push({filename:this.download,blob:blobs.get(this.href)});return}return anchorClick.call(this)};
 const display={renderMode:'markdown',fontSize:16,fontFamily:'system',lineHeight:1.7,contentWidth:'comfortable',mathEnabled:true,codeHighlight:true,codeWrap:false,codeLineNumbers:false};
 const chatCatalog=()=>saved.stardust.workbench.chatWorkspaces??{revision:1,selectedId:'default',assistants:[{id:'default',name:'默认聊天工作区',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels).map(({streaming_tools,...route})=>route),systemPrompt:saved.stardust.workbench.chat.systemPrompt,maxContextMessages:saved.stardust.workbench.chat.maxContextMessages,sourceLanguage:saved.stardust.workbench.translation.sourceLanguage,targetLanguage:saved.stardust.workbench.translation.targetLanguage},display:copy(display),outputDirectory:null}]};saved.stardust.workbench.chatWorkspaces=copy(chatCatalog());let serial=0,nextId=0,clock=0,closeCalls=0;
-const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read the current local time.',source:'builtin',requiresApproval:false},{id:'capability.stardust_web_search',name:'Web search',description:'Search.',source:'builtin',requiresApproval:false},{id:'capability.plugin.echo.run',name:'Echo',description:'Echo the given text.',source:'plugin',requiresApproval:true},{id:'capability.mcp.files.read',name:'Read file',description:'Read a file.',source:'mcp',serverName:'Files',requiresApproval:true}];
+const toolCatalog=[{id:'capability.stardust_time',name:'Time',description:'Read the current local time.',source:'builtin',requiresApproval:false},{id:'capability.stardust_web_search',name:'Web search',description:'Search.',source:'builtin',requiresApproval:false},{id:'capability.hub_list_tasks',name:'列出编码任务',description:'List tasks.',source:'hub',requiresApproval:false},{id:'capability.hub_create_task',name:'新建编码任务',description:'Create a task.',source:'hub',requiresApproval:true},{id:'capability.plugin.echo.run',name:'Echo',description:'Echo the given text.',source:'plugin',requiresApproval:true},{id:'capability.mcp.files.read',name:'Read file',description:'Read a file.',source:'mcp',serverName:'Files',requiresApproval:true}];
+const conductorPreset={id:'conductor',name:'编码指挥',description:'Dispatch coding work.',systemPrompt:'CONDUCTOR PROMPT',tools:['capability.hub_list_tasks','capability.hub_create_task'],maxToolCalls:16};
 const toolGrants=new Map([['default',[{tool:'capability.plugin.echo.run',grantedAt:'2026-10-06T00:00:00Z'}]]]),decisions=[];
 let acceptedRelease,holdAccepted=false,heldRead,holdRead=false,heldList,holdList=false,failRename=false,failDelete=false,failSend=false,malformedAccepted=false,wrongWorkspaceAccepted=false;
 const stamp=()=>new Date(Date.UTC(2026,9,2,0,0,++clock)).toISOString();
@@ -79,6 +80,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='stardust_assistants')return ok(copy(chatCatalog()));
  if(p.scope==='stardust_chat_tool_catalog')return ok(copy(toolCatalog));
+ if(p.scope==='stardust_assistant_presets')return ok([copy(conductorPreset)]);
  if(p.scope==='stardust_assistant_tool_grants')return ok(copy(toolGrants.get(p.assistant_id)??[]));
  if(p.action==='stardust_assistant_tool_revoke'){toolGrants.set(p.assistant_id,(toolGrants.get(p.assistant_id)??[]).filter(g=>g.tool!==p.tool));return ok(copy(toolGrants.get(p.assistant_id)))}
  if(p.action==='stardust_chat_tool_decision'){decisions.push(copy(p));return ok({success:true})}
@@ -457,6 +459,7 @@ const checks=[];let layout;
  await emit('object-event',toolEvent(waitingCall,keyed.revision+4));
  await wait(()=>card(shownAnswer.id)?.querySelector('[data-stardust-tool-approval="tool.4"]'),'a waiting call offered no decisions');
  const approval=card(shownAnswer.id).querySelector('[data-stardust-tool-approval="tool.4"]');
+ assert(approval.getAttribute('aria-label')==='审批 Echo'&&card(shownAnswer.id).querySelector('[data-stardust-tool-call="tool.4"]').textContent.includes('Echo'),'a waiting plugin call does not show its catalog name');
  assert(['允许一次','总是允许','拒绝'].every(text=>btn(text,approval)),'a decision button is missing');
  btn('允许一次',approval).click();await wait(()=>decisions.length===1,'the decision was not sent');
  assert(canonical(decisions[0])===canonical({action:'stardust_chat_tool_decision',topic_id:keyed.id,response_id:shownAnswer.id,tool_id:'tool.4',decision:'once'}),'the decision payload is wrong');
@@ -497,6 +500,8 @@ const checks=[];let layout;
  assert(!document.querySelector('[data-name="stardust-assistant-search-model"]'),'the search route showed without web search');
  assert(field('聊天工具 Echo')?.closest('label').textContent.includes('调用前需要批准'),'a plugin tool or its approval mark is missing');
  assert(document.querySelector('[data-stardust-tool-section="MCP · Files"]')?.querySelector('[aria-label="聊天工具 Read file"]'),'MCP tools are not grouped under their server');
+ const hubSection=document.querySelector('[data-stardust-tool-section="编码中枢"]');
+ assert(hubSection?.querySelector('[aria-label="聊天工具 新建编码任务"]')?.closest('label').textContent.includes('调用前需要批准')&&!hubSection.querySelector('[aria-label="聊天工具 列出编码任务"]').closest('label').textContent.includes('调用前需要批准')&&hubSection.textContent.includes('总是允许'),'hub tools are not grouped with their approval marks and warning');
  await wait(()=>document.querySelector('[data-stardust-assistant-grants]')?.textContent.includes('Echo'),'granted tools are not listed');
  btn('撤销',document.querySelector('[data-stardust-assistant-grants]')).click();
  await wait(()=>!document.querySelector('[data-stardust-assistant-grants]')&&commands.some(c=>c.payload.action==='stardust_assistant_tool_revoke'&&c.payload.assistant_id==='default'&&c.payload.tool==='capability.plugin.echo.run'),'revoking a grant failed');
@@ -526,7 +531,7 @@ const checks=[];let layout;
  await wait(()=>field('助手')?.dataset.value===named.id&&topicButton(namedThread.id)?.getAttribute('aria-current')==='page'&&!field('聊天消息').disabled,'returning to the named assistant from the palette failed');
  checks.push('the palette opens topics of other assistants and switches back');
  checks.push('assistant settings choose built-in tools in catalog order, a search route only with web search, and a call limit');
- checks.push('assistant settings list plugin tools with their approval mark, group MCP tools by server and revoke a granted tool');
+ checks.push('assistant settings list plugin tools with their approval mark, group hub and MCP tools and revoke a granted tool','tool cards and approval prompts use catalog names');
  checks.push('named workspace model/prompt/context/display/output directory persist','new topic captures explicit workspace ID/revision/settings','membership filters and actual plain typography apply','named workspace survives real App remount');
 
  await input('聊天消息','background in named');btn('发送').click();await wait(()=>namedThread.exchanges.length===2&&!field('聊天消息').disabled);
@@ -541,6 +546,12 @@ const checks=[];let layout;
  btn('移除助手').click();await wait(()=>btn('确认移除助手'));btn('确认移除助手').click();await wait(()=>chatCatalog().assistants.length===1&&field('助手').dataset.value==='default'&&topicButton(namedThread.id));assert(records.has(namedThread.id)&&namedThread.assistantId===named.id&&namedBackground.responses[0].status==='completed','removing preferences deleted or changed journal');
  assert(saved.stardust.workbench.chat.systemPrompt==='new independent chat prompt'&&saved.stardust.workbench.translation.targetLanguage==='ja'&&canonical(unrelated)===canonical({companion:saved.companion,reason_primary:saved.reason_primary,traveler:saved.traveler,chapter:{modelPrimary:saved.stardust.modelPrimary,persona:saved.stardust.persona,promptPresets:saved.stardust.promptPresets}}),'workspace mutation leaked into global defaults or owners');
  checks.push('stale CAS preserves editable draft','directory cancel preserves persisted output hint','removing preferences retains orphan histories under default','workspace edits preserve independent defaults and other owners');
+ document.querySelector('[data-stardust-chat-settings]').open=true;await wait(()=>document.querySelector('[data-stardust-assistant-preset="conductor"]'),'the conductor preset is not offered');
+ const defaultModels=copy(chatCatalog().assistants.find(w=>w.id==='default').settings.models);
+ document.querySelector('[data-stardust-assistant-preset="conductor"]').click();await wait(()=>chatCatalog().assistants.length===2&&!close().disabled,'the conductor assistant was not created');
+ const conductor=chatCatalog().assistants.find(w=>w.id!=='default');
+ assert(conductor.name==='编码指挥'&&conductor.settings.systemPrompt==='CONDUCTOR PROMPT'&&canonical(conductor.settings.tools)===canonical(conductorPreset.tools)&&conductor.settings.maxToolCalls===16&&canonical(conductor.settings.models)===canonical(defaultModels)&&chatCatalog().selectedId===conductor.id,'the conductor assistant lost its preset or the current models');
+ checks.push('the conductor preset creates an assistant with its prompt, hub tools, call limit and the current models');
  const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,threadCount:records.size,sends:sendCalls().length,cancels:cancelCalls().length,layout,checks});document.body.append(evidence);
 })().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),renderedAnswers:Array.from(document.querySelectorAll('[data-stardust-response-id]')).map(c=>c.dataset.stardustResponseId+':'+c.dataset.responseStatus),renderedSteps:Array.from(document.querySelectorAll('[data-stardust-exchange-id]')).map(e=>e.dataset.stardustExchangeId),workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:document.querySelector('[data-stardust-chat-workspace] [role="status"]')?.textContent,lastSend:sendCalls().at(-1)?.payload,malformedAccepted,translationRecords:Array.from(records.values()).filter(t=>t.purpose==='translation'),checks});document.body.append(evidence)});
 `);

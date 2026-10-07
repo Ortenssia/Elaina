@@ -10,10 +10,13 @@ import { Disclosure } from "./ui/disclosure";
 import { Checkbox } from "./ui/checkbox";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
 import { STARDUST_WEB_SEARCH_TOOL, stardustBuiltInTools, stardustToolName } from "../Service/stardustTools";
-import type { StardustAssistantToolGrant, StardustChatToolInfo } from "../Service/stardustChatTypes";
+import type { StardustAssistantPreset, StardustAssistantToolGrant, StardustChatToolInfo } from "../Service/stardustChatTypes";
 
-export default function StardustAssistantSettings({ assistant, groups, tools: catalog, busy, onSave, onCreate, onRemove, onBusyChange }: {
-  assistant: Assistant; groups: ModelChoiceGroup[]; tools: StardustChatToolInfo[]; busy: boolean;
+const sectionTitle = (tool: StardustChatToolInfo) =>
+  tool.source === "mcp" ? `MCP · ${tool.serverName ?? ""}` : tool.source === "hub" ? "编码中枢" : "插件工具";
+
+export default function StardustAssistantSettings({ assistant, groups, tools: catalog, presets, busy, onSave, onCreate, onRemove, onBusyChange }: {
+  assistant: Assistant; groups: ModelChoiceGroup[]; tools: StardustChatToolInfo[]; presets: StardustAssistantPreset[]; busy: boolean;
   onSave: (draft: Assistant) => Promise<boolean>; onCreate: (draft: Assistant) => Promise<boolean>; onRemove: () => Promise<boolean>;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -28,9 +31,9 @@ export default function StardustAssistantSettings({ assistant, groups, tools: ca
   const tools = draft.settings.tools ?? [];
   const external = catalog.filter((tool) => tool.source !== "builtin");
   const known = [...stardustBuiltInTools.map((tool) => tool.id), ...external.map((tool) => tool.id)];
-  // Plugin tools, then each MCP server's tools under its name.
+  // Coding Hub tools, plugin tools, then each MCP server's tools under its name.
   const sections = [...external.reduce((groups, tool) => {
-    const title = tool.source === "mcp" ? `MCP · ${tool.serverName ?? ""}` : "插件工具";
+    const title = sectionTitle(tool);
     return groups.set(title, [...(groups.get(title) ?? []), tool]);
   }, new Map<string, StardustChatToolInfo[]>())];
   // Tools chosen earlier whose plugin is no longer installed stay until unchecked.
@@ -84,6 +87,7 @@ export default function StardustAssistantSettings({ assistant, groups, tools: ca
         </div>
         {sections.map(([title, group]) => <div key={title} data-stardust-tool-section={title} className="space-y-2">
           <p className="text-xs text-zinc-400">{title}</p>
+          {title === "编码中枢" && <p className="text-[11px] leading-5 text-zinc-500">读取类工具直接运行；新建、追问、回答请求、合并等会改动仓库或运行插件的工具每次都等你批准。对「回答编码请求」或「合并编码任务」选择总是允许，等于让助手自己批准插件的权限请求或写入你的仓库。</p>}
           <div className="grid gap-2 sm:grid-cols-2">
             {group.map((tool) => <label key={tool.id} className="flex items-start gap-2 text-xs"><Checkbox aria-label={`聊天工具 ${tool.name}`} className="mt-0.5" checked={tools.includes(tool.id)} onCheckedChange={(checked) => toggleTool(tool.id, checked)} />
               <span><span className="block text-zinc-200">{tool.name}{tool.requiresApproval && <span className="ml-2 text-[10px] text-gold">调用前需要批准</span>}</span><span className="block text-[11px] leading-5 text-zinc-500">{tool.description}</span></span></label>)}
@@ -113,7 +117,8 @@ export default function StardustAssistantSettings({ assistant, groups, tools: ca
       <label className="block space-y-1 text-xs">导出目录（可选）<div className="flex gap-2"><Input aria-label="聊天导出目录" value={draft.outputDirectory ?? ""} onChange={(event) => setDraft({ ...draft, outputDirectory: event.target.value || null })} placeholder="每次导出时选择位置" /><Button onClick={() => void chooseDirectory()}>选择文件夹</Button></div></label>
       <p className="text-xs leading-6 text-zinc-500">显示设置应用于这个助手。模型、提示词、上下文与工具默认值用于新话题；已有话题保留创建时的设置，但在这里取消的工具对已有话题也立即停用。翻译不调用工具。导出时仍可选择文件名和位置。</p>
       {message && <p role="status" className="text-xs text-violet-200">{message}</p>}
-      <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存助手设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === assistant.name ? `${draft.name} 副本` : draft.name })}>新建助手</Button>{assistant.id !== "default" && <Button onClick={() => setRemove(true)}>移除助手</Button>}</div>
+      <div className="flex flex-wrap gap-2"><Button variant="accent" disabled={!draft.name.trim()} onClick={() => void onSave(draft)}>保存助手设置</Button><Button disabled={!draft.name.trim()} onClick={() => void onCreate({ ...draft, name: draft.name === assistant.name ? `${draft.name} 副本` : draft.name })}>新建助手</Button>{presets.map((preset) => <Button key={preset.id} data-stardust-assistant-preset={preset.id} title={preset.description}
+        onClick={() => void onCreate({ ...draft, name: preset.name, settings: { ...draft.settings, systemPrompt: preset.systemPrompt, tools: preset.tools, maxToolCalls: preset.maxToolCalls, searchRoute: null } })}>新建{preset.name}助手</Button>)}{assistant.id !== "default" && <Button onClick={() => setRemove(true)}>移除助手</Button>}</div>
       {remove && <div role="alert" className="space-y-2 text-xs text-amber-200"><p>移除这个助手？已有话题会保留在默认助手下。</p><Button onClick={() => void onRemove()}>确认移除助手</Button><Button className="ml-2" onClick={() => setRemove(false)}>保留助手</Button></div>}
     </fieldset>
   </Disclosure>;

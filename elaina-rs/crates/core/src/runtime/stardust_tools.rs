@@ -1,9 +1,11 @@
-//! The tool host of chat answers. The six built-in Stardust tools need a
-//! one-shot trusted binding before canonical runtime authorization, so
-//! manually dispatched ones have no execution context; installed plugins'
-//! and MCP servers' capabilities run directly. A call the user allowed once
-//! passes admission through a single-use approval.
+//! The tool host of chat answers. The six built-in Stardust tools and the
+//! Coding Hub's tools need a one-shot trusted binding before canonical
+//! runtime authorization, so manually dispatched ones have no execution
+//! context; installed plugins' and MCP servers' capabilities run directly.
+//! A call the user allowed once passes admission through a single-use
+//! approval.
 use super::AppRuntime;
+use crate::domain::stardust::workspaces::AssistantPreset;
 use crate::infra::{loader::config::RuntimeConfig, providers::deepseek_search, public_page::read_public_page};
 use crate::interface::{
     capability::{
@@ -18,6 +20,7 @@ use crate::interface::{
 use crate::service::{
     agent::tool_adapter::{dispatch_scoped_capability, AgentToolExecutionContext},
     stardust::{
+        hub::tools::{self as hub_tools, HUB_TOOLS},
         resources::StardustResourcesService,
         tools::{self, ChatToolHost, ChatToolInfo, ChatToolInvocation, ChatToolSpec},
         workbench::WorkbenchChatService,
@@ -45,7 +48,7 @@ impl Drop for ScopeGuard {
         }
     }
 }
-/// A built-in tool, executed for chat answers.
+/// A built-in or hub tool, executed for chat answers.
 struct OwnedTool {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
@@ -110,6 +113,15 @@ impl Capability for OwnedTool {
                     let config: Arc<RuntimeConfig> = scope.config;
                     deepseek_search::search_for_route(&config, &route, &args.query).await?
                 }
+                id if hub_tools::is_hub_tool(id) => {
+                    self.runtime
+                        .upgrade()
+                        .ok_or_else(|| denied("Runtime is unavailable"))?
+                        .stardust
+                        .hub()?
+                        .call_tool(id, &input.payload)
+                        .await?
+                }
                 _ => return Err(denied("Unknown Stardust tool")),
             };
             let payload = json!({"status":"succeeded","result":result});
@@ -124,37 +136,65 @@ impl Capability for OwnedTool {
     }
 }
 impl AppRuntime {
-    /// Registers the built-in tools and gives the chat service its tool host.
+    /// Registers the built-in tools, and the hub's tools when the hub is
+    /// available, and gives the chat service its tool host.
     pub fn attach_stardust_tool_host(self: &Arc<Self>) -> Result<()> {
         let chat = self.stardust.workbench_chat()?;
         let bindings: Bindings = Arc::new(Mutex::new(HashMap::new()));
-        let catalog = tools::catalog();
+        let owned = |id: &str, name: &str, description: &str, kind: &str, schema: Value, extra: Value| {
+            let mut metadata = ObjectMetadata::new(id, ObjectType::Capability, name);
+            metadata.description = description.into();
+            metadata.tags = vec!["stardust".into(), kind.into()];
+            Arc::new(OwnedTool {
+                metadata,
+                descriptor: CapabilityDescriptor {
+                    id: id.into(),
+                    kind: CapabilityKind::Custom(kind.into()),
+                    name: name.into(),
+                    description: description.into(),
+                    input_schema: schema,
+                    output_schema: json!({"type":"object"}),
+                    extra,
+                },
+                bindings: bindings.clone(),
+                chat: Arc::downgrade(&chat),
+                runtime: Arc::downgrade(self),
+            }) as Arc<dyn Capability>
+        };
         let schemas = tools::schemas(&BUILT_IN_TOOL_IDS.map(String::from));
-        let capabilities: Vec<Arc<dyn Capability>> = catalog
+        let mut capabilities: Vec<Arc<dyn Capability>> = tools::catalog()
             .iter()
             .zip(&schemas)
             .map(|(tool, schema)| {
-                let mut metadata =
-                    ObjectMetadata::new(tool.id, ObjectType::Capability, tool.name);
-                metadata.description = tool.description.into();
-                metadata.tags = vec!["stardust".into(), "read_only".into()];
-                Arc::new(OwnedTool {
-                    metadata,
-                    descriptor: CapabilityDescriptor {
-                        id: tool.id.into(),
-                        kind: CapabilityKind::Custom("stardust_read_only".into()),
-                        name: tool.name.into(),
-                        description: tool.description.into(),
-                        input_schema: schema["function"]["parameters"].clone(),
-                        output_schema: json!({"type":"object"}),
-                        extra: json!({"agent_usable":true,"stardust_owned":true,"read_only":true}),
-                    },
-                    bindings: bindings.clone(),
-                    chat: Arc::downgrade(&chat),
-                    runtime: Arc::downgrade(self),
-                }) as Arc<dyn Capability>
+                owned(
+                    tool.id,
+                    tool.name,
+                    tool.description,
+                    "stardust_read_only",
+                    schema["function"]["parameters"].clone(),
+                    json!({"agent_usable":true,"stardust_owned":true,"read_only":true}),
+                )
             })
             .collect();
+        match self.stardust.hub() {
+            // Effects need a grant or the user's approval; reads run freely.
+            Ok(_) => capabilities.extend(HUB_TOOLS.iter().map(|tool| {
+                owned(
+                    tool.id,
+                    tool.name,
+                    tool.description,
+                    if tool.effect { "hub_effect" } else { "hub_read" },
+                    hub_tools::parameters(tool.id),
+                    if tool.effect {
+                        json!({"agent_usable":true,"stardust_owned":true,"hub":true,
+                            "requires_grant":true,"sensitivity":"dangerous"})
+                    } else {
+                        json!({"agent_usable":true,"stardust_owned":true,"hub":true,"read_only":true})
+                    },
+                )
+            })),
+            Err(error) => tracing::warn!("Coding Hub tools are unavailable: {error}"),
+        }
         self.registry.register_batch(vec![], capabilities, vec![])?;
         chat.attach_tool_host(Arc::new(WorkbenchToolHost {
             runtime: Arc::downgrade(self),
@@ -162,8 +202,9 @@ impl AppRuntime {
             bindings,
         }))
     }
-    /// The tools chat answers may call: the built-in Stardust tools, then the
-    /// agent-usable capabilities of installed plugins and connected MCP servers.
+    /// The tools chat answers may call: the built-in Stardust tools, the
+    /// hub's tools, then the agent-usable capabilities of installed plugins
+    /// and connected MCP servers.
     pub(crate) fn stardust_chat_tool_catalog(&self) -> Result<Vec<ChatToolInfo>> {
         let mut catalog: Vec<ChatToolInfo> = self
             .registry
@@ -185,16 +226,32 @@ impl AppRuntime {
                 })
             })
             .collect();
+        let order: Vec<&str> = BUILT_IN_TOOL_IDS
+            .into_iter()
+            .chain(HUB_TOOLS.iter().map(|tool| tool.id))
+            .collect();
         catalog.sort_by_key(|tool| {
             (
-                BUILT_IN_TOOL_IDS
+                order
                     .iter()
                     .position(|id| *id == tool.id)
-                    .unwrap_or(BUILT_IN_TOOL_IDS.len()),
+                    .unwrap_or(order.len()),
                 tool.id.clone(),
             )
         });
         Ok(catalog)
+    }
+    /// Presets the assistant settings offer whose tools are all available.
+    pub(crate) fn stardust_assistant_presets(&self) -> Result<Vec<AssistantPreset>> {
+        let available: std::collections::HashSet<String> = self
+            .stardust_chat_tool_catalog()?
+            .into_iter()
+            .map(|tool| tool.id)
+            .collect();
+        Ok([hub_tools::conductor_preset()]
+            .into_iter()
+            .filter(|preset| preset.tools.iter().all(|tool| available.contains(tool)))
+            .collect())
     }
     /// The tools an assistant's answers may always call, granted from chat.
     pub(crate) fn stardust_assistant_tool_grants(&self, assistant_id: &str) -> Result<Vec<Value>> {
@@ -229,7 +286,9 @@ fn chat_tool_source(descriptor: &CapabilityDescriptor) -> Option<&'static str> {
     if descriptor.extra.get("agent_usable") != Some(&Value::Bool(true)) {
         return None;
     }
-    if descriptor.extra.get("stardust_owned") == Some(&Value::Bool(true)) {
+    if descriptor.extra.get("hub") == Some(&Value::Bool(true)) {
+        Some("hub")
+    } else if descriptor.extra.get("stardust_owned") == Some(&Value::Bool(true)) {
         Some("builtin")
     } else if descriptor.extra.get("plugin").is_some_and(|plugin| !plugin.is_null()) {
         Some("plugin")

@@ -24,10 +24,10 @@ const toolStatusLabels: Record<StardustChatToolStatus, string> = {
 const readable = (text: string) => { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } };
 
 /** The calls an answer made, collapsed: name and status, then arguments and result. */
-function ToolCalls({ calls, deciding, onDecide }: { calls: StardustChatToolCall[]; deciding: string[]; onDecide: (toolId: string, decision: StardustChatToolDecision) => void }) {
+function ToolCalls({ calls, deciding, onDecide, name }: { calls: StardustChatToolCall[]; deciding: string[]; onDecide: (toolId: string, decision: StardustChatToolDecision) => void; name: (id: string) => string }) {
   return <div data-stardust-tool-calls className="mb-3 space-y-1.5">
     {calls.map((call) => <div key={call.id} className="space-y-1.5"><Disclosure data-stardust-tool-call={call.id} data-tool-status={call.status} className="p-2.5 text-xs"
-      summary={<><span className="text-violet-200">{stardustToolName(call.name, call.name.replace(/^capability\./, ""))}</span> · <span className={call.status === "failed" || call.status === "denied" ? "text-rose-300" : call.status === "completed" ? "text-ink-muted" : "text-gold"}>{toolStatusLabels[call.status]}</span></>}>
+      summary={<><span className="text-violet-200">{name(call.name)}</span> · <span className={call.status === "failed" || call.status === "denied" ? "text-rose-300" : call.status === "completed" ? "text-ink-muted" : "text-gold"}>{toolStatusLabels[call.status]}</span></>}>
       <p className="mt-2 text-[10px] text-ink-subtle">参数</p>
       <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">{readable(call.arguments)}</pre>
       {(call.error || call.result) && <>
@@ -35,7 +35,7 @@ function ToolCalls({ calls, deciding, onDecide }: { calls: StardustChatToolCall[
         <pre className={`mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] ${call.error ? "text-rose-300" : "text-ink-muted"}`}>{call.error ?? call.result}</pre>
       </>}
     </Disclosure>
-    {call.status === "pending_approval" && <div role="group" aria-label={`审批 ${stardustToolName(call.name, call.name)}`} data-stardust-tool-approval={call.id} className="flex flex-wrap items-center gap-2 pl-1 text-xs text-gold">
+    {call.status === "pending_approval" && <div role="group" aria-label={`审批 ${name(call.name)}`} data-stardust-tool-approval={call.id} className="flex flex-wrap items-center gap-2 pl-1 text-xs text-gold">
       <span>这个工具需要你的批准</span>
       <Button size="sm" variant="accent" disabled={deciding.includes(call.id)} onClick={() => onDecide(call.id, "once")}>允许一次</Button>
       <Button size="sm" disabled={deciding.includes(call.id)} onClick={() => onDecide(call.id, "always")}>总是允许</Button>
@@ -71,6 +71,8 @@ function ConfirmDelete({ text, disabled, onConfirm, onCancel }: { text: string; 
  */
 export default function StardustChatExchange({ chat, exchange, display, busy }: { chat: StardustChat; exchange: Exchange; display: StardustChatDisplay; busy: boolean }) {
   const topic = chat.topic!;
+  /** Catalog names, so hub, plugin and MCP calls read like their settings. */
+  const toolName = (id: string) => stardustToolName(id, chat.toolCatalog.find((tool) => tool.id === (id.startsWith("capability.") ? id : `capability.${id}`))?.name ?? id.replace(/^capability\./, ""));
   const siblings = stardustChatSiblings(topic, exchange);
   const version = siblings.findIndex((candidate) => candidate.id === exchange.id);
   const [editing, setEditing] = useState(false);
@@ -120,7 +122,7 @@ export default function StardustChatExchange({ chat, exchange, display, busy }: 
               <span className={active ? "animate-pulse font-semibold text-violet-300" : response.status === "failed" ? "text-rose-300" : "text-zinc-400"}>{statusLabels[response.status]}</span>
             </span>
           </div>
-          {response.toolCalls?.length ? <ToolCalls calls={response.toolCalls} deciding={chat.deciding} onDecide={(toolId, decision) => void chat.decideTool(response.id, toolId, decision)} /> : null}
+          {response.toolCalls?.length ? <ToolCalls calls={response.toolCalls} deciding={chat.deciding} name={toolName} onDecide={(toolId, decision) => void chat.decideTool(response.id, toolId, decision)} /> : null}
           <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} />
           {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
           {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。可以重新生成这个回答。</p>}

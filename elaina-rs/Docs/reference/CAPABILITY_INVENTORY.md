@@ -285,6 +285,22 @@ consumes and audits as `approval:single-use`; "always" stores a
 call. The decision itself is audited. Grants are listed and revoked per
 assistant in the Workbench.
 
+## Coding Hub Tools
+
+While the Coding Hub is available, its operations register beside the
+built-in tools as chat tools bound to the running answer (`extra.hub`,
+`extra.stardust_owned`), so a manually dispatched call has no execution
+scope. The four reads (`capability.hub_list_tasks`, `..._read_task`,
+`..._read_diff`, `..._list_plugins`) are read-only and need no grant. The
+seven effects (`capability.hub_create_task`, `..._start_run`,
+`..._follow_up`, `..._answer`, `..._cancel_run`, `..._check_run`,
+`..._merge`) carry `extra.requires_grant: true` and `sensitivity:
+dangerous`: each call waits for the user's once/always/deny decision unless
+the assistant holds a grant, and admission audits it under the assistant's
+principal. Workers run with the user's OS permissions; an "always" grant on
+`hub_answer` lets the assistant approve worker permission requests itself,
+and one on `hub_merge` lets it write the user's repository.
+
 ## MCP Server Tools
 
 Each connected MCP server's usable tools register at runtime as

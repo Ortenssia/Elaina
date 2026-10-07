@@ -154,6 +154,7 @@ await bus.getStardustChatToolCatalog();
 await bus.decideStardustChatTool("topic", "response", "tool", "always");
 await bus.getStardustAssistantToolGrants("default");
 await bus.revokeStardustAssistantTool("default", "capability.plugin.echo.run");
+await bus.getStardustAssistantPresets();
 const mcpDraft = { name: "Files", enabled: true, timeoutSeconds: 60, transport: { kind: "stdio", command: "npx", args: ["-y", "server"], cwd: null, env: [{ name: "TOKEN", from: "ELAINA_TOKEN" }] } };
 await bus.getStardustMcpServers();
 await bus.createStardustMcpServer("files", mcpDraft);
@@ -161,7 +162,7 @@ await bus.saveStardustMcpServer("files", 2, mcpDraft);
 await bus.refreshStardustMcpServer("files");
 await bus.deleteStardustMcpServer("files", 3);
 assert.ok(writes.every((c) => c.source === "ui.frontend" && c.target === "runtime.elaina" && ["settings_read", "settings_write"].includes(c.kind)));
-assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel", "stardust_chat_pin", "stardust_chat_reorder", "stardust_chat_open", "stardust_chat_draft", "stardust_chat_regenerate", "stardust_chat_select_branch", "stardust_chat_delete_message", "stardust_chat_send", "stardust_chat_search", "stardust_chat_tool_catalog", "stardust_chat_tool_decision", "stardust_assistant_tool_grants", "stardust_assistant_tool_revoke", "stardust_mcp_servers", "stardust_mcp_server_create", "stardust_mcp_server_save", "stardust_mcp_server_refresh", "stardust_mcp_server_delete"]);
+assert.deepEqual(writes.map((c) => c.payload.scope ?? c.payload.action), ["stardust_chat_topics", "stardust_chat_topic", "stardust_chat_create", "stardust_chat_rename", "stardust_chat_delete", "stardust_chat_send", "stardust_chat_select_response", "stardust_chat_cancel", "stardust_chat_cancel", "stardust_chat_pin", "stardust_chat_reorder", "stardust_chat_open", "stardust_chat_draft", "stardust_chat_regenerate", "stardust_chat_select_branch", "stardust_chat_delete_message", "stardust_chat_send", "stardust_chat_search", "stardust_chat_tool_catalog", "stardust_chat_tool_decision", "stardust_assistant_tool_grants", "stardust_assistant_tool_revoke", "stardust_assistant_presets", "stardust_mcp_servers", "stardust_mcp_server_create", "stardust_mcp_server_save", "stardust_mcp_server_refresh", "stardust_mcp_server_delete"]);
 assert.deepEqual(writes[5].payload, { action: "stardust_chat_send", topic_id: "topic", input: "  raw\ntext  ", models: [{ provider: "Alpha", model: "a" }], parent_response_id: "a", languages: { sourceLanguage: "auto", targetLanguage: "zh" } });
 assert.equal(writes[7].payload.response_id, "a");
 assert.ok(!Object.hasOwn(writes[8].payload, "response_id"));
@@ -178,7 +179,8 @@ assert.deepEqual(writes.slice(13, 17).map((c) => c.payload), [
   { action: "stardust_chat_send", topic_id: "topic", input: "edited", models: [{ provider: "Alpha", model: "a" }], edit_exchange_id: "exchange", tools: [] },
 ], "Tree commands must name their node exactly");
 assert.deepEqual(writes[17].payload, { scope: "stardust_chat_search", query: "  raw  query " }, "Search sends the query as typed");
-assert.deepEqual(writes.slice(22).map((c) => c.payload), [
+assert.deepEqual(writes[22].payload, { scope: "stardust_assistant_presets" }, "Presets are a plain read");
+assert.deepEqual(writes.slice(23).map((c) => c.payload), [
   { scope: "stardust_mcp_servers" },
   { action: "stardust_mcp_server_create", id: "files", server: mcpDraft },
   { action: "stardust_mcp_server_save", id: "files", expected_revision: 2, server: mcpDraft },

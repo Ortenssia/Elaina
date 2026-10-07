@@ -41,13 +41,22 @@ export interface StardustChatToolInfo {
   id: string;
   name: string;
   description: string;
-  source: "builtin" | "plugin" | "mcp";
+  source: "builtin" | "hub" | "plugin" | "mcp";
   /** The MCP server's name, for an MCP tool. */
   serverName?: string;
   /** A call waits for the user unless a grant covers it. */
   requiresApproval: boolean;
 }
 export type StardustChatToolDecision = "once" | "always" | "deny";
+/** A starting point for a new assistant; models and display come from the current one. */
+export interface StardustAssistantPreset {
+  id: string;
+  name: string;
+  description: string;
+  systemPrompt: string;
+  tools: string[];
+  maxToolCalls: number;
+}
 /** A tool an assistant's answers may always call. */
 export interface StardustAssistantToolGrant {
   tool: string;

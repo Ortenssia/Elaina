@@ -206,7 +206,7 @@ pub struct ChatToolInfo {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// `builtin`, `plugin` or `mcp`.
+    /// `builtin`, `hub`, `plugin` or `mcp`.
     pub source: &'static str,
     /// The MCP server's name, for an MCP tool.
     #[serde(skip_serializing_if = "Option::is_none")]

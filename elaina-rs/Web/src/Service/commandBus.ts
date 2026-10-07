@@ -17,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { StardustMcpServer, StardustMcpServerDraft } from "./stardustMcpTypes";
-import type { StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
+import type { StardustAssistantPreset, StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
 import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
@@ -1467,9 +1467,13 @@ export const commandBus = {
       action: "stardust_chat_delete_message", topic_id: topicId, message_id: messageId,
     }),
 
-  /** The tools chat answers may call: built-in ones, then installed plugins'. */
+  /** The tools chat answers may call: built-in, Coding Hub, plugin and MCP tools. */
   getStardustChatToolCatalog: () =>
     dispatchProtocolPayload<StardustChatToolInfo[]>("runtime.elaina", "settings_read", { scope: "stardust_chat_tool_catalog" }),
+
+  /** Assistant presets whose tools are all available. */
+  getStardustAssistantPresets: () =>
+    dispatchProtocolPayload<StardustAssistantPreset[]>("runtime.elaina", "settings_read", { scope: "stardust_assistant_presets" }),
 
   /** Answers a tool call that waits for approval. */
   decideStardustChatTool: (topicId: string, responseId: string, toolId: string, decision: StardustChatToolDecision) =>

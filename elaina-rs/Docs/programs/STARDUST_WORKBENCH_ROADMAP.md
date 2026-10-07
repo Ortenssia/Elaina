@@ -622,85 +622,95 @@ Rollback/follow-up risks:
 - Migrations only add tables until step 5 deletes the Code workspace,
   whose live store is empty.
 
-### 0.6 Step 5: Hub View
+### 0.6 Step 6: Hub As Tools
 
 Status: done (2026-10-07).
 
-Scope: the Hub view replaces the Code workspace in 魔女工坊, then the Code
-workspace is deleted, DeepSeek Harness included.
+Scope: Workbench chat answers operate the Coding Hub through tools, and a
+conductor assistant preset bundles them.
+
+Baseline: chat tools are the six built-in tools (bound to the running
+answer, read-only), plugin tools and MCP tools; grant-gated calls wait for
+the user (once, always, deny). The hub is reachable only through its
+`stardust_hub_*` settings commands. Assistants are created by saving the
+catalog; there are no assistant presets.
 
 Design:
 
-- Web: `stardustHubTypes.ts` (types, labels, the `hub_*` event parser),
-  `useStardustHub.ts` (tasks, the selected task with its runs, transcript
-  and inbox, the plugins and model options; live updates from events, text
-  deltas appended to their transcript row), `StardustHubWorkspace.tsx`
-  (task list with status and answers waiting; a new-task form that creates
-  the task and starts its first run; task detail: attempts, transcript,
-  inbox answers, result with diff and acceptance output, follow-up
-  composer, stop, recheck, merge into the base branch with the conflict
-  report, resume or rerun, discard and delete with confirmation) and
-  `StardustHubWorkers.tsx` (presets and custom plugins: health, version and
-  source; install, remove, probe; enable; login mode with a Workbench model
-  route for provider logins; settings; the custom ACP form). Module `hub`
-  (编码中枢) replaces `code`; Global settings gain the hub section (parallel
-  runs, turn timeout) in place of the Code defaults.
-- Backend deletion: `service/stardust/code`, `json_stardust_code.rs`,
-  `interface/stardust_code.rs`, `infra/stardust_code` (DeepSeek Harness and
-  the old pins), `runtime/settings/code.rs`, `runtime/stardust_code_host.rs`
-  (`capability.stardust_code_execute`), `ops/stardust_code.rs` and the
-  smoke's fixture root variable; `workbench.code` is accepted and never
-  kept, like the retired Agent defaults; the retirement guard grows; the
-  protocol and capability references drop the Code entries. The live Code
-  store directory is empty and stays for the user to delete.
+- `service/stardust/hub/tools.rs` owns the hub tools: ids, names, model
+  descriptions, argument schemas (unknown arguments refused) and
+  `HubService::call_tool`, whose results are compact and bounded below the
+  64 KiB receipt limit. Reads (no grant, read-only): `hub_list_tasks`,
+  `hub_read_task` (runs, results with clipped acceptance output, pending
+  requests, the latest run's transcript tail), `hub_read_diff` (the run's
+  patch against its base through a temporary index, clipped to 48 KiB),
+  `hub_list_plugins`. Effects (`requires_grant`, dangerous, so each call
+  waits for the user unless the assistant holds a grant):
+  `hub_create_task` (checks the plugin, creates the task and starts its
+  first run), `hub_start_run`, `hub_follow_up`, `hub_answer`,
+  `hub_cancel_run`, `hub_check_run`, `hub_merge`. Effects that the
+  service revision-checks take `expectedRevision`. Discard and delete stay
+  user actions in the Hub view.
+- The runtime registers them beside the built-in tools when the hub is
+  available (`extra.hub`, bound to the running answer like the built-in
+  tools); the chat tool catalog lists them with `source: hub`. Calls are
+  audited by admission under the assistant's principal.
+- `settings_read` scope `stardust_assistant_presets` lists presets whose
+  tools are available: the conductor (编码指挥) with a system prompt for
+  dispatching, following, reviewing and merging only with the user's
+  consent, the hub tools and `maxToolCalls` 16. Assistant settings offer
+  「新建编码指挥助手」, which saves a new assistant from the preset with the
+  current assistant's models and display.
+- Web: the hub tools form their own section in assistant settings; tool
+  call cards and approval prompts use catalog names.
 
-Commits: (a) the Web view, client, suites and registry, with the Web Code
-files deleted; (b) the backend Code workspace deleted.
+Verification: hub service tests for each tool against the fixture agent
+in temporary repositories (arguments refused, bounded results, a diff
+clipped, a merge through the tool); the chat protocol check for the preset
+read; the chat suite for the hub section, catalog names on cards and
+creating the preset assistant; Web build with all gates; `cargo check
+--workspace --tests`; all `elaina-core` tests; deploy; the smoke with a
+conductor answer that lists plugins, creates a task (allowed once),
+reads it, answers its permission request, reads the diff and merges.
 
-Verification: Web build with all gates; the rendered `check:stardust-hub`
-suite against a fixture backend (create and start, answer, settled result
-with acceptance output, follow-up, conflict report then merge, discard,
-plugins: enable, provider route, install, probe, custom plugin); the
-protocol check of the client payloads; the workbench and platform suites;
-knip; `cargo check --workspace --tests`; all `elaina-core` tests; deploy;
-the smoke. The layout is for the user to judge.
+Affected surfaces: `service/stardust/hub/{mod,tools,tests}.rs`,
+`infra/hub_worker/worktree.rs` (patch), `runtime/{stardust_tools.rs,
+settings/workspaces.rs}`, `service/stardust/tools.rs`,
+`domain/stardust/workspaces.rs` (preset type), `ops/` (conductor smoke),
+`reliability.rs`; Web chat types, command bus, chat hook, assistant
+settings, chat exchange; the chat suite and protocol check;
+`BACKEND_PROTOCOL.md`, `CAPABILITY_INVENTORY.md`.
 
-Affected surfaces: `Web/src/{Service,UI}/` hub and Code files,
-`moduleRegistry.tsx`, `StardustGlobalSettings.tsx`, `tts.ts`,
-`commandBus.ts`, `Web/scripts/`, `Web/package.json`; the Rust Code modules
-above, `runtime/`, `ops/`, `infra/loader/config/workbench.rs`; reference
-docs.
+Path/OS compatibility check: none new; the patch read uses the existing
+Git helpers.
 
-Path/OS compatibility check: none beyond step 4.
+Startup sync plan: deploy after verification.
 
-Startup sync plan: deploy after (a) and (b).
-
-Rollback/follow-up risks: the Code workspace's sessions are not migrated
-(its live store is empty); real agents are exercised only in daily use.
+Rollback/follow-up risks: an "always" grant on `hub_answer` lets the
+assistant approve worker permission requests itself, and one on
+`hub_merge` lets it write the user's repository; the settings say so and
+grants stay revocable. Runs outlive the answer that started them; step 7
+announces their progress.
 
 Result (2026-10-07):
 
-- (a) The Hub view, client and suites replace the Web Code files.
-  `hub_run_text` carries the row's full UTF-16 length; the view appends a
-  delta only when it lines up and rereads otherwise. Task events refresh
-  the open task's status at once.
-- (b) The backend Code workspace, DeepSeek Harness included, is deleted;
-  `workbench.code` is accepted and never written back. Code-only leftovers
-  went with it: `scoped_git_environment`, the smoke's `rejected` helper,
-  the `Plugins/StardustCoding/` ignore rule and the fixture root variable
-  (the smoke timeout is a fixed 60 s again; the run takes 23 s). The
-  retirement guard covers the removed files, symbols and gate.
-- Verified: Web build with all gates, `check:stardust-hub` (15 checks),
-  workbench and chat suites, knip with no hub or Code findings, `cargo
-  check --workspace --tests` with a warning-free library, 713 `elaina-core`
-  tests (the 32 Code tests left with the module), deploy, smoke `ok`.
-- Problems: headless Edge prints no DOM while its update is pending, so
-  the rendered suites ran with `ELAINA_TEST_BROWSER` set to the installed
-  Chrome (noted in `STATUS.md`).
-- Remaining: the empty `Data/Runtime/Stardust/code` directory stays for
-  the user to delete; real agents are exercised only in daily use.
-- Startup synced after (a) and (b). Commits: `feat(workbench): add the
-  Coding Hub view`, `refactor(workbench): remove the Code workspace`.
+- Changed: as designed. The patch read shares the snapshot's temporary
+  index staging (`stage_everything`) and reads bytes, so other encodings
+  come back lossily instead of failing. `hub_read_task` drops its oldest
+  transcript entries when a result would pass 60 KiB. A dangling
+  `cfg(debug_assertions)` left in `ops/mod.rs` by the Code removal is gone.
+- Verified: 716 `elaina-core` tests (new: a task taken from creation to
+  merge through the tools, refused arguments, a clipped patch and a
+  bounded task read, tool schemas and the preset); chat protocol check;
+  chat (new: hub section, catalog names on cards, the preset assistant),
+  resources, hub and workbench suites; Web build with all gates; knip;
+  `cargo check --workspace --tests`; deploy; the smoke (`ok: true`,
+  `hub_conductor`: 7 calls, approvals once, always, once, merged).
+- Problems: none.
+- Remaining: the conductor's behavior with a real model is unverified;
+  runs still need the user to ask for progress until step 7.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): offer the Coding Hub as chat tools`.
 
 ## Friction Log
 

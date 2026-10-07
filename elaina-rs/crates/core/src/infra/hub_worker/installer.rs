@@ -138,7 +138,14 @@ pub fn essential_env(home: &Path) -> BTreeMap<String, String> {
     );
     env
 }
+/// Runs `command` to completion within `timeout` and returns its stdout,
+/// which must be UTF-8.
 pub async fn bounded_command(command: &mut Command, timeout: Duration) -> Result<String> {
+    String::from_utf8(bounded_output(command, timeout).await?).context("Command stdout is not UTF-8")
+}
+/// Runs `command` to completion within `timeout` and returns its stdout bytes;
+/// output beyond the managed bound fails the command.
+pub async fn bounded_output(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -172,7 +179,7 @@ pub async fn bounded_command(command: &mut Command, timeout: Duration) -> Result
                     .collect::<String>()
             );
         }
-        Ok(String::from_utf8(out).context("Command stdout is not UTF-8")?)
+        Ok(out)
     };
     tokio::time::timeout(timeout, operation)
         .await

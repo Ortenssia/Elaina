@@ -256,7 +256,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
           </div>
         </Disclosure>}
         {chat.topic && <StardustChatSources sources={chat.sources} disabled={busy || !spaces.catalog} query={chat.input} />}
-        {spaces.selected && <StardustAssistantSettings assistant={spaces.selected} groups={chat.groups} tools={chat.toolCatalog} busy={busy} onSave={spaces.update} onCreate={spaces.create} onRemove={spaces.remove} onBusyChange={pickerBusy} />}
+        {spaces.selected && <StardustAssistantSettings assistant={spaces.selected} groups={chat.groups} tools={chat.toolCatalog} presets={chat.assistantPresets} busy={busy} onSave={spaces.update} onCreate={spaces.create} onRemove={spaces.remove} onBusyChange={pickerBusy} />}
     </aside>
   </div>;
 }

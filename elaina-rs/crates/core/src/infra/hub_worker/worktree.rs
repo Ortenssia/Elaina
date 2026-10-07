@@ -5,7 +5,7 @@
 //! workspace) or uses it (the Coding Hub, so line endings, filters and the
 //! user's identity apply as they would to the user's own Git).
 use super::{
-    installer::{bounded_command, essential_env},
+    installer::{bounded_command, bounded_output, essential_env},
     paths::external_path,
     platform::{isolated_git_environment, user_environment},
 };
@@ -341,15 +341,8 @@ pub async fn snapshot(
         .control
         .join(crate::interface::new_protocol_id("snapshot_index"));
     let result = async {
-        let with_index = |args: &[&str]| -> Result<Command> {
-            let mut command = git_command(area, worktree)?;
-            command
-                .env("GIT_INDEX_FILE", external_path(&index))
-                .args(args);
-            Ok(command)
-        };
-        bounded_command(&mut with_index(&["read-tree", "HEAD"])?, GIT_TIMEOUT).await?;
-        bounded_command(&mut with_index(&["add", "-A"])?, GIT_TIMEOUT).await?;
+        let with_index = |args: &[&str]| indexed_git(area, worktree, &index, args);
+        stage_everything(area, worktree, &index).await?;
         let tree = bounded_command(&mut with_index(&["write-tree"])?, GIT_TIMEOUT)
             .await?
             .trim()
@@ -390,6 +383,59 @@ pub async fn snapshot(
             commit: Some(commit),
             diff,
         })
+    }
+    .await;
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+/// A Git command in `worktree` that uses `index` instead of the worktree's own.
+fn indexed_git(area: &GitArea, worktree: &Path, index: &Path, args: &[&str]) -> Result<Command> {
+    let mut command = git_command(area, worktree)?;
+    command
+        .env("GIT_INDEX_FILE", external_path(index))
+        .args(args);
+    Ok(command)
+}
+
+/// Fills the temporary `index` with the worktree's whole state: committed,
+/// uncommitted and untracked files, honoring `.gitignore`.
+async fn stage_everything(area: &GitArea, worktree: &Path, index: &Path) -> Result<()> {
+    bounded_command(&mut indexed_git(area, worktree, index, &["read-tree", "HEAD"])?, GIT_TIMEOUT).await?;
+    bounded_command(&mut indexed_git(area, worktree, index, &["add", "-A"])?, GIT_TIMEOUT).await?;
+    Ok(())
+}
+
+/// The worktree's whole state as a patch against `base_commit`, read through
+/// a temporary index like `snapshot`; the worktree, its index and its branch
+/// stay untouched. Text in other encodings is replaced lossily.
+pub async fn patch(area: &GitArea, worktree: &Path, base_commit: &str) -> Result<String> {
+    std::fs::create_dir_all(&area.control)?;
+    let index = area
+        .control
+        .join(crate::interface::new_protocol_id("patch_index"));
+    let result = async {
+        stage_everything(area, worktree, &index).await?;
+        let output = bounded_output(
+            &mut indexed_git(
+                area,
+                worktree,
+                &index,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--cached",
+                    "--no-renames",
+                    "--no-color",
+                    "--no-ext-diff",
+                    base_commit,
+                ],
+            )?,
+            GIT_TIMEOUT,
+        )
+        .await?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
     }
     .await;
     let _ = std::fs::remove_file(&index);

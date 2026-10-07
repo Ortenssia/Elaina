@@ -47,6 +47,10 @@ impl super::super::AppRuntime {
                 self.stardust_drawing_catalog()
                     .and_then(|catalog| serde_json::to_value(catalog).map_err(AppError::from)),
             ),
+            "stardust_assistant_presets" => Some(
+                self.stardust_assistant_presets()
+                    .and_then(|presets| serde_json::to_value(presets).map_err(AppError::from)),
+            ),
             _ => None,
         }
     }

@@ -9,6 +9,9 @@ mod runs;
 mod tasks;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tool_tests;
+pub mod tools;
 
 pub use plugins::HubWorkerView;
 pub use tasks::{HubMergeReport, HubTaskDetail};

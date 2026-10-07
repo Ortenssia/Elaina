@@ -32,7 +32,7 @@ async fn task(runtime: &AppRuntime, id: &str) -> Result<Value> {
 }
 
 /// Waits until `done` holds for the task's detail.
-async fn wait(
+pub(super) async fn wait(
     runtime: &AppRuntime,
     id: &str,
     what: &str,
@@ -51,11 +51,11 @@ async fn wait(
     )))
 }
 
-fn run_status(detail: &Value) -> &str {
+pub(super) fn run_status(detail: &Value) -> &str {
     detail["runs"][0]["status"].as_str().unwrap_or_default()
 }
 
-fn checked(detail: &Value, commands: usize) -> bool {
+pub(super) fn checked(detail: &Value, commands: usize) -> bool {
     run_status(detail) == "settled"
         && detail["checkingRuns"].as_array().is_some_and(Vec::is_empty)
         && detail["runs"][0]["result"]["diff"].is_object()
@@ -114,7 +114,7 @@ async fn merge(runtime: &AppRuntime, detail: &Value) -> Result<Value> {
     .await
 }
 
-async fn commit(area: &GitArea, directory: &Path, message: &str) -> Result<()> {
+pub(super) async fn commit(area: &GitArea, directory: &Path, message: &str) -> Result<()> {
     git(area, directory, &["add", "-A"]).await?;
     git(
         area,

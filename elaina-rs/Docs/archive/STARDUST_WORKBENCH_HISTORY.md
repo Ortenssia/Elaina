@@ -2884,3 +2884,83 @@ Result (2026-10-07):
 - Commits: `feat(workbench): add hub worktrees, snapshots and merges`,
   `feat(workbench): add the Coding Hub service`, `feat(workbench): expose
   the Coding Hub over settings`.
+
+### 0.6 Step 5: Hub View
+
+Status: done (2026-10-07).
+
+Scope: the Hub view replaces the Code workspace in 魔女工坊, then the Code
+workspace is deleted, DeepSeek Harness included.
+
+Design:
+
+- Web: `stardustHubTypes.ts` (types, labels, the `hub_*` event parser),
+  `useStardustHub.ts` (tasks, the selected task with its runs, transcript
+  and inbox, the plugins and model options; live updates from events, text
+  deltas appended to their transcript row), `StardustHubWorkspace.tsx`
+  (task list with status and answers waiting; a new-task form that creates
+  the task and starts its first run; task detail: attempts, transcript,
+  inbox answers, result with diff and acceptance output, follow-up
+  composer, stop, recheck, merge into the base branch with the conflict
+  report, resume or rerun, discard and delete with confirmation) and
+  `StardustHubWorkers.tsx` (presets and custom plugins: health, version and
+  source; install, remove, probe; enable; login mode with a Workbench model
+  route for provider logins; settings; the custom ACP form). Module `hub`
+  (编码中枢) replaces `code`; Global settings gain the hub section (parallel
+  runs, turn timeout) in place of the Code defaults.
+- Backend deletion: `service/stardust/code`, `json_stardust_code.rs`,
+  `interface/stardust_code.rs`, `infra/stardust_code` (DeepSeek Harness and
+  the old pins), `runtime/settings/code.rs`, `runtime/stardust_code_host.rs`
+  (`capability.stardust_code_execute`), `ops/stardust_code.rs` and the
+  smoke's fixture root variable; `workbench.code` is accepted and never
+  kept, like the retired Agent defaults; the retirement guard grows; the
+  protocol and capability references drop the Code entries. The live Code
+  store directory is empty and stays for the user to delete.
+
+Commits: (a) the Web view, client, suites and registry, with the Web Code
+files deleted; (b) the backend Code workspace deleted.
+
+Verification: Web build with all gates; the rendered `check:stardust-hub`
+suite against a fixture backend (create and start, answer, settled result
+with acceptance output, follow-up, conflict report then merge, discard,
+plugins: enable, provider route, install, probe, custom plugin); the
+protocol check of the client payloads; the workbench and platform suites;
+knip; `cargo check --workspace --tests`; all `elaina-core` tests; deploy;
+the smoke. The layout is for the user to judge.
+
+Affected surfaces: `Web/src/{Service,UI}/` hub and Code files,
+`moduleRegistry.tsx`, `StardustGlobalSettings.tsx`, `tts.ts`,
+`commandBus.ts`, `Web/scripts/`, `Web/package.json`; the Rust Code modules
+above, `runtime/`, `ops/`, `infra/loader/config/workbench.rs`; reference
+docs.
+
+Path/OS compatibility check: none beyond step 4.
+
+Startup sync plan: deploy after (a) and (b).
+
+Rollback/follow-up risks: the Code workspace's sessions are not migrated
+(its live store is empty); real agents are exercised only in daily use.
+
+Result (2026-10-07):
+
+- (a) The Hub view, client and suites replace the Web Code files.
+  `hub_run_text` carries the row's full UTF-16 length; the view appends a
+  delta only when it lines up and rereads otherwise. Task events refresh
+  the open task's status at once.
+- (b) The backend Code workspace, DeepSeek Harness included, is deleted;
+  `workbench.code` is accepted and never written back. Code-only leftovers
+  went with it: `scoped_git_environment`, the smoke's `rejected` helper,
+  the `Plugins/StardustCoding/` ignore rule and the fixture root variable
+  (the smoke timeout is a fixed 60 s again; the run takes 23 s). The
+  retirement guard covers the removed files, symbols and gate.
+- Verified: Web build with all gates, `check:stardust-hub` (15 checks),
+  workbench and chat suites, knip with no hub or Code findings, `cargo
+  check --workspace --tests` with a warning-free library, 713 `elaina-core`
+  tests (the 32 Code tests left with the module), deploy, smoke `ok`.
+- Problems: headless Edge prints no DOM while its update is pending, so
+  the rendered suites ran with `ELAINA_TEST_BROWSER` set to the installed
+  Chrome (noted in `STATUS.md`).
+- Remaining: the empty `Data/Runtime/Stardust/code` directory stays for
+  the user to delete; real agents are exercised only in daily use.
+- Startup synced after (a) and (b). Commits: `feat(workbench): add the
+  Coding Hub view`, `refactor(workbench): remove the Code workspace`.

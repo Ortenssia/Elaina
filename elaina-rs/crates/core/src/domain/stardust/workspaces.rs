@@ -8,6 +8,20 @@ use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+/// A starting point for a new assistant that the assistant settings offer:
+/// its name, system prompt and tools. Models and display come from the
+/// assistant it is created beside.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub system_prompt: &'static str,
+    pub tools: Vec<String>,
+    pub max_tool_calls: u32,
+}
+
 pub const DEFAULT_CATALOG_ID: &str = "default";
 pub fn default_catalog_id() -> String {
     DEFAULT_CATALOG_ID.into()

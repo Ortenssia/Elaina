@@ -7,7 +7,7 @@ import type { ModelChoiceGroup } from "./settings/modelRoutePolicy";
 import {
   activeStardustChatPath, isStardustChatResponseActive, movePinnedStardustChatTopic, orderStardustChatTopics as order,
   reopenStardustChatTopic, stardustChatContinuation, stardustChatModelRoute,
-  type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatToolDecision, type StardustChatToolInfo,
+  type StardustAssistantPreset, type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatToolDecision, type StardustChatToolInfo,
   type StardustChatTopic, type StardustChatTopicSummary,
 } from "./stardustChatTypes";
 import { applyStardustChatEvent, applyStardustChatToolEvent, parseStardustChatEvent, parseStardustChatToolEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
@@ -45,6 +45,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [targetLanguage, setTargetLanguage] = useState("zh");
   const [groups, setGroups] = useState<ModelChoiceGroup[]>([]);
   const [toolCatalog, setToolCatalog] = useState<StardustChatToolInfo[]>([]);
+  const [assistantPresets, setAssistantPresets] = useState<StardustAssistantPreset[]>([]);
   // Tools turned off for the following sends, by topic; a reload turns them on.
   const [toolsOff, setToolsOff] = useState<Record<string, string[]>>({});
   const [deciding, setDeciding] = useState<string[]>([]);
@@ -198,13 +199,14 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     const revision = ++optionsRevision.current;
     const requestedGeneration = generation.current;
     try {
-      const [config, catalog, tools] = await Promise.all([commandBus.getRuntimeConfig(), commandBus.getModelCatalog(), commandBus.getStardustChatToolCatalog()]);
+      const [config, catalog, tools, presets] = await Promise.all([commandBus.getRuntimeConfig(), commandBus.getModelCatalog(), commandBus.getStardustChatToolCatalog(), commandBus.getStardustAssistantPresets()]);
       const identities = await Promise.all(Object.entries(config.providers).map(async ([id, connection]) =>
         [id, { key: connectionKey(connection), id: await modelCatalogSourceId(connection) }] as const,
       ));
       if (!alive.current || requestedGeneration !== generation.current || revision !== optionsRevision.current) return;
       const identity = Object.fromEntries(identities);
       setToolCatalog(tools);
+      setAssistantPresets(presets);
       setGroups(Object.entries(config.providers).map(([id, connection]: [string, ProviderConfig]) => ({
         provider: id, models: (matchingCatalog((catalog as ModelCatalogSnapshot).providers[id], connection, identity[id])?.models ?? []).map((model) => ({
           id: model.id, warning: model.capabilities.includes("capability.text_generation") ? undefined : "可能不支持文本生成",
@@ -585,7 +587,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
     selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
-    path, edit, regenerate, selectBranch, deleteMessage, open, focus, toolCatalog, decideTool, deciding,
+    path, edit, regenerate, selectBranch, deleteMessage, open, focus, toolCatalog, assistantPresets, decideTool, deciding,
     turnTools, turnOff, toggleTurnTool,
   };
 }
