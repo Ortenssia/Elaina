@@ -69,6 +69,8 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
   const body=contents.get(r.id+'/'+v.revision),result={resource:copy(r),revision:copy(v),text:body.text,pages:copy(body.pages),...(p.include_original?{originalBase64:body.original}: {})};
   if(holdRead){holdRead=false;return await new Promise(resolve=>heldRead=()=>resolve(ok(result)))}return ok(result);
  }
+ if(p.scope==='stardust_knowledge_index')return ok(indexStatus());
+ if(p.action==='stardust_knowledge_index_retry'){indexState='indexing';indexError=null;return ok(indexStatus())}
  if(p.scope==='stardust_knowledgebases')return ok(Array.from(collections.values()).filter(k=>!k.deleted).map(knowledgeSummary));
  if(p.scope==='stardust_knowledgebase')return ok(copy(collections.get(p.knowledge_base_id)));
  if(p.scope==='stardust_knowledge_search'){const k=collections.get(p.knowledge_base_id);if(k.deleted||p.expected_revision!==k.revision)return fail('knowledge revision conflict');const result=search(k,p.query);if(holdSearch){holdSearch=false;return await new Promise(resolve=>searchRelease=()=>resolve(ok(result)))}return ok(result)}
@@ -106,6 +108,10 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  throw Error('unexpected protocol '+JSON.stringify(p));
  }catch(error){return fail(String(error))}
 };
+// The semantic index: every live base has four chunks, indexed of them embedded.
+let indexState='indexing',indexError=null,indexed=1,indexSerial=0;
+const indexStatus=()=>({embedder:'fixture::hashed-tokens::v1',state:indexState,error:indexError,knowledge:Array.from(collections.values()).filter(k=>!k.deleted).map(k=>({knowledgeId:k.id,revision:k.revision,chunks:4,embedded:indexed}))});
+const sendIndex=()=>emit('object-event',{id:'index.'+(++indexSerial),source:'service.stardust.resources',target:'ui.frontend',kind:'output_delta',status:'delta',payload:{owner:'stardust',workspace:'resources',event:'knowledge_index',status:indexStatus()}});
 const emit=async(event,payload)=>{for(const[id,args]of Array.from(listeners))if(args.event===event)await callbacks.get(args.handler)?.({event,id,payload})};
 function Fixture(){const[key,setKey]=useState(0);window.remountWorkbench=()=>setKey(k=>k+1);return <App key={key}/>}
 createRoot(document.getElementById('root')).render(<Fixture/>);
@@ -148,6 +154,12 @@ const checks=[];
  await go('notes');await wait(()=>field('笔记正文'));await input('笔记标题','renamed note');await input('笔记正文','  beta revised\\nbody v2  ');holdWrite=true;failWrite=true;btn('保存笔记').click();close().click();await wait(()=>writeRelease);assert(close().disabled,'note CAS pending close allowed');await go('files');await go('notes');await pause();writeRelease();writeRelease=null;await wait(()=>document.body.textContent.includes('fixture write failed'));assert(field('笔记正文').value==='  beta revised\\nbody v2  ','write failure lost draft across navigation');btn('保存笔记').click();await wait(()=>note.currentRevision===2&&!close().disabled);
  assert(actions('stardust_resource_note_save').every(c=>c.payload.expected_revision===1),'note save lacks loaded revision CAS');await chooseVersion('笔记版本',1);await wait(()=>field('笔记正文').value.includes('alpha old'));assert(field('笔记标题').value==='original note'&&field('笔记正文').matches(':disabled'),'historical title or readonly lost');btn('重新读取笔记').click();await wait(()=>field('笔记标题').value==='renamed note');
  await go('knowledge');await wait(()=>btn('更新到 v2'));assert(kb.revisions[0].members.find(ref=>ref.id===note.id).revision===1,'KB followed edited note automatically');btn('更新到 v2').click();await pause();btn('保存知识库').click();await wait(()=>kb.revision===2&&!close().disabled);await input('知识库检索词','beta');btn('检索').click();await wait(()=>document.querySelector('[data-stardust-knowledge-search]').textContent.includes('beta revised'));
+ const indexView=()=>document.querySelector('[data-stardust-knowledge-index]');
+ await wait(()=>indexView()?.dataset.stardustKnowledgeIndex==='busy'&&indexView().textContent.includes('正在建立语义索引：1/4 段')&&indexView().querySelector('[role="progressbar"]').getAttribute('aria-valuenow')==='25','the index progress is not shown');
+ indexed=4;indexState='idle';await sendIndex();await wait(()=>indexView().dataset.stardustKnowledgeIndex==='done'&&indexView().textContent.includes('语义索引已完成（4 段）'),'an index event did not complete the progress');
+ indexState='unavailable';indexError='python is missing';await sendIndex();await wait(()=>indexView().dataset.stardustKnowledgeIndex==='failed'&&indexView().textContent.includes('python is missing'),'an unavailable index is not shown');
+ btn('重试',indexView()).click();await wait(()=>actions('stardust_knowledge_index_retry').length===1&&indexView().dataset.stardustKnowledgeIndex==='done','retry did not refresh the status');
+ checks.push('the knowledge view shows index progress, completion and an unavailable model with retry from events');
  holdSearch=true;btn('检索').click();await wait(()=>searchRelease);await input('知识库检索词','gamma while searching');searchRelease();searchRelease=null;await wait(()=>document.querySelector('[data-stardust-knowledge-search]').textContent.includes('“beta” · 关键词与语义混合检索'));assert(document.querySelector('[data-stardust-retrieval-mode]').dataset.stardustRetrievalMode==='hybrid'&&document.querySelector('[data-stardust-knowledge-search]').textContent.includes('语义索引 1/3 段'),'hybrid mode or coverage not shown');assert(field('知识库检索词').value==='gamma while searching','search overwrote edited query');await input('知识库检索词','beta');
  holdSearch=true;btn('检索').click();await wait(()=>searchRelease);btn('新建知识库').click();await pause();searchRelease();searchRelease=null;await pause();assert(!document.querySelector('[data-stardust-knowledge-search]'),'stale search appeared in new KB');sourceButton(kb.id).click();await wait(()=>field('知识库名称').value==='Local sources');
  const staleRevision=kb.revision;kb.revision++;kb.revisions.push({revision:kb.revision,members:copy(kb.revisions[kb.revisions.length-1].members),createdAt:stamp()});await input('知识库名称','conflict draft');btn('保存知识库').click();await wait(()=>document.body.textContent.includes('knowledge revision conflict'));assert(field('知识库名称').value==='conflict draft'&&actions('stardust_knowledge_update').at(-1).payload.expected_revision===staleRevision,'KB conflict lost draft or old revision');btn('重新读取知识库').click();await wait(()=>field('知识库名称').value==='Local sources');

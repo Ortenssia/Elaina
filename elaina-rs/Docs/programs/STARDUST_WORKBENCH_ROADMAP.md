@@ -870,6 +870,70 @@ Result (2026-10-08):
   when the app next starts, and the indexer refills the vectors.
 - Commit: `feat(knowledge): fuse keyword and vector rankings`.
 
+### 0.7 Step 5: Knowledge View And Citations
+
+Status: in progress (2026-10-08).
+
+Scope: the knowledge view shows the semantic index of the selected base
+(progress, loading, failure with its reason, retry); answers turn cited
+excerpts into chips that open a source preview in the chat's right panel.
+
+Baseline: the index status and `knowledge_index` events exist (step 3) but
+nothing shows them; the knowledge view says it searches by keyword. The
+model is told to cite `citationId` values; answers render markdown with
+react-markdown, and citations are visible only in the collapsed 引用快照.
+The chat's right panel (参数面板) holds models, languages, sources and
+assistant settings.
+
+Design:
+
+- (a) Index view: `Service/knowledgeIndex.ts` parses the event and the
+  status; `useKnowledgeIndex` reads the scope (an app without an indexer
+  shows nothing), follows the events and retries;
+  `StardustKnowledgeIndex.tsx` in the knowledge editor says, for the
+  selected base, done (N chunks), building (x of N), loading the model,
+  or unavailable with the reason and a retry button; the view's text
+  names hybrid search.
+- (b) Citations: `Service/stardustCitations.ts` finds bracketed citation
+  ids that match excerpts the topic knows (its snapshots and the knowledge
+  search tool's results), numbered by first appearance in an answer; a
+  remark step turns them into links that render as chips (plain text mode
+  too). A chip opens `StardustCitationPreview` at the top of the right
+  panel: the excerpt's source, revision, page, lines and knowledge base,
+  and its lines within the pinned revision with a few lines around them
+  (the excerpt alone if the revision cannot be read). The preview is
+  provided through a React context, so the timeline needs no new props.
+
+Verification: protocol checks for the status parser, citation splitting,
+numbering and tool-result excerpts; the resources suite (status texts,
+an event moving progress, retry); the chat suite (chips in markdown and
+plain answers, the preview with highlighted lines, the fallback); Web
+build with all gates; knip; deploy; the smoke.
+
+Affected surfaces: Web `Service/{knowledgeIndex,stardustCitations,
+commandBus,stardustResourceTypes}.ts`, `UI/{StardustKnowledgeIndex,
+StardustCitationPreview,StardustMessage,StardustChatExchange,
+StardustChatWorkspace,StardustResourceWorkspace}.tsx`; the resources and
+chat suites and the resources protocol check.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after (a) and after (b).
+
+Rollback/follow-up risks: a model that cites ids in another format shows
+plain text; ids from tool results are read best effort.
+
+Progress (a), 2026-10-08: the knowledge view shows the selected base's
+semantic index (progress bar, done, loading, unavailable with the reason
+and retry) from the status scope and events; its text names hybrid
+search. Verified: the resources protocol check (status parsing and
+wording, the two commands), the resources suite (progress, completion,
+failure and retry driven by events), chat and workbench suites, Web build
+with all gates, knip, deploy, the smoke (`ok: true`). Commit:
+`feat(knowledge): show the semantic index in the knowledge view`.
+
+Result: pending (b).
+
 ## Friction Log
 
 Empty until daily use begins.

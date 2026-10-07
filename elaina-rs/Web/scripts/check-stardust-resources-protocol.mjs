@@ -38,6 +38,7 @@ await bus.importStardustResource("../display only.txt", "YWJj", "text/plain");
 await bus.createStardustNote("Title", "  exact\nbody  "); await bus.saveStardustNote("note", 2, "Title2", "  new body  "); await bus.deleteStardustResource("note", 3);
 await bus.getStardustKnowledgeBases(); await bus.getStardustKnowledgeBase("kb"); await bus.createStardustKnowledgeBase("Sources", [{ id: "note", revision: 1 }]);
 await bus.updateStardustKnowledgeBase("kb", 1, "Sources", [{ id: "note", revision: 2 }]); await bus.deleteStardustKnowledgeBase("kb", 2); await bus.searchStardustKnowledgeBase("kb", 2, " keyword ", 6);
+await bus.getStardustKnowledgeIndex(); await bus.retryStardustKnowledgeIndex(); calls.splice(-2).forEach((command, index) => assert.deepEqual(command.payload, index ? { action: "stardust_knowledge_index_retry" } : { scope: "stardust_knowledge_index" }));
 await bus.sendStardustChat({ topicId: "topic", input: "q", models: [{ provider: "Alpha", model: "a" }], attachmentRefs: [{ id: "image", revision: 1 }], noteRefs: [{ id: "note", revision: 2 }], knowledgeBaseRefs: [{ id: "kb", expectedRevision: 2 }] });
 assert.ok(calls.every((command) => command.source === "ui.frontend" && command.target === "runtime.elaina"));
 assert.deepEqual(calls[2].payload, { scope: "stardust_resource_content", resource_id: "image", revision: 1, include_original: true });
@@ -46,4 +47,17 @@ assert.equal(calls[4].payload.text, "  exact\nbody  "); assert.equal(calls[5].pa
 assert.equal(calls[10].payload.knowledge_base_id, "kb"); assert.equal(calls[10].payload.expected_revision, 1);
 assert.deepEqual(calls[13].payload.attachment_refs, [{ id: "image", revision: 1 }]); assert.deepEqual(calls[13].payload.note_refs, [{ id: "note", revision: 2 }]); assert.deepEqual(calls[13].payload.knowledge_base_refs, [{ id: "kb", expectedRevision: 2 }]);
 assert.ok(calls.every((command) => !Object.keys(command.payload).some((key) => ["path", "file_path", "filename"].includes(key))), "Selected bytes became an arbitrary path request");
-console.log("Stardust resources protocol passed: intact bounded bytes, safe image previews, owned CRUD/CAS and explicit pinned chat references");
+// The semantic index: strict parsing and the words the knowledge view shows.
+const index = load("../src/Service/knowledgeIndex.ts");
+const status = { embedder: "local-e5::m::prefix-v1", state: "indexing", error: null, knowledge: [{ knowledgeId: "kb", revision: 2, chunks: 8, embedded: 2 }] };
+const event = (payload) => ({ id: "evt", source: "service.stardust.resources", target: "ui.frontend", payload: { owner: "stardust", workspace: "resources", event: "knowledge_index", status, ...payload } });
+assert.deepEqual(index.parseKnowledgeIndexEvent(event({})), status);
+for (const [name, bad] of [["source", { ...event({}), source: "service.stardust.hub" }], ["state", event({ status: { ...status, state: "done" } })],
+  ["counts", event({ status: { ...status, knowledge: [{ knowledgeId: "kb", revision: 2, chunks: -1, embedded: 0 }] } })], ["event", event({ event: "hub_task" })]])
+  assert.equal(index.parseKnowledgeIndexEvent(bad), null, `${name} was trusted`);
+assert.deepEqual(index.knowledgeIndexView(status, "kb"), { tone: "busy", text: "正在建立语义索引：2/8 段；完成前检索结合已建好的部分。", share: 0.25 });
+assert.equal(index.knowledgeIndexView({ ...status, state: "loading" }, "kb").text, "正在加载语义模型…已索引 2/8 段。");
+assert.equal(index.knowledgeIndexView({ ...status, state: "idle", knowledge: [{ knowledgeId: "kb", revision: 2, chunks: 8, embedded: 8 }] }, "kb").tone, "done");
+assert.equal(index.knowledgeIndexView({ ...status, state: "unavailable", error: "no python" }, "kb").text, "语义索引暂不可用：no python。检索暂时只用关键词。");
+assert.equal(index.knowledgeIndexView(status, "other").tone, "empty");
+console.log("Stardust resources protocol passed: intact bounded bytes, safe image previews, owned CRUD/CAS, explicit pinned chat references and the semantic index status");

@@ -1562,6 +1562,11 @@ export const commandBus = {
     dispatchProtocolPayload<StardustKnowledgeSearch>("runtime.elaina", "settings_read", {
       scope: "stardust_knowledge_search", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, query, limit,
     }),
+  /** The semantic index status; unchecked here, parsed by its reader. */
+  getStardustKnowledgeIndex: () =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_read", { scope: "stardust_knowledge_index" }),
+  retryStardustKnowledgeIndex: () =>
+    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", { action: "stardust_knowledge_index_retry" }),
 
   getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
   getStardustHubTasks: () => dispatchProtocolPayload<HubTaskOverview[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_tasks" }),

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useStardustResources } from "../Service/useStardustResources";
 import { stardustResourceKindLabel, stardustResourceSizeLabel } from "../Service/stardustResourceTypes";
 import StardustResourcePreview from "./StardustResourcePreview";
+import StardustKnowledgeIndex from "./StardustKnowledgeIndex";
 import { StardustSourceExcerpts } from "./StardustContextCitations";
 import { Select } from "./ui/select";
 import { Checkbox } from "./ui/checkbox";
@@ -91,7 +92,8 @@ export default function StardustResourceWorkspace({ mode, onBusyChange }: { mode
           </h2>
           {data.knowledge && <Button disabled={data.busy} onClick={() => void data.selectKnowledge(data.knowledge!.id)}>重新读取知识库</Button>}
         </div>
-        <p className="text-xs leading-6 text-zinc-400">按关键词检索已选文档与笔记。成员固定到所选版本；笔记编辑后，可明确更新成员版本。</p>
+        <p className="text-xs leading-6 text-zinc-400">用关键词和本地语义向量检索已选文档与笔记。成员固定到所选版本；笔记编辑后，可明确更新成员版本。</p>
+        {data.knowledge && <StardustKnowledgeIndex knowledgeId={data.knowledge.id} />}
         <fieldset disabled={locked} className="space-y-4">
           <Input aria-label="知识库名称" maxLength={200} value={data.knowledgeName} onChange={(event) => data.setKnowledgeName(event.target.value)} placeholder="知识库名称" />
           <div aria-label="知识库成员" className="max-h-72 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-3.5 shadow-inner">
