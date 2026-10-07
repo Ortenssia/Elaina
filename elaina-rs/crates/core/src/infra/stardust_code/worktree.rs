@@ -1,7 +1,5 @@
-use super::{
-    installer::{bounded_command, essential_env},
-    paths::external_path,
-};
+use super::installer::{bounded_command, essential_env};
+use crate::infra::hub_worker::paths::external_path;
 use anyhow::{bail, Context, Result};
 use std::{
     collections::BTreeMap,

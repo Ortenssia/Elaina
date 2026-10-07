@@ -2456,3 +2456,88 @@ Result (2026-10-07):
   findings); deploy; the smoke (`ok: true`); the live database at 0015.
 - Startup sync result: deployed.
 - Commit: `chore(workbench): accept 0.5 tools`.
+
+### 0.6 Step 1: Hub Storage
+
+Status: complete (2026-10-07).
+
+Scope: hub domain types, migration 0016 and the repository. No service,
+protocol or UI; nothing writes these tables until step 4.
+
+Design:
+
+- `domain/stardust/hub.rs`: task, run, run event and inbox types, bounds,
+  validation and the two state machines.
+  - Task: title (≤ 200 characters), goal (≤ 32,000), source repository
+    path, base branch, up to 8 acceptance command lines, and `closed`
+    (`done` with the merged run and commit, or `discarded`). Its status is
+    derived, never stored: closed → `done`/`discarded`; no run or a queued
+    run → `queued`; starting or running → `running`; waiting →
+    `needs_input`; settled → `review`; failed → `failed`; cancelled or
+    interrupted → `stopped`. `stopped` is new: a stopped run can be resumed
+    or rerun, which `failed` would hide.
+  - Run: attempt number, plugin id, optional run it resumes, status
+    (queued → starting → running ⇄ waiting → settled; settled → running for
+    a follow-up turn; any active status → failed, cancelled or interrupted),
+    worktree, native session, process generation, current turn, result
+    (worker summary, diff statistics, acceptance outputs), error and the
+    log size.
+  - Run events, the bounded transcript: prompt, text, tool start, tool end,
+    inbox reference, settled, error, exit and one `truncated` marker. Text
+    deltas extend the turn's last text row up to 64 KiB; tool input and
+    output are clipped to 16 KiB; a run's log stops at 4 MiB except for the
+    marker and terminal events.
+  - Inbox item: run, turn, process generation, native request id, kind
+    (permission or question), title, detail, options; status pending,
+    answered, expired or delivery failed.
+- Migration `0016_workbench_hub.sql`: `workbench_hub_tasks`, `_runs` (one
+  active run per task by a partial unique index; attempts unique per
+  task), `_run_events` (keyed by run and sequence) and `_inbox` (unique per
+  run, generation and request).
+- `postgres_workbench/hub.rs`: create, read, list (with each task's latest
+  run) and close tasks, delete closed tasks; create runs and apply checked
+  transitions with revisions; append and page run events; open, answer and
+  settle inbox items; `recover_hub` (active runs become interrupted,
+  pending items expire, nothing is replayed).
+- An answer is accepted only while the item is pending at the expected
+  revision, its run is active with the same process generation and current
+  turn, and the option is one the item offered.
+
+Verification: domain unit tests (both state machines, derived status,
+bounds and clipping); repository tests on isolated schemas (task and run
+lifecycle, one active run, attempts, coalescing, the log cap, paging,
+answers and every stale-answer case, recovery); `cargo check --workspace
+--tests`; all `elaina-core` tests; deploy, so the live database reaches
+0016; the smoke.
+
+Affected surfaces: `domain/stardust/hub.rs`, migration 0016,
+`infra/database/postgres.rs` (migration list), `postgres_workbench/hub.rs`.
+
+Path/OS compatibility check: repository paths are stored as strings;
+checking them on disk belongs to step 4's platform helper.
+
+Startup sync plan: deploy after verification; the app applies 0016 on
+start.
+
+Rollback/follow-up risks: the tables stay empty until step 4; restart
+recovery is wired with the hub service there.
+
+Result (2026-10-07):
+
+- Added `domain/stardust/hub.rs`, migration `0016_workbench_hub.sql` and
+  `postgres_workbench/hub.rs` as designed; runs change through
+  `update_hub_run` (row lock, optional expected revision, domain check).
+- Refined while implementing: the task column is `merged` (`MERGE` is an
+  SQL keyword); runs carry a `truncated` flag, and once it is set only
+  prompts and terminal events are added (the cap test caught small events
+  still landing after the marker); prompts are always kept; leaving
+  `waiting` for any status expires the run's pending items; recovery also
+  clears the process generation of settled runs.
+- Problems: a serde tag clash renamed the inbox event field to
+  `itemKind`.
+- Verified: 10 new tests (6 domain, 4 repository on isolated schemas);
+  `cargo check --workspace --tests` (no new warnings; the non-test build
+  stays warning-free); 709 `elaina-core` tests; deploy; the smoke
+  (`ok: true`); the live database at 0016.
+- Startup sync result: deployed.
+- Commit: `feat(workbench): store Coding Hub tasks and runs`.

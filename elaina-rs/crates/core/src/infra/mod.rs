@@ -2,6 +2,7 @@ pub mod agent_profile_store;
 pub mod audio;
 pub mod blob_store;
 pub mod database;
+pub mod hub_worker;
 pub mod life_persistence;
 pub mod loader;
 pub mod mcp;

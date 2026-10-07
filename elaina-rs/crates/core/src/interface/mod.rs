@@ -10,6 +10,7 @@ pub mod command;
 pub mod dialogue_ownership;
 pub mod event;
 pub mod event_types;
+pub mod hub_worker;
 pub mod lifecycle;
 pub mod lore;
 pub mod memory_types;

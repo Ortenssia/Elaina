@@ -131,10 +131,15 @@ fn main() {
         std::process::exit(elaina_tauri::run_audio_identity_smoke());
     }
 
-    // The reliability smoke starts this executable as its fixture MCP server.
+    // The reliability smoke starts this executable as its fixture MCP server
+    // and as its fixture ACP coding agent.
     #[cfg(debug_assertions)]
     if std::env::args_os().any(|argument| argument == "--mcp-fixture-server") {
         std::process::exit(elaina_core::infra::mcp::fixture::serve_stdio());
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args_os().any(|argument| argument == "--acp-fixture-agent") {
+        std::process::exit(elaina_core::infra::hub_worker::fixture::serve_stdio());
     }
     #[cfg(debug_assertions)]
     if std::env::args_os().any(|argument| argument == "--reliability-smoke") {

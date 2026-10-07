@@ -622,94 +622,9 @@ Rollback/follow-up risks:
 - Migrations only add tables until step 5 deletes the Code workspace,
   whose live store is empty.
 
-### 0.6 Step 1: Hub Storage
-
-Status: complete (2026-10-07).
-
-Scope: hub domain types, migration 0016 and the repository. No service,
-protocol or UI; nothing writes these tables until step 4.
-
-Design:
-
-- `domain/stardust/hub.rs`: task, run, run event and inbox types, bounds,
-  validation and the two state machines.
-  - Task: title (≤ 200 characters), goal (≤ 32,000), source repository
-    path, base branch, up to 8 acceptance command lines, and `closed`
-    (`done` with the merged run and commit, or `discarded`). Its status is
-    derived, never stored: closed → `done`/`discarded`; no run or a queued
-    run → `queued`; starting or running → `running`; waiting →
-    `needs_input`; settled → `review`; failed → `failed`; cancelled or
-    interrupted → `stopped`. `stopped` is new: a stopped run can be resumed
-    or rerun, which `failed` would hide.
-  - Run: attempt number, plugin id, optional run it resumes, status
-    (queued → starting → running ⇄ waiting → settled; settled → running for
-    a follow-up turn; any active status → failed, cancelled or interrupted),
-    worktree, native session, process generation, current turn, result
-    (worker summary, diff statistics, acceptance outputs), error and the
-    log size.
-  - Run events, the bounded transcript: prompt, text, tool start, tool end,
-    inbox reference, settled, error, exit and one `truncated` marker. Text
-    deltas extend the turn's last text row up to 64 KiB; tool input and
-    output are clipped to 16 KiB; a run's log stops at 4 MiB except for the
-    marker and terminal events.
-  - Inbox item: run, turn, process generation, native request id, kind
-    (permission or question), title, detail, options; status pending,
-    answered, expired or delivery failed.
-- Migration `0016_workbench_hub.sql`: `workbench_hub_tasks`, `_runs` (one
-  active run per task by a partial unique index; attempts unique per
-  task), `_run_events` (keyed by run and sequence) and `_inbox` (unique per
-  run, generation and request).
-- `postgres_workbench/hub.rs`: create, read, list (with each task's latest
-  run) and close tasks, delete closed tasks; create runs and apply checked
-  transitions with revisions; append and page run events; open, answer and
-  settle inbox items; `recover_hub` (active runs become interrupted,
-  pending items expire, nothing is replayed).
-- An answer is accepted only while the item is pending at the expected
-  revision, its run is active with the same process generation and current
-  turn, and the option is one the item offered.
-
-Verification: domain unit tests (both state machines, derived status,
-bounds and clipping); repository tests on isolated schemas (task and run
-lifecycle, one active run, attempts, coalescing, the log cap, paging,
-answers and every stale-answer case, recovery); `cargo check --workspace
---tests`; all `elaina-core` tests; deploy, so the live database reaches
-0016; the smoke.
-
-Affected surfaces: `domain/stardust/hub.rs`, migration 0016,
-`infra/database/postgres.rs` (migration list), `postgres_workbench/hub.rs`.
-
-Path/OS compatibility check: repository paths are stored as strings;
-checking them on disk belongs to step 4's platform helper.
-
-Startup sync plan: deploy after verification; the app applies 0016 on
-start.
-
-Rollback/follow-up risks: the tables stay empty until step 4; restart
-recovery is wired with the hub service there.
-
-Result (2026-10-07):
-
-- Added `domain/stardust/hub.rs`, migration `0016_workbench_hub.sql` and
-  `postgres_workbench/hub.rs` as designed; runs change through
-  `update_hub_run` (row lock, optional expected revision, domain check).
-- Refined while implementing: the task column is `merged` (`MERGE` is an
-  SQL keyword); runs carry a `truncated` flag, and once it is set only
-  prompts and terminal events are added (the cap test caught small events
-  still landing after the marker); prompts are always kept; leaving
-  `waiting` for any status expires the run's pending items; recovery also
-  clears the process generation of settled runs.
-- Problems: a serde tag clash renamed the inbox event field to
-  `itemKind`.
-- Verified: 10 new tests (6 domain, 4 repository on isolated schemas);
-  `cargo check --workspace --tests` (no new warnings; the non-test build
-  stays warning-free); 709 `elaina-core` tests; deploy; the smoke
-  (`ok: true`); the live database at 0016.
-- Startup sync result: deployed.
-- Commit: `feat(workbench): store Coding Hub tasks and runs`.
-
 ### 0.6 Step 2: Worker Port And Adapters
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: the worker port, the Pi RPC and ACP adapters behind it, an ACP
 fixture agent, and the Code workspace moved onto the adapters. No hub
@@ -779,7 +694,29 @@ Rollback/follow-up risks: the Code workspace now depends on the new
 adapters; its real Pi and DeepSeek Harness runs in the smoke cover that
 path until step 5 deletes it.
 
-Result: pending.
+Result (2026-10-07):
+
+- Added `interface/hub_worker.rs` and `infra/hub_worker/` (`connection`,
+  `pi_rpc`, `acp`, `fixture`, test support) as designed; `process.rs` and
+  `paths.rs` moved there; `driver.rs` is the mapper; `configuration.rs`
+  returns a `WorkerLaunch`; the custom ACP probe uses `acp_initialize`.
+- No adapter emits a question yet (Pi's own extensions are disabled; ACP
+  v1 has no question request); the inbox keeps the question kind.
+- Fixed while testing: a later update to a started ACP call would have
+  stopped the session; the Node fixture cannot load from `\\?\` paths, so
+  the tests use plain temporary paths. `ops/mod.rs` now gates
+  `stardust_agent_import` and `stardust_mcp` to debug builds (ungated since
+  0.5, they use debug-only modules) and drops a stray attribute.
+- Problems: the first smoke hit the known DeepSeek Harness `initialize`
+  timeout; the rerun passed.
+- Verified: 37 worker and Code infra tests (7 adapter, 1 fixture, 5
+  mapper); the core boundary gate; `cargo check --workspace --tests` (no
+  new warnings; the non-test build stays warning-free); 717 `elaina-core`
+  tests; deploy; the smoke (`ok: true`; `hub_worker` allowed, denied,
+  cancelled and resumed turns; real Pi RPC and DeepSeek Harness runs
+  through the mapper).
+- Startup sync result: deployed.
+- Commit: `feat(workbench): add the coding worker port and adapters`.
 
 ## Friction Log
 

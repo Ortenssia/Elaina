@@ -19,13 +19,13 @@ use tokio::{
 
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PENDING: usize = 32;
-pub(super) enum Frame {
+pub(crate) enum Frame {
     Event(Value),
     Barrier(oneshot::Sender<()>),
     Closed(String),
 }
 type Reply = oneshot::Sender<Result<Value>>;
-pub(super) struct PendingReply {
+pub(crate) struct PendingReply {
     id: String,
     label: String,
     progress: Arc<AtomicU8>,
@@ -70,7 +70,7 @@ fn request_stage(stage: u8) -> &'static str {
     }
 }
 
-pub(super) struct JsonProcess {
+pub(crate) struct JsonProcess {
     stdin: AsyncMutex<Option<ChildStdin>>,
     child: AsyncMutex<Child>,
     shared: Arc<Mutex<Shared>>,
@@ -162,7 +162,7 @@ impl JsonProcess {
         Ok(())
     }
     pub async fn begin_request(&self, mut command: Value) -> Result<PendingReply> {
-        let id = crate::interface::new_protocol_id("code_rpc");
+        let id = crate::interface::new_protocol_id("worker_rpc");
         let label = self
             .redact(
                 command
@@ -286,7 +286,7 @@ impl JsonProcess {
         }
     }
 }
-pub(super) fn redact(text: &str, secrets: &[String]) -> String {
+pub(crate) fn redact(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_owned();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret, "[credential]");
@@ -432,12 +432,12 @@ async fn read_frames(
 }
 
 #[cfg(windows)]
-pub(super) struct ProcessTree {
+pub(crate) struct ProcessTree {
     job: isize,
 }
 #[cfg(windows)]
 impl ProcessTree {
-    pub(super) fn attach(child: &mut Child) -> Result<Self> {
+    pub(crate) fn attach(child: &mut Child) -> Result<Self> {
         use windows_sys::Win32::{Foundation::CloseHandle, System::JobObjects::*};
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
@@ -465,7 +465,7 @@ impl ProcessTree {
             Ok(Self { job: job as isize })
         }
     }
-    pub(super) fn terminate(&self) -> Result<()> {
+    pub(crate) fn terminate(&self) -> Result<()> {
         unsafe {
             if windows_sys::Win32::System::JobObjects::TerminateJobObject(self.job as _, 1) == 0 {
                 return Err(std::io::Error::last_os_error().into());
@@ -483,13 +483,13 @@ impl Drop for ProcessTree {
     }
 }
 #[cfg(unix)]
-pub(super) struct ProcessTree {
+pub(crate) struct ProcessTree {
     pid: u32,
     active: std::sync::atomic::AtomicBool,
 }
 #[cfg(unix)]
 impl ProcessTree {
-    pub(super) fn attach(child: &mut Child) -> Result<Self> {
+    pub(crate) fn attach(child: &mut Child) -> Result<Self> {
         Ok(Self {
             pid: child
                 .id()
@@ -497,7 +497,7 @@ impl ProcessTree {
             active: std::sync::atomic::AtomicBool::new(true),
         })
     }
-    pub(super) fn terminate(&self) -> Result<()> {
+    pub(crate) fn terminate(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
         if !self.active.load(Ordering::Acquire) {
             return Ok(());
@@ -523,13 +523,13 @@ impl Drop for ProcessTree {
     }
 }
 #[cfg(not(any(windows, unix)))]
-pub(super) struct ProcessTree;
+pub(crate) struct ProcessTree;
 #[cfg(not(any(windows, unix)))]
 impl ProcessTree {
-    pub(super) fn attach(_: &mut Child) -> Result<Self> {
+    pub(crate) fn attach(_: &mut Child) -> Result<Self> {
         bail!("Retained harness process trees are unsupported on this OS")
     }
-    pub(super) fn terminate(&self) -> Result<()> {
+    pub(crate) fn terminate(&self) -> Result<()> {
         bail!("Process tree termination is unsupported on this OS")
     }
 }
@@ -539,15 +539,18 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn actual_native_waiter_labels_missing_reply_and_uncommitted_barrier() {
-        let toolchain = super::super::installer::Toolchain::discover(None, None).unwrap();
+        let node = crate::infra::tool_discovery::find_command("node").unwrap();
         let home = std::env::temp_dir().join(crate::interface::new_protocol_id("rpc_waiter_stage"));
         std::fs::create_dir_all(&home).unwrap();
         let script = r#"let b='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\n'))>=0){const q=JSON.parse(b.slice(0,i));b=b.slice(i+1);console.log(JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'owned'}}));if(q.method!=='never_reply')console.log(JSON.stringify({jsonrpc:'2.0',id:q.id,result:{committed:true}}));}});process.stdin.on('end',()=>process.exit(0));"#;
-        let mut command = Command::new(super::super::paths::external_path(&toolchain.node));
+        let mut command = Command::new(super::super::paths::external_path(&node));
         command
             .args(["-e", script])
+            .current_dir(&home)
             .env_clear()
-            .envs(super::super::installer::essential_env(&home));
+            .envs(std::env::vars().filter(|(name, _)| {
+                matches!(name.as_str(), "SystemRoot" | "SYSTEMROOT" | "TEMP" | "TMP")
+            }));
         let (process, mut events) = JsonProcess::spawn(command, Vec::new()).await.unwrap();
         let missing = process
             .begin_request(json!({"jsonrpc":"2.0","method":"never_reply"}))

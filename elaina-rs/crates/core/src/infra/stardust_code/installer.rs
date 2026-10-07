@@ -1,6 +1,6 @@
 //! Managed, exact-version npm installations. Readiness is established by the
 //! protocol driver after this module validates the installed dependency tree.
-use super::paths::external_path;
+use crate::infra::hub_worker::paths::external_path;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::{
@@ -153,7 +153,7 @@ pub(super) async fn bounded_command(command: &mut Command, timeout: Duration) ->
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;
-    let _tree = super::process::ProcessTree::attach(&mut child)?;
+    let _tree = crate::infra::hub_worker::process::ProcessTree::attach(&mut child)?;
     let mut stdout = child.stdout.take().unwrap().take(COMMAND_OUTPUT_LIMIT + 1);
     let mut stderr = child.stderr.take().unwrap().take(COMMAND_OUTPUT_LIMIT + 1);
     let operation = async {

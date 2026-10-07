@@ -1,16 +1,19 @@
 use super::{
     installer::{essential_env, InstalledPackage},
-    paths::external_path,
     worktree::{checked_id, scoped_git_environment},
 };
 use crate::{
-    infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig},
-    interface::stardust_code::*,
+    infra::{
+        hub_worker::{paths::external_path, PI_PERMISSION_EXTENSION},
+        loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig},
+    },
+    interface::{hub_worker::*, stardust_code::*},
 };
 use anyhow::{anyhow, bail, Result};
 use serde_json::json;
 use std::{
     any::Any,
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 use tokio::process::Command;
@@ -110,28 +113,6 @@ pub(super) fn probe_capture() -> Captured {
     }
 }
 
-// This audited extension is loaded explicitly while automatic extensions are
-// disabled. Every actual effect call gets a distinct native confirm request.
-pub(super) const PI_EXTENSION: &str = r#"export default function(pi) {
- const readOnly=new Set(['read','grep','find','ls']);
- const effects=new Set(['write','edit','bash','powershell']);
- pi.on('tool_call',async(event,ctx)=>{
-  if(readOnly.has(event.toolName))return;
-  if(!effects.has(event.toolName))return {block:true,reason:'Stardust denied an unknown tool'};
-  const message=JSON.stringify({schema:'stardust-code-permission-v1',toolCallId:event.toolCallId,toolName:event.toolName,input:event.input});
-  if(Buffer.byteLength(message,'utf8')>16384)return {block:true,reason:'Stardust denied oversized tool arguments'};
-  const confirmed=await ctx.ui.confirm('Stardust code permission',message,{signal:ctx.signal,timeout:300000});
-  return confirmed?undefined:{block:true,reason:'Stardust denied this operation'};
- });
- pi.on('user_bash',()=>{throw new Error('Stardust direct shell commands are disabled; use the reviewed tool flow');});
-}
-"#;
-pub(super) struct LaunchCommand {
-    pub command: Command,
-    pub home: PathBuf,
-    pub secrets: Vec<String>,
-    pub timeout: u64,
-}
 pub(super) fn selected_runtime_path(node: &Path, ambient: &str) -> Result<String> {
     let directory = node
         .parent()
@@ -227,7 +208,7 @@ pub(super) fn command(
     captured: &Captured,
     installed: Option<&InstalledPackage>,
     native_shell: Option<&Path>,
-) -> Result<LaunchCommand> {
+) -> Result<WorkerLaunch> {
     checked_id(&launch.session_id)?;
     let workspace = Path::new(&launch.workspace.worktree_path).canonicalize()?;
     if !workspace.is_dir() {
@@ -280,143 +261,183 @@ pub(super) fn command(
             },
         );
     }
-    let mut command = match launch.plugin.kind {
-        CodeHarnessKind::PiRpc => {
-            let installed = installed.ok_or_else(|| anyhow!("Pi is not installed"))?;
-            let models = json!({"providers":{"stardust-route":{"api":captured.wire,"baseUrl":captured.provider.base_url,"apiKey":"$STARDUST_HARNESS_API_KEY","models":[{"id":captured.route.model,"name":captured.route.model,"reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":65536,"maxTokens":captured.provider.max_tokens.clamp(1,32768)}]}}});
-            std::fs::write(
-                home.join("models.json"),
-                serde_json::to_vec_pretty(&models)?,
-            )?;
-            let settings = json!({"defaultProvider":"stardust-route","defaultModel":captured.route.model,"httpIdleTimeoutMs":captured.timeout*1000,"retry":{"enabled":false,"provider":{"maxRetries":0,"timeoutMs":captured.timeout*1000}},"cacheWarming":{"enabled":false},"enableInstallTelemetry":false,"analytics":false,"defaultProjectTrust":"never"});
-            #[cfg(windows)]
-            let settings = {
-                let mut settings = settings;
-                let shell = native_shell.ok_or_else(|| {
-                    anyhow!("Pi on Windows requires a verified native Git Bash shell")
+    let (program, args, cwd, protocol): (OsString, Vec<OsString>, PathBuf, WorkerProtocol) =
+        match launch.plugin.kind {
+            CodeHarnessKind::PiRpc => {
+                let installed = installed.ok_or_else(|| anyhow!("Pi is not installed"))?;
+                let models = json!({"providers":{"stardust-route":{"api":captured.wire,"baseUrl":captured.provider.base_url,"apiKey":"$STARDUST_HARNESS_API_KEY","models":[{"id":captured.route.model,"name":captured.route.model,"reasoning":true,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":65536,"maxTokens":captured.provider.max_tokens.clamp(1,32768)}]}}});
+                std::fs::write(
+                    home.join("models.json"),
+                    serde_json::to_vec_pretty(&models)?,
+                )?;
+                let settings = json!({"defaultProvider":"stardust-route","defaultModel":captured.route.model,"httpIdleTimeoutMs":captured.timeout*1000,"retry":{"enabled":false,"provider":{"maxRetries":0,"timeoutMs":captured.timeout*1000}},"cacheWarming":{"enabled":false},"enableInstallTelemetry":false,"analytics":false,"defaultProjectTrust":"never"});
+                #[cfg(windows)]
+                let settings = {
+                    let mut settings = settings;
+                    let shell = native_shell.ok_or_else(|| {
+                        anyhow!("Pi on Windows requires a verified native Git Bash shell")
+                    })?;
+                    settings["shellPath"] = json!(external_path(shell));
+                    settings
+                };
+                #[cfg(not(windows))]
+                let _ = native_shell;
+                std::fs::write(
+                    home.join("settings.json"),
+                    serde_json::to_vec_pretty(&settings)?,
+                )?;
+                let extension = directory.join("stardust-permissions.ts");
+                std::fs::write(&extension, PI_PERMISSION_EXTENSION)?;
+                env.insert(
+                    "PI_CODING_AGENT_DIR".into(),
+                    external_path(&home).to_string_lossy().into(),
+                );
+                env.insert(
+                    "PI_CODING_AGENT_SESSION_DIR".into(),
+                    external_path(&home.join("sessions"))
+                        .to_string_lossy()
+                        .into(),
+                );
+                env.insert("PI_OFFLINE".into(), "1".into());
+                env.insert("PI_SKIP_VERSION_CHECK".into(), "1".into());
+                env.insert("PI_TELEMETRY".into(), "0".into());
+                let mut args: Vec<OsString> = vec![external_path(&installed.entry).into()];
+                args.extend(
+                    ["--mode", "rpc", "--provider", "stardust-route", "--model"]
+                        .map(OsString::from),
+                );
+                args.push(captured.route.model.clone().into());
+                args.extend(
+                    [
+                        "--no-approve",
+                        "--no-extensions",
+                        "--no-skills",
+                        "--no-prompt-templates",
+                        "--no-themes",
+                        "-e",
+                    ]
+                    .map(OsString::from),
+                );
+                args.push(external_path(&extension).into());
+                args.push("--session-dir".into());
+                args.push(external_path(&home.join("sessions")).into());
+                if !launch.plugin.config.project_resources {
+                    args.push("--no-context-files".into());
+                }
+                if let Some(session) = &launch.native_session_id {
+                    let canonical = Path::new(session).canonicalize()?;
+                    if !canonical.starts_with(home.canonicalize()?) {
+                        bail!("Pi resume session must be in the exact owned native home");
+                    }
+                    args.push("--session".into());
+                    args.push(external_path(&canonical).into());
+                }
+                (
+                    external_path(&installed.toolchain.node).into(),
+                    args,
+                    workspace.clone(),
+                    WorkerProtocol::PiRpc {
+                        model: Some(PiModel {
+                            provider: "stardust-route".into(),
+                            id: captured.route.model.clone(),
+                        }),
+                        session_root: Some(home.clone()),
+                    },
+                )
+            }
+            CodeHarnessKind::DeepseekAcp => {
+                let installed =
+                    installed.ok_or_else(|| anyhow!("DeepSeek Harness is not installed"))?;
+                let provider = json!({"apiKeyEnv":"STARDUST_HARNESS_API_KEY","api":captured.wire,"baseURL":captured.provider.base_url,"models":[{"id":captured.route.model,"name":captured.route.model,"contextWindow":65536,"maxTokens":captured.provider.max_tokens.clamp(1,32768)}],"retryPolicy":{"mode":"normal","maxRetries":0}});
+                let patch = json!([
+                    {"id":"llm-pi-ai","config":{"providers":{"stardust-route":provider}}},
+                    {"id":"acp","config":{"provider":"stardust-route","model":captured.route.model}},
+                    {"id":"agent-default-model","config":{"provider":"stardust-route","model":captured.route.model}},
+                    {"id":"sandbox-policy","config":{"mode":"workspace-write","workspaceRoot":external_path(&workspace)}},
+                    {"id":"approval","config":{"policy":"ask"}},
+                    {"id":"llm-deepseek","disabled":true},{"id":"llm-deepseek-account","disabled":true},
+                    {"id":"session-log-deepseek","config":{"enabled":false}},{"id":"session-telemetry-otel","disabled":true},
+                    {"id":"hmr","disabled":true},{"id":"session-title-llm","disabled":true}
+                ]);
+                let path = directory.join("stardust.patch.json");
+                std::fs::write(&path, serde_json::to_vec_pretty(&patch)?)?;
+                env.insert(
+                    "DSH_HOME".into(),
+                    external_path(&home).to_string_lossy().into(),
+                );
+                env.insert("DSH_TELEMETRY_DISABLED".into(), "1".into());
+                env.insert("DSH_TELEMETRY_MODE".into(), "DISABLED".into());
+                let mut args: Vec<OsString> = vec![external_path(&installed.entry).into()];
+                args.extend(["--profile", "acp", "--patch"].map(OsString::from));
+                args.push(external_path(&path).into());
+                (
+                    external_path(&installed.toolchain.node).into(),
+                    args,
+                    control.clone(),
+                    WorkerProtocol::Acp {
+                        model_value: Some(serde_json::to_string(&[
+                            "stardust-route",
+                            captured.route.model.as_str(),
+                        ])?),
+                    },
+                )
+            }
+            CodeHarnessKind::CustomAcp => {
+                let custom = launch
+                    .plugin
+                    .custom_launch
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("Custom ACP launch configuration is missing"))?;
+                validate_custom(custom)?;
+                if launch.plugin.config.default_route.as_ref() != Some(&launch.route) {
+                    bail!("Custom ACP requested route must match its explicitly configured route");
+                }
+                for arg in &custom.args {
+                    if !captured.provider.api_key.is_empty()
+                        && arg.contains(&captured.provider.api_key)
+                    {
+                        bail!(
+                            "Credentials must be passed by an explicit environment reference, not argv"
+                        );
+                    }
+                }
+                let model_value = custom.model_option_value.clone().ok_or_else(|| {
+                    anyhow!("Custom ACP requires an explicit advertised modelOptionValue")
                 })?;
-                settings["shellPath"] = json!(external_path(shell));
-                settings
-            };
-            #[cfg(not(windows))]
-            let _ = native_shell;
-            std::fs::write(
-                home.join("settings.json"),
-                serde_json::to_vec_pretty(&settings)?,
-            )?;
-            let extension = directory.join("stardust-permissions.ts");
-            std::fs::write(&extension, PI_EXTENSION)?;
-            env.insert(
-                "PI_CODING_AGENT_DIR".into(),
-                external_path(&home).to_string_lossy().into(),
-            );
-            env.insert(
-                "PI_CODING_AGENT_SESSION_DIR".into(),
-                external_path(&home.join("sessions"))
-                    .to_string_lossy()
-                    .into(),
-            );
-            env.insert("PI_OFFLINE".into(), "1".into());
-            env.insert("PI_SKIP_VERSION_CHECK".into(), "1".into());
-            env.insert("PI_TELEMETRY".into(), "0".into());
-            let mut c = Command::new(external_path(&installed.toolchain.node));
-            c.arg(external_path(&installed.entry))
-                .args(["--mode", "rpc", "--provider", "stardust-route", "--model"])
-                .arg(&captured.route.model)
-                .args([
-                    "--no-approve",
-                    "--no-extensions",
-                    "--no-skills",
-                    "--no-prompt-templates",
-                    "--no-themes",
-                    "-e",
-                ])
-                .arg(external_path(&extension))
-                .arg("--session-dir")
-                .arg(external_path(&home.join("sessions")));
-            if !launch.plugin.config.project_resources {
-                c.arg("--no-context-files");
-            }
-            if let Some(session) = &launch.native_session_id {
-                let session = Path::new(session);
-                let canonical = session.canonicalize()?;
-                if !canonical.starts_with(home.canonicalize()?) {
-                    bail!("Pi resume session must be in the exact owned native home");
+                if let Some(key) = &custom.credential_environment_key {
+                    env.insert(key.clone(), captured.provider.api_key.clone());
                 }
-                c.arg("--session").arg(external_path(&canonical));
-            }
-            c.current_dir(external_path(&workspace));
-            c
-        }
-        CodeHarnessKind::DeepseekAcp => {
-            let installed =
-                installed.ok_or_else(|| anyhow!("DeepSeek Harness is not installed"))?;
-            let provider = json!({"apiKeyEnv":"STARDUST_HARNESS_API_KEY","api":captured.wire,"baseURL":captured.provider.base_url,"models":[{"id":captured.route.model,"name":captured.route.model,"contextWindow":65536,"maxTokens":captured.provider.max_tokens.clamp(1,32768)}],"retryPolicy":{"mode":"normal","maxRetries":0}});
-            let patch = json!([
-                {"id":"llm-pi-ai","config":{"providers":{"stardust-route":provider}}},
-                {"id":"acp","config":{"provider":"stardust-route","model":captured.route.model}},
-                {"id":"agent-default-model","config":{"provider":"stardust-route","model":captured.route.model}},
-                {"id":"sandbox-policy","config":{"mode":"workspace-write","workspaceRoot":external_path(&workspace)}},
-                {"id":"approval","config":{"policy":"ask"}},
-                {"id":"llm-deepseek","disabled":true},{"id":"llm-deepseek-account","disabled":true},
-                {"id":"session-log-deepseek","config":{"enabled":false}},{"id":"session-telemetry-otel","disabled":true},
-                {"id":"hmr","disabled":true},{"id":"session-title-llm","disabled":true}
-            ]);
-            let path = directory.join("stardust.patch.json");
-            std::fs::write(&path, serde_json::to_vec_pretty(&patch)?)?;
-            env.insert(
-                "DSH_HOME".into(),
-                external_path(&home).to_string_lossy().into(),
-            );
-            env.insert("DSH_TELEMETRY_DISABLED".into(), "1".into());
-            env.insert("DSH_TELEMETRY_MODE".into(), "DISABLED".into());
-            let mut c = Command::new(external_path(&installed.toolchain.node));
-            c.arg(external_path(&installed.entry))
-                .args(["--profile", "acp", "--patch"])
-                .arg(external_path(&path))
-                .current_dir(external_path(&control));
-            c
-        }
-        CodeHarnessKind::CustomAcp => {
-            let custom = launch
-                .plugin
-                .custom_launch
-                .as_ref()
-                .ok_or_else(|| anyhow!("Custom ACP launch configuration is missing"))?;
-            validate_custom(custom)?;
-            if launch.plugin.config.default_route.as_ref() != Some(&launch.route) {
-                bail!("Custom ACP requested route must match its explicitly configured route");
-            }
-            for arg in &custom.args {
-                if !captured.provider.api_key.is_empty() && arg.contains(&captured.provider.api_key)
-                {
-                    bail!(
-                        "Credentials must be passed by an explicit environment reference, not argv"
-                    );
+                if let Some(key) = &custom.endpoint_environment_key {
+                    env.insert(key.clone(), captured.provider.base_url.clone());
                 }
+                (
+                    custom.executable.clone().into(),
+                    custom.args.iter().map(Into::into).collect(),
+                    control.clone(),
+                    WorkerProtocol::Acp {
+                        model_value: Some(model_value),
+                    },
+                )
             }
-            if let Some(key) = &custom.credential_environment_key {
-                env.insert(key.clone(), captured.provider.api_key.clone());
-            }
-            if let Some(key) = &custom.endpoint_environment_key {
-                env.insert(key.clone(), captured.provider.base_url.clone());
-            }
-            let mut c = Command::new(&custom.executable);
-            c.args(&custom.args).current_dir(external_path(&control));
-            c
-        }
-    };
-    command.env_clear().envs(env);
+        };
     let timeout = launch
         .plugin
         .config
         .turn_timeout_seconds
         .min(captured.timeout);
-    Ok(LaunchCommand {
-        command,
-        home,
+    Ok(WorkerLaunch {
+        protocol,
+        command: WorkerCommand {
+            program,
+            args,
+            cwd,
+            env,
+        },
         secrets: vec![captured.provider.api_key.clone()],
-        timeout,
+        workspace,
+        resume: launch.native_session_id.clone(),
+        reasoning: launch.reasoning.clone(),
+        turn_timeout_seconds: timeout,
     })
 }
 pub(super) fn validate_custom(custom: &CodeCustomLaunch) -> Result<()> {
@@ -490,9 +511,9 @@ mod tests {
     use super::*;
     #[test]
     fn configuration_has_no_literal_key() {
-        assert!(PI_EXTENSION.contains("ctx.ui.confirm"));
-        assert!(PI_EXTENSION.contains("powershell"));
-        assert!(PI_EXTENSION.contains("unknown tool"));
+        assert!(PI_PERMISSION_EXTENSION.contains("ctx.ui.confirm"));
+        assert!(PI_PERMISSION_EXTENSION.contains("powershell"));
+        assert!(PI_PERMISSION_EXTENSION.contains("unknown tool"));
     }
     #[test]
     fn managed_process_paths_and_git_scope_are_owned() {
@@ -551,53 +572,45 @@ mod tests {
                 Some(&native_shell),
             )
             .unwrap();
-            let native = built.command.as_std();
-            assert_eq!(
-                native.get_args().next().unwrap(),
-                external_path(&entry).as_os_str()
-            );
+            let native = &built.command;
+            let home = root
+                .join("Data/Runtime/Stardust/code/native")
+                .join(&launch.session_id)
+                .join("home");
+            assert_eq!(native.args[0], external_path(&entry).into_os_string());
             let expected_cwd = if kind == CodeHarnessKind::PiRpc {
                 root.clone()
             } else {
-                built.home.parent().unwrap().join("control")
+                home.parent().unwrap().join("control")
             };
-            assert_eq!(
-                native.get_current_dir().unwrap(),
-                external_path(&expected_cwd).as_path()
-            );
-            for arg in native.get_args() {
+            assert_eq!(external_path(&native.cwd), external_path(&expected_cwd));
+            for arg in &native.args {
                 assert!(!arg.to_string_lossy().starts_with(r"\\?\"));
             }
-            for (key, value) in native.get_envs() {
+            for (key, value) in &native.env {
                 if matches!(
-                    key.to_str(),
-                    Some(
-                        "HOME"
-                            | "USERPROFILE"
-                            | "PI_CODING_AGENT_DIR"
-                            | "PI_CODING_AGENT_SESSION_DIR"
-                            | "DSH_HOME"
-                            | "GIT_CONFIG_GLOBAL"
-                            | "GIT_CONFIG_SYSTEM"
-                            | "GIT_CONFIG_VALUE_0"
-                    )
+                    key.as_str(),
+                    "HOME"
+                        | "USERPROFILE"
+                        | "PI_CODING_AGENT_DIR"
+                        | "PI_CODING_AGENT_SESSION_DIR"
+                        | "DSH_HOME"
+                        | "GIT_CONFIG_GLOBAL"
+                        | "GIT_CONFIG_SYSTEM"
+                        | "GIT_CONFIG_VALUE_0"
                 ) {
-                    assert!(!value.unwrap().to_string_lossy().starts_with(r"\\?\"));
+                    assert!(!value.starts_with(r"\\?\"));
                 }
             }
             let git_env: std::collections::BTreeMap<_, _> = native
-                .get_envs()
-                .filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
-                .map(|(key, value)| (key.to_str().unwrap(), value.unwrap().to_str().unwrap()))
+                .env
+                .iter()
+                .filter(|(key, _)| key.starts_with("GIT_"))
+                .map(|(key, value)| (key.as_str(), value.as_str()))
                 .collect();
             assert_eq!(git_env.len(), 6);
             assert_eq!(git_env["GIT_CONFIG_COUNT"], "1");
-            let path = native
-                .get_envs()
-                .find(|(key, _)| *key == "PATH")
-                .unwrap()
-                .1
-                .unwrap();
+            let path = &native.env["PATH"];
             assert_eq!(
                 std::env::split_paths(path).next().unwrap(),
                 external_path(installed.toolchain.node.parent().unwrap())
@@ -612,13 +625,12 @@ mod tests {
                 .unwrap()
                 .is_empty());
             assert_eq!(
-                built.home.components().next().unwrap(),
+                home.components().next().unwrap(),
                 root.components().next().unwrap()
             );
             if kind == CodeHarnessKind::DeepseekAcp {
                 let patch: serde_json::Value = serde_json::from_slice(
-                    &std::fs::read(built.home.parent().unwrap().join("stardust.patch.json"))
-                        .unwrap(),
+                    &std::fs::read(home.parent().unwrap().join("stardust.patch.json")).unwrap(),
                 )
                 .unwrap();
                 let policy = patch
@@ -634,10 +646,9 @@ mod tests {
             }
             #[cfg(windows)]
             if kind == CodeHarnessKind::PiRpc {
-                let settings: serde_json::Value = serde_json::from_slice(
-                    &std::fs::read(built.home.join("settings.json")).unwrap(),
-                )
-                .unwrap();
+                let settings: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(home.join("settings.json")).unwrap())
+                        .unwrap();
                 assert_eq!(
                     settings["shellPath"],
                     external_path(&native_shell).to_string_lossy().as_ref()

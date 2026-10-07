@@ -44,7 +44,7 @@ impl LocalModel {
         let retained = captures.clone();
         let held = Arc::new(Notify::new());
         let held_server = held.clone();
-        let selected_node = super::paths::external_path(node);
+        let selected_node = crate::infra::hub_worker::paths::external_path(node);
         let task = tokio::spawn(async move {
             let mut children = JoinSet::new();
             loop {

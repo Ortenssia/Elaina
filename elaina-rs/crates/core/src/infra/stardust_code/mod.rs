@@ -1,18 +1,20 @@
-//! Actual managed Pi RPC/DeepSeek ACP and explicitly registered custom ACP.
+//! Managed Pi RPC and DeepSeek Harness ACP and explicitly registered custom
+//! ACP for the Code workspace, running on the worker adapters
+//! (`infra::hub_worker`) until the Coding Hub replaces the workspace.
 #[cfg(debug_assertions)]
 pub mod acceptance;
 mod configuration;
 mod driver;
 mod installer;
-mod paths;
-mod process;
 mod worktree;
 
-use crate::{infra::loader::config::RuntimeConfig, interface::stardust_code::*, AppError, Result};
+use crate::{
+    infra::{hub_worker::paths::external_path, loader::config::RuntimeConfig},
+    interface::{hub_worker::WorkerCommand, stardust_code::*},
+    AppError, Result,
+};
 use futures::{future::BoxFuture, FutureExt};
 use installer::{InstalledPackage, Toolchain};
-use paths::external_path;
-use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -69,30 +71,13 @@ impl StardustCodeHarness {
                 .join("Data/Runtime/Stardust/code/probes")
                 .join(crate::interface::new_protocol_id("custom_probe"));
             std::fs::create_dir_all(&home)?;
-            let mut command = Command::new(&custom.executable);
-            command
-                .args(&custom.args)
-                .current_dir(external_path(&home))
-                .env_clear()
-                .envs(installer::essential_env(&home));
-            let (process, mut events) = process::JsonProcess::spawn(command, vec![]).await?;
-            let drain = tokio::spawn(async move {
-                while let Some(frame) = events.recv().await {
-                    if let process::Frame::Barrier(ack) = frame {
-                        let _ = ack.send(());
-                    }
-                }
-            });
-            let initialized=process.acp("initialize",json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"Stardust-probe","version":"1"}}),Duration::from_secs(45)).await;
-            let closed = process.close().await;
-            drain.abort();
-            let result = initialized?;
-            if result["protocolVersion"] != 1 {
-                return Err(AppError::Unsupported(
-                    "Custom ACP must support protocol version 1".into(),
-                ));
-            }
-            closed?;
+            crate::infra::hub_worker::acp_initialize(&WorkerCommand {
+                program: custom.executable.clone().into(),
+                args: custom.args.iter().map(Into::into).collect(),
+                cwd: home.clone(),
+                env: installer::essential_env(&home),
+            })
+            .await?;
             return Ok(CodeProbeReport {
                 ready: true,
                 node_version: None,
@@ -127,7 +112,7 @@ impl StardustCodeHarness {
             native_session_id: None,
         };
         let observer: CodeHarnessObserver = Arc::new(|_| async { Ok(()) }.boxed());
-        let connection = driver::NativeConnection::open(
+        let connection = driver::CodeConnection::open(
             &self.root,
             launch,
             &configuration::probe_capture(),
@@ -320,7 +305,7 @@ impl CodeHarnessPort for StardustCodeHarness {
                 package.toolchain.validate().await?;
                 Some(package)
             };
-            let connection = driver::NativeConnection::open(
+            let connection = driver::CodeConnection::open(
                 &self.root,
                 launch,
                 captured,

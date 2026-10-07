@@ -3,7 +3,7 @@
 use anyhow::{bail, Result};
 use std::path::{Component, Path, PathBuf};
 
-pub(super) fn external_path(path: &Path) -> PathBuf {
+pub(crate) fn external_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::{
@@ -31,7 +31,7 @@ pub(super) fn external_path(path: &Path) -> PathBuf {
 /// Pi allocates its session filename before the first prompt writes a header.
 /// Resolve the closest real ancestor rather than requiring that future file;
 /// every existing component still undergoes canonical ownership validation.
-pub(super) fn require_owned_native_path(path: &Path, home: &Path) -> Result<()> {
+pub(crate) fn require_owned_native_path(path: &Path, home: &Path) -> Result<()> {
     if !path.is_absolute()
         || path
             .components()
