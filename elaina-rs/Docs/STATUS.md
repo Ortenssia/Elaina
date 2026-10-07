@@ -87,7 +87,6 @@ Open items from archived plans that are not on the current route.
 - [HOT_PATH_COMPLEXITY_REDUCTION_PLAN.md](./archive/HOT_PATH_COMPLEXITY_REDUCTION_PLAN.md): Windows real-run acceptance.
 - [WEB_DEAD_CODE_CLEANUP_PLAN.md](./archive/WEB_DEAD_CODE_CLEANUP_PLAN.md): Wire `check:knip` into the build gate.
 - [POSTGRESQL_PERSISTENCE_AND_CHARACTER_LAYOUT_PLAN.md](./archive/POSTGRESQL_PERSISTENCE_AND_CHARACTER_LAYOUT_PLAN.md): Final repository audit.
-- [LOCAL_E5_RAG_BASELINE_PLAN.md](./archive/LOCAL_E5_RAG_BASELINE_PLAN.md): Embedding-model selection UI (Workbench 0.7).
 
 ## Known Risks
 

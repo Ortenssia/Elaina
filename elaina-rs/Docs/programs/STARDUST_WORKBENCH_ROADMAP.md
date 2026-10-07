@@ -375,7 +375,7 @@ or `json_stardust_code.rs` and `infra/stardust_code` (rebuilt into the hub in
 Order revised while planning (2026-10-07): the worker port and plugins come
 before the hub service, the Code workspace is deleted when the hub view
 replaces it, and the companion gets its own step. Steps, verification and
-the D3 decision are in the [0.6 plan record](#06-plan-coding-hub):
+the D3 decision are in the [0.6 plan record](../archive/STARDUST_WORKBENCH_HISTORY.md#06-plan-coding-hub):
 
 1. Hub domain and storage.
 2. Worker port and adapters.
@@ -394,6 +394,16 @@ the D3 decision are in the [0.6 plan record](#06-plan-coding-hub):
   embedder change.
 - Citations with source preview in the right panel; additional formats only
   when a real workflow needs them.
+
+Steps, verification and the D4 decision are in the
+[0.7 plan record](#07-plan-knowledge):
+
+1. Shared embedder.
+2. Chunk vectors.
+3. Background indexing.
+4. Hybrid retrieval.
+5. Knowledge view and citations.
+6. Acceptance.
 
 ### 0.8.0 — Polish
 
@@ -459,6 +469,8 @@ the D3 decision are in the [0.6 plan record](#06-plan-coding-hub):
 - **D3 — Built-in worker presets**: resolved 2026-10-07 in the 0.6 plan: Pi
   (Pi RPC), Claude Code and Codex (maintained ACP adapters) and Gemini CLI
   (native ACP); other ACP agents are custom plugins.
+- **D4 — Knowledge embedders**: resolved 2026-10-07 in the 0.7 plan: the
+  local E5 model only; provider embeddings are in the backlog.
 
 ## Post-1.0 Backlog
 
@@ -467,296 +479,110 @@ the D3 decision are in the [0.6 plan record](#06-plan-coding-hub):
 - Quick-ask hosted by the desktop companion.
 - The desktop companion calling hub tools (it announces hub moments).
 - Serve hub operations to external MCP clients.
+- Knowledge embeddings from a provider's `/embeddings` route (sends
+  documents to the provider; one adapter behind the embedder port).
 - Resume Stardust Activities, including their PostgreSQL migration.
 
 ## Step Records
 
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
-when this file nears its 800-line cap; all 0.3, 0.4 and 0.5 records and the
-0.4 follow-ups are there.
+when this file nears its 800-line cap; all 0.3–0.6 records and the 0.4
+follow-ups are there.
 
-### 0.6 Plan: Coding Hub
+### 0.7 Plan: Knowledge
 
-Status: complete (2026-10-07; planned the same day, release deferred by
-the user).
+Status: planned (2026-10-07); 0.3–0.6 are complete on main, releases
+deferred by the user.
 
 Baseline (inspected 2026-10-07):
 
-- The Agent Code workspace is about 12,000 lines of Rust and 800 of Web:
-  `interface/stardust_code.rs` (plugin, workspace, session, turn and
-  permission-ticket types; `CodeHarnessPort`), `infra/stardust_code`
-  (`driver.rs` speaks Pi RPC and ACP; `process.rs` frames JSON lines and
-  kills process trees; `configuration.rs` writes per-session homes and the
-  Pi permission extension; `installer.rs` pins npm packages by integrity;
-  `worktree.rs`, `paths.rs`; `acceptance.rs` runs real Pi and DeepSeek
-  Harness against a local model), `service/stardust/code` (one session per
-  workspace, permission tickets bound to the process generation, restart
-  interruption without replay), the JSON journal `json_stardust_code.rs`,
-  20 `stardust_code_*` settings scopes and actions, the
-  `capability.stardust_code_execute` governance hook and the smoke part.
-- Presets: Pi 1.0.0 (RPC) and DeepSeek Harness 0.2.0-rc.2 (ACP) as managed
-  installs; any absolute ACP executable as a custom plugin. Every run gets
-  an owned `HOME` and a Workbench provider route, so no agent can use its
-  own login.
-- The live Code store (`Data/Runtime/Stardust/code/`) is empty: the
-  cutover needs no importer.
-- `plugin/manifest.rs` loads `PluginManifest` files (capabilities,
-  providers, permissions, trust) for sidecar plugins; it has no worker
-  section.
-- This machine has Node 24.11 and Git for Windows, and no coding agent CLI.
+- Materials (0.3 step 4): immutable resource revisions, their text in
+  `workbench_resource_chunks` (1024-character chunks with page and line
+  ranges, a lowercased `search_text` with a trigram index), knowledge bases
+  whose revisions pin member revisions. Search is keyword only: trigram
+  candidates (at most 8192, otherwise the query fails), then term frequency
+  times rarity in `resources/resolver.rs`. Chat context, the
+  `stardust_search_knowledge` tool and `stardust_knowledge_search` share it;
+  snapshots record `retrievalMode: keyword`.
+- The embedder: `service/memory/local_e5.rs` runs
+  `intfloat/multilingual-e5-small` (384 dimensions) in a demand-loaded Python
+  worker with idle release and retry backoff; Lumos memory owns the only
+  instance, adds the `query: `/`passage: ` prefixes itself and caches
+  vectors in its own `embedding_cache`. The model is installed under
+  `Data/Models/Embeddings` (473 MB). Workbench tables must not reference
+  Lumos tables, and Stardust services must not depend on Lumos services.
+- Citations: excerpts carry `citationId` and the model is told to cite
+  them; answers show a collapsed 引用快照 under the input. The chat view has
+  a right panel (参数面板) with models, languages, sources and assistant
+  settings.
 
-D3 decision (support checked 2026-10-07 against the ACP agent list
-<https://agentclientprotocol.com/overview/agents>, Gemini's ACP mode page
-<https://geminicli.com/docs/cli/acp-mode/> and the npm registry):
-
-| Preset | Protocol | Package (latest seen) | Login |
-|---|---|---|---|
-| Pi | Pi RPC | `@earendil-works/pi-coding-agent` 1.0.4 | Workbench provider |
-| Claude Code | ACP adapter | `@agentclientprotocol/claude-agent-acp` 0.86.0, bundles the Claude Agent SDK and its Claude Code binary | own login or Anthropic key |
-| Codex | ACP adapter | `@agentclientprotocol/codex-acp` 2.1.1, bundles `@openai/codex` | own login or `CODEX_API_KEY` |
-| Gemini CLI | native ACP, `gemini --acp` | `@google/gemini-cli` 0.62.0 | own login or `GEMINI_API_KEY` |
-
-- These four ship as presets with pinned managed installs (exact version
-  and integrity, fixed in step 3). Other ACP agents (OpenCode, Qwen Code,
-  Kimi CLI, Goose, GitHub Copilot, Cursor and more) are custom plugins: an
-  executable and arguments.
-- DeepSeek Harness is retired: it was the only DeepSeek-specific path, and
-  DeepSeek models stay reachable through Pi's provider route. Pi keeps its
-  native RPC adapter, so `pi-acp` is not needed.
-- Pinning a preset version requires a passing opt-in preset check: install
-  the pin, then complete the protocol handshake (ACP `initialize`, Pi
-  `get_state`) without a model call. It downloads packages, so it is an ops
-  command recorded in the step result, not part of the smoke.
+D4 decision: the local E5 model is the only knowledge embedder in 0.7.
+Provider embeddings would send whole documents to the provider; they move
+to the backlog, one adapter behind the port below. With one embedder there
+is no selection UI; the embedder identity on every vector still drives
+reindexing when the model or its prefixes change.
 
 Design decisions:
 
-- Worker plugins are `PluginManifest`s with a new optional `worker` section
-  (protocol, launch, detection and version range, managed install, login
-  modes, features such as resume, model choice, permission requests and
-  steering, and a configuration schema), validated in `plugin/manifest.rs`.
-  Presets are embedded manifests; custom plugins are manifests stored in
-  PostgreSQL; per-plugin state (enabled, installation, configuration, last
-  probe) is a `workbench_hub_worker_plugins` row.
-- Two login modes. Own login (the ACP presets' default): the worker sees
-  the user's home and its own configuration, and nothing from the
-  Workbench. Provider route (Pi's default, and an option where the manifest
-  declares a key variable): an owned home with the selected Workbench
-  provider passed by environment, as today.
-- Normalized worker events: text, tool start, tool end, permission request,
-  question, configuration options, settled, error, exit. Adapters map Pi
-  RPC and ACP onto them; an acknowledgement is never completion.
-- A run's transcript is a bounded event log in PostgreSQL (coalesced text,
-  clipped tool output, a per-run cap); the agent's own session store stays
-  the full record, and resume uses it when the plugin declares resume.
-- Placement: `domain/stardust/hub.rs`, `interface/hub_worker.rs` (worker
-  port), `infra/hub_worker/` (adapters, process, paths, worktree,
-  installer, fixtures), `service/stardust/hub/`,
-  `postgres_workbench/hub.rs`, `runtime/settings/hub.rs`, Web
-  `StardustHub*`.
-- Hub operations reach chat through the built-in tool source (step 6).
-  Serving them to external MCP clients has no consumer yet and moves to the
-  post-1.0 backlog.
-- Transition: from step 2 the Code workspace runs on the extracted
-  adapters through a small event mapper, so one Pi RPC and one ACP
-  implementation exist at every commit; step 5 deletes the mapper with the
-  Code workspace.
+- An embedder port (`interface/embedding.rs`: identity, query and passage
+  roles, batch embedding). The E5 worker moves to `infra/embedding` as is
+  and one instance serves both Lumos memory and the Workbench, so the model
+  loads once; Lumos keeps its prefixes, cache and lore index unchanged.
+- Vectors live in `workbench_chunk_embeddings` (chunk key, embedder
+  identity, `REAL[]`), computed once per immutable chunk: they are the
+  Workbench's embedding cache. Only chunks of current knowledge-base
+  members are indexed.
+- Background indexing in the resources service: small passage batches
+  (the worker bounds each request to 10 s), progress and failure per
+  knowledge base as events and a status scope, retry, and cleanup of other
+  identities' vectors once a pass completes.
+- Hybrid retrieval: the keyword ranking and a cosine ranking over indexed
+  member chunks fused with reciprocal rank fusion (k = 60). The query
+  vector waits briefly; an embedder that is loading or failed gives
+  keyword results, reported as such with the indexed share. A keyword
+  match set over its cap no longer fails a hybrid search.
+- Citations: `[citationId]` markers in answers become chips; a chip opens a
+  source preview (the excerpt in its surrounding lines of the pinned
+  revision) in the right panel. No new document formats.
 
 Steps (each: plan record, verify, update the record, commit; deploy and the
-reliability smoke after every step that changes the app):
+smoke after every step that changes the app):
 
-1. **Hub domain and storage.** Task, run, inbox and result types with their
-   state machines; migration 0016 (`workbench_hub_tasks`, `_runs`,
-   `_run_events`, `_inbox`); a repository with restart recovery (active
-   runs become interrupted, pending inbox items expire, nothing is
-   replayed) and stale-answer rejection (an answer binds to run, process
-   generation, turn, request and revision). No service or protocol.
-2. **Worker port and adapters.** The normalized events and worker port; Pi
-   RPC and ACP adapters extracted from `infra/stardust_code` with the
-   process, path, worktree and installer helpers; a deterministic ACP
-   fixture agent behind a debug-only flag, like the MCP fixture; the Code
-   workspace switches to the adapters through the mapper.
-3. **Worker plugins.** The manifest `worker` section, the four presets,
-   custom ACP plugins, migration 0017 for plugin state, detection with
-   version checks (tested range `supported`, other versions `degraded`),
-   pinned managed installs, both login modes and the preset check.
-4. **Hub service and protocol.** Dispatch a task to a plugin in a new
-   worktree; persisted and streamed events; inbox answers; cancel;
-   follow-up turns (interactive mode); acceptance commands run by the hub
-   in the worktree; diff; merge after approval, and discard; a parallel-run
-   limit; enabling a plugin and launching a run are audited; scopes,
-   actions and events recorded in `BACKEND_PROTOCOL.md`.
-5. **Hub view.** Task board and task detail (live transcript, inbox, diff,
-   acceptance output, merge and discard), interactive mode and plugin
-   settings replace the Code workspace. Delete `service/stardust/code`,
-   `json_stardust_code.rs`, `interface/stardust_code.rs`, the rest of
-   `infra/stardust_code` (DeepSeek Harness included), the Code settings,
-   governance host, smoke part, Web view and suites; extend the retirement
-   guard.
-6. **Hub as tools.** Hub operations become governed capabilities in the
-   chat tool catalog (reads run freely, effects are grant-gated), plus a
-   conductor assistant preset.
-7. **Companion notices.** The desktop companion subscribes to hub events
-   (done, blocked, waiting for approval) and announces them; it stores no
-   coding state.
-8. **Acceptance.** A pass over every 0.6 bullet with evidence; status docs.
+1. **Shared embedder.** The port, the E5 adapter moved to `infra/embedding`
+   with its tests, one instance composed for Lumos and the Workbench, and
+   a deterministic fixture embedder (debug and tests) for the smoke.
+2. **Chunk vectors.** Migration 0018 and repository: pending member chunks
+   per embedder, storing vectors, member vectors for ranking, coverage
+   counts, cleanup.
+3. **Background indexing.** The indexer, triggers (start, knowledge-base
+   create and update), events, the status scope and the retry action.
+4. **Hybrid retrieval.** Query embedding with fallback, cosine ranking with
+   a bounded vector cache, fusion, the result's mode and coverage, used by
+   chat context, the tool and the search scope; an ignored test with the
+   real model on a small Chinese and Japanese paraphrase fixture.
+5. **Knowledge view and citations.** Index progress, failure and retry in
+   the resources workspace; snapshot wording; citation chips and the
+   right-panel preview.
+6. **Acceptance.** Every 0.7 bullet with evidence; status docs.
 
 Verification: `cargo check --workspace --tests`; focused `elaina-core`
-tests (state machines, the repository on isolated schemas, adapters over
-real stdio with the fixture agent, a real Pi run against the local model
-fixture in a temporary repository, merge, conflict and discard on temporary
-repositories); Web build with all gates; the hub suite (replacing the code
-suite at step 5) and the chat suite (step 6); deploy; the reliability smoke
-with two parallel fixture workers from step 4. Automated checks never touch
-the user's repositories or make paid model calls.
+tests (repository on isolated schemas, indexer and fusion with the fixture
+embedder, unchanged Lumos memory tests, the real-model test run explicitly
+in step 4); Web build with all gates; the resources and chat suites; deploy;
+the smoke with the fixture embedder through the runtime path (indexing,
+progress events, hybrid results). Automated checks never load the real
+model unless asked to.
 
 Rollback/follow-up risks:
 
-- Workers run with the user's OS permissions and a worktree is not a
-  sandbox; enabling a plugin and launching a run are explicit, audited
-  actions, and the UI says so. Own-login mode gives the agent its own
-  credentials and nothing else.
-- Merging writes to the user's source repository: the step 4 design must
-  never stash, reset or overwrite uncommitted changes there.
-- Agents and adapters release often (Pi had four patch releases in a
-  week); pins change only through a recorded preset check.
-- Migrations only add tables until step 5 deletes the Code workspace,
-  whose live store is empty.
-
-### 0.6 Step 7: Companion Notices
-
-Status: done (2026-10-07).
-
-Scope: the desktop companion tells the user when a coding run needs an
-answer, has results to review, or failed, without keeping any coding state.
-
-Baseline: hub events reach every window (the Tauri bridge broadcasts
-object events), but they describe state (`hub_run`, `hub_inbox`), not
-moments: a settled run is emitted again when its check finishes, and only
-the view knows what changed. The companion shows short text notices
-(`showSystemNotice`, top right, replacing the previous one).
-
-Design:
-
-- The hub service emits `hub_notice` at the moments themselves, with the
-  task title, run id and attempt: `needs_input` (`request`, when a worker
-  opens an inbox item), `review` (`checked`, `files`, `passed`, `failed`,
-  when the check after a settled turn ends; a recheck the user asks for is
-  not announced) and `failed` (`error`, when a run fails). Cancelled and
-  restart-interrupted runs are the user's doing and stay quiet.
-- Web: `hubNotices.ts` parses the event, words it in Chinese and queues
-  texts (one at a time, 9 s each, at most five waiting) for the companion;
-  `useHubNotices` mounts the listener in the companion window. Notices are
-  text only: speaking them would cut into the companion's conversation
-  audio. Nothing is stored.
-
-Verification: a hub service test collecting notices from the event bus
-(a request, a review with passed checks, a failure, no notice for a user
-recheck or a cancel); the hub protocol check for parsing, wording and the
-queue; Web build with all gates; Lumos UI and hub suites; `cargo check
---workspace --tests`; all `elaina-core` tests; deploy; the smoke, whose hub
-part now counts the notices of its runs.
-
-Affected surfaces: `service/stardust/hub/{mod,runs,tests}.rs`,
-`ops/stardust_hub.rs`; Web `Service/hubNotices.ts`, `App.tsx`,
-`scripts/check-stardust-hub-protocol.mjs`; `BACKEND_PROTOCOL.md`.
-
-Path/OS compatibility check: none.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: a notice shown while another system notice is up
-replaces it (both are short-lived); a hidden companion window shows
-nothing, and the Hub view stays the full record.
-
-Result (2026-10-07):
-
-- Changed: as designed; `HubService::emit_notice` names the task and run,
-  and the check after a settled turn is the only announced one.
-- Verified: 717 `elaina-core` tests (new: a request, a review with one of
-  two checks passing and a failure announced; a user recheck and a cancel
-  silent); the hub protocol check (parsing, wording, a queue that drops the
-  oldest waiting text and stops when disposed); Web build with all gates;
-  hub, Lumos UI and chat suites; knip; `cargo check --workspace --tests`;
-  deploy; the smoke (`ok: true`; the hub part received three requests and
-  three reviews, none failed or lagged).
-- Problems: none.
-- Remaining: the companion window itself is not rendered with a notice in
-  any automated check (its notice display predates this step); how the
-  wording reads on the desktop is for the user to judge.
-- Startup sync result: deployed.
-- Commit: `feat(workbench): announce Coding Hub moments on the companion`.
-
-### 0.6 Step 8: Acceptance
-
-Status: done (2026-10-07).
-
-Scope: a pass over every 0.6 bullet (the Coding Hub design and the 0.6
-plan) with current evidence, the gaps named, and the status docs.
-
-Baseline: steps 1–7 are complete. The roadmap status line and `STATUS.md`
-still call 0.6 in progress or next. The preset check still joins
-`Plugins/HubWorkers` with a forward slash (a step 3 follow-up the hub
-service fixed but the check did not). The Pi RPC adapter's last real-Pi
-turns ran in the Code workspace's smoke (step 3 (b)); the adapter has not
-changed since, but that smoke part is gone with the Code workspace.
-
-Design:
-
-- Re-run the whole verification once on the final tree: `cargo check
-  --workspace --tests`, all `elaina-core` tests, the Web build with all
-  gates, every Workbench suite, `check:lumos-ui`, knip, deploy, the smoke
-  and the live migration level.
-- Record each bullet with its evidence or the decision that replaced it,
-  and the gaps: no adapter emits a worker question yet; a real Pi run
-  through the hub and the three ACP presets' real turns are for daily use;
-  the companion announces but does not call hub tools (moved to the
-  post-1.0 backlog).
-- The preset check joins path components separately.
-- Roadmap status line and `STATUS.md`: 0.3–0.6 done on main, releases
-  deferred; next: 0.7 Knowledge. No version change.
-
-Verification: the commands above; the docs link check.
-
-Affected surfaces: this roadmap, `Docs/STATUS.md`,
-`ops/hub_worker_presets.rs`.
-
-Path/OS compatibility check: the preset check's managed directory is
-built from separate components.
-
-Startup sync plan: deploy the final tree before the smoke.
-
-Rollback/follow-up risks: none beyond those recorded by steps 1–7.
-
-Result (2026-10-07):
-
-- Hub: tasks, runs, the inbox (answers bound to run, process generation,
-  turn, request and revision), results with diff, acceptance output and
-  summary, merges only on approval with conflicts reported, follow-ups as
-  interactive mode, bounded transcripts and native sessions for resume
-  (steps 1 and 4 tests; smoke `stardust_hub`).
-- Workers: one Pi RPC and one ACP adapter behind the worker port with
-  normalized events; the `worker` section of `PluginManifest`; four pinned
-  presets (preset check, step 3), custom ACP plugins, both login modes,
-  platform helpers reporting support (steps 2–3; smoke `hub_worker`).
-- The Hub view replaced the Code workspace, deleted with DeepSeek Harness
-  (step 5); hub tools and the conductor preset (step 6, smoke
-  `hub_conductor`); companion notices (step 7). Enabling plugins, starting
-  runs and tool calls are audited; the view says workers run with the
-  user's permissions and a worktree is not a sandbox.
-- Gaps: no adapter emits a worker question yet; real Pi turns last ran in
-  step 3 (b)'s smoke (the adapter is unchanged since) and the hub has run
-  only the fixture agent, so real agents are for daily use; a failed check
-  goes back to a worker only as a follow-up the user or the conductor
-  writes; the companion announces but does not call hub tools (backlog).
-- Changed here: the preset check builds its managed path from separate
-  components; the roadmap status, backlog and `STATUS.md`.
-- Verified: `cargo check --workspace --tests` (warning-free library); 717
-  `elaina-core` tests; Web build with all gates; chat, resources, drawing,
-  hub, workbench, Lumos UI and provider setup suites; knip (no 0.6
-  findings); deploy; the smoke (`ok: true`); no migration after 0017.
-- Startup sync result: deployed. Commit: `chore(workbench): accept 0.6
-  Coding Hub`.
+- Indexing competes with Lumos for the one E5 worker; batches stay small so
+  a Lumos query waits at most one batch.
+- Indexing a large knowledge base takes minutes of CPU on first use; the
+  view shows progress and search stays keyword-only meanwhile.
+- Vectors take about 1.5 KB per chunk; other identities' vectors are
+  removed once a new pass completes.
+- Migration 0018 only adds a table; an older executable ignores it.
 
 ## Friction Log
 
