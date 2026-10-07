@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use crate::domain::prompt_security::contains_prompt_control_claim;
+use crate::interface::hub_worker::{valid_worker_plugin_id, WorkerManifest};
 use crate::interface::{
     AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
     CommandKind, DescriptorObject, ObjectMetadata, ObjectRegistry, ObjectType, Provider,
@@ -32,6 +33,10 @@ pub struct PluginManifest {
     pub capabilities: Vec<CapabilityDescriptor>,
     #[serde(default)]
     pub providers: Vec<ProviderDescriptor>,
+    /// A coding worker for the Coding Hub; the hub reads such manifests
+    /// itself, so plugin scanning skips them.
+    #[serde(default)]
+    pub worker: Option<WorkerManifest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -128,6 +133,15 @@ impl PluginManifest {
 
     pub fn validate(&self) -> Result<()> {
         let source_id = canonical_plugin_source(&self.id)?;
+        if let Some(worker) = &self.worker {
+            if !valid_worker_plugin_id(&self.id) {
+                return Err(AppError::Config(format!(
+                    "Worker plugin id '{}' must have 1-32 lowercase letters, digits, '_' or '-'",
+                    self.id
+                )));
+            }
+            worker.validate(false)?;
+        }
         if let Some(declared_source) = &self.source_id {
             if declared_source != &source_id {
                 return Err(AppError::Config(format!(
@@ -488,6 +502,20 @@ mod tests {
     use super::*;
     use crate::interface::{CapabilityKind, ProviderKind};
 
+    #[test]
+    fn worker_presets_are_plugin_manifests_with_a_worker_section() {
+        for (id, file) in crate::infra::hub_worker::presets::FILES {
+            let manifest: PluginManifest = serde_json::from_str(file).unwrap();
+            manifest.validate().unwrap();
+            assert_eq!(manifest.id, id);
+            assert!(manifest.worker.is_some() && manifest.capabilities.is_empty());
+        }
+        let mut manifest: PluginManifest =
+            serde_json::from_str(crate::infra::hub_worker::presets::FILES[0].1).unwrap();
+        manifest.id = "Pi.Worker".into();
+        assert!(manifest.validate().is_err(), "worker ids are hub ids");
+    }
+
     fn manifest_with_capability(
         id: &str,
         source_id: Option<&str>,
@@ -513,6 +541,7 @@ mod tests {
                 extra: Value::Null,
             }],
             providers: Vec::new(),
+            worker: None,
         }
     }
 
@@ -554,6 +583,7 @@ mod tests {
                 config_schema: Value::Null,
                 description: String::new(),
             }],
+            worker: None,
         };
 
         manifest.register_descriptors(&registry).unwrap();

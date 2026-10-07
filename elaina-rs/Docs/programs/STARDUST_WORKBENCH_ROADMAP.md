@@ -698,6 +698,17 @@ Rollback/follow-up risks: the presets' provider and resume behavior is
 unexercised until real runs in step 4 and daily use; pins change only with
 a recorded preset check.
 
+Progress:
+
+- (a) done 2026-10-07, `feat(workbench): add worker plugin manifests and
+  presets`: interface manifest types, the `worker` field and scan skip,
+  four preset files, domain choice and state types, migration 0017 and
+  `postgres_workbench/hub_workers.rs`. Refined: features such as resume
+  come from the handshake (ACP advertises them), not manifest claims; the
+  manifest declares only its settings. Verified: 724 `elaina-core` tests
+  (new: manifest, preset, choice and repository tests); deploy; the smoke;
+  the live database at 0017.
+
 Result: pending.
 
 ## Friction Log

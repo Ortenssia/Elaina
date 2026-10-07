@@ -2,8 +2,10 @@
 //! them, each run's bounded transcript and the inbox of permission requests
 //! and questions waiting for the user. A task's status is derived from its
 //! latest run and never stored.
+use crate::interface::hub_worker::{WorkerLoginKind, WorkerManifest};
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const MAX_TASK_TITLE_CHARS: usize = 200;
 pub const MAX_TASK_GOAL_CHARS: usize = 32_000;
@@ -663,10 +665,220 @@ impl HubInboxItem {
     }
 }
 
+/// The Workbench provider and model a provider login uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubProviderRoute {
+    pub provider: String,
+    pub model: String,
+}
+
+/// What the user chose for a worker plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubWorkerChoice {
+    pub enabled: bool,
+    pub login: WorkerLoginKind,
+    /// Required exactly when the login is `provider`.
+    pub route: Option<HubProviderRoute>,
+    /// Values of the manifest's settings, by setting id.
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+}
+
+impl HubWorkerChoice {
+    /// The choice a plugin starts with: disabled, with its preferred login
+    /// when that needs no route, and no settings.
+    pub fn initial(manifest: &WorkerManifest) -> Self {
+        let login = if manifest.login.own {
+            WorkerLoginKind::Own
+        } else {
+            WorkerLoginKind::Provider
+        };
+        Self {
+            enabled: false,
+            login,
+            route: None,
+            settings: BTreeMap::new(),
+        }
+    }
+
+    /// Checks the choice against the plugin's manifest.
+    pub fn validate(&self, manifest: &WorkerManifest) -> Result<()> {
+        if !manifest.login.allows(self.login) {
+            return Err(invalid("这个插件不支持所选的登录方式"));
+        }
+        match (self.login, &self.route) {
+            (WorkerLoginKind::Provider, Some(route)) => {
+                if !label(&route.provider, 128) || !label(&route.model, 512) {
+                    return Err(invalid("请选择服务商与模型"));
+                }
+            }
+            (WorkerLoginKind::Provider, None) => return Err(invalid("请选择服务商与模型")),
+            (WorkerLoginKind::Own, Some(_)) => {
+                return Err(invalid("使用插件自己的登录时不选择服务商"))
+            }
+            (WorkerLoginKind::Own, None) => {}
+        }
+        if self.login == WorkerLoginKind::Provider && self.settings.contains_key("model") {
+            return Err(invalid("服务商登录的模型由所选模型决定"));
+        }
+        for (id, value) in &self.settings {
+            let setting = manifest
+                .settings
+                .iter()
+                .find(|setting| &setting.id == id)
+                .ok_or_else(|| invalid("这个插件没有这项设置"))?;
+            if !label(value, 512)
+                || (!setting.choices.is_empty() && !setting.choices.contains(value))
+            {
+                return Err(invalid(&format!("「{}」的取值无效", setting.name)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A custom plugin's own definition; presets keep theirs in the binary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubCustomWorker {
+    pub name: String,
+    pub manifest: WorkerManifest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubWorkerInstallation {
+    pub version: String,
+    pub directory: String,
+    pub installed_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubWorkerHealth {
+    Supported,
+    /// It runs, but this version or program was never tested.
+    Degraded,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubWorkerSource {
+    /// The pinned package in the managed installation.
+    Managed,
+    /// A command found on `PATH`.
+    System,
+    /// A custom plugin's executable.
+    Executable,
+}
+
+/// The last detection or handshake of a plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubWorkerProbe {
+    pub health: HubWorkerHealth,
+    pub source: Option<HubWorkerSource>,
+    pub version: Option<String>,
+    pub detail: Option<String>,
+    /// Whether the agent can resume a session, when a handshake said so.
+    pub resume: Option<bool>,
+    pub checked_at: String,
+}
+
+/// A worker plugin's stored state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HubWorkerPlugin {
+    pub id: String,
+    pub revision: u64,
+    /// Present for custom plugins only.
+    pub custom: Option<HubCustomWorker>,
+    pub choice: HubWorkerChoice,
+    pub installation: Option<HubWorkerInstallation>,
+    pub probe: Option<HubWorkerProbe>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use HubRunStatus::*;
+
+    #[test]
+    fn worker_choices_fit_their_manifest() {
+        use crate::interface::hub_worker::{
+            ProviderLogin, WorkerLoginModes, WorkerProtocolKind, WorkerSetting,
+        };
+        let manifest = WorkerManifest {
+            protocol: WorkerProtocolKind::PiRpc,
+            args: vec![],
+            install: None,
+            detect: None,
+            executable: None,
+            login: WorkerLoginModes {
+                preferred: WorkerLoginKind::Provider,
+                own: true,
+                provider: Some(ProviderLogin::PiModels {
+                    apis: vec!["anthropic".into()],
+                }),
+            },
+            settings: vec![WorkerSetting {
+                id: "reasoning".into(),
+                name: "Reasoning".into(),
+                choices: vec!["low".into(), "high".into()],
+            }],
+        };
+        let initial = HubWorkerChoice::initial(&manifest);
+        assert_eq!(
+            (initial.enabled, initial.login),
+            (false, WorkerLoginKind::Own)
+        );
+        initial.validate(&manifest).unwrap();
+        let route = HubProviderRoute {
+            provider: "deepseek".into(),
+            model: "deepseek-chat".into(),
+        };
+        let provider = HubWorkerChoice {
+            enabled: true,
+            login: WorkerLoginKind::Provider,
+            route: Some(route.clone()),
+            settings: BTreeMap::from([("reasoning".into(), "high".into())]),
+        };
+        provider.validate(&manifest).unwrap();
+        for broken in [
+            HubWorkerChoice {
+                route: None,
+                ..provider.clone()
+            },
+            HubWorkerChoice {
+                login: WorkerLoginKind::Own,
+                ..provider.clone()
+            },
+            HubWorkerChoice {
+                settings: BTreeMap::from([("reasoning".into(), "max".into())]),
+                ..provider.clone()
+            },
+            HubWorkerChoice {
+                settings: BTreeMap::from([("model".into(), "x".into())]),
+                ..provider.clone()
+            },
+        ] {
+            assert!(broken.validate(&manifest).is_err(), "{broken:?}");
+        }
+        let own_only = WorkerManifest {
+            login: WorkerLoginModes {
+                preferred: WorkerLoginKind::Own,
+                own: true,
+                provider: None,
+            },
+            ..manifest
+        };
+        assert!(provider.validate(&own_only).is_err());
+    }
 
     #[test]
     fn run_state_machine_allows_only_listed_moves() {

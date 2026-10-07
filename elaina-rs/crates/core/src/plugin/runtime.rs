@@ -113,6 +113,10 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
             let manifest_path = path.join(candidate);
             if manifest_path.exists() {
                 match PluginManifest::load_from_file(&manifest_path) {
+                    Ok(manifest) if manifest.worker.is_some() => tracing::warn!(
+                        "Plugin '{}' is a coding worker; the Coding Hub manages it, not plugin scanning",
+                        manifest.id
+                    ),
                     Ok(manifest) => match resolve_plugin_impl(&path, &manifest) {
                         Ok(impl_path) => discovered.push(DiscoveredPlugin {
                             manifest,
@@ -245,6 +249,7 @@ mod tests {
             objects: Vec::new(),
             capabilities: Vec::new(),
             providers: Vec::new(),
+            worker: None,
         };
 
         let path = discover_plugin_impls(&dir, &manifest);
@@ -368,6 +373,7 @@ capabilities:
                         extra: serde_json::Value::Null,
                     }],
                     providers: Vec::new(),
+                    worker: None,
                 },
                 impl_path: None,
             }

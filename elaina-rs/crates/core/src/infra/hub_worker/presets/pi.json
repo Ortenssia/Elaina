@@ -1,0 +1,63 @@
+{
+  "id": "pi",
+  "name": "Pi",
+  "version": "1",
+  "trusted": true,
+  "worker": {
+    "protocol": "pi_rpc",
+    "args": [
+      "--mode",
+      "rpc",
+      "--no-approve",
+      "--no-extensions",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes"
+    ],
+    "install": {
+      "package": "@earendil-works/pi-coding-agent",
+      "version": "1.0.0",
+      "integrity": "sha512-/FtbxoSQU/mEv1QnichJjRjqteqaIaMWxmhB4G367+MwZfX7/DI5B9YAg5lqbN7nztFskBEtUSZ+FlmMBECtMw==",
+      "entry": "dist/bundle/cli.js",
+      "node": [
+        "^22.19.0",
+        ">=24.0.0"
+      ]
+    },
+    "detect": {
+      "command": "pi",
+      "package": "@earendil-works/pi-coding-agent",
+      "versionArgs": [
+        "--version"
+      ],
+      "tested": "=1.0.0"
+    },
+    "login": {
+      "preferred": "provider",
+      "own": true,
+      "provider": {
+        "kind": "pi_models",
+        "apis": [
+          "openai_chat",
+          "openai_responses",
+          "anthropic"
+        ]
+      }
+    },
+    "settings": [
+      {
+        "id": "reasoning",
+        "name": "思考强度",
+        "choices": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      }
+    ]
+  }
+}

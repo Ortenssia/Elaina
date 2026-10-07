@@ -1,0 +1,36 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "version": "1",
+  "trusted": true,
+  "worker": {
+    "protocol": "acp",
+    "install": {
+      "package": "@agentclientprotocol/codex-acp",
+      "version": "2.1.1",
+      "integrity": "sha512-dppZxW3f8kNbTDbR25+lBLtNst5DIC/Sm7GtRF69PI1Ilqv12tDSsIb0hJQW0iNzkx+JdDvX76HOyv5Uibu1qQ==",
+      "entry": "dist/index.js",
+      "node": [
+        ">=22.0.0"
+      ]
+    },
+    "detect": {
+      "command": "codex-acp",
+      "package": "@agentclientprotocol/codex-acp",
+      "versionArgs": [
+        "--version"
+      ],
+      "tested": "=2.1.1"
+    },
+    "login": {
+      "preferred": "own",
+      "own": true
+    },
+    "settings": [
+      {
+        "id": "model",
+        "name": "模型"
+      }
+    ]
+  }
+}

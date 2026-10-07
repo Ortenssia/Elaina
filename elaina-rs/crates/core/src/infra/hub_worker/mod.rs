@@ -6,6 +6,7 @@ mod connection;
 pub mod fixture;
 pub(crate) mod paths;
 mod pi_rpc;
+pub mod presets;
 pub(crate) mod process;
 
 pub(crate) use pi_rpc::PERMISSION_EXTENSION as PI_PERMISSION_EXTENSION;
