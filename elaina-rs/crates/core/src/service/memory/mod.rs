@@ -8,7 +8,6 @@ mod blocking;
 mod consolidation_worker;
 pub mod consolidator;
 pub mod context_builder;
-pub mod local_e5;
 pub mod lore_builder;
 pub mod lore_snapshot;
 pub mod maintenance;
@@ -43,7 +42,7 @@ static EMBEDDING_CONFIG_WARNING: Once = Once::new();
 
 pub use context_builder::LoreBudget;
 
-use local_e5::{LocalE5Embedder, LOCAL_E5_MODEL, LOCAL_E5_PROVIDER};
+use crate::infra::embedding::local_e5::{LocalE5Embedder, LOCAL_E5_MODEL, LOCAL_E5_PROVIDER};
 use semantic_retriever::SemanticMemoryRetriever;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -68,11 +67,18 @@ pub struct MemoryService {
 }
 
 impl MemoryService {
+    /// A service with its own E5 worker (tests and isolated harnesses).
     pub fn new(repo: Arc<dyn MemoryRepo>, config: RuntimeConfig) -> Self {
-        Self::new_shared(repo, Arc::new(RwLock::new(config)))
+        Self::new_shared(repo, Arc::new(RwLock::new(config)), LocalE5Embedder::new())
     }
 
-    pub fn new_shared(repo: Arc<dyn MemoryRepo>, config: Arc<RwLock<RuntimeConfig>>) -> Self {
+    /// A service on the shared configuration and the runtime's E5 worker,
+    /// which the Workbench uses too, so the model loads once.
+    pub fn new_shared(
+        repo: Arc<dyn MemoryRepo>,
+        config: Arc<RwLock<RuntimeConfig>>,
+        local_e5: LocalE5Embedder,
+    ) -> Self {
         Self {
             metadata: ObjectMetadata::new("service.memory", ObjectType::Service, "Memory Service"),
             capability: CapabilityDescriptor {
@@ -107,7 +113,7 @@ impl MemoryService {
             repo,
             config,
             retriever: Arc::new(SemanticMemoryRetriever::new()),
-            local_e5: LocalE5Embedder::new(),
+            local_e5,
             lore_cache: Arc::new(lore_snapshot::LoreCache::default()),
             consolidation_worker_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }

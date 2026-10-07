@@ -1,6 +1,6 @@
 //! Exact-artifact worker lifecycle probe; no database, UI, TTS or remote provider.
 use crate::memory_release::process_group_memory;
-use elaina_core::service::memory::local_e5::LocalE5Embedder;
+use elaina_core::infra::embedding::local_e5::LocalE5Embedder;
 use std::time::Duration;
 
 pub fn run() -> i32 {

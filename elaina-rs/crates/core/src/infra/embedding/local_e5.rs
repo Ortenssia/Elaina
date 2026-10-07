@@ -1,6 +1,9 @@
 //! Demand-loaded CPU embeddings with bounded residency. Cold turns use keywords.
+//! One worker serves Lumos memory (raw `embed_batch` with its own prefixes)
+//! and, through `TextEmbedder`, the Workbench.
 
 use crate::infra::loader::paths::get_project_root;
+use crate::interface::embedding::{EmbedRole, TextEmbedder};
 use crate::{AppError, Result};
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
@@ -15,6 +18,9 @@ use tokio::time::timeout;
 
 pub const LOCAL_E5_PROVIDER: &str = "local_e5_small";
 pub const LOCAL_E5_MODEL: &str = "intfloat/multilingual-e5-small";
+/// The port identity: the model and its `query: `/`passage: ` scheme, named
+/// like Lumos's cache namespace for the same inputs.
+pub const LOCAL_E5_IDENTITY: &str = "local-e5::intfloat/multilingual-e5-small::prefix-v1";
 const EMBED_TIMEOUT: Duration = Duration::from_secs(10);
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -252,6 +258,29 @@ impl LocalE5Embedder {
         .map_err(|e| AppError::Other(format!("Local E5 task failed: {e}")))?
     }
 }
+/// The model's inputs for `texts` in `role`.
+fn prefixed(role: EmbedRole, texts: &[String]) -> Vec<String> {
+    let prefix = match role {
+        EmbedRole::Query => "query: ",
+        EmbedRole::Passage => "passage: ",
+    };
+    texts
+        .iter()
+        .map(|text| format!("{prefix}{}", text.trim()))
+        .collect()
+}
+impl TextEmbedder for LocalE5Embedder {
+    fn identity(&self) -> &str {
+        LOCAL_E5_IDENTITY
+    }
+    fn embed<'a>(
+        &'a self,
+        role: EmbedRole,
+        texts: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>>> {
+        Box::pin(async move { self.embed_batch(&prefixed(role, texts)).await })
+    }
+}
 fn expire_idle(state: &mut State, now: Instant, idle: Duration) -> bool {
     let idle_worker =
         matches!(&state.phase, Phase::Ready(worker) if Arc::strong_count(worker) == 1);
@@ -373,6 +402,21 @@ impl Worker {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn the_port_prefixes_queries_and_passages_like_lumos() {
+        let texts = vec![" 旅行 ".to_owned(), "line one\nline two".to_owned()];
+        assert_eq!(
+            prefixed(EmbedRole::Query, &texts),
+            ["query: 旅行", "query: line one\nline two"]
+        );
+        assert_eq!(
+            prefixed(EmbedRole::Passage, &texts)[1],
+            "passage: line one\nline two"
+        );
+        assert_eq!(LocalE5Embedder::new().identity(), LOCAL_E5_IDENTITY);
+        assert!(LOCAL_E5_IDENTITY.contains(LOCAL_E5_MODEL));
+    }
 
     fn fixture(idle: Duration) -> (LocalE5Embedder, Arc<AtomicUsize>) {
         let starts = Arc::new(AtomicUsize::new(0));

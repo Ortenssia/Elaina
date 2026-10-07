@@ -8,6 +8,7 @@ pub mod character;
 pub mod character_types;
 pub mod command;
 pub mod dialogue_ownership;
+pub mod embedding;
 pub mod event;
 pub mod event_types;
 pub mod hub_worker;

@@ -584,6 +584,66 @@ Rollback/follow-up risks:
   removed once a new pass completes.
 - Migration 0018 only adds a table; an older executable ignores it.
 
+### 0.7 Step 1: Shared Embedder
+
+Status: done (2026-10-07).
+
+Scope: an embedder port and one E5 worker shared by Lumos memory and the
+Workbench. No Workbench caller yet (step 3).
+
+Baseline: `service/memory/local_e5.rs` (`LocalE5Embedder`: demand load,
+idle release, epochs, Lumos's lore-index flags) is built inside
+`MemoryService::new_shared`; Lumos adds the E5 prefixes in
+`semantic_retriever.rs` and names its cache namespace
+`local-e5::<model>::prefix-v1`.
+
+Design:
+
+- `interface/embedding.rs`: `EmbedRole` (query, passage) and
+  `TextEmbedder` (an identity that names the model and its input scheme;
+  batch embedding that fails while the model is loading or unavailable).
+- The worker moves unchanged to `infra/embedding/local_e5.rs` with its
+  tests; it implements the port by adding the `query: `/`passage: `
+  prefixes, with the identity `local-e5::<model>::prefix-v1`, the scheme
+  Lumos already uses. Lumos keeps calling `embed_batch` with its own
+  prefixes and cache.
+- `AppRuntime` owns one `LocalE5Embedder`; the bootstrap hands it to
+  `MemoryService::new_shared`, and step 3 gives the same instance to the
+  Workbench, so the model loads once. `MemoryService::new` (tests and the
+  smoke) still builds its own.
+- The fixture embedder arrives with its first user (step 3), so no commit
+  carries unused code.
+
+Verification: the moved embedder tests; a prefix test for the port; all
+Lumos memory tests; the core boundary gate (Web build); `cargo check
+--workspace --tests`; all `elaina-core` tests; deploy; the smoke.
+
+Affected surfaces: `interface/{mod,embedding}.rs`, `infra/{mod.rs,
+embedding/}`, `service/memory/{mod,semantic_retriever,context_builder}.rs`,
+`runtime/mod.rs`, `infra/loader/bootstrap.rs`.
+
+Path/OS compatibility check: none new; the worker keeps its project-root
+paths and interpreter resolution.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: releasing memory (the tray action) now unloads the
+model for the Workbench as well; demand reloads it.
+
+Result (2026-10-07):
+
+- Changed: as designed; the port's identity is
+  `local-e5::intfloat/multilingual-e5-small::prefix-v1`.
+- Verified: 718 `elaina-core` tests (the moved worker tests and a new
+  prefix test; Lumos memory tests unchanged); Web build with all gates
+  (core boundaries included); `cargo check --workspace --tests` with no
+  new warnings and a warning-free library; deploy; the smoke (`ok: true`);
+  `--e5-memory-smoke` on the deployed build with the real model (two load,
+  embed and release cycles, 79 s).
+- Problems: none.
+- Startup sync result: deployed.
+- Commit: `refactor(knowledge): share the local E5 embedder behind a port`.
+
 ## Friction Log
 
 Empty until daily use begins.

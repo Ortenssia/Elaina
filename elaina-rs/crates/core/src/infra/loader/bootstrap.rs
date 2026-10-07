@@ -165,6 +165,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let memory_service = Arc::new(MemoryService::new_shared(
         repo.clone(),
         shared_config.clone(),
+        runtime.local_embedder.clone(),
     ));
     memory_service.start_consolidation_worker();
 

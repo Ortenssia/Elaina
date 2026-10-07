@@ -78,6 +78,8 @@ pub struct AppRuntime {
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
     approvals: approvals::SingleUseApprovals,
+    /// The one local E5 worker, shared by Lumos memory and the Workbench.
+    pub(crate) local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder,
 }
 
 struct LumosCueClaim<'a> {
@@ -240,6 +242,7 @@ impl AppRuntime {
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
             approvals: Default::default(),
+            local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder::new(),
         };
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.

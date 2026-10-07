@@ -9,7 +9,7 @@ use crate::domain::memory::semantic::{stable_text_hash, vector_norm, CosineQuery
 use crate::infra::database::MemoryRepo;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
-use crate::service::memory::local_e5::LocalE5Embedder;
+use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::Result;
 
 const DEFAULT_SEMANTIC_THRESHOLD: f32 = 0.70;

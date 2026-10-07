@@ -8,7 +8,7 @@ use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::MemoryConfig;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
-use crate::service::memory::local_e5::LocalE5Embedder;
+use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::service::memory::semantic_retriever::SemanticMemoryRetriever;
 use crate::Result;
 
