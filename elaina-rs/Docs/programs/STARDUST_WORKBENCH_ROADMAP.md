@@ -742,6 +742,9 @@ Result (2026-10-07):
 - Verified: `cargo check --workspace --tests`; 745 `elaina-core` tests;
   Web build with all gates; deploy; the smoke (`ok: true`, first run).
 - Startup sync result: deployed; the live app composes the hub at start.
+- Follow-up `chore: ignore managed worker installations`: the root
+  `.gitignore` now ignores `Plugins/HubWorkers/` (the preset check's 1.3 GB)
+  and `Plugins/StardustCoding/`.
 - Commits: `feat(workbench): add hub worktrees, snapshots and merges`,
   `feat(workbench): add the Coding Hub service`, `feat(workbench): expose
   the Coding Hub over settings`.
