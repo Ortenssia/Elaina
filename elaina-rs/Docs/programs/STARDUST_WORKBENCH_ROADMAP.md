@@ -624,7 +624,7 @@ Rollback/follow-up risks:
 
 ### 0.6 Step 3: Worker Plugins
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: worker manifests, the four presets, custom ACP plugins, plugin state
 in PostgreSQL, detection, managed installs, both login modes and the preset
@@ -726,7 +726,21 @@ Progress:
   both builds warning-free; deploy; the smoke. The run itself waits for the
   user's permission to download the packages.
 
-Result: pending.
+Result (2026-10-07):
+
+- The user approved the download; `--hub-worker-preset-check` passed for
+  all four pins (installed, detected as managed and `supported`,
+  handshake complete, no model call): Pi 1.0.0 (state and session file,
+  99 s); Claude Code adapter 0.86.0 (resume, load, close; no login methods
+  advertised, 174 s); Codex adapter 2.1.1 (resume, load, close; `api-key`,
+  `chat-gpt`, 152 s); Gemini CLI 0.62.0 (load only; `oauth-personal`,
+  `gemini-api-key`, `vertex-ai`, `gateway`, 116 s).
+- The installs stay in `E:\Elaina\Plugins\HubWorkers` (about 1.3 GB with
+  each plugin's npm cache) so the hub needs no second download.
+- Follow-ups for step 4: managed paths join `Plugins/HubWorkers` with a
+  forward slash (Windows accepts it, but stored paths should use one
+  separator); a waiting Gemini resume uses `session/load`.
+- Startup sync result: deployed with (c).
 
 ## Friction Log
 
