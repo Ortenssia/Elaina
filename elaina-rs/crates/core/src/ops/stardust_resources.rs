@@ -106,6 +106,24 @@ async fn run_inner(
         "literal note text or immutable title changed",
     )?;
     let knowledge:KnowledgeRecord=serde_json::from_value(write(runtime,json!({"action":"stardust_knowledge_create","name":"Explicit science corpus","members":[reference(&document),reference(&note)]})).await?)?;
+    // The fixture embedder indexes the new base in the background.
+    let mut indexed = false;
+    for _ in 0..500 {
+        let status = read(runtime, json!({"scope":"stardust_knowledge_index"})).await?;
+        indexed = status["state"] == "idle"
+            && status["knowledge"].as_array().is_some_and(|bases| {
+                bases.iter().any(|base| {
+                    base["knowledgeId"] == knowledge.id.as_str()
+                        && base["chunks"].as_u64().is_some_and(|chunks| chunks > 0)
+                        && base["embedded"] == base["chunks"]
+                })
+            });
+        if indexed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    require(indexed, "the knowledge base was not indexed in the background")?;
     let search:KnowledgeSearchResult=serde_json::from_value(read(runtime,json!({"scope":"stardust_knowledge_search","knowledge_base_id":knowledge.id,"expected_revision":1,"query":"amber comet","limit":6})).await?)?;
     require(
         search.retrieval_mode == "keyword"
@@ -304,7 +322,7 @@ async fn run_inner(
         "resource workflow changed unrelated settings",
     )?;
     Ok(
-        json!({"runtime_command_path":true,"real_byte_import_and_original_readback":true,"immutable_note_titles_and_exact_text":true,"note_revision_cas_rejection":true,"pinned_keyword_membership_and_provenance":true,"knowledge_revision_cas":true,"shared_multi_model_source_snapshot":true,"real_png_multimodal_request":true,"quoted_source_instruction_boundary":true,"stale_deleted_refs_rejected_byte_identical":true,"selected_historical_sources_after_edit_delete":true,"translation_with_source_context":true,"durable_restart_and_tombstone_history":true,"source_delete_versions_current_membership":true,"lumos_memory_settings_unchanged":true,"authorization_audit_ledger_retained":true}),
+        json!({"runtime_command_path":true,"real_byte_import_and_original_readback":true,"immutable_note_titles_and_exact_text":true,"note_revision_cas_rejection":true,"pinned_keyword_membership_and_provenance":true,"knowledge_revision_cas":true,"background_knowledge_index":true,"shared_multi_model_source_snapshot":true,"real_png_multimodal_request":true,"quoted_source_instruction_boundary":true,"stale_deleted_refs_rejected_byte_identical":true,"selected_historical_sources_after_edit_delete":true,"translation_with_source_context":true,"durable_restart_and_tombstone_history":true,"source_delete_versions_current_membership":true,"lumos_memory_settings_unchanged":true,"authorization_audit_ledger_retained":true}),
     )
 }
 pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {

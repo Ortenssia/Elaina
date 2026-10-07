@@ -7,6 +7,8 @@ use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
 use crate::service::stardust::hub::HubService;
 use crate::service::stardust::mcp::McpService;
+use crate::interface::embedding::TextEmbedder;
+use crate::service::stardust::resources::indexer::KnowledgeIndexer;
 use crate::service::stardust::resources::StardustResourcesService;
 use crate::service::stardust::workbench::WorkbenchChatService;
 use std::collections::{HashMap, HashSet};
@@ -250,6 +252,21 @@ impl Drop for ActivityControllerTurn<'_> {
 }
 
 impl super::AppRuntime {
+    /// Starts indexing knowledge chunks with `embedder` after `delay`; needs
+    /// the Workbench store and resources.
+    pub fn attach_knowledge_indexer(
+        &self,
+        embedder: Arc<dyn TextEmbedder>,
+        delay: std::time::Duration,
+    ) -> crate::Result<()> {
+        let resources = self.stardust.resources()?;
+        resources.attach_indexer(KnowledgeIndexer::start(
+            self.stardust.workbench_store()?,
+            embedder,
+            self.event_bus.clone(),
+            delay,
+        ))
+    }
     /// Attaches PostgreSQL Workbench storage and composes chat, resources,
     /// drawing, MCP and the Coding Hub over it. Workspace catalogs from configuration, a
     /// `workbench.json` history and a `drawing/` directory found under

@@ -24,6 +24,8 @@ enum Read {
     KnowledgeBases,
     #[serde(rename = "stardust_knowledgebase")]
     KnowledgeBase { knowledge_base_id: String },
+    #[serde(rename = "stardust_knowledge_index")]
+    IndexStatus,
     #[serde(rename = "stardust_knowledge_search")]
     Search {
         knowledge_base_id: String,
@@ -76,6 +78,8 @@ enum Write {
         knowledge_base_id: String,
         expected_revision: u64,
     },
+    #[serde(rename = "stardust_knowledge_index_retry")]
+    RetryIndex,
 }
 fn parse<T: serde::de::DeserializeOwned>(command: &AppCommand) -> Result<T> {
     serde_json::from_value(command.payload.clone())
@@ -97,6 +101,7 @@ impl super::super::AppRuntime {
                 | "stardust_resource_content"
                 | "stardust_knowledgebases"
                 | "stardust_knowledgebase"
+                | "stardust_knowledge_index"
                 | "stardust_knowledge_search"
         ) {
             return None;
@@ -116,6 +121,7 @@ impl super::super::AppRuntime {
                 Read::KnowledgeBase { knowledge_base_id } => {
                     value(service.read_knowledge(&knowledge_base_id)?)
                 }
+                Read::IndexStatus => value(service.knowledge_index_status()?),
                 Read::Search {
                     knowledge_base_id,
                     expected_revision,
@@ -139,6 +145,7 @@ impl super::super::AppRuntime {
                 | "stardust_knowledge_create"
                 | "stardust_knowledge_update"
                 | "stardust_knowledge_delete"
+                | "stardust_knowledge_index_retry"
         ) {
             return None;
         }
@@ -201,6 +208,7 @@ impl super::super::AppRuntime {
                         knowledge_base_id,
                         expected_revision,
                     } => value(service.delete_knowledge(&knowledge_base_id, expected_revision)?),
+                    Write::RetryIndex => value(service.retry_knowledge_index()?),
                 }
             }
             .await,

@@ -196,6 +196,11 @@ pub async fn run(quick: bool) -> Result<Value> {
                 &_root.path,
             )?;
             runtime.attach_stardust_tool_host()?;
+            #[cfg(debug_assertions)]
+            runtime.attach_knowledge_indexer(
+                Arc::new(crate::infra::embedding::fixture::FixtureEmbedder),
+                std::time::Duration::ZERO,
+            )?;
             let result = runtime
                 .dispatch(
                     AppCommand::new(

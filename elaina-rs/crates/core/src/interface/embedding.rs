@@ -12,10 +12,22 @@ pub enum EmbedRole {
     Passage,
 }
 
+/// Whether an embedder can answer now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbedderState {
+    /// Not loaded; the next request starts loading it.
+    Idle,
+    Loading,
+    Ready,
+    /// Failed with the reason; it is retried later.
+    Unavailable(String),
+}
+
 pub trait TextEmbedder: Send + Sync {
     /// Stable identity of the model and its input scheme; stored vectors are
     /// keyed by it and reindexed when it changes.
     fn identity(&self) -> &str;
+    fn state(&self) -> EmbedderState;
     /// One unit-length vector per text, in order. Fails while the model is
     /// still loading or unavailable; callers fall back or retry.
     fn embed<'a>(

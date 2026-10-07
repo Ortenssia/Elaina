@@ -3,7 +3,7 @@
 //! and, through `TextEmbedder`, the Workbench.
 
 use crate::infra::loader::paths::get_project_root;
-use crate::interface::embedding::{EmbedRole, TextEmbedder};
+use crate::interface::embedding::{EmbedRole, EmbedderState, TextEmbedder};
 use crate::{AppError, Result};
 use futures::future::BoxFuture;
 use serde_json::{json, Value};
@@ -43,6 +43,8 @@ struct State {
     last_use: Instant,
     index_started: bool,
     index_ready: bool,
+    /// Why the last start or request failed, for the port's state.
+    last_error: Option<String>,
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -77,6 +79,7 @@ impl LocalE5Embedder {
                 last_use: Instant::now(),
                 index_started: false,
                 index_ready: false,
+                last_error: None,
             })),
             start,
             idle_timeout,
@@ -168,12 +171,18 @@ impl LocalE5Embedder {
                     Ok(Ok(worker)) => {
                         state.phase = Phase::Ready(Arc::new(AsyncMutex::new(worker)));
                         state.last_use = Instant::now();
+                        state.last_error = None;
                         tracing::info!("Local E5 loaded on semantic demand");
                     }
                     outcome => {
-                        tracing::warn!(error = ?outcome.err(), "Local E5 unavailable; keyword fallback, retry after backoff");
+                        let reason = match outcome {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "Local E5 model load timed out".to_string(),
+                        };
+                        tracing::warn!(error = %reason, "Local E5 unavailable; keyword fallback, retry after backoff");
                         state.phase = Phase::Failed(Instant::now() + RETRY_DELAY);
                         state.index_started = false;
+                        state.last_error = Some(reason);
                         return;
                     }
                 }
@@ -243,6 +252,10 @@ impl LocalE5Embedder {
                 if state.epoch == epoch {
                     state.last_use = Instant::now();
                     if !matches!(&result, Ok(Ok(_))) {
+                        state.last_error = Some(match &result {
+                            Ok(Err(error)) => error.to_string(),
+                            _ => "Local E5 inference timed out".to_string(),
+                        });
                         state.index_started = false;
                         state.index_ready = false;
                         state.phase = Phase::Draining(
@@ -272,6 +285,23 @@ fn prefixed(role: EmbedRole, texts: &[String]) -> Vec<String> {
 impl TextEmbedder for LocalE5Embedder {
     fn identity(&self) -> &str {
         LOCAL_E5_IDENTITY
+    }
+    fn state(&self) -> EmbedderState {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &state.phase {
+            Phase::Dormant => EmbedderState::Idle,
+            Phase::Starting(_) => EmbedderState::Loading,
+            Phase::Ready(_) => EmbedderState::Ready,
+            Phase::Draining(_, Some(retry)) | Phase::Failed(retry) if Instant::now() < *retry => {
+                EmbedderState::Unavailable(
+                    state
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| "Local E5 is unavailable".into()),
+                )
+            }
+            Phase::Draining(..) | Phase::Failed(_) => EmbedderState::Idle,
+        }
     }
     fn embed<'a>(
         &'a self,

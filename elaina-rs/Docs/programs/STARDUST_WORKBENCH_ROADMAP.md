@@ -705,6 +705,84 @@ Result (2026-10-07):
 - Startup sync result: deployed.
 - Commit: `feat(knowledge): store vectors of knowledge chunks`.
 
+### 0.7 Step 3: Background Indexing
+
+Status: done (2026-10-07).
+
+Scope: the indexer that gives every chunk of a live knowledge base's
+current members a vector, its status and events, and the fixture embedder
+the tests and the smoke use. Search is unchanged (step 4); the view comes
+in step 5.
+
+Baseline: step 2's repository lists pending chunks and coverage. The
+resources service has no events and no background work; the runtime owns
+the shared E5 worker, whose `embed_batch` fails with "loading" while the
+model starts and backs off 60 s after a failure.
+
+Design:
+
+- The port gains `state()` (idle, loading, ready, unavailable), so callers
+  can tell a model that is starting from one that failed; the E5 adapter
+  maps its phases.
+- `infra/embedding/fixture.rs` (tests and debug builds): deterministic
+  64-value vectors from the resources tokenizer, so texts that share words
+  are close; no model, no process.
+- `service/stardust/resources/indexer.rs`: one task per indexer; a pass
+  embeds pending chunks eight at a time as passages and stores them,
+  yielding between batches; while the model loads it polls every 2 s;
+  an unavailable model or a storage error marks the index unavailable with
+  the reason and retries after 60 s; an empty pass drops other embedders'
+  vectors and goes idle until woken. Creating, updating or deleting a
+  knowledge base and deleting a resource wake it.
+- Status `{embedder, state (idle, loading, indexing, unavailable), error,
+  knowledge: [{knowledgeId, revision, chunks, embedded}]}`: the
+  `stardust_knowledge_index` scope, and a `knowledge_index` event
+  (workspace `resources`) whenever it changes; `stardust_knowledge_index_retry`
+  wakes a waiting indexer.
+- The runtime attaches the indexer explicitly: the bootstrap with the
+  shared E5 worker after a 10 s delay (startup stays light; a fully indexed
+  library never loads the model), the smoke with the fixture embedder.
+
+Verification: indexer tests with the fixture embedder and a scripted one
+(full coverage and progress events; a membership change, a deleted base,
+loading then ready, unavailable then retried, a new embedder replacing the
+old vectors); `cargo check --workspace --tests`; all `elaina-core` tests;
+deploy; the smoke (the resources part waits for its knowledge base to be
+fully indexed through the runtime path).
+
+Affected surfaces: `interface/embedding.rs`, `infra/embedding/{mod,
+local_e5,fixture}.rs`, `service/stardust/resources/{mod,service,indexer,
+tests}.rs`, `runtime/{stardust.rs,settings/resources.rs}`,
+`infra/loader/bootstrap.rs`, `ops/{reliability,stardust_resources}.rs`;
+`BACKEND_PROTOCOL.md`.
+
+Path/OS compatibility check: none new.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: a library with pending chunks loads the E5 model
+10 s after start and uses CPU until indexed; the worker's idle release
+unloads it afterwards.
+
+Result (2026-10-07):
+
+- Changed: as designed. The E5 adapter keeps the reason of its last
+  failure for the port's state. `BACKEND_PROTOCOL.md` gains 12.6 for the
+  materials and knowledge commands, which 0.3 had left undocumented, with
+  the index status, retry and event.
+- Verified: 723 `elaina-core` tests (new: coverage, progress events,
+  membership changes and a deleted base; loading then ready, unavailable
+  with its reason then retried, a new embedder dropping the old vectors;
+  the fixture vectors); `cargo check --workspace --tests` (no new
+  warnings, warning-free library); the core boundary, Linux and protocol
+  gates; docs and release gates; deploy; the smoke (`ok: true`,
+  `background_knowledge_index`).
+- Remaining: indexing with the real model runs only in daily use (the
+  smoke uses the fixture embedder by design).
+- Problems: none.
+- Startup sync result: deployed.
+- Commit: `feat(knowledge): index knowledge chunks in the background`.
+
 ## Friction Log
 
 Empty until daily use begins.

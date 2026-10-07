@@ -1,11 +1,12 @@
 use super::extractors::extract_file;
+use super::indexer::{KnowledgeIndexStatus, KnowledgeIndexer};
 use crate::domain::stardust::resources::*;
 use crate::infra::blob_store::content_hash;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::interface::new_protocol_id;
 use crate::{AppError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
 /// Files, notes and knowledge bases. Records live in PostgreSQL; original
@@ -14,13 +15,41 @@ use tokio::sync::Semaphore;
 pub struct StardustResourcesService {
     pub(super) store: Arc<PostgresWorkbenchRepository>,
     extraction_slots: Arc<Semaphore>,
+    indexer: OnceLock<Arc<KnowledgeIndexer>>,
 }
 impl StardustResourcesService {
     pub fn new(store: Arc<PostgresWorkbenchRepository>) -> Arc<Self> {
         Arc::new(Self {
             store,
             extraction_slots: Arc::new(Semaphore::new(2)),
+            indexer: OnceLock::new(),
         })
+    }
+    /// Attaches the background indexer; membership changes wake it.
+    pub fn attach_indexer(&self, indexer: Arc<KnowledgeIndexer>) -> Result<()> {
+        self.indexer
+            .set(indexer)
+            .map_err(|_| invalid("The knowledge indexer is already attached"))
+    }
+    pub fn knowledge_index_status(&self) -> Result<KnowledgeIndexStatus> {
+        self.indexer()?.status()
+    }
+    /// Runs an index pass now, for example after the model became available.
+    pub fn retry_knowledge_index(&self) -> Result<KnowledgeIndexStatus> {
+        let indexer = self.indexer()?;
+        indexer.wake();
+        indexer.status()
+    }
+    fn indexer(&self) -> Result<&Arc<KnowledgeIndexer>> {
+        self.indexer
+            .get()
+            .ok_or_else(|| AppError::Unsupported("知识库向量索引没有启用".into()))
+    }
+    /// Wakes the indexer after a knowledge base's membership may have changed.
+    fn membership_changed(&self) {
+        if let Some(indexer) = self.indexer.get() {
+            indexer.wake();
+        }
     }
     pub async fn import_file(
         &self,
@@ -103,7 +132,9 @@ impl StardustResourcesService {
             .append_note_revision(id, expected_revision, &revision, &extracted)
     }
     pub fn delete_resource(&self, id: &str, expected_revision: u64) -> Result<ResourceRecord> {
-        self.store.delete_resource(id, expected_revision, &now())
+        let deleted = self.store.delete_resource(id, expected_revision, &now())?;
+        self.membership_changed();
+        Ok(deleted)
     }
     pub fn list_resources(&self) -> Result<Vec<ResourceSummary>> {
         self.store.read_resources(|reader| reader.list_resources())
@@ -172,6 +203,7 @@ impl StardustResourcesService {
             }],
         };
         self.store.create_knowledge(&record)?;
+        self.membership_changed();
         Ok(record)
     }
     pub fn update_knowledge(
@@ -182,11 +214,16 @@ impl StardustResourcesService {
         members: Vec<ResourceRef>,
     ) -> Result<KnowledgeRecord> {
         check_name(name)?;
-        self.store
-            .update_knowledge(id, expected_revision, name, &members, &now())
+        let updated = self
+            .store
+            .update_knowledge(id, expected_revision, name, &members, &now())?;
+        self.membership_changed();
+        Ok(updated)
     }
     pub fn delete_knowledge(&self, id: &str, expected_revision: u64) -> Result<KnowledgeRecord> {
-        self.store.delete_knowledge(id, expected_revision, &now())
+        let deleted = self.store.delete_knowledge(id, expected_revision, &now())?;
+        self.membership_changed();
+        Ok(deleted)
     }
     pub fn list_knowledge(&self) -> Result<Vec<KnowledgeSummary>> {
         self.store.read_resources(|reader| reader.list_knowledge())

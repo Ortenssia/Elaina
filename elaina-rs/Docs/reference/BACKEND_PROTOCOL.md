@@ -883,6 +883,47 @@ run, with the transcript, inbox and results in PostgreSQL.
   `capability.hub_merge` (`taskId`, `expectedRevision`, `runId`). Discard
   and delete stay in the Hub view.
 
+### 12.6. Stardust Materials And Knowledge
+
+Files, notes and knowledge bases (`runtime/settings/resources.rs`). Content
+revisions are immutable and deletes are tombstones; a knowledge base's
+revision pins member revisions (`{id, revision}`).
+
+| `settings_read` scope | Payload | Result |
+|---|---|---|
+| `stardust_resources` | — | resource summaries |
+| `stardust_resource` | `resource_id` | the resource with its revisions |
+| `stardust_resource_content` | `resource_id`, `revision?`, `include_original` (false) | extracted text and pages; the original bytes as base64 when asked |
+| `stardust_knowledgebases` | — | knowledge-base summaries with current members |
+| `stardust_knowledgebase` | `knowledge_base_id` | the base with its revisions |
+| `stardust_knowledge_search` | `knowledge_base_id`, `expected_revision?`, `query` (1–4096 characters), `limit` (1–12, default 6) | `{collection, retrievalMode, excerpts}` with `citationId`, page and line range per excerpt |
+| `stardust_knowledge_index` | — | the index status below |
+
+| `settings_write` action | Payload |
+|---|---|
+| `stardust_resource_import` | `display_name`, `mime_type?`, `file_base64` (1 byte to 16 MiB) |
+| `stardust_resource_note_create` | `title`, `text` |
+| `stardust_resource_note_save` | `resource_id`, `expected_revision`, `title?`, `text` |
+| `stardust_resource_delete` | `resource_id`, `expected_revision`; every live base containing it gets a revision without it |
+| `stardust_knowledge_create` | `name`, `members` |
+| `stardust_knowledge_update` | `knowledge_base_id`, `expected_revision`, `name`, `members` |
+| `stardust_knowledge_delete` | `knowledge_base_id`, `expected_revision` |
+| `stardust_knowledge_index_retry` | — ; returns the index status |
+
+- Every chunk of a live base's current members gets a vector from the
+  knowledge embedder in the background (`workbench_chunk_embeddings`,
+  keyed by chunk and embedder identity). The index status is
+  `{embedder, state, error, knowledge: [{knowledgeId, revision, chunks,
+  embedded}]}` with `state` `idle` (everything indexed), `loading` (the
+  model is starting), `indexing` or `unavailable` (`error` says why; it is
+  retried after a minute or on `stardust_knowledge_index_retry`). Creating,
+  updating or deleting a base and deleting a resource wake the indexer.
+  When the embedder identity changes, the new one indexes everything and
+  the old vectors are removed once it is done.
+- Event `knowledge_index` (`OutputDelta`, source
+  `service.stardust.resources`, payload `owner: "stardust"`, `workspace:
+  "resources"`, `status`) carries the status whenever it changes.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

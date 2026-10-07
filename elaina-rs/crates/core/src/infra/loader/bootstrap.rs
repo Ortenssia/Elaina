@@ -144,6 +144,13 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     if let Err(error) = runtime.attach_stardust_tool_host() {
         tracing::warn!("Stardust chat tools are unavailable: {error}");
     }
+    // The shared E5 worker; a fully indexed library never loads the model.
+    if let Err(error) = runtime.attach_knowledge_indexer(
+        Arc::new(runtime.local_embedder.clone()),
+        std::time::Duration::from_secs(10),
+    ) {
+        tracing::warn!("Knowledge indexing is unavailable: {error}");
+    }
     if let Err(error) = runtime.stardust.mcp().and_then(|mcp| mcp.start()) {
         tracing::warn!("Stardust MCP servers did not start: {error}");
     }
