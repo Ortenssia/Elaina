@@ -53,8 +53,10 @@ This table is the authoritative list. A plan not listed here is historical.
   0.6.0 Coding Hub (tasks run by external coding agents in their own
   worktrees, four pinned presets and custom ACP plugins, the Hub view in
   place of the Code workspace, hub tools with a conductor assistant,
-  companion notices).
-- **Next**: Workbench 0.7.0 Knowledge.
+  companion notices) and 0.7.0 knowledge (hybrid keyword and local E5
+  retrieval, background indexing with visible progress, citations that
+  open their source).
+- **Next**: Workbench 0.8.0 Polish.
 
 ## Paused
 

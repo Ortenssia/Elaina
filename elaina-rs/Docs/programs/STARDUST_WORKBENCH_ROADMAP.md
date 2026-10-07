@@ -1,7 +1,7 @@
 # Stardust Workbench Roadmap
 
-Status: 0.3, 0.4, 0.5 and 0.6 complete on main (2026-10-07; releases
-deferred by the user); next: 0.7 Knowledge.
+Status: 0.3 to 0.7 complete on main (2026-10-08; releases deferred by the
+user); next: 0.8 Polish.
 
 Route: Stardust Workbench (魔女工坊) from product version `0.2.0` to `1.0.0`.
 
@@ -487,13 +487,13 @@ Steps, verification and the D4 decision are in the
 
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
-when this file nears its 800-line cap; all 0.3–0.6 records and the 0.4
-follow-ups are there.
+when this file nears its 800-line cap; all 0.3–0.6 records, the 0.4
+follow-ups and the 0.7 step records are there.
 
 ### 0.7 Plan: Knowledge
 
-Status: planned (2026-10-07); 0.3–0.6 are complete on main, releases
-deferred by the user.
+Status: complete (2026-10-08; planned 2026-10-07, release deferred by the
+user).
 
 Baseline (inspected 2026-10-07):
 
@@ -584,375 +584,69 @@ Rollback/follow-up risks:
   removed once a new pass completes.
 - Migration 0018 only adds a table; an older executable ignores it.
 
-### 0.7 Step 1: Shared Embedder
-
-Status: done (2026-10-07).
-
-Scope: an embedder port and one E5 worker shared by Lumos memory and the
-Workbench. No Workbench caller yet (step 3).
-
-Baseline: `service/memory/local_e5.rs` (`LocalE5Embedder`: demand load,
-idle release, epochs, Lumos's lore-index flags) is built inside
-`MemoryService::new_shared`; Lumos adds the E5 prefixes in
-`semantic_retriever.rs` and names its cache namespace
-`local-e5::<model>::prefix-v1`.
-
-Design:
-
-- `interface/embedding.rs`: `EmbedRole` (query, passage) and
-  `TextEmbedder` (an identity that names the model and its input scheme;
-  batch embedding that fails while the model is loading or unavailable).
-- The worker moves unchanged to `infra/embedding/local_e5.rs` with its
-  tests; it implements the port by adding the `query: `/`passage: `
-  prefixes, with the identity `local-e5::<model>::prefix-v1`, the scheme
-  Lumos already uses. Lumos keeps calling `embed_batch` with its own
-  prefixes and cache.
-- `AppRuntime` owns one `LocalE5Embedder`; the bootstrap hands it to
-  `MemoryService::new_shared`, and step 3 gives the same instance to the
-  Workbench, so the model loads once. `MemoryService::new` (tests and the
-  smoke) still builds its own.
-- The fixture embedder arrives with its first user (step 3), so no commit
-  carries unused code.
-
-Verification: the moved embedder tests; a prefix test for the port; all
-Lumos memory tests; the core boundary gate (Web build); `cargo check
---workspace --tests`; all `elaina-core` tests; deploy; the smoke.
-
-Affected surfaces: `interface/{mod,embedding}.rs`, `infra/{mod.rs,
-embedding/}`, `service/memory/{mod,semantic_retriever,context_builder}.rs`,
-`runtime/mod.rs`, `infra/loader/bootstrap.rs`.
-
-Path/OS compatibility check: none new; the worker keeps its project-root
-paths and interpreter resolution.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: releasing memory (the tray action) now unloads the
-model for the Workbench as well; demand reloads it.
-
-Result (2026-10-07):
-
-- Changed: as designed; the port's identity is
-  `local-e5::intfloat/multilingual-e5-small::prefix-v1`.
-- Verified: 718 `elaina-core` tests (the moved worker tests and a new
-  prefix test; Lumos memory tests unchanged); Web build with all gates
-  (core boundaries included); `cargo check --workspace --tests` with no
-  new warnings and a warning-free library; deploy; the smoke (`ok: true`);
-  `--e5-memory-smoke` on the deployed build with the real model (two load,
-  embed and release cycles, 79 s).
-- Problems: none.
-- Startup sync result: deployed.
-- Commit: `refactor(knowledge): share the local E5 embedder behind a port`.
-
-### 0.7 Step 2: Chunk Vectors
-
-Status: done (2026-10-07).
-
-Scope: storage for the vectors of knowledge chunks and the repository the
-indexer (step 3) and hybrid retrieval (step 4) use. No service yet.
-
-Baseline: chunks live in `workbench_resource_chunks`, keyed by resource,
-immutable revision and index; nothing deletes revisions or chunks
-(resources are tombstoned). Knowledge bases pin member revisions; the
-current members are those of each base's `revision`.
-
-Design:
-
-- Migration 0018 `workbench_chunk_embeddings`: chunk key, `embedder`
-  (the port identity), `embedding REAL[]` (1–4096 values), `created_at`;
-  primary key chunk key plus embedder; a foreign key to the chunk.
-- `postgres_workbench/knowledge_index.rs`:
-  `pending_knowledge_chunks(embedder, limit)` (chunks of live bases'
-  current members whose resource is live and that lack a vector, in a
-  stable order), `knowledge_coverage(embedder)` (per live base: revision,
-  chunks, embedded chunks; bases without text count zero),
-  `store_chunk_embeddings(embedder, vectors)` (finite values, one
-  dimension per embedder across stored vectors, an existing vector kept)
-  and `drop_other_chunk_embeddings(embedder)`; the snapshot reader gains
-  `member_vectors(members, embedder)`.
-
-Verification: repository tests on isolated schemas (pending and coverage
-across membership changes, deleted bases and resources, image members;
-storing, keeping, dimension and value checks; member vectors; dropping
-other embedders); `cargo check --workspace --tests`; all `elaina-core`
-tests; deploy; the smoke; the live database reaches 0018 when the app
-next starts.
-
-Affected surfaces: `migrations/postgres/0018_*`,
-`infra/database/postgres.rs`, `postgres_workbench/{mod,knowledge_index,
-resources}.rs`.
-
-Path/OS compatibility check: none.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: the migration only adds a table; an older
-executable ignores it.
-
-Result (2026-10-07):
-
-- Changed: as designed. Storing takes a per-embedder advisory lock so the
-  dimension check holds under concurrent writers; the resources tests'
-  note and knowledge-base helpers are shared with the new tests.
-- Verified: 720 `elaina-core` tests (new: pending chunks and coverage
-  across membership changes, a deleted base and an empty base; value,
-  dimension and missing-chunk checks, kept vectors, member vectors,
-  dropping other embedders); `cargo check --workspace --tests` (no new
-  warnings, warning-free library); deploy; the smoke (`ok: true`, its
-  schema migrated through 0018). The live database migrates when the app
-  next starts.
-- Problems: none.
-- Startup sync result: deployed.
-- Commit: `feat(knowledge): store vectors of knowledge chunks`.
-
-### 0.7 Step 3: Background Indexing
-
-Status: done (2026-10-07).
-
-Scope: the indexer that gives every chunk of a live knowledge base's
-current members a vector, its status and events, and the fixture embedder
-the tests and the smoke use. Search is unchanged (step 4); the view comes
-in step 5.
-
-Baseline: step 2's repository lists pending chunks and coverage. The
-resources service has no events and no background work; the runtime owns
-the shared E5 worker, whose `embed_batch` fails with "loading" while the
-model starts and backs off 60 s after a failure.
-
-Design:
-
-- The port gains `state()` (idle, loading, ready, unavailable), so callers
-  can tell a model that is starting from one that failed; the E5 adapter
-  maps its phases.
-- `infra/embedding/fixture.rs` (tests and debug builds): deterministic
-  64-value vectors from the resources tokenizer, so texts that share words
-  are close; no model, no process.
-- `service/stardust/resources/indexer.rs`: one task per indexer; a pass
-  embeds pending chunks eight at a time as passages and stores them,
-  yielding between batches; while the model loads it polls every 2 s;
-  an unavailable model or a storage error marks the index unavailable with
-  the reason and retries after 60 s; an empty pass drops other embedders'
-  vectors and goes idle until woken. Creating, updating or deleting a
-  knowledge base and deleting a resource wake it.
-- Status `{embedder, state (idle, loading, indexing, unavailable), error,
-  knowledge: [{knowledgeId, revision, chunks, embedded}]}`: the
-  `stardust_knowledge_index` scope, and a `knowledge_index` event
-  (workspace `resources`) whenever it changes; `stardust_knowledge_index_retry`
-  wakes a waiting indexer.
-- The runtime attaches the indexer explicitly: the bootstrap with the
-  shared E5 worker after a 10 s delay (startup stays light; a fully indexed
-  library never loads the model), the smoke with the fixture embedder.
-
-Verification: indexer tests with the fixture embedder and a scripted one
-(full coverage and progress events; a membership change, a deleted base,
-loading then ready, unavailable then retried, a new embedder replacing the
-old vectors); `cargo check --workspace --tests`; all `elaina-core` tests;
-deploy; the smoke (the resources part waits for its knowledge base to be
-fully indexed through the runtime path).
-
-Affected surfaces: `interface/embedding.rs`, `infra/embedding/{mod,
-local_e5,fixture}.rs`, `service/stardust/resources/{mod,service,indexer,
-tests}.rs`, `runtime/{stardust.rs,settings/resources.rs}`,
-`infra/loader/bootstrap.rs`, `ops/{reliability,stardust_resources}.rs`;
-`BACKEND_PROTOCOL.md`.
-
-Path/OS compatibility check: none new.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: a library with pending chunks loads the E5 model
-10 s after start and uses CPU until indexed; the worker's idle release
-unloads it afterwards.
-
-Result (2026-10-07):
-
-- Changed: as designed. The E5 adapter keeps the reason of its last
-  failure for the port's state. `BACKEND_PROTOCOL.md` gains 12.6 for the
-  materials and knowledge commands, which 0.3 had left undocumented, with
-  the index status, retry and event.
-- Verified: 723 `elaina-core` tests (new: coverage, progress events,
-  membership changes and a deleted base; loading then ready, unavailable
-  with its reason then retried, a new embedder dropping the old vectors;
-  the fixture vectors); `cargo check --workspace --tests` (no new
-  warnings, warning-free library); the core boundary, Linux and protocol
-  gates; docs and release gates; deploy; the smoke (`ok: true`,
-  `background_knowledge_index`).
-- Remaining: indexing with the real model runs only in daily use (the
-  smoke uses the fixture embedder by design).
-- Problems: none.
-- Startup sync result: deployed.
-- Commit: `feat(knowledge): index knowledge chunks in the background`.
-
-### 0.7 Step 4: Hybrid Retrieval
+### 0.7 Step 6: Acceptance
 
 Status: done (2026-10-08).
 
-Scope: knowledge searches fuse the keyword ranking with a vector ranking,
-wherever they run: chat context, the `stardust_search_knowledge` tool and
-the `stardust_knowledge_search` scope.
+Scope: a pass over every 0.7 bullet (the phase and the 0.7 plan) with
+current evidence, the gaps named, and the status docs.
 
-Baseline: `resolver::search_in` ranks keyword candidates (term frequency
-times rarity) and fails when more than 8192 chunks match; all three
-callers reach it synchronously (chat inside a blocking preparation task,
-the tool inside its async execution, the scope through the synchronous
-settings read that the readiness gate also uses). Snapshots record one
-`retrievalMode`, and the chat system prompt describes keyword results.
+Baseline: steps 1–5 are complete (records in the history file). The
+roadmap status line and `STATUS.md` still call 0.7 next. This file passed
+its 800-line cap during 0.7; the step records moved to the history file
+before this step.
 
 Design:
 
-- The query is embedded first, asynchronously, by the attached indexer's
-  embedder (`query:` role), waiting at most 3 s; no indexer, a loading or
-  failed model, or a timeout means a keyword search. A model that is not
-  loaded starts loading, so later searches are hybrid.
-- `ResourceContextRequest` carries the query vector (embedder identity and
-  values); `StardustResourceContext` gains `embed_query`, which chat calls
-  before preparation when knowledge bases are referenced.
-  `StardustResourcesService::search` becomes async; the settings scope runs
-  through an async read hook in the resources module (the synchronous read
-  no longer handles it).
-- Ranking: when member vectors of that embedder exist, cosine similarity
-  ranks them; the top 40 of each ranking are fused with reciprocal rank
-  fusion (k = 60), ties broken by citation id; chunks found only by
-  vectors are read for their excerpts. A keyword match set over the cap
-  drops out of a hybrid search instead of failing it. Results report
-  `retrievalMode` (`hybrid` or `keyword`) and, when hybrid, `coverage`
-  (`embedded`, `chunks`). A snapshot is `hybrid` when any of its
-  collections was, and the system prompt then says that results combine
-  keyword and semantic matches, so an excerpt is not evidence by itself.
-- No vector cache: vectors of a membership are read inside the search
-  snapshot; a measurement with a large library decides whether that stays
-  true.
+- Re-run the whole verification once on the final tree: `cargo check
+  --workspace --tests`, all `elaina-core` tests, the Web build with all
+  gates, every Workbench suite, `check:lumos-ui`, knip, deploy and the
+  smoke; the real-model hybrid test once more, explicitly.
+- Record each bullet with its evidence or the decision that replaced it,
+  and the gaps.
+- Roadmap status line and `STATUS.md`: 0.3–0.7 done on main, releases
+  deferred; next: 0.8 Polish. No version change.
 
-Verification: resolver tests with a concept embedder (a semantic-only
-match found, keyword-only without vectors, fallback when the model fails,
-partial coverage, the cap no longer failing a hybrid search, fusion order);
-chat context and tool tests; an ignored test with the real model on a small
-Chinese and Japanese paraphrase fixture, run explicitly; an ignored timing
-test for reading a large library's vectors, run explicitly; `cargo check
---workspace --tests`; all `elaina-core` tests; deploy; the smoke (its
-resources search becomes hybrid with the fixture embedder).
+Verification: the commands above; the docs link check.
 
-Affected surfaces: `interface/stardust_resources.rs`,
-`service/stardust/resources/{service,resolver,indexer,tests}.rs`,
-`postgres_workbench/knowledge_index.rs`,
-`service/stardust/workbench/{chat,context}.rs`,
-`runtime/{mod.rs,stardust_tools.rs,settings/{mod,resources}.rs}`,
-`ops/stardust_resources.rs`; `BACKEND_PROTOCOL.md`.
+Affected surfaces: this roadmap, `Docs/STATUS.md`.
 
 Path/OS compatibility check: none.
 
-Startup sync plan: deploy after verification.
+Startup sync plan: deploy the final tree before the smoke.
 
-Rollback/follow-up risks: the first search after start may be keyword-only
-while the model loads; nearest-neighbour excerpts can be unrelated when a
-base has nothing relevant, which the prompt now states.
+Rollback/follow-up risks: none beyond those recorded by steps 1–5.
 
 Result (2026-10-08):
 
-- Changed: as designed, plus two findings. The timing test measured 1.9 s
-  to decode 8,500 `REAL[]` vectors in the debug build the app runs, so
-  migration 0019 recreates the (derived, refillable) vector table with
-  little-endian `f32` bytes: the worst case (8,500 chunks, every keyword
-  match over the cap) now searches in 0.70 s, with no cache. The Web
-  rejected any mode but `keyword` in the knowledge search and the chat
-  source preview; both accept `hybrid`, and the wording shows the mode and
-  a partial vector coverage. Reciprocal rank fusion counts ranks, so a
-  chunk matching only a stopword keeps its keyword rank.
-- Verified: 725 `elaina-core` tests (new: a semantic-only match ranked
-  first, the keyword baseline, fused order, hybrid and keyword snapshots,
-  partial coverage); explicitly, the real E5 model on a Chinese, Japanese
-  and English library (hybrid adds both right notes that keywords miss,
-  66 s with the model load) and the 8,500-chunk timing test; Web build
-  with all gates; resources (new hybrid check), chat and workbench suites;
-  knip; `cargo check --workspace --tests` (no new warnings); deploy; the
-  smoke (`ok: true`, its search `hybrid` with full coverage).
-- Startup sync result: deployed; the live database migrates through 0019
-  when the app next starts, and the indexer refills the vectors.
-- Commit: `feat(knowledge): fuse keyword and vector rankings`.
-
-### 0.7 Step 5: Knowledge View And Citations
-
-Status: done (2026-10-08).
-
-Scope: the knowledge view shows the semantic index of the selected base
-(progress, loading, failure with its reason, retry); answers turn cited
-excerpts into chips that open a source preview in the chat's right panel.
-
-Baseline: the index status and `knowledge_index` events exist (step 3) but
-nothing shows them; the knowledge view says it searches by keyword. The
-model is told to cite `citationId` values; answers render markdown with
-react-markdown, and citations are visible only in the collapsed 引用快照.
-The chat's right panel (参数面板) holds models, languages, sources and
-assistant settings.
-
-Design:
-
-- (a) Index view: `Service/knowledgeIndex.ts` parses the event and the
-  status; `useKnowledgeIndex` reads the scope (an app without an indexer
-  shows nothing), follows the events and retries;
-  `StardustKnowledgeIndex.tsx` in the knowledge editor says, for the
-  selected base, done (N chunks), building (x of N), loading the model,
-  or unavailable with the reason and a retry button; the view's text
-  names hybrid search.
-- (b) Citations: `Service/stardustCitations.ts` finds bracketed citation
-  ids that match excerpts the topic knows (its snapshots and the knowledge
-  search tool's results), numbered by first appearance in an answer; a
-  remark step turns them into links that render as chips (plain text mode
-  too). A chip opens `StardustCitationPreview` at the top of the right
-  panel: the excerpt's source, revision, page, lines and knowledge base,
-  and its lines within the pinned revision with a few lines around them
-  (the excerpt alone if the revision cannot be read). The preview is
-  provided through a React context, so the timeline needs no new props.
-
-Verification: protocol checks for the status parser, citation splitting,
-numbering and tool-result excerpts; the resources suite (status texts,
-an event moving progress, retry); the chat suite (chips in markdown and
-plain answers, the preview with highlighted lines, the fallback); Web
-build with all gates; knip; deploy; the smoke.
-
-Affected surfaces: Web `Service/{knowledgeIndex,stardustCitations,
-commandBus,stardustResourceTypes}.ts`, `UI/{StardustKnowledgeIndex,
-StardustCitationPreview,StardustMessage,StardustChatExchange,
-StardustChatWorkspace,StardustResourceWorkspace}.tsx`; the resources and
-chat suites and the resources protocol check.
-
-Path/OS compatibility check: none.
-
-Startup sync plan: deploy after (a) and after (b).
-
-Rollback/follow-up risks: a model that cites ids in another format shows
-plain text; ids from tool results are read best effort.
-
-Progress (a), 2026-10-08: the knowledge view shows the selected base's
-semantic index (progress bar, done, loading, unavailable with the reason
-and retry) from the status scope and events; its text names hybrid
-search. Verified: the resources protocol check (status parsing and
-wording, the two commands), the resources suite (progress, completion,
-failure and retry driven by events), chat and workbench suites, Web build
-with all gates, knip, deploy, the smoke (`ok: true`). Commit:
-`feat(knowledge): show the semantic index in the knowledge view`.
-
-Result (2026-10-08):
-
-- (a) as recorded above.
-- (b) Answers turn bracketed citation ids the topic knows (input snapshots
-  and completed knowledge search results; `citationId:` prefixes and
-  several ids per bracket allowed) into chips numbered by first
-  appearance, in markdown and plain text; a chip opens the source preview
-  at the top of the right panel with the cited lines highlighted in their
-  page of the pinned revision, or the excerpt with the reason when the
-  revision cannot be read. Unknown ids stay plain text.
-- Verified: resources protocol check (citation parsing, numbering, cited
-  line windows, tool-result excerpts); chat suite (chips, the preview with
-  its context lines, the fallback); resources, workbench and hub suites;
-  Web build with all gates; knip at its baseline; deploy; the smoke
-  (`ok: true`).
-- Remaining: plain-text chips are covered by code review and the shared
-  splitter, not a rendered check; how real models cite is for daily use.
-- Problems: none.
-- Startup sync result: deployed after (a) and (b).
-- Commits: `feat(knowledge): show the semantic index in the knowledge
-  view`, `feat(knowledge): open cited sources from answers`.
+- Hybrid retrieval: the keyword ranking (trigram candidates) and local E5
+  vectors fused by reciprocal rank fusion (k = 60, 40 each); one E5
+  worker shared with Lumos behind `TextEmbedder`; per-chunk vectors keyed
+  by embedder identity are the Workbench's embedding cache; chat context,
+  the tool and the scope all use it (steps 1, 2, 4; the real-model test
+  across Chinese, Japanese and English; the smoke's `hybrid` search).
+- Background indexing with progress, loading, an unavailable model with
+  its reason and retry, and reindexing when the embedder identity changes
+  (steps 3 and 5 (a); the smoke's `background_knowledge_index`; the
+  resources suite).
+- Citations open a source preview in the right panel (step 5 (b); the
+  chat suite); no new document formats.
+- Decisions: D4 (local E5 only, provider embeddings in the backlog);
+  vectors stored as `f32` bytes after the measurement (0.70 s for 8,500
+  chunks in the debug build), so no vector cache.
+- Gaps: the real model indexes only in daily use (the smoke uses the
+  fixture embedder); the first search after start may be keyword-only
+  while the model loads; fusion keeps a stopword-only keyword match's
+  rank; plain-text chips have no rendered check; the live database
+  migrates through 0019 at the next start and the indexer refills it.
+- Changed here: the 0.7 step records moved to the history file (this file
+  had passed its cap); status docs.
+- Verified: `cargo check --workspace --tests` (warning-free library); 725
+  `elaina-core` tests; the real-model test (83 s); Web build with all
+  gates; chat, resources, drawing, hub, workbench, Lumos UI and provider
+  setup suites; knip at its baseline; deploy; the smoke (`ok: true`, 24 s).
+- Startup sync result: deployed. Commit: `chore(knowledge): accept 0.7
+  knowledge`.
 
 ## Friction Log
 
