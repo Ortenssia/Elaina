@@ -622,101 +622,83 @@ Rollback/follow-up risks:
 - Migrations only add tables until step 5 deletes the Code workspace,
   whose live store is empty.
 
-### 0.6 Step 2: Worker Port And Adapters
+### 0.6 Step 3: Worker Plugins
 
-Status: complete (2026-10-07).
+Status: in progress (2026-10-07).
 
-Scope: the worker port, the Pi RPC and ACP adapters behind it, an ACP
-fixture agent, and the Code workspace moved onto the adapters. No hub
-service, protocol or UI change.
+Scope: worker manifests, the four presets, custom ACP plugins, plugin state
+in PostgreSQL, detection, managed installs, both login modes and the preset
+check. No hub service, protocol or UI (steps 4 and 5).
 
-Baseline: `infra/stardust_code/driver.rs` (1,120 lines) holds both
-protocols in one connection that emits the Code workspace's events
-(proposal, attempt, receipt, permission). Its bounds are the workspace's
-own (64 tools and 128 KiB of text per turn, one-shot ACP permissions only).
-One ACP prompt turn spans an agent's whole tool loop, so those bounds would
-stop real Claude Code or Codex runs.
+Layering (the concrete conflict the plan asked about): `service` may not
+import `plugin`, and the hub service needs manifests. The worker section is
+therefore an `interface` type, `WorkerManifest`, which `PluginManifest`
+embeds as an optional `worker` field and validates; presets are files in
+`PluginManifest` format that `infra` reads. One schema, no second system.
+`scan_plugins` skips manifests with a worker section: the hub owns them.
 
 Design:
 
-- `interface/hub_worker.rs`: `WorkerLaunch` (protocol with its setup — Pi:
-  expected provider and model, the directory its session file must stay
-  in; ACP: an optional model option value — plus the prepared command,
-  secrets to redact, workspace, resume id, reasoning level, turn timeout),
-  `WorkerSession` (identity, prompt, cancel, answer permission, close),
-  `WorkerPort::open`, and normalized `WorkerEvent`s with their turn: text,
-  tool start (a call the worker announced, with its input; it may still
-  await permission), tool end (succeeded, failed, not executed), permission
-  request, configuration options, exit. `prompt` returns the settled turn
-  (completed, failed, cancelled); an acknowledgement is never completion.
-  The observer can stop the process by failing.
-- `infra/hub_worker/`: `process.rs` and `paths.rs` move here unchanged;
-  `connection.rs` keeps the shared turn state, text batching, redaction and
-  observer ordering; `pi_rpc.rs` (with the Pi permission extension it
-  relies on) and `acp.rs` hold each protocol. Adapter bounds protect memory
-  only: 4,096 calls and pending permissions per turn, 4 MiB of retained
-  message text; size limits belong to each consumer.
-- ACP: every permission option kind is passed on; resume uses
-  `session/resume` or `session/load`, whichever the agent advertises; a
-  model option is selected only when the launch names one.
-- `infra/hub_worker/fixture.rs`: a deterministic ACP v1 agent (text, a
-  tool call behind a permission request that writes a file in the session
-  directory when allowed, a held turn for cancellation, an exit) served on
-  standard input and output by the debug-only `--acp-fixture-agent` flag.
-- The Code workspace: `driver.rs` becomes a mapper from a `WorkerSession`
-  to `CodeHarnessConnection` (tool start → proposal and attempt, so its
-  authorization still runs before any permission answer; permission
-  options filtered to one-shot kinds; the old service keeps its own size
-  limits); `configuration.rs` produces a `WorkerLaunch`. The installer and
-  Git Bash discovery move in step 3 when manifests generalize them, the
-  worktree helper in step 4 for per-run worktrees.
+- `WorkerManifest`: protocol; arguments; a program source — a pinned npm
+  install (package, version, integrity, entry, accepted Node versions), a
+  command found on `PATH` with its tested version range, or (custom only)
+  an absolute executable; login modes; features (resume, model choice,
+  reasoning); settings the UI renders, limited to `model` and `reasoning`.
+- Presets (D3): Pi 1.0.0 (already verified by the smoke), Claude Code
+  through `claude-agent-acp` 0.86.0, Codex through `codex-acp` 2.1.1, Gemini
+  CLI 0.62.0 (`gemini --acp`). Provider login is declared only where the
+  agent documents it: Pi (its models file) and Claude Code
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`). Codex has
+  no documented model variable and Gemini CLI needs its own settings file
+  for key auth, so both start with their own login only.
+- Own login passes the user's home and configuration directories and no
+  credential variables; provider login uses an owned home with the
+  selected Workbench provider in the declared variables. Custom plugins are
+  ACP executables with the old custom rules (absolute path, no shell, no
+  credential arguments, ordinary variable names).
+- Storage: migration 0017 `workbench_hub_worker_plugins` (preset rows hold
+  state only; custom rows also hold name and manifest; enabled, login,
+  settings, installation and last probe). Domain types and repository in
+  the hub modules.
+- `infra/hub_worker`: the installer moves here and takes a pin (the Code
+  workspace passes its own pins until step 5); detection resolves a managed
+  install, a `PATH` command or a custom executable and reports
+  `supported`, `degraded` (untested version or custom) or `unsupported`;
+  launch preparation turns manifest, login and settings into a
+  `WorkerLaunch`. The Windows Git Bash probe and the Git environment helper
+  it needs move here too; worktrees still move in step 4.
+- The preset check (`--hub-worker-preset-check`, debug only): install each
+  pin into the runtime root's `Plugins/HubWorkers`, detect it, then
+  handshake (ACP `initialize`; Pi `get_state` against an unreachable
+  loopback provider) without model calls. It downloads about 800 MB
+  unpacked (Codex's Windows binary alone is 450 MB), so it runs only with
+  the user's explicit permission.
 
-Verification: adapter tests over real stdio with the Node ACP fixture
-(permission flow and answer checks, cancellation fences, observer failure
-stopping the process before any reply, exit codes, split-credential
-redaction); fixture unit tests; a mapper test with the old event shape; the
-remaining Code tests; `cargo check --workspace --tests`; all `elaina-core`
-tests; deploy; the smoke with a new `hub_worker` part (this executable as
-the fixture agent through the port: allowed and denied permission, file
-written, cancel, close) and the existing real Pi run through the mapper.
+Commits: (a) manifests, presets and storage; (b) installer, detection and
+launch preparation; (c) the preset check and its recorded run.
 
-Affected surfaces: `interface/hub_worker.rs`, `infra/hub_worker/`,
-`infra/stardust_code/{mod,driver,configuration,acceptance,tests}.rs`,
-`ops/stardust_hub_worker.rs`, `ops/reliability.rs`, the Tauri flag.
+Verification: manifest and preset validation tests; repository tests on
+isolated schemas; detection tests (fake `PATH` commands, version ranges,
+managed installs from fixtures); launch tests for both login modes and
+both protocols; the remaining Code tests; `cargo check --workspace
+--tests`; all `elaina-core` tests; deploy; the smoke; the preset check.
 
-Path/OS compatibility check: process launch, tree termination and path
-conversion keep their existing Windows and Unix implementations; the
-fixture agent is this executable, so the smoke needs no Node.
+Affected surfaces: `interface/hub_worker.rs`, `plugin/{manifest,runtime}.rs`,
+`domain/stardust/hub.rs`, migration 0017, `postgres_workbench/`,
+`infra/hub_worker/`, `infra/stardust_code/{installer,configuration}.rs`,
+`ops/`, the Tauri flag.
 
-Startup sync plan: deploy after verification.
+Path/OS compatibility check: `PATH` detection follows the existing
+Windows suffix rules (`.exe`, `.cmd`); Windows npm shims run through the
+standard library's batch handling; Git Bash stays Windows only.
 
-Rollback/follow-up risks: the Code workspace now depends on the new
-adapters; its real Pi and DeepSeek Harness runs in the smoke cover that
-path until step 5 deletes it.
+Startup sync plan: deploy after (a) and (b); (c) changes no app behavior.
 
-Result (2026-10-07):
+Rollback/follow-up risks: the presets' provider and resume behavior is
+unexercised until real runs in step 4 and daily use; pins change only with
+a recorded preset check.
 
-- Added `interface/hub_worker.rs` and `infra/hub_worker/` (`connection`,
-  `pi_rpc`, `acp`, `fixture`, test support) as designed; `process.rs` and
-  `paths.rs` moved there; `driver.rs` is the mapper; `configuration.rs`
-  returns a `WorkerLaunch`; the custom ACP probe uses `acp_initialize`.
-- No adapter emits a question yet (Pi's own extensions are disabled; ACP
-  v1 has no question request); the inbox keeps the question kind.
-- Fixed while testing: a later update to a started ACP call would have
-  stopped the session; the Node fixture cannot load from `\\?\` paths, so
-  the tests use plain temporary paths. `ops/mod.rs` now gates
-  `stardust_agent_import` and `stardust_mcp` to debug builds (ungated since
-  0.5, they use debug-only modules) and drops a stray attribute.
-- Problems: the first smoke hit the known DeepSeek Harness `initialize`
-  timeout; the rerun passed.
-- Verified: 37 worker and Code infra tests (7 adapter, 1 fixture, 5
-  mapper); the core boundary gate; `cargo check --workspace --tests` (no
-  new warnings; the non-test build stays warning-free); 717 `elaina-core`
-  tests; deploy; the smoke (`ok: true`; `hub_worker` allowed, denied,
-  cancelled and resumed turns; real Pi RPC and DeepSeek Harness runs
-  through the mapper).
-- Startup sync result: deployed.
-- Commit: `feat(workbench): add the coding worker port and adapters`.
+Result: pending.
 
 ## Friction Log
 
