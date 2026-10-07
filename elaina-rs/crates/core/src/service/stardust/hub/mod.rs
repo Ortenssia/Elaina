@@ -23,6 +23,7 @@ use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::hub_worker::{WorkerPort, WorkerSession};
 use crate::interface::{bus::EventBus, new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::{AppError, Result};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,6 +61,28 @@ impl HubPaths {
             },
         }
     }
+}
+
+/// A moment the desktop companion announces. It describes what just
+/// happened to one run; the companion keeps nothing.
+#[derive(Debug, Clone, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum HubNoticeKind {
+    /// The worker opened a request that waits for the user.
+    NeedsInput { request: String },
+    /// A turn settled and its check ended: the results wait for review.
+    Review {
+        /// Whether the diff and acceptance commands could be computed.
+        checked: bool,
+        files: Option<u32>,
+        passed: usize,
+        failed: usize,
+    },
+    Failed { error: String },
 }
 
 /// A run's worker process while the app runs.
@@ -197,6 +220,17 @@ impl HubService {
     }
     pub(crate) fn emit_inbox(&self, item: &HubInboxItem) {
         self.emit("hub_inbox", &item.run_id, json!({"item": item}));
+    }
+    pub(crate) fn emit_notice(&self, run: &HubRun, kind: HubNoticeKind) {
+        let Ok(overview) = self.store.hub_task(&run.task_id) else {
+            return;
+        };
+        let mut notice = json!(kind);
+        notice["taskId"] = json!(run.task_id);
+        notice["taskTitle"] = json!(overview.task.title);
+        notice["runId"] = json!(run.id);
+        notice["attempt"] = json!(run.attempt);
+        self.emit("hub_notice", &run.id, json!({"notice": notice}));
     }
     pub(crate) fn emit_worker(&self, worker: &HubWorkerView) {
         self.emit("hub_worker", &worker.id, json!({"worker": worker}));

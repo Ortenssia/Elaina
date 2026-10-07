@@ -1,14 +1,17 @@
 //! Hidden acceptance for the Coding Hub through its settings protocol: this
 //! executable as a custom ACP plugin (`--acp-fixture-agent`), two parallel
 //! runs on a temporary repository (an allowed and a denied edit), a merge,
-//! a run with nothing to merge, a conflict and a discard.
+//! a run with nothing to merge, a conflict and a discard, and the companion
+//! notices those runs send.
 use super::stardust_workbench::{command, write};
 use crate::infra::hub_worker::worktree::{git, GitArea};
 use crate::interface::command::CommandKind;
+use crate::interface::event_types::AppEvent;
 use crate::runtime::AppRuntime;
 use crate::{AppError, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn require(value: bool, message: &str) -> Result<()> {
@@ -136,7 +139,58 @@ pub(super) async fn commit(area: &GitArea, directory: &Path, message: &str) -> R
     Ok(())
 }
 
+/// Collects the companion notices sent while the scenario runs.
+fn collect_notices(runtime: &AppRuntime) -> (Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let mut events = runtime.event_bus.subscribe();
+    let sink = notices.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(AppEvent::Object(event)) if event.payload["event"] == "hub_notice" => {
+                    if let Ok(mut notices) = sink.lock() {
+                        notices.push(event.payload["notice"].clone());
+                    }
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    if let Ok(mut notices) = sink.lock() {
+                        notices.push(json!({"kind": "lagged", "skipped": skipped}));
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    (notices, task)
+}
+
+/// How many notices of each kind arrived, once `expected` have.
+async fn notice_counts(notices: &Mutex<Vec<Value>>, expected: usize) -> Result<Value> {
+    for _ in 0..100 {
+        let sent = notices.lock().map(|sent| sent.clone()).unwrap_or_default();
+        if sent.len() >= expected {
+            let count = |kind: &str| sent.iter().filter(|notice| notice["kind"] == kind).count();
+            return Ok(json!({"needsInput": count("needs_input"), "review": count("review"),
+                             "failed": count("failed"), "lagged": count("lagged"),
+                             "reviewsPassing": sent.iter().filter(|notice| notice["kind"] == "review" && notice["passed"] == 1).count()}));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err(AppError::Other(format!(
+        "Coding Hub fixture: expected {expected} notices, got {:?}",
+        notices.lock().map(|sent| sent.clone()).unwrap_or_default()
+    )))
+}
+
 pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
+    let (notices, collector) = collect_notices(runtime);
+    let result = scenario(runtime, root, &notices).await;
+    collector.abort();
+    result
+}
+
+async fn scenario(runtime: &AppRuntime, root: &Path, notices: &Mutex<Vec<Value>>) -> Result<Value> {
     let scratch = root.join("hub-fixture");
     let area = GitArea {
         control: scratch.join("git"),
@@ -336,6 +390,12 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
             && statuses.iter().filter(|s| **s == "discarded").count() == 2,
         "one task is done and two are discarded",
     )?;
+    // Each run asked once and settled once; nothing failed.
+    let counts = notice_counts(notices, 6).await?;
+    require(
+        counts == json!({"needsInput": 3, "review": 3, "failed": 0, "lagged": 0, "reviewsPassing": 1}),
+        &format!("the companion notices are wrong: {counts}"),
+    )?;
     Ok(json!({
         "ok": true,
         "plugin": "custom fixture agent (this executable)",
@@ -344,5 +404,6 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         "nothingToMerge": true,
         "conflictFiles": report["files"],
         "discarded": 2,
+        "notices": counts,
     }))
 }

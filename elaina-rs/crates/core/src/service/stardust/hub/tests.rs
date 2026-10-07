@@ -669,3 +669,72 @@ fn plugins_list_presets_first_and_check_choices() {
     assert!(f.hub.worker("pi").unwrap().revision.is_none());
     drop(f);
 }
+
+/// The companion notices sent since `events` subscribed, in order.
+fn notices(
+    events: &mut tokio::sync::broadcast::Receiver<crate::interface::event_types::AppEvent>,
+) -> Vec<Value> {
+    let mut found = vec![];
+    while let Ok(event) = events.try_recv() {
+        if let crate::interface::event_types::AppEvent::Object(event) = event {
+            if event.payload["event"] == "hub_notice" {
+                found.push(event.payload["notice"].clone());
+            }
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn notices_announce_requests_results_and_failures_only() {
+    let f = fixture(2).await;
+    let mut events = f.hub.bus.subscribe();
+    let task = f.task("edit notice.txt", &["echo ok", "exit 3"]);
+    let run = f.hub.start_run(&task.task.id, "fake", None).unwrap();
+    f.wait(&run.id, "waiting", |run| run.status == HubRunStatus::Waiting)
+        .await;
+    let item = f.hub.pending_inbox().unwrap().pop().unwrap();
+    f.hub
+        .answer(
+            &item.id,
+            item.revision,
+            &HubInboxAnswer {
+                option_id: Some("allow".into()),
+                text: None,
+            },
+        )
+        .await
+        .unwrap();
+    f.checked(&run.id, 2).await;
+    let sent = notices(&mut events);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0]["kind"], "needs_input");
+    assert_eq!(sent[0]["request"], "write");
+    assert_eq!(sent[0]["taskTitle"], "Task edit notice.txt");
+    assert_eq!(sent[0]["runId"], run.id);
+    assert_eq!(sent[1]["kind"], "review");
+    assert_eq!(
+        (&sent[1]["checked"], &sent[1]["files"], &sent[1]["passed"], &sent[1]["failed"]),
+        (&json!(true), &json!(1), &json!(1), &json!(1))
+    );
+
+    // A recheck the user asked for and a cancel stay quiet.
+    f.hub.check_run(&run.id).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    f.checked(&run.id, 2).await;
+    let held = f.task("hold", &[]);
+    let holding = f.hub.start_run(&held.task.id, "fake", None).unwrap();
+    f.wait(&holding.id, "running", |run| run.status == HubRunStatus::Running)
+        .await;
+    let revision = f.hub.store.hub_run(&holding.id).unwrap().revision;
+    f.hub.cancel_run(&holding.id, revision).await.unwrap();
+    assert!(notices(&mut events).is_empty(), "the user's own actions are not announced");
+
+    let failing = f.task("fail", &[]);
+    let failed = f.hub.start_run(&failing.task.id, "fake", None).unwrap();
+    f.wait(&failed.id, "failed", |run| run.status == HubRunStatus::Failed)
+        .await;
+    let sent = notices(&mut events);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!((&sent[0]["kind"], &sent[0]["error"]), (&json!("failed"), &json!("fake failure")));
+}

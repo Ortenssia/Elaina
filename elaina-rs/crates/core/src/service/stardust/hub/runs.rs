@@ -1,6 +1,6 @@
 //! Runs: the dispatch queue, the worker session behind each run, its
 //! transcript and inbox, follow-up turns and the results of settled turns.
-use super::{lock_error, HubService, LiveRun};
+use super::{lock_error, HubNoticeKind, HubService, LiveRun};
 use crate::domain::stardust::hub::*;
 use crate::infra::hub_worker::{
     detect::{detect, WorkerProgram},
@@ -468,6 +468,12 @@ impl HubService {
         self.emit_inbox(&item);
         self.emit_run(&run);
         self.emit_run_events(&run.id, &events);
+        self.emit_notice(
+            &run,
+            HubNoticeKind::NeedsInput {
+                request: item.request.title.clone(),
+            },
+        );
         Ok(())
     }
 
@@ -606,7 +612,12 @@ impl HubService {
             run.process_generation = None;
             Ok(())
         }) {
-            Ok(run) => self.emit_run(&run),
+            Ok(run) => {
+                self.emit_run(&run);
+                if let Some(error) = error {
+                    self.emit_notice(&run, HubNoticeKind::Failed { error });
+                }
+            }
             Err(error) => tracing::debug!("Run {} had already ended: {error}", live.run_id),
         }
         self.pump();
@@ -638,7 +649,7 @@ impl HubService {
                 self.emit_run(&run);
                 let this = self.clone();
                 let id = run.id.clone();
-                tokio::spawn(async move { this.check(id).await });
+                tokio::spawn(async move { this.check(id, true).await });
             }
             Err(error) => tracing::debug!("Run {} could not settle: {error}", live.run_id),
         }
@@ -655,11 +666,13 @@ impl HubService {
         }
         let this = self.this()?;
         let id = run_id.to_owned();
-        tokio::spawn(async move { this.check(id).await });
+        tokio::spawn(async move { this.check(id, false).await });
         Ok(run)
     }
 
-    async fn check(self: Arc<Self>, run_id: String) {
+    /// Computes a settled run's results; `announce` tells the companion
+    /// once they are ready, which a recheck the user asked for does not.
+    async fn check(self: Arc<Self>, run_id: String, announce: bool) {
         if !self
             .checking
             .lock()
@@ -669,6 +682,7 @@ impl HubService {
             return;
         }
         let outcome = self.check_inner(&run_id).await;
+        let checked = outcome.is_ok();
         if let Ok(mut checking) = self.checking.lock() {
             checking.remove(&run_id);
         }
@@ -688,6 +702,30 @@ impl HubService {
         }
         if let Ok(run) = self.store.hub_run(&run_id) {
             self.emit_run(&run);
+            if announce && run.status == HubRunStatus::Settled {
+                let acceptance = run
+                    .result
+                    .as_ref()
+                    .map(|result| result.acceptance.as_slice())
+                    .unwrap_or_default();
+                let passed = acceptance
+                    .iter()
+                    .filter(|check| check.exit_code == Some(0))
+                    .count();
+                self.emit_notice(
+                    &run,
+                    HubNoticeKind::Review {
+                        checked,
+                        files: run
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.diff.as_ref())
+                            .map(|diff| diff.files),
+                        passed,
+                        failed: acceptance.len() - passed,
+                    },
+                );
+            }
         }
     }
 

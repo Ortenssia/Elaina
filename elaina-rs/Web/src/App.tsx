@@ -3,6 +3,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
 import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
+import { useHubNotices } from "./Service/useHubNotices";
 import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
@@ -109,6 +110,7 @@ function MainWindow() {
     voiceEnabled,
     windowHovered,
   } = presentation;
+  useHubNotices(showSystemNotice);
 
   // ── Capability bubbles (agent能力气泡) ────────────────────────────
   const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, CapabilityBubbleData>>(new Map());

@@ -622,95 +622,69 @@ Rollback/follow-up risks:
 - Migrations only add tables until step 5 deletes the Code workspace,
   whose live store is empty.
 
-### 0.6 Step 6: Hub As Tools
+### 0.6 Step 7: Companion Notices
 
 Status: done (2026-10-07).
 
-Scope: Workbench chat answers operate the Coding Hub through tools, and a
-conductor assistant preset bundles them.
+Scope: the desktop companion tells the user when a coding run needs an
+answer, has results to review, or failed, without keeping any coding state.
 
-Baseline: chat tools are the six built-in tools (bound to the running
-answer, read-only), plugin tools and MCP tools; grant-gated calls wait for
-the user (once, always, deny). The hub is reachable only through its
-`stardust_hub_*` settings commands. Assistants are created by saving the
-catalog; there are no assistant presets.
+Baseline: hub events reach every window (the Tauri bridge broadcasts
+object events), but they describe state (`hub_run`, `hub_inbox`), not
+moments: a settled run is emitted again when its check finishes, and only
+the view knows what changed. The companion shows short text notices
+(`showSystemNotice`, top right, replacing the previous one).
 
 Design:
 
-- `service/stardust/hub/tools.rs` owns the hub tools: ids, names, model
-  descriptions, argument schemas (unknown arguments refused) and
-  `HubService::call_tool`, whose results are compact and bounded below the
-  64 KiB receipt limit. Reads (no grant, read-only): `hub_list_tasks`,
-  `hub_read_task` (runs, results with clipped acceptance output, pending
-  requests, the latest run's transcript tail), `hub_read_diff` (the run's
-  patch against its base through a temporary index, clipped to 48 KiB),
-  `hub_list_plugins`. Effects (`requires_grant`, dangerous, so each call
-  waits for the user unless the assistant holds a grant):
-  `hub_create_task` (checks the plugin, creates the task and starts its
-  first run), `hub_start_run`, `hub_follow_up`, `hub_answer`,
-  `hub_cancel_run`, `hub_check_run`, `hub_merge`. Effects that the
-  service revision-checks take `expectedRevision`. Discard and delete stay
-  user actions in the Hub view.
-- The runtime registers them beside the built-in tools when the hub is
-  available (`extra.hub`, bound to the running answer like the built-in
-  tools); the chat tool catalog lists them with `source: hub`. Calls are
-  audited by admission under the assistant's principal.
-- `settings_read` scope `stardust_assistant_presets` lists presets whose
-  tools are available: the conductor (编码指挥) with a system prompt for
-  dispatching, following, reviewing and merging only with the user's
-  consent, the hub tools and `maxToolCalls` 16. Assistant settings offer
-  「新建编码指挥助手」, which saves a new assistant from the preset with the
-  current assistant's models and display.
-- Web: the hub tools form their own section in assistant settings; tool
-  call cards and approval prompts use catalog names.
+- The hub service emits `hub_notice` at the moments themselves, with the
+  task title, run id and attempt: `needs_input` (`request`, when a worker
+  opens an inbox item), `review` (`checked`, `files`, `passed`, `failed`,
+  when the check after a settled turn ends; a recheck the user asks for is
+  not announced) and `failed` (`error`, when a run fails). Cancelled and
+  restart-interrupted runs are the user's doing and stay quiet.
+- Web: `hubNotices.ts` parses the event, words it in Chinese and queues
+  texts (one at a time, 9 s each, at most five waiting) for the companion;
+  `useHubNotices` mounts the listener in the companion window. Notices are
+  text only: speaking them would cut into the companion's conversation
+  audio. Nothing is stored.
 
-Verification: hub service tests for each tool against the fixture agent
-in temporary repositories (arguments refused, bounded results, a diff
-clipped, a merge through the tool); the chat protocol check for the preset
-read; the chat suite for the hub section, catalog names on cards and
-creating the preset assistant; Web build with all gates; `cargo check
---workspace --tests`; all `elaina-core` tests; deploy; the smoke with a
-conductor answer that lists plugins, creates a task (allowed once),
-reads it, answers its permission request, reads the diff and merges.
+Verification: a hub service test collecting notices from the event bus
+(a request, a review with passed checks, a failure, no notice for a user
+recheck or a cancel); the hub protocol check for parsing, wording and the
+queue; Web build with all gates; Lumos UI and hub suites; `cargo check
+--workspace --tests`; all `elaina-core` tests; deploy; the smoke, whose hub
+part now counts the notices of its runs.
 
-Affected surfaces: `service/stardust/hub/{mod,tools,tests}.rs`,
-`infra/hub_worker/worktree.rs` (patch), `runtime/{stardust_tools.rs,
-settings/workspaces.rs}`, `service/stardust/tools.rs`,
-`domain/stardust/workspaces.rs` (preset type), `ops/` (conductor smoke),
-`reliability.rs`; Web chat types, command bus, chat hook, assistant
-settings, chat exchange; the chat suite and protocol check;
-`BACKEND_PROTOCOL.md`, `CAPABILITY_INVENTORY.md`.
+Affected surfaces: `service/stardust/hub/{mod,runs,tests}.rs`,
+`ops/stardust_hub.rs`; Web `Service/hubNotices.ts`, `App.tsx`,
+`scripts/check-stardust-hub-protocol.mjs`; `BACKEND_PROTOCOL.md`.
 
-Path/OS compatibility check: none new; the patch read uses the existing
-Git helpers.
+Path/OS compatibility check: none.
 
 Startup sync plan: deploy after verification.
 
-Rollback/follow-up risks: an "always" grant on `hub_answer` lets the
-assistant approve worker permission requests itself, and one on
-`hub_merge` lets it write the user's repository; the settings say so and
-grants stay revocable. Runs outlive the answer that started them; step 7
-announces their progress.
+Rollback/follow-up risks: a notice shown while another system notice is up
+replaces it (both are short-lived); a hidden companion window shows
+nothing, and the Hub view stays the full record.
 
 Result (2026-10-07):
 
-- Changed: as designed. The patch read shares the snapshot's temporary
-  index staging (`stage_everything`) and reads bytes, so other encodings
-  come back lossily instead of failing. `hub_read_task` drops its oldest
-  transcript entries when a result would pass 60 KiB. A dangling
-  `cfg(debug_assertions)` left in `ops/mod.rs` by the Code removal is gone.
-- Verified: 716 `elaina-core` tests (new: a task taken from creation to
-  merge through the tools, refused arguments, a clipped patch and a
-  bounded task read, tool schemas and the preset); chat protocol check;
-  chat (new: hub section, catalog names on cards, the preset assistant),
-  resources, hub and workbench suites; Web build with all gates; knip;
-  `cargo check --workspace --tests`; deploy; the smoke (`ok: true`,
-  `hub_conductor`: 7 calls, approvals once, always, once, merged).
+- Changed: as designed; `HubService::emit_notice` names the task and run,
+  and the check after a settled turn is the only announced one.
+- Verified: 717 `elaina-core` tests (new: a request, a review with one of
+  two checks passing and a failure announced; a user recheck and a cancel
+  silent); the hub protocol check (parsing, wording, a queue that drops the
+  oldest waiting text and stops when disposed); Web build with all gates;
+  hub, Lumos UI and chat suites; knip; `cargo check --workspace --tests`;
+  deploy; the smoke (`ok: true`; the hub part received three requests and
+  three reviews, none failed or lagged).
 - Problems: none.
-- Remaining: the conductor's behavior with a real model is unverified;
-  runs still need the user to ask for progress until step 7.
+- Remaining: the companion window itself is not rendered with a notice in
+  any automated check (its notice display predates this step); how the
+  wording reads on the desktop is for the user to judge.
 - Startup sync result: deployed.
-- Commit: `feat(workbench): offer the Coding Hub as chat tools`.
+- Commit: `feat(workbench): announce Coding Hub moments on the companion`.
 
 ## Friction Log
 

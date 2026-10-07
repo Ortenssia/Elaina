@@ -97,4 +97,39 @@ assert.deepEqual(writes.map((c) => c.payload), [
   { action: "stardust_hub_worker_uninstall", plugin_id: "codex" },
   { action: "stardust_hub_worker_probe", plugin_id: "codex" },
 ], "Hub commands must carry exact flat payloads, the raw goal and follow-up text");
-console.log("Stardust hub protocol passed: owned events, transcript merging, delta reconciliation and exact hub commands");
+// Companion notices: the hub's own moments, worded and announced one at a time.
+const notices = load("../src/Service/hubNotices.ts");
+const notice = (fields, extra = {}) => ({ ...envelope({ event: "hub_notice",
+  notice: { taskId: "task", taskTitle: "Fix  the\nparser", runId: "run", attempt: 1, ...fields } }), ...extra });
+const words = (fields) => notices.hubNoticeText(notices.parseHubNotice(notice(fields)));
+assert.equal(words({ kind: "needs_input", request: "Write src/lib.rs" }), "编码任务「Fix the parser」在等你回答：Write src/lib.rs");
+assert.equal(words({ kind: "review", checked: true, files: 2, passed: 1, failed: 1 }),
+  "编码任务「Fix the parser」的这一轮完成了，改动了 2 个文件，验收有 1/2 项没有通过，等你审阅。");
+assert.equal(words({ kind: "review", checked: true, files: 0, passed: 2, failed: 0 }),
+  "编码任务「Fix the parser」的这一轮完成了，没有改动文件，验收 2 项全部通过，等你审阅。");
+assert.equal(words({ kind: "review", checked: true, files: null, passed: 0, failed: 0 }), "编码任务「Fix the parser」的这一轮完成了，等你审阅。");
+assert.equal(words({ kind: "review", checked: false, files: null, passed: 0, failed: 0 }),
+  "编码任务「Fix the parser」的这一轮完成了，但检查没有完成，请到编码中枢看看。");
+assert.equal(words({ kind: "failed", error: "错".repeat(90) }), `编码任务「Fix the parser」的运行失败了：${"错".repeat(80)}…`);
+for (const [name, bad] of [
+  ["source", notice({ kind: "failed", error: "x" }, { source: "service.stardust.chat" })],
+  ["event", { ...notice({ kind: "failed", error: "x" }), payload: { ...notice({ kind: "failed", error: "x" }).payload, event: "hub_run" } }],
+  ["kind", notice({ kind: "done" })],
+  ["attempt", notice({ kind: "failed", error: "x", attempt: -1 })],
+  ["counts", notice({ kind: "review", checked: true, files: "2", passed: 1, failed: 0 })],
+  ["request", notice({ kind: "needs_input" })],
+]) assert.equal(notices.parseHubNotice(bad), null, `${name} was trusted`);
+const announced = [];
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const queue = notices.createNoticeQueue((text, ms) => announced.push([text, ms]), 20, 2);
+for (const text of ["a", "b", "c", "d"]) queue.push(text);
+assert.deepEqual(announced, [["a", 20]], "The first notice shows at once");
+await pause(150);
+assert.deepEqual(announced.map(([text]) => text), ["a", "c", "d"], "Later notices follow in order; the oldest waiting one is dropped");
+queue.push("e");
+assert.equal(announced.at(-1)[0], "e", "An idle queue shows at once");
+queue.push("x");
+queue.dispose();
+await pause(80);
+assert.equal(announced.at(-1)[0], "e", "A disposed queue shows nothing more");
+console.log("Stardust hub protocol passed: owned events, transcript merging, delta reconciliation, exact hub commands and companion notices");
