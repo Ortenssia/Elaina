@@ -104,10 +104,6 @@ async fn git_scope_is_exact_and_hooks_are_off() {
     let args: Vec<_> = command.as_std().get_args().collect();
     assert!(args[1].to_string_lossy().starts_with("core.hooksPath="));
     assert_eq!(args[3], OsStr::new(&format!("safe.directory={exact}")));
-    let env =
-        scoped_git_environment(&fixture.root.join("native-control"), &fixture.source).unwrap();
-    assert_eq!(env["GIT_CONFIG_VALUE_0"], exact);
-    assert!(std::fs::read(&env["GIT_CONFIG_GLOBAL"]).unwrap().is_empty());
     let user = GitArea {
         user_config: true,
         ..fixture.area.clone()

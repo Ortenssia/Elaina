@@ -3,7 +3,6 @@
 use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
 use crate::interface::ActivityStore;
-use crate::service::stardust::code::StardustCodeService;
 use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
 use crate::service::stardust::hub::HubService;
@@ -21,7 +20,6 @@ pub struct StardustPlatform {
     workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
     resources: OnceLock<std::result::Result<Arc<StardustResourcesService>, String>>,
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
-    code: OnceLock<std::result::Result<Arc<StardustCodeService>, String>>,
     mcp: OnceLock<std::result::Result<Arc<McpService>, String>>,
     hub: OnceLock<std::result::Result<Arc<HubService>, String>>,
 }
@@ -39,7 +37,6 @@ impl StardustPlatform {
             workbench_chat: OnceLock::new(),
             resources: OnceLock::new(),
             drawing: OnceLock::new(),
-            code: OnceLock::new(),
             mcp: OnceLock::new(),
             hub: OnceLock::new(),
         }
@@ -146,21 +143,6 @@ impl StardustPlatform {
                 "Stardust 绘图存储不可用：{error}"
             ))),
             None => Err(crate::AppError::Other("Stardust 绘图尚未初始化".into())),
-        }
-    }
-    pub(crate) fn compose_code(&self, service: crate::Result<Arc<StardustCodeService>>) {
-        if let Err(error) = &service {
-            tracing::error!("Stardust Code is unavailable: {error}");
-        }
-        let _ = self.code.set(service.map_err(|error| error.to_string()));
-    }
-    pub fn code(&self) -> crate::Result<Arc<StardustCodeService>> {
-        match self.code.get() {
-            Some(Ok(service)) => Ok(service.clone()),
-            Some(Err(error)) => Err(crate::AppError::Other(format!(
-                "Stardust 编程存储不可用：{error}"
-            ))),
-            None => Err(crate::AppError::Other("Stardust 编程尚未初始化".into())),
         }
     }
 }

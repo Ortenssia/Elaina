@@ -92,9 +92,6 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_drawing_write(action, command).await {
             return result;
         }
-        if let Some(result) = self.dispatch_code_write(action, command).await {
-            return result;
-        }
         if let Some(result) = self.dispatch_social_account_write(action, command).await {
             return result;
         }

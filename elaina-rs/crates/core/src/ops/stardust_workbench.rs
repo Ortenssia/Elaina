@@ -471,28 +471,6 @@ async fn approval_answers(runtime: &AppRuntime, server: &mut Server) -> Result<(
     .await?;
     allow_tools(runtime, &[]).await
 }
-pub(super) async fn rejected(runtime: &AppRuntime, path: &Path, payload: Value) -> Result<()> {
-    let before = std::fs::read(path)?;
-    let result = runtime
-        .dispatch(
-            AppCommand::new(
-                crate::interface::new_protocol_id("chat-reject"),
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(payload),
-        )
-        .await;
-    require(
-        result.map(|r| !r.ok).unwrap_or(true),
-        "invalid send succeeded",
-    )?;
-    require(
-        std::fs::read(path)? == before,
-        "rejected send mutated stored history",
-    )
-}
 
 /// Every stored chat topic, for "a rejected command changed nothing" checks.
 pub(super) fn stored_chat(runtime: &AppRuntime) -> Result<Value> {

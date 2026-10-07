@@ -74,8 +74,7 @@ pub fn run() -> i32 {
         let handle = app.handle().clone();
         let reported_outcome = reported_outcome.clone();
         tauri::async_runtime::spawn(async move {
-            let seconds = if std::env::var_os("ELAINA_CODE_HARNESS_FIXTURE_ROOT").is_some() { 600 } else { 60 };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(seconds), elaina_core::ops::reliability::run(true)).await;
+            let result = tokio::time::timeout(std::time::Duration::from_secs(60), elaina_core::ops::reliability::run(true)).await;
             let (code, report) = match result {
                 Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"native_stardust_frame":native_frame,"core":core})),
                 Ok(Err(error)) => (1, serde_json::json!({"ok":false,"error":error.to_string()})),

@@ -52,7 +52,6 @@ Data/Logs/
 Data/Runtime/
 # Managed coding worker installations (pinned npm packages, about 1.3 GB).
 Plugins/HubWorkers/
-Plugins/StardustCoding/
 Data/Models/
 Config/elaina_memory.db
 Config/agent_memory.db

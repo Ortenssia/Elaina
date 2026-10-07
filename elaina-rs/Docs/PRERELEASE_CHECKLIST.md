@@ -20,8 +20,7 @@ Steps for cutting product release `X.Y.Z`. The version rules are in
 
 5. Build and deploy with `pwsh -File scripts/deploy-debug.ps1`, then run the
    exact Startup artifact with `--reliability-smoke` and confirm `ok: true`.
-   The smoke needs `ELAINA_DATABASE_URL` and `ELAINA_CODE_HARNESS_FIXTURE_ROOT`
-   in its environment.
+   The smoke needs `ELAINA_DATABASE_URL` in its environment.
 6. Move completed one-off records from `programs/` to `archive/` and update
    [archive/README.md](./archive/README.md) and [STATUS.md](./STATUS.md).
 7. Build a release artifact only when the user explicitly asks for one.

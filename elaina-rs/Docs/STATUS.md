@@ -97,9 +97,9 @@ Open items from archived plans that are not on the current route.
   the Playwright checks share `Web/scripts/lib/playwright-browser.mjs`.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
-- The reliability smoke's DeepSeek harness acceptance intermittently exceeds
-  its 45-second `initialize` handshake; rerun before suspecting a change. The
-  adapter is removed in Workbench 0.6.
+- Headless Edge prints no DOM while its own update waits for a restart; run
+  the rendered checks with `ELAINA_TEST_BROWSER` set to another Chromium
+  build (for example the installed Chrome).
 
 ## History
 

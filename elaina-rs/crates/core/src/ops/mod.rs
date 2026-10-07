@@ -38,7 +38,6 @@ pub mod stardust_resources;
 pub mod stardust_drawing;
 
 #[cfg(debug_assertions)]
-pub mod stardust_code;
 
 #[cfg(debug_assertions)]
 mod stardust_hub;

@@ -83,9 +83,6 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_drawing_read(scope, command) {
             return result;
         }
-        if let Some(result) = self.dispatch_code_read(scope, command) {
-            return result;
-        }
         if let Some(result) = self.dispatch_social_account_read(scope, command) {
             return result;
         }

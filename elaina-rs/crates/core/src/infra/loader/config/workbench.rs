@@ -4,7 +4,6 @@ use crate::domain::stardust::workbench::{ChatModelRoute, ChatPurpose, ChatSettin
 use crate::domain::stardust::workspaces::{
     validate_models, AssistantCatalog, DrawingWorkspaceCatalog,
 };
-use crate::interface::stardust_code::CodeModelRoute;
 use crate::interface::stardust_drawing::DrawingRoute;
 use crate::{AppError, Result};
 use serde::{Deserialize, Serialize};
@@ -15,7 +14,6 @@ pub struct StardustWorkbenchConfig {
     pub chat: StardustChatDefaults,
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
-    pub code: StardustCodeDefaults,
     pub hub: StardustHubDefaults,
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
@@ -35,10 +33,12 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             chat: StardustChatDefaults,
             translation: StardustTranslationDefaults,
             drawing: StardustDrawingDefaults,
-            /// The retired Agent workspace's defaults: accepted, never kept.
+            /// The retired Agent and Code workspaces' defaults: accepted,
+            /// never kept.
             #[serde(rename = "agent")]
             _retired_agent: serde::de::IgnoredAny,
-            code: StardustCodeDefaults,
+            #[serde(rename = "code")]
+            _retired_code: serde::de::IgnoredAny,
             hub: StardustHubDefaults,
             #[serde(default, deserialize_with = "present_catalog")]
             chat_workspaces: Option<AssistantCatalog>,
@@ -70,20 +70,11 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             chat: wire.chat,
             translation: wire.translation,
             drawing: wire.drawing,
-            code: wire.code,
             hub: wire.hub,
             legacy_chat_workspaces,
             legacy_drawing_workspaces,
         })
     }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct StardustCodeDefaults {
-    pub default_plugin_id: String,
-    pub default_model: Option<CodeModelRoute>,
-    pub default_reasoning: Option<String>,
 }
 
 /// How many Coding Hub runs work at once, and how long one turn may take.
@@ -174,31 +165,6 @@ impl StardustWorkbenchConfig {
     pub fn validate(&self) -> Result<()> {
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
-        if !self.code.default_plugin_id.is_empty()
-            && (self.code.default_plugin_id.len() > 128
-                || !self
-                    .code
-                    .default_plugin_id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')))
-        {
-            return Err(AppError::Config("无效的编程插件默认标识".into()));
-        }
-        if let Some(route) = &self.code.default_model {
-            validate_models(&[ChatModelRoute {
-                provider: route.provider.clone(),
-                model: route.model.clone(),
-                thinking_mode: None,
-            }])?;
-        }
-        if self.code.default_reasoning.as_deref().is_some_and(|value| {
-            value.is_empty()
-                || value.len() > 64
-                || value != value.trim()
-                || value.chars().any(char::is_control)
-        }) {
-            return Err(AppError::Config("无效的编程默认推理选项".into()));
-        }
         if let Some(route) = &self.drawing.default_model {
             if route.provider.is_empty()
                 || route.provider != route.provider.trim()
@@ -264,9 +230,6 @@ mod tests {
             serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
         assert_eq!(restored.chat.default_models[0].model, "chat");
         assert!(restored.drawing.default_model.is_none());
-        assert!(restored.code.default_model.is_none());
-        assert!(restored.code.default_plugin_id.is_empty());
-        assert!(restored.code.default_reasoning.is_none());
     }
 
     #[test]
@@ -298,33 +261,15 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         assert_eq!(restored.drawing.default_model.unwrap().model, "image");
         assert_eq!(restored.chat.system_prompt, config.chat.system_prompt);
-        // Settings files from before the Agent's retirement still load.
+        // Settings files from before the Agent and Code retirements still
+        // load, and neither section is written back.
         let retired: StardustWorkbenchConfig = serde_json::from_value(serde_json::json!({
-            "agent": {"defaultModel": {"provider": "fixture", "model": "agent"}}
+            "agent": {"defaultModel": {"provider": "fixture", "model": "agent"}},
+            "code": {"defaultPluginId": "pi", "defaultModel": {"provider": "fixture", "model": "code"}, "defaultReasoning": "high"}
         }))
         .unwrap();
-        assert!(serde_json::to_value(retired)
-            .unwrap()
-            .get("agent")
-            .is_none());
-        config.code.default_model = Some(CodeModelRoute {
-            provider: "fixture".into(),
-            model: "code".into(),
-        });
-        config.code.default_plugin_id = "pi".into();
-        config.code.default_reasoning = Some("high".into());
-        config.validate().unwrap();
-        let code_snapshot: StardustWorkbenchConfig =
-            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-        assert_eq!(code_snapshot.code.default_model.unwrap().model, "code");
-        assert_eq!(
-            code_snapshot.code.default_reasoning.as_deref(),
-            Some("high")
-        );
-        assert_eq!(code_snapshot.chat.system_prompt, "  exact prompt\n");
-        config.code.default_plugin_id = "../plugin".into();
-        assert!(config.validate().is_err());
-        config.code.default_plugin_id = "pi".into();
+        let written = serde_json::to_value(retired).unwrap();
+        assert!(written.get("agent").is_none() && written.get("code").is_none());
         config.drawing.default_model.as_mut().unwrap().model = " invalid ".into();
         assert!(config.validate().is_err());
     }

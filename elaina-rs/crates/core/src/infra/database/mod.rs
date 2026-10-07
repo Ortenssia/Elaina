@@ -1,7 +1,6 @@
 pub mod agent_memory;
 pub mod handbook;
 pub mod json_conversation;
-pub mod json_stardust_code;
 pub mod models;
 pub mod postgres;
 pub mod postgres_activity;

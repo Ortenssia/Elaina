@@ -11,7 +11,6 @@ use super::{
 };
 use anyhow::{anyhow, bail, Context, Result};
 use std::{
-    collections::BTreeMap,
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -74,7 +73,7 @@ pub enum MergeOutcome {
     NothingToMerge,
 }
 
-pub fn checked_id(id: &str) -> Result<()> {
+fn checked_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
         || id == "."
@@ -88,7 +87,7 @@ pub fn checked_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn exact_git_directory(directory: &Path) -> Result<String> {
+fn exact_git_directory(directory: &Path) -> Result<String> {
     let canonical = directory.canonicalize()?;
     if !canonical.is_dir() || canonical.file_name() == Some(OsStr::new("*")) {
         bail!("Git trust requires an exact directory without a wildcard final component");
@@ -103,19 +102,8 @@ pub fn exact_git_directory(directory: &Path) -> Result<String> {
     Ok(value.to_owned())
 }
 
-pub fn scoped_git_environment(
-    control: &Path,
-    directory: &Path,
-) -> Result<BTreeMap<String, String>> {
-    let mut env = isolated_git_environment(control)?;
-    env.insert("GIT_CONFIG_COUNT".into(), "1".into());
-    env.insert("GIT_CONFIG_KEY_0".into(), "safe.directory".into());
-    env.insert("GIT_CONFIG_VALUE_0".into(), exact_git_directory(directory)?);
-    Ok(env)
-}
-
 /// A Git command in `directory`, trusting it alone, with hooks disabled.
-pub fn git_command(area: &GitArea, directory: &Path) -> Result<Command> {
+fn git_command(area: &GitArea, directory: &Path) -> Result<Command> {
     let exact = exact_git_directory(directory)?;
     std::fs::create_dir_all(area.control.join("hooks"))?;
     let mut command = Command::new("git");

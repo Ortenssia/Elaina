@@ -624,7 +624,7 @@ Rollback/follow-up risks:
 
 ### 0.6 Step 5: Hub View
 
-Status: in progress (2026-10-07).
+Status: done (2026-10-07).
 
 Scope: the Hub view replaces the Code workspace in 魔女工坊, then the Code
 workspace is deleted, DeepSeek Harness included.
@@ -678,18 +678,29 @@ Startup sync plan: deploy after (a) and (b).
 Rollback/follow-up risks: the Code workspace's sessions are not migrated
 (its live store is empty); real agents are exercised only in daily use.
 
-Progress (a), 2026-10-07: the Hub view, client and suites landed and the Web
-Code files are gone. `hub_run_text` now carries the row's full UTF-16
-length: the view appends a delta only when it lines up and rereads the
-transcript otherwise; task events refresh the open task's status at once.
-Verified: Web build with all gates, `check:stardust-hub` (15 checks), the
-workbench, chat and drawing suites, knip with no hub findings, `cargo
-check --workspace --tests`, 745 `elaina-core` tests, deploy, smoke `ok`.
-Headless Edge prints no DOM while its own update is pending, so the
-rendered suites ran with `ELAINA_TEST_BROWSER` set to the installed Chrome.
-Startup synced. Commit: `feat(workbench): add the Coding Hub view`.
+Result (2026-10-07):
 
-Result: pending (b).
+- (a) The Hub view, client and suites replace the Web Code files.
+  `hub_run_text` carries the row's full UTF-16 length; the view appends a
+  delta only when it lines up and rereads otherwise. Task events refresh
+  the open task's status at once.
+- (b) The backend Code workspace, DeepSeek Harness included, is deleted;
+  `workbench.code` is accepted and never written back. Code-only leftovers
+  went with it: `scoped_git_environment`, the smoke's `rejected` helper,
+  the `Plugins/StardustCoding/` ignore rule and the fixture root variable
+  (the smoke timeout is a fixed 60 s again; the run takes 23 s). The
+  retirement guard covers the removed files, symbols and gate.
+- Verified: Web build with all gates, `check:stardust-hub` (15 checks),
+  workbench and chat suites, knip with no hub or Code findings, `cargo
+  check --workspace --tests` with a warning-free library, 713 `elaina-core`
+  tests (the 32 Code tests left with the module), deploy, smoke `ok`.
+- Problems: headless Edge prints no DOM while its update is pending, so
+  the rendered suites ran with `ELAINA_TEST_BROWSER` set to the installed
+  Chrome (noted in `STATUS.md`).
+- Remaining: the empty `Data/Runtime/Stardust/code` directory stays for
+  the user to delete; real agents are exercised only in daily use.
+- Startup synced after (a) and (b). Commits: `feat(workbench): add the
+  Coding Hub view`, `refactor(workbench): remove the Code workspace`.
 
 ## Friction Log
 
