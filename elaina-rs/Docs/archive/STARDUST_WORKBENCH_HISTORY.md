@@ -3706,3 +3706,161 @@ Result (2026-10-08):
 - Startup sync result: deployed after (a) and (b).
 - Commits: `feat(knowledge): show the semantic index in the knowledge
   view`, `feat(knowledge): open cited sources from answers`.
+
+### 0.7 Plan: Knowledge
+
+Status: complete (2026-10-08; planned 2026-10-07, release deferred by the
+user).
+
+Baseline (inspected 2026-10-07):
+
+- Materials (0.3 step 4): immutable resource revisions, their text in
+  `workbench_resource_chunks` (1024-character chunks with page and line
+  ranges, a lowercased `search_text` with a trigram index), knowledge bases
+  whose revisions pin member revisions. Search is keyword only: trigram
+  candidates (at most 8192, otherwise the query fails), then term frequency
+  times rarity in `resources/resolver.rs`. Chat context, the
+  `stardust_search_knowledge` tool and `stardust_knowledge_search` share it;
+  snapshots record `retrievalMode: keyword`.
+- The embedder: `service/memory/local_e5.rs` runs
+  `intfloat/multilingual-e5-small` (384 dimensions) in a demand-loaded Python
+  worker with idle release and retry backoff; Lumos memory owns the only
+  instance, adds the `query: `/`passage: ` prefixes itself and caches
+  vectors in its own `embedding_cache`. The model is installed under
+  `Data/Models/Embeddings` (473 MB). Workbench tables must not reference
+  Lumos tables, and Stardust services must not depend on Lumos services.
+- Citations: excerpts carry `citationId` and the model is told to cite
+  them; answers show a collapsed 引用快照 under the input. The chat view has
+  a right panel (参数面板) with models, languages, sources and assistant
+  settings.
+
+D4 decision: the local E5 model is the only knowledge embedder in 0.7.
+Provider embeddings would send whole documents to the provider; they move
+to the backlog, one adapter behind the port below. With one embedder there
+is no selection UI; the embedder identity on every vector still drives
+reindexing when the model or its prefixes change.
+
+Design decisions:
+
+- An embedder port (`interface/embedding.rs`: identity, query and passage
+  roles, batch embedding). The E5 worker moves to `infra/embedding` as is
+  and one instance serves both Lumos memory and the Workbench, so the model
+  loads once; Lumos keeps its prefixes, cache and lore index unchanged.
+- Vectors live in `workbench_chunk_embeddings` (chunk key, embedder
+  identity, `REAL[]`), computed once per immutable chunk: they are the
+  Workbench's embedding cache. Only chunks of current knowledge-base
+  members are indexed.
+- Background indexing in the resources service: small passage batches
+  (the worker bounds each request to 10 s), progress and failure per
+  knowledge base as events and a status scope, retry, and cleanup of other
+  identities' vectors once a pass completes.
+- Hybrid retrieval: the keyword ranking and a cosine ranking over indexed
+  member chunks fused with reciprocal rank fusion (k = 60). The query
+  vector waits briefly; an embedder that is loading or failed gives
+  keyword results, reported as such with the indexed share. A keyword
+  match set over its cap no longer fails a hybrid search.
+- Citations: `[citationId]` markers in answers become chips; a chip opens a
+  source preview (the excerpt in its surrounding lines of the pinned
+  revision) in the right panel. No new document formats.
+
+Steps (each: plan record, verify, update the record, commit; deploy and the
+smoke after every step that changes the app):
+
+1. **Shared embedder.** The port, the E5 adapter moved to `infra/embedding`
+   with its tests, one instance composed for Lumos and the Workbench, and
+   a deterministic fixture embedder (debug and tests) for the smoke.
+2. **Chunk vectors.** Migration 0018 and repository: pending member chunks
+   per embedder, storing vectors, member vectors for ranking, coverage
+   counts, cleanup.
+3. **Background indexing.** The indexer, triggers (start, knowledge-base
+   create and update), events, the status scope and the retry action.
+4. **Hybrid retrieval.** Query embedding with fallback, cosine ranking with
+   a bounded vector cache, fusion, the result's mode and coverage, used by
+   chat context, the tool and the search scope; an ignored test with the
+   real model on a small Chinese and Japanese paraphrase fixture.
+5. **Knowledge view and citations.** Index progress, failure and retry in
+   the resources workspace; snapshot wording; citation chips and the
+   right-panel preview.
+6. **Acceptance.** Every 0.7 bullet with evidence; status docs.
+
+Verification: `cargo check --workspace --tests`; focused `elaina-core`
+tests (repository on isolated schemas, indexer and fusion with the fixture
+embedder, unchanged Lumos memory tests, the real-model test run explicitly
+in step 4); Web build with all gates; the resources and chat suites; deploy;
+the smoke with the fixture embedder through the runtime path (indexing,
+progress events, hybrid results). Automated checks never load the real
+model unless asked to.
+
+Rollback/follow-up risks:
+
+- Indexing competes with Lumos for the one E5 worker; batches stay small so
+  a Lumos query waits at most one batch.
+- Indexing a large knowledge base takes minutes of CPU on first use; the
+  view shows progress and search stays keyword-only meanwhile.
+- Vectors take about 1.5 KB per chunk; other identities' vectors are
+  removed once a new pass completes.
+- Migration 0018 only adds a table; an older executable ignores it.
+
+### 0.7 Step 6: Acceptance
+
+Status: done (2026-10-08).
+
+Scope: a pass over every 0.7 bullet (the phase and the 0.7 plan) with
+current evidence, the gaps named, and the status docs.
+
+Baseline: steps 1–5 are complete (records in the history file). The
+roadmap status line and `STATUS.md` still call 0.7 next. This file passed
+its 800-line cap during 0.7; the step records moved to the history file
+before this step.
+
+Design:
+
+- Re-run the whole verification once on the final tree: `cargo check
+  --workspace --tests`, all `elaina-core` tests, the Web build with all
+  gates, every Workbench suite, `check:lumos-ui`, knip, deploy and the
+  smoke; the real-model hybrid test once more, explicitly.
+- Record each bullet with its evidence or the decision that replaced it,
+  and the gaps.
+- Roadmap status line and `STATUS.md`: 0.3–0.7 done on main, releases
+  deferred; next: 0.8 Polish. No version change.
+
+Verification: the commands above; the docs link check.
+
+Affected surfaces: this roadmap, `Docs/STATUS.md`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy the final tree before the smoke.
+
+Rollback/follow-up risks: none beyond those recorded by steps 1–5.
+
+Result (2026-10-08):
+
+- Hybrid retrieval: the keyword ranking (trigram candidates) and local E5
+  vectors fused by reciprocal rank fusion (k = 60, 40 each); one E5
+  worker shared with Lumos behind `TextEmbedder`; per-chunk vectors keyed
+  by embedder identity are the Workbench's embedding cache; chat context,
+  the tool and the scope all use it (steps 1, 2, 4; the real-model test
+  across Chinese, Japanese and English; the smoke's `hybrid` search).
+- Background indexing with progress, loading, an unavailable model with
+  its reason and retry, and reindexing when the embedder identity changes
+  (steps 3 and 5 (a); the smoke's `background_knowledge_index`; the
+  resources suite).
+- Citations open a source preview in the right panel (step 5 (b); the
+  chat suite); no new document formats.
+- Decisions: D4 (local E5 only, provider embeddings in the backlog);
+  vectors stored as `f32` bytes after the measurement (0.70 s for 8,500
+  chunks in the debug build), so no vector cache.
+- Gaps: the real model indexes only in daily use (the smoke uses the
+  fixture embedder); the first search after start may be keyword-only
+  while the model loads; fusion keeps a stopword-only keyword match's
+  rank; plain-text chips have no rendered check; the live database
+  migrates through 0019 at the next start and the indexer refills it.
+- Changed here: the 0.7 step records moved to the history file (this file
+  had passed its cap); status docs.
+- Verified: `cargo check --workspace --tests` (warning-free library); 725
+  `elaina-core` tests; the real-model test (83 s); Web build with all
+  gates; chat, resources, drawing, hub, workbench, Lumos UI and provider
+  setup suites; knip at its baseline; deploy; the smoke (`ok: true`, 24 s).
+- Startup sync result: deployed. Commit: `chore(knowledge): accept 0.7
+  knowledge`.

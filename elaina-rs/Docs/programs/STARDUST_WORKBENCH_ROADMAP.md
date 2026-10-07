@@ -396,7 +396,7 @@ the D3 decision are in the [0.6 plan record](../archive/STARDUST_WORKBENCH_HISTO
   when a real workflow needs them.
 
 Steps, verification and the D4 decision are in the
-[0.7 plan record](#07-plan-knowledge):
+[0.7 plan record](../archive/STARDUST_WORKBENCH_HISTORY.md#07-plan-knowledge):
 
 1. Shared embedder.
 2. Chunk vectors.
@@ -413,6 +413,17 @@ Steps, verification and the D4 decision are in the
 - Backup and restore: export Workbench tables and referenced blobs to one
   archive, with an optional schedule; verify by restoring into an empty
   database.
+
+Steps and the D5 and D6 decisions are in the
+[0.8 plan record](#08-plan-polish):
+
+1. Backup archive.
+2. Restore into an empty Workbench.
+3. Backup schedule and settings.
+4. Global shortcut helper.
+5. Quick-ask window.
+6. Refinements from the friction log.
+7. Acceptance.
 
 ### 1.0.0 — Daily-use acceptance
 
@@ -471,6 +482,12 @@ Steps, verification and the D4 decision are in the
   (native ACP); other ACP agents are custom plugins.
 - **D4 — Knowledge embedders**: resolved 2026-10-07 in the 0.7 plan: the
   local E5 model only; provider embeddings are in the backlog.
+- **D5 — Quick ask**: resolved 2026-10-08 in the 0.8 plan: a small window
+  on a configurable shortcut (default Ctrl+Shift+Space) that asks one
+  chosen assistant and keeps each question as a topic.
+- **D6 — Backup scope**: resolved 2026-10-08 in the 0.8 plan: every
+  Workbench table except derived vectors, plus the registered blobs;
+  restore only into an empty Workbench of the same schema.
 
 ## Post-1.0 Backlog
 
@@ -488,165 +505,95 @@ Steps, verification and the D4 decision are in the
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
 when this file nears its 800-line cap; all 0.3–0.6 records, the 0.4
-follow-ups and the 0.7 step records are there.
+follow-ups and the 0.7 plan and step records are there.
 
-### 0.7 Plan: Knowledge
+### 0.8 Plan: Polish
 
-Status: complete (2026-10-08; planned 2026-10-07, release deferred by the
-user).
+Status: planned (2026-10-08); 0.3–0.7 are complete on main, releases
+deferred by the user.
 
-Baseline (inspected 2026-10-07):
+Baseline (inspected 2026-10-08):
 
-- Materials (0.3 step 4): immutable resource revisions, their text in
-  `workbench_resource_chunks` (1024-character chunks with page and line
-  ranges, a lowercased `search_text` with a trigram index), knowledge bases
-  whose revisions pin member revisions. Search is keyword only: trigram
-  candidates (at most 8192, otherwise the query fails), then term frequency
-  times rarity in `resources/resolver.rs`. Chat context, the
-  `stardust_search_knowledge` tool and `stardust_knowledge_search` share it;
-  snapshots record `retrievalMode: keyword`.
-- The embedder: `service/memory/local_e5.rs` runs
-  `intfloat/multilingual-e5-small` (384 dimensions) in a demand-loaded Python
-  worker with idle release and retry backoff; Lumos memory owns the only
-  instance, adds the `query: `/`passage: ` prefixes itself and caches
-  vectors in its own `embedding_cache`. The model is installed under
-  `Data/Models/Embeddings` (473 MB). Workbench tables must not reference
-  Lumos tables, and Stardust services must not depend on Lumos services.
-- Citations: excerpts carry `citationId` and the model is told to cite
-  them; answers show a collapsed 引用快照 under the input. The chat view has
-  a right panel (参数面板) with models, languages, sources and assistant
-  settings.
+- Workbench data is 21 `workbench_` tables in PostgreSQL plus files in the
+  content-addressed blob store (`Data/Runtime/Stardust/blobs/`), each live
+  file registered in `workbench_blobs`. Nothing exports or restores them;
+  the importers only read legacy JSON. The `zip` and `flate2` crates are
+  already dependencies. Assistant tool grants live in `security_grants`,
+  outside the Workbench tables.
+- Global shortcuts: `tauri-plugin-global-shortcut` registers only the
+  companion's Ctrl+Space in `companion_shortcuts.rs`, whose plugin handler
+  serves that one shortcut and reports `supported` or `unsupported`.
+  Managed windows are `settings`, `platform` and `provider_setup`.
+- The friction log is empty: no refinement has been reported from daily
+  use yet.
 
-D4 decision: the local E5 model is the only knowledge embedder in 0.7.
-Provider embeddings would send whole documents to the provider; they move
-to the backlog, one adapter behind the port below. With one embedder there
-is no selection UI; the embedder identity on every vector still drives
-reindexing when the model or its prefixes change.
+D5 decision (quick ask): a small frameless window on a configurable global
+shortcut (default Ctrl+Shift+Space; Alt+Space belongs to Windows and
+Ctrl+Space to the companion). It asks one chosen assistant with that
+assistant's default models; each question becomes a topic under it, so
+the answer can be continued in the Workbench, and the window offers to
+open it there. Esc hides the window.
+
+D6 decision (backup scope): an archive holds every `workbench_` table
+except `workbench_chunk_embeddings` (derived; the indexer refills it) and
+the registered blob files, with a manifest of the app version, migration
+ids, row counts and blob hashes. Restore loads an archive only into an
+empty Workbench whose migration ids equal the archive's; anything else is
+refused with the reason, so a restore can never merge into or overwrite
+data. Tool grants are not included (they are granted again on use).
 
 Design decisions:
 
-- An embedder port (`interface/embedding.rs`: identity, query and passage
-  roles, batch embedding). The E5 worker moves to `infra/embedding` as is
-  and one instance serves both Lumos memory and the Workbench, so the model
-  loads once; Lumos keeps its prefixes, cache and lore index unchanged.
-- Vectors live in `workbench_chunk_embeddings` (chunk key, embedder
-  identity, `REAL[]`), computed once per immutable chunk: they are the
-  Workbench's embedding cache. Only chunks of current knowledge-base
-  members are indexed.
-- Background indexing in the resources service: small passage batches
-  (the worker bounds each request to 10 s), progress and failure per
-  knowledge base as events and a status scope, retry, and cleanup of other
-  identities' vectors once a pass completes.
-- Hybrid retrieval: the keyword ranking and a cosine ranking over indexed
-  member chunks fused with reciprocal rank fusion (k = 60). The query
-  vector waits briefly; an embedder that is loading or failed gives
-  keyword results, reported as such with the indexed share. A keyword
-  match set over its cap no longer fails a hybrid search.
-- Citations: `[citationId]` markers in answers become chips; a chip opens a
-  source preview (the excerpt in its surrounding lines of the pinned
-  revision) in the right panel. No new document formats.
+- Table rows travel as `row_to_json` lines and return through
+  `json_populate_record`, so column types round-trip without per-table
+  code; restore orders tables by their foreign keys, read from the
+  catalog, inside one transaction, and writes blob files before it
+  commits.
+- The schedule (off, daily, weekly), the directory and how many archives
+  to keep are Workbench settings; a runtime task makes a due backup at
+  start and then hourly checks, and prunes older archives it made.
+- A platform helper owns global shortcuts: several named shortcuts behind
+  the one plugin handler, each with its own status (registered, in use by
+  another program, unsupported); the companion moves onto it.
+- The quick-ask window is a managed window (`quick_ask`) built from the
+  existing chat client; it streams the answer like the chat view.
 
 Steps (each: plan record, verify, update the record, commit; deploy and the
 smoke after every step that changes the app):
 
-1. **Shared embedder.** The port, the E5 adapter moved to `infra/embedding`
-   with its tests, one instance composed for Lumos and the Workbench, and
-   a deterministic fixture embedder (debug and tests) for the smoke.
-2. **Chunk vectors.** Migration 0018 and repository: pending member chunks
-   per embedder, storing vectors, member vectors for ranking, coverage
-   counts, cleanup.
-3. **Background indexing.** The indexer, triggers (start, knowledge-base
-   create and update), events, the status scope and the retry action.
-4. **Hybrid retrieval.** Query embedding with fallback, cosine ranking with
-   a bounded vector cache, fusion, the result's mode and coverage, used by
-   chat context, the tool and the search scope; an ignored test with the
-   real model on a small Chinese and Japanese paraphrase fixture.
-5. **Knowledge view and citations.** Index progress, failure and retry in
-   the resources workspace; snapshot wording; citation chips and the
-   right-panel preview.
-6. **Acceptance.** Every 0.7 bullet with evidence; status docs.
+1. **Backup archive.** The export (manifest, tables, blobs) and
+   `stardust_backup_create` writing it to a chosen directory.
+2. **Restore.** `stardust_backup_restore` into an empty Workbench, with the
+   checks above and verification of counts and hashes before commit.
+3. **Schedule and settings.** The schedule task, retention and the Global
+   settings section (back up now, schedule, directory, restore with
+   confirmation).
+4. **Global shortcut helper.** The shared registry, the companion moved
+   onto it, statuses reported to the settings.
+5. **Quick-ask window.** The window, its shortcut and assistant setting,
+   streaming, open in the Workbench.
+6. **Refinements.** Translation, drawing, notes and hub items from the
+   friction log; with an empty log the step records that nothing was
+   reported.
+7. **Acceptance.** Every 0.8 bullet with evidence; status docs.
 
-Verification: `cargo check --workspace --tests`; focused `elaina-core`
-tests (repository on isolated schemas, indexer and fusion with the fixture
-embedder, unchanged Lumos memory tests, the real-model test run explicitly
-in step 4); Web build with all gates; the resources and chat suites; deploy;
-the smoke with the fixture embedder through the runtime path (indexing,
-progress events, hybrid results). Automated checks never load the real
-model unless asked to.
+Verification: core tests on isolated schemas (an archive round trip from a
+populated schema into a fresh one, compared row by row and by blob hash;
+refusals for a non-empty Workbench, another schema and a corrupted
+archive; retention); the shortcut registry's tests; Web suites for the
+backup settings and the quick-ask window against mocks; Web build with all
+gates; deploy; the smoke (a backup and a restore into a disposable schema,
+the quick-ask window's command path). Automated checks never write
+outside the disposable roots.
 
 Rollback/follow-up risks:
 
-- Indexing competes with Lumos for the one E5 worker; batches stay small so
-  a Lumos query waits at most one batch.
-- Indexing a large knowledge base takes minutes of CPU on first use; the
-  view shows progress and search stays keyword-only meanwhile.
-- Vectors take about 1.5 KB per chunk; other identities' vectors are
-  removed once a new pass completes.
-- Migration 0018 only adds a table; an older executable ignores it.
-
-### 0.7 Step 6: Acceptance
-
-Status: done (2026-10-08).
-
-Scope: a pass over every 0.7 bullet (the phase and the 0.7 plan) with
-current evidence, the gaps named, and the status docs.
-
-Baseline: steps 1–5 are complete (records in the history file). The
-roadmap status line and `STATUS.md` still call 0.7 next. This file passed
-its 800-line cap during 0.7; the step records moved to the history file
-before this step.
-
-Design:
-
-- Re-run the whole verification once on the final tree: `cargo check
-  --workspace --tests`, all `elaina-core` tests, the Web build with all
-  gates, every Workbench suite, `check:lumos-ui`, knip, deploy and the
-  smoke; the real-model hybrid test once more, explicitly.
-- Record each bullet with its evidence or the decision that replaced it,
-  and the gaps.
-- Roadmap status line and `STATUS.md`: 0.3–0.7 done on main, releases
-  deferred; next: 0.8 Polish. No version change.
-
-Verification: the commands above; the docs link check.
-
-Affected surfaces: this roadmap, `Docs/STATUS.md`.
-
-Path/OS compatibility check: none.
-
-Startup sync plan: deploy the final tree before the smoke.
-
-Rollback/follow-up risks: none beyond those recorded by steps 1–5.
-
-Result (2026-10-08):
-
-- Hybrid retrieval: the keyword ranking (trigram candidates) and local E5
-  vectors fused by reciprocal rank fusion (k = 60, 40 each); one E5
-  worker shared with Lumos behind `TextEmbedder`; per-chunk vectors keyed
-  by embedder identity are the Workbench's embedding cache; chat context,
-  the tool and the scope all use it (steps 1, 2, 4; the real-model test
-  across Chinese, Japanese and English; the smoke's `hybrid` search).
-- Background indexing with progress, loading, an unavailable model with
-  its reason and retry, and reindexing when the embedder identity changes
-  (steps 3 and 5 (a); the smoke's `background_knowledge_index`; the
-  resources suite).
-- Citations open a source preview in the right panel (step 5 (b); the
-  chat suite); no new document formats.
-- Decisions: D4 (local E5 only, provider embeddings in the backlog);
-  vectors stored as `f32` bytes after the measurement (0.70 s for 8,500
-  chunks in the debug build), so no vector cache.
-- Gaps: the real model indexes only in daily use (the smoke uses the
-  fixture embedder); the first search after start may be keyword-only
-  while the model loads; fusion keeps a stopword-only keyword match's
-  rank; plain-text chips have no rendered check; the live database
-  migrates through 0019 at the next start and the indexer refills it.
-- Changed here: the 0.7 step records moved to the history file (this file
-  had passed its cap); status docs.
-- Verified: `cargo check --workspace --tests` (warning-free library); 725
-  `elaina-core` tests; the real-model test (83 s); Web build with all
-  gates; chat, resources, drawing, hub, workbench, Lumos UI and provider
-  setup suites; knip at its baseline; deploy; the smoke (`ok: true`, 24 s).
-- Startup sync result: deployed. Commit: `chore(knowledge): accept 0.7
-  knowledge`.
+- An archive of a large library can reach the size of its blobs; the
+  settings show it and the schedule keeps a bounded number.
+- Restoring a backup from an older or newer app version is refused, not
+  migrated; restoring then means the matching version.
+- A shortcut that another program holds stays unregistered and the
+  settings say so.
 
 ## Friction Log
 
