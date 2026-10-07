@@ -237,8 +237,8 @@ one git worktree per run
 - **Companion boundary**: the desktop companion may call hub tools and announce
   hub events (done, blocked, waiting for approval). It owns no coding state.
 - **Platform**: process launch, tree termination, path conversion and shell
-  discovery stay behind explicit platform helpers (today
-  `infra/stardust_code/process.rs` and `paths.rs`), reporting `supported`,
+  discovery stay behind explicit platform helpers (`infra/hub_worker`:
+  `process.rs`, `paths.rs`, `platform.rs`), reporting `supported`,
   `degraded` or `unsupported`.
 
 ### Extension points
@@ -624,7 +624,7 @@ Rollback/follow-up risks:
 
 ### 0.6 Step 4: Hub Service And Protocol
 
-Status: in progress (2026-10-07).
+Status: complete (2026-10-07).
 
 Scope: the hub service over steps 1–3 and its settings protocol. No UI
 (step 5); the Code workspace still runs beside it.
@@ -725,7 +725,26 @@ Progress:
   (new: six service tests over a fake port, real Git and PostgreSQL,
   stable over three runs); both builds warning-free; deploy; the smoke.
 
-Result: pending.
+Result (2026-10-07):
+
+- (c) `feat(workbench): expose the Coding Hub over settings`: the hub is
+  composed with Workbench storage (recovery at startup);
+  `runtime/settings/hub.rs` serves 5 scopes and 15 actions and writes six
+  audit kinds; `BACKEND_PROTOCOL.md` 12.5 records scopes, actions, events
+  and rules; the Web settings type carries `workbench.hub`; the smoke part
+  `stardust_hub` drives this executable as a custom ACP plugin: two
+  parallel runs (allowed and denied edit), merge, nothing to merge,
+  conflict (`tracked.txt`) and two discards, with no hub branch left.
+- Problems: the Linux compatibility gate still named
+  `infra/stardust_code/process.rs`, moved in step 2; deploys since then
+  skipped the Web build (no Web change), so the gate first ran now. It now
+  checks `infra/hub_worker/process.rs` and the new shell runner.
+- Verified: `cargo check --workspace --tests`; 745 `elaina-core` tests;
+  Web build with all gates; deploy; the smoke (`ok: true`, first run).
+- Startup sync result: deployed; the live app composes the hub at start.
+- Commits: `feat(workbench): add hub worktrees, snapshots and merges`,
+  `feat(workbench): add the Coding Hub service`, `feat(workbench): expose
+  the Coding Hub over settings`.
 
 ## Friction Log
 

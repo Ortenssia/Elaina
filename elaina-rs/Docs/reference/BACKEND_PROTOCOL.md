@@ -779,6 +779,78 @@ MCP servers are a chat tool source. Definitions live in PostgreSQL
   text and 12 KiB of structured content; an `isError` result is a failed
   call; a timeout or lost connection leaves the outcome unknown.
 
+### 12.5. Stardust Coding Hub
+
+Tasks for external coding agents (worker plugins), one Git worktree per
+run, with the transcript, inbox and results in PostgreSQL.
+
+| Command | Payload | Result |
+|---|---|---|
+| `settings_read` scope `stardust_hub_tasks` | — | `[{task, status, latestRun}]`, most recently active first |
+| `settings_read` scope `stardust_hub_task` | `task_id` | `{overview, runs, inbox, liveRuns, checkingRuns}` |
+| `settings_read` scope `stardust_hub_run_events` | `run_id`, `after_seq` (0), `limit` (200, at most 500) | `[{seq, turnId, event, createdAt}]` |
+| `settings_read` scope `stardust_hub_inbox` | — | pending inbox items across runs |
+| `settings_read` scope `stardust_hub_workers` | — | the presets, then custom plugins, each `{id, name, preset, manifest, revision, choice, installation, probe, installing}` |
+| `settings_write` action `stardust_hub_task_create` | `task` | the task overview |
+| `settings_write` action `stardust_hub_task_merge` | `task_id`, `expected_revision`, `run_id` | `{outcome:"merged", commit, task}`, `{outcome:"conflicts", files}` or `{outcome:"nothing_to_merge"}` |
+| `settings_write` action `stardust_hub_task_discard` | `task_id`, `expected_revision` | the task overview |
+| `settings_write` action `stardust_hub_task_delete` | `task_id`, `expected_revision` | `{success:true}` |
+| `settings_write` action `stardust_hub_run_start` | `task_id`, `plugin_id`, `resume_of` (optional) | the queued run |
+| `settings_write` action `stardust_hub_run_cancel` | `run_id`, `expected_revision` | the run |
+| `settings_write` action `stardust_hub_run_prompt` | `run_id`, `expected_revision`, `text` | the run, running again |
+| `settings_write` action `stardust_hub_run_check` | `run_id` | the run; diff and acceptance follow as events |
+| `settings_write` action `stardust_hub_inbox_answer` | `item_id`, `expected_revision`, `answer` | the answered item |
+| `settings_write` action `stardust_hub_worker_save` | `plugin_id`, `expected_revision` (null before the first save), `choice` | the plugin |
+| `settings_write` action `stardust_hub_worker_custom_save` | `plugin_id`, `expected_revision`, `custom`, `choice` | the plugin |
+| `settings_write` action `stardust_hub_worker_delete` | `plugin_id`, `expected_revision` | `{success:true}` |
+| `settings_write` action `stardust_hub_worker_install` | `plugin_id` | the plugin, `installing: true`; the outcome follows as an event |
+| `settings_write` action `stardust_hub_worker_uninstall` | `plugin_id` | the plugin |
+| `settings_write` action `stardust_hub_worker_probe` | `plugin_id` | the plugin with its new probe |
+
+- `task` is `{title (1–200 characters), goal (1–32,000), repository (the
+  absolute root of a Git repository), baseRef (a branch to merge into),
+  acceptance (up to 8 command lines)}`. A task's `status` is derived:
+  `queued`, `running`, `needs_input`, `review`, `stopped` (cancelled or
+  interrupted, resumable), `failed`, `done` or `discarded`.
+- A run waits `queued` until fewer than `workbench.hub.maxParallelRuns`
+  (default 2) runs are starting, running or waiting. It works in
+  `Data/Runtime/Stardust/hub/worktrees/<run>` on branch
+  `stardust/hub/<run>`; `resume_of` continues an earlier run's worktree and
+  native session. Statuses: `queued`, `starting`, `running`, `waiting` (an
+  inbox item is pending), `settled`, `failed`, `cancelled`, `interrupted`.
+  A settled run keeps its worker process for `stardust_hub_run_prompt` and
+  resumes the agent's native session once the process is gone. After each
+  settled turn, `result` holds the worker's closing text, the diff
+  statistics of the whole worktree against its base, and each acceptance
+  command's exit code and output (the last 64 KiB), run in the worktree
+  through `cmd /d /s /c` or `/bin/sh -c` for at most 20 minutes. A turn may
+  take `workbench.hub.turnTimeoutMinutes` (default 60).
+- `answer` is `{optionId, text}`; only option answers are delivered. An
+  answer binds to the item's revision and the worker process that asked;
+  otherwise it fails with `WORKBENCH_HUB_STALE_ANSWER`. An answer the
+  worker could not receive leaves the item `delivery_failed`.
+- Merging squashes the run's whole worktree into one commit on the base
+  branch, authored with the user's Git identity. A checked-out base branch
+  fast-forwards its checkout, which Git refuses rather than overwrite local
+  changes; otherwise the branch moves by compare-and-swap. Hub Git commands
+  use the user's Git configuration with hooks disabled. Conflicts change
+  nothing. Done and discarded tasks remove their worktrees and branches.
+- `choice` is `{enabled, login ("own" or "provider"), route ({provider,
+  model}, exactly for a provider login), settings ({model, reasoning} as the
+  manifest offers)}`; it is checked against the plugin's manifest. `custom`
+  is `{name, manifest}` where the manifest runs one absolute ACP executable.
+  A probe detects the program (`health` `supported`, `degraded` for an
+  untested version or a custom plugin, `unsupported`) and, for ACP agents,
+  records whether an `initialize` handshake offers resume.
+- Events (`OutputDelta`, payload `owner: "stardust"`, `workspace: "hub"`):
+  `hub_task` `{task}`, `hub_run` `{run}`, `hub_run_event` `{runId, events}`,
+  `hub_run_text` `{runId, seq, turnId, delta}` (append to the text event
+  `seq`), `hub_inbox` `{item}` and `hub_worker` `{worker}`.
+- Plugin choices, installs, run starts, permission answers, merges and
+  discards are written to `security_audit_log` with kinds `hub_worker_choice`,
+  `hub_worker_install`, `hub_run_start`, `hub_permission_answer`, `hub_merge`
+  and `hub_discard`.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

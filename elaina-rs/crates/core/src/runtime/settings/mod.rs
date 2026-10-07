@@ -16,6 +16,7 @@ pub(crate) mod config;
 mod conversation;
 mod diagnostics;
 mod handbook;
+mod hub;
 mod life;
 mod mcp;
 mod memory;

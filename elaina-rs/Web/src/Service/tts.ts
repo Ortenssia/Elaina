@@ -160,11 +160,18 @@ export interface StardustCodeDefaults {
   defaultReasoning: string | null;
 }
 
+/** How many Coding Hub runs work at once, and how long one turn may take. */
+export interface StardustHubDefaults {
+  maxParallelRuns: number;
+  turnTimeoutMinutes: number;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
   code: StardustCodeDefaults;
+  hub: StardustHubDefaults;
 }
 
 export interface StardustConfig {
@@ -416,6 +423,11 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
         defaultPluginId: config.workbench?.code?.defaultPluginId ?? "",
         defaultModel: config.workbench?.code?.defaultModel ? { ...config.workbench.code.defaultModel } : null,
         defaultReasoning: config.workbench?.code?.defaultReasoning ?? null,
+      },
+      hub: {
+        ...config.workbench?.hub,
+        maxParallelRuns: config.workbench?.hub?.maxParallelRuns ?? 2,
+        turnTimeoutMinutes: config.workbench?.hub?.turnTimeoutMinutes ?? 60,
       },
     },
     promptPresets: {

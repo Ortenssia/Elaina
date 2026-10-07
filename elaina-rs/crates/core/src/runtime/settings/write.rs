@@ -83,6 +83,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_mcp_write(action, command).await {
             return result;
         }
+        if let Some(result) = self.dispatch_hub_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_resources_write(action, command).await {
             return result;
         }

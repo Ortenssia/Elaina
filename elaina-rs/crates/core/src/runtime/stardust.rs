@@ -6,6 +6,7 @@ use crate::interface::ActivityStore;
 use crate::service::stardust::code::StardustCodeService;
 use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
+use crate::service::stardust::hub::HubService;
 use crate::service::stardust::mcp::McpService;
 use crate::service::stardust::resources::StardustResourcesService;
 use crate::service::stardust::workbench::WorkbenchChatService;
@@ -22,6 +23,7 @@ pub struct StardustPlatform {
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
     code: OnceLock<std::result::Result<Arc<StardustCodeService>, String>>,
     mcp: OnceLock<std::result::Result<Arc<McpService>, String>>,
+    hub: OnceLock<std::result::Result<Arc<HubService>, String>>,
 }
 
 impl StardustPlatform {
@@ -39,6 +41,7 @@ impl StardustPlatform {
             drawing: OnceLock::new(),
             code: OnceLock::new(),
             mcp: OnceLock::new(),
+            hub: OnceLock::new(),
         }
     }
     pub fn attach_conversation_service(
@@ -96,6 +99,21 @@ impl StardustPlatform {
                 "Stardust MCP 服务不可用：{error}"
             ))),
             None => Err(crate::AppError::Other("Stardust MCP 服务尚未初始化".into())),
+        }
+    }
+    pub(crate) fn compose_hub(&self, service: crate::Result<Arc<HubService>>) {
+        if let Err(error) = &service {
+            tracing::error!("The Stardust Coding Hub is unavailable: {error}");
+        }
+        let _ = self.hub.set(service.map_err(|error| error.to_string()));
+    }
+    pub fn hub(&self) -> crate::Result<Arc<HubService>> {
+        match self.hub.get() {
+            Some(Ok(service)) => Ok(service.clone()),
+            Some(Err(error)) => Err(crate::AppError::Other(format!(
+                "Stardust 编码中枢不可用：{error}"
+            ))),
+            None => Err(crate::AppError::Other("Stardust 编码中枢尚未初始化".into())),
         }
     }
     pub(crate) fn compose_resources(&self, service: crate::Result<Arc<StardustResourcesService>>) {
@@ -250,8 +268,8 @@ impl Drop for ActivityControllerTurn<'_> {
 }
 
 impl super::AppRuntime {
-    /// Attaches PostgreSQL Workbench storage and composes chat, resources and
-    /// drawing over it. Workspace catalogs from configuration, a
+    /// Attaches PostgreSQL Workbench storage and composes chat, resources,
+    /// drawing, MCP and the Coding Hub over it. Workspace catalogs from configuration, a
     /// `workbench.json` history and a `drawing/` directory found under
     /// `project_root` are imported first when not yet stored.
     pub fn attach_stardust_workbench_store(
@@ -275,7 +293,9 @@ impl super::AppRuntime {
         match store.import_drawing_catalog(&legacy_drawing) {
             Ok(true) => tracing::info!("Imported the drawing workspace catalog into PostgreSQL"),
             Ok(false) => {}
-            Err(error) => tracing::error!("The drawing workspace catalog was not imported: {error}"),
+            Err(error) => {
+                tracing::error!("The drawing workspace catalog was not imported: {error}")
+            }
         }
         let stardust_data = project_root.join("Data").join("Runtime").join("Stardust");
         let history = stardust_data.join("workbench.json");
@@ -359,6 +379,19 @@ impl super::AppRuntime {
             self.registry.clone(),
             None,
         )));
+        let config = self.config.clone();
+        self.stardust.compose_hub(HubService::new(
+            store.clone(),
+            Arc::new(move || {
+                config
+                    .read()
+                    .map(|config| config.clone())
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+            }),
+            self.event_bus.clone(),
+            Arc::new(crate::infra::hub_worker::HubWorkers),
+            project_root,
+        ));
         let config = self.config.clone();
         self.stardust.compose_drawing(StardustDrawingService::new(
             store.clone(),

@@ -149,6 +149,10 @@ pub async fn run(quick: bool) -> Result<Value> {
     let mut hub_worker = Value::Null;
     #[cfg(not(debug_assertions))]
     let hub_worker = Value::Null;
+    #[cfg(debug_assertions)]
+    let mut stardust_hub = Value::Null;
+    #[cfg(not(debug_assertions))]
+    let stardust_hub = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -228,6 +232,7 @@ pub async fn run(quick: bool) -> Result<Value> {
                     crate::ops::stardust_workspaces::run(&runtime, &_root.path).await?;
                 stardust_code = crate::ops::stardust_code::run(&runtime, &_root.path).await?;
                 hub_worker = crate::ops::stardust_hub_worker::run(&_root.path).await?;
+                stardust_hub = crate::ops::stardust_hub::run(&runtime, &_root.path).await?;
             }
         }
 
@@ -302,7 +307,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"stardust_code":stardust_code,"hub_worker":hub_worker,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"stardust_code":stardust_code,"hub_worker":hub_worker,"stardust_hub":stardust_hub,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
     )
 }
 

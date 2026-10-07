@@ -36,10 +36,13 @@ if (!existsSync(launchScriptPath)) {
   }
 }
 
-// 4. Verify Stardust Code sessions start in their own Unix process group
-const processContent = read("crates", "core", "src", "infra", "stardust_code", "process.rs");
-if (!processContent.includes("command.process_group(0)")) {
-  violations.push("infra/stardust_code/process.rs must configure process_group(0) on Unix targets");
+// 4. Verify coding workers and hub acceptance commands start in their own
+// Unix process group, so a whole tree can be stopped.
+for (const file of ["process.rs", "platform.rs"]) {
+  const content = read("crates", "core", "src", "infra", "hub_worker", file);
+  if (!content.includes("process_group(0)")) {
+    violations.push(`infra/hub_worker/${file} must configure process_group(0) on Unix targets`);
+  }
 }
 
 if (violations.length > 0) {
