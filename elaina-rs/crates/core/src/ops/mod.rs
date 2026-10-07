@@ -43,5 +43,8 @@ pub mod stardust_code;
 #[cfg(debug_assertions)]
 mod stardust_hub_worker;
 
+#[cfg(debug_assertions)]
+pub mod hub_worker_presets;
+
 #[cfg(test)]
 mod dialogue_ownership_tests;

@@ -293,9 +293,18 @@ async fn a_started_call_cannot_change_its_input() {
 #[tokio::test]
 async fn a_handshake_checks_the_protocol_version_only() {
     let agent = NodeAgent::new();
-    super::acp_initialize(&agent.launch("normal", false).command)
+    let agent_said = super::acp_initialize(&agent.launch("normal", false).command)
         .await
         .unwrap();
+    assert_eq!(
+        agent_said,
+        super::AcpHandshake {
+            resume: true,
+            load: false,
+            close: true,
+            auth_methods: vec![],
+        }
+    );
     assert_eq!(
         agent
             .requests()

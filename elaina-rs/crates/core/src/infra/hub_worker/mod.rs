@@ -13,7 +13,6 @@ pub(crate) mod platform;
 pub mod presets;
 pub(crate) mod process;
 
-
 use crate::interface::hub_worker::{
     WorkerCommand, WorkerLaunch, WorkerObserver, WorkerPort, WorkerSession,
 };
@@ -41,9 +40,19 @@ impl WorkerPort for HubWorkers {
     }
 }
 
+/// What an ACP agent advertised at `initialize`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcpHandshake {
+    pub resume: bool,
+    pub load: bool,
+    pub close: bool,
+    /// The ids of the login methods it offers.
+    pub auth_methods: Vec<String>,
+}
+
 /// Starts the command and completes an ACP `initialize` handshake without
 /// opening a session, then closes the process.
-pub(crate) async fn acp_initialize(command: &WorkerCommand) -> Result<()> {
+pub async fn acp_initialize(command: &WorkerCommand) -> Result<AcpHandshake> {
     let mut native = tokio::process::Command::new(&command.program);
     native
         .args(&command.args)
@@ -69,9 +78,26 @@ pub(crate) async fn acp_initialize(command: &WorkerCommand) -> Result<()> {
         .await;
     let closed = process.close().await;
     drain.abort();
-    acp::capabilities(&initialized.map_err(connection::app)?)
+    let initialized = initialized.map_err(connection::app)?;
+    let capabilities = acp::capabilities(&initialized)
         .map_err(|error| AppError::Unsupported(error.to_string()))?;
-    closed.map_err(connection::app)
+    closed.map_err(connection::app)?;
+    Ok(AcpHandshake {
+        resume: capabilities.resume,
+        load: capabilities.load,
+        close: capabilities.close,
+        auth_methods: initialized["authMethods"]
+            .as_array()
+            .map(|methods| {
+                methods
+                    .iter()
+                    .filter_map(|method| method["id"].as_str())
+                    .take(16)
+                    .map(|id| id.chars().take(64).collect())
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]

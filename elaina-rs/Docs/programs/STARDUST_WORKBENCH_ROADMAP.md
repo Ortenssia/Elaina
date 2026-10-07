@@ -719,6 +719,12 @@ Progress:
   through the same helpers. Verified: 732 `elaina-core` tests (new:
   installer, detection, launch); both builds warning-free; deploy; the
   smoke with real Pi runs.
+- (c) command done 2026-10-07, `feat(workbench): add the worker preset
+  check`: `ops/hub_worker_presets.rs` behind `--hub-worker-preset-check
+  [id ...]`; the ACP handshake now reports what the agent advertises
+  (resume, load, close, login methods). Verified: 733 `elaina-core` tests;
+  both builds warning-free; deploy; the smoke. The run itself waits for the
+  user's permission to download the packages.
 
 Result: pending.
 
