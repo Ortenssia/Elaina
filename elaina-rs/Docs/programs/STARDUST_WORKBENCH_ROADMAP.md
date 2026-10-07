@@ -644,6 +644,67 @@ Result (2026-10-07):
 - Startup sync result: deployed.
 - Commit: `refactor(knowledge): share the local E5 embedder behind a port`.
 
+### 0.7 Step 2: Chunk Vectors
+
+Status: done (2026-10-07).
+
+Scope: storage for the vectors of knowledge chunks and the repository the
+indexer (step 3) and hybrid retrieval (step 4) use. No service yet.
+
+Baseline: chunks live in `workbench_resource_chunks`, keyed by resource,
+immutable revision and index; nothing deletes revisions or chunks
+(resources are tombstoned). Knowledge bases pin member revisions; the
+current members are those of each base's `revision`.
+
+Design:
+
+- Migration 0018 `workbench_chunk_embeddings`: chunk key, `embedder`
+  (the port identity), `embedding REAL[]` (1–4096 values), `created_at`;
+  primary key chunk key plus embedder; a foreign key to the chunk.
+- `postgres_workbench/knowledge_index.rs`:
+  `pending_knowledge_chunks(embedder, limit)` (chunks of live bases'
+  current members whose resource is live and that lack a vector, in a
+  stable order), `knowledge_coverage(embedder)` (per live base: revision,
+  chunks, embedded chunks; bases without text count zero),
+  `store_chunk_embeddings(embedder, vectors)` (finite values, one
+  dimension per embedder across stored vectors, an existing vector kept)
+  and `drop_other_chunk_embeddings(embedder)`; the snapshot reader gains
+  `member_vectors(members, embedder)`.
+
+Verification: repository tests on isolated schemas (pending and coverage
+across membership changes, deleted bases and resources, image members;
+storing, keeping, dimension and value checks; member vectors; dropping
+other embedders); `cargo check --workspace --tests`; all `elaina-core`
+tests; deploy; the smoke; the live database reaches 0018 when the app
+next starts.
+
+Affected surfaces: `migrations/postgres/0018_*`,
+`infra/database/postgres.rs`, `postgres_workbench/{mod,knowledge_index,
+resources}.rs`.
+
+Path/OS compatibility check: none.
+
+Startup sync plan: deploy after verification.
+
+Rollback/follow-up risks: the migration only adds a table; an older
+executable ignores it.
+
+Result (2026-10-07):
+
+- Changed: as designed. Storing takes a per-embedder advisory lock so the
+  dimension check holds under concurrent writers; the resources tests'
+  note and knowledge-base helpers are shared with the new tests.
+- Verified: 720 `elaina-core` tests (new: pending chunks and coverage
+  across membership changes, a deleted base and an empty base; value,
+  dimension and missing-chunk checks, kept vectors, member vectors,
+  dropping other embedders); `cargo check --workspace --tests` (no new
+  warnings, warning-free library); deploy; the smoke (`ok: true`, its
+  schema migrated through 0018). The live database migrates when the app
+  next starts.
+- Problems: none.
+- Startup sync result: deployed.
+- Commit: `feat(knowledge): store vectors of knowledge chunks`.
+
 ## Friction Log
 
 Empty until daily use begins.

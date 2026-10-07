@@ -38,7 +38,7 @@ pub struct SearchCorpus {
 
 /// Read access inside one repeatable-read snapshot.
 pub struct ResourceReader<'a> {
-    tx: PgTransaction<'a>,
+    pub(super) tx: PgTransaction<'a>,
 }
 
 impl PostgresWorkbenchRepository {
@@ -729,14 +729,17 @@ fn to_u32(value: i32) -> Result<u32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn repository() -> PostgresWorkbenchRepository {
+    pub(in crate::infra::database::postgres_workbench) fn repository() -> PostgresWorkbenchRepository {
         PostgresWorkbenchRepository::new_for_tests().unwrap()
     }
 
-    fn note(id: &str, text: &str) -> (ResourceRecord, ExtractedResource) {
+    pub(in crate::infra::database::postgres_workbench) fn note(
+        id: &str,
+        text: &str,
+    ) -> (ResourceRecord, ExtractedResource) {
         let now = "2026-10-05T00:00:00Z".to_string();
         let extracted = note_extraction(text);
         let revision = ResourceRevision {
@@ -767,7 +770,10 @@ mod tests {
         )
     }
 
-    fn knowledge(id: &str, members: Vec<ResourceRef>) -> KnowledgeRecord {
+    pub(in crate::infra::database::postgres_workbench) fn knowledge(
+        id: &str,
+        members: Vec<ResourceRef>,
+    ) -> KnowledgeRecord {
         let now = "2026-10-05T00:00:00Z".to_string();
         KnowledgeRecord {
             id: id.into(),
@@ -784,7 +790,7 @@ mod tests {
         }
     }
 
-    fn reference(id: &str) -> ResourceRef {
+    pub(in crate::infra::database::postgres_workbench) fn reference(id: &str) -> ResourceRef {
         ResourceRef {
             id: id.into(),
             revision: 1,

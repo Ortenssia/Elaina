@@ -559,6 +559,10 @@ impl PostgresDatabase {
                 "0017_workbench_hub_worker_plugins",
                 include_str!("../../../migrations/postgres/0017_workbench_hub_worker_plugins.sql"),
             ),
+            (
+                "0018_workbench_chunk_embeddings",
+                include_str!("../../../migrations/postgres/0018_workbench_chunk_embeddings.sql"),
+            ),
         ];
         for (id, sql) in migrations {
             if transaction

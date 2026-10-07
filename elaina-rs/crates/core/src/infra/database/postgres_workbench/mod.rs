@@ -15,6 +15,7 @@ pub mod drawing;
 pub mod hub;
 pub mod hub_workers;
 pub mod import;
+pub mod knowledge_index;
 pub mod mcp;
 pub mod resources;
 
