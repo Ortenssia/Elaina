@@ -702,6 +702,34 @@ Result (2026-10-08):
   ergonomics, user visual judgement and live-provider quality are unverified.
 - Commit: `feat(workbench): add quick ask with reliable conversation handoff`.
 
+### 0.8 Step 6: Friction Review
+
+Status: complete (2026-10-08).
+
+Scope: review the recorded daily-use friction for translation, drawing, notes
+and the Coding Hub, and close this step without inventing additional features.
+Affected surfaces: this planning record only.
+Path/OS compatibility check: no runtime or platform behavior changes.
+Implementation: inspect the friction log and the reported task findings;
+record whether any user-reported refinement remains actionable.
+Verification: documentation links and release gate.
+Real-run/Startup sync: not applicable to this documentation-only review;
+the verified step 5 Startup executable remains current.
+Risk/follow-up: automated fixtures do not replace daily use; later findings
+enter the friction log and require their own planned fix or explicit deferral.
+
+Result (2026-10-08):
+- Changed: closed the friction review. The log contains no user-reported
+  translation, drawing, notes or Hub refinement; no additional feature is added.
+- Verified: the recorded scope and prior step findings; all defects discovered
+  during implementation are addressed in their owning step results.
+  Documentation links (158 in 29 files) and the release gate passed.
+- Problems: no daily-use evidence has been supplied, so an empty log is not
+  evidence that everyday use is defect-free.
+- Startup sync: unchanged; step 5's verified debug deployment remains current.
+- Remaining risks: daily-use and visual/ergonomic acceptance remain open for 1.0.
+- Commit: `docs(workbench): close polish friction review`.
+
 ## Friction Log
 
 Empty until daily use begins.
