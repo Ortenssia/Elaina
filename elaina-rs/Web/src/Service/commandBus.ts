@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
 import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { StardustMcpServer, StardustMcpServerDraft } from "./stardustMcpTypes";
+import type { StardustBackupReport, StardustBackupStatus } from "./stardustBackupTypes";
 import type { StardustAssistantPreset, StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
 import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
 import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
@@ -1351,6 +1352,12 @@ export const commandBus = {
       stardust,
       ...(expectedStardust === undefined ? {} : { expected_stardust: expectedStardust }),
     }).then(() => undefined),
+
+  getStardustBackupStatus: () =>
+    dispatchProtocolPayload<StardustBackupStatus>("runtime.elaina", "settings_read", { scope: "stardust_backup_status" }),
+
+  createStardustBackup: (directory: string) =>
+    dispatchProtocolPayload<StardustBackupReport>("runtime.elaina", "settings_write", { action: "stardust_backup_create", directory }),
 
   upsertProviderConfig: (providerId: string, provider: ProviderConfig, expectedProvider: ProviderConfig | null) =>
     dispatchProtocolPayload<{ success: boolean; providers: Record<string, ProviderConfig> }>(

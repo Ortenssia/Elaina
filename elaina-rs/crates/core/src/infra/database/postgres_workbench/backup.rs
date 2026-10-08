@@ -132,6 +132,17 @@ impl PostgresWorkbenchRepository {
     /// Writes an archive of the Workbench at `path`, which must not exist,
     /// from one consistent snapshot. Nothing is left at `path` on failure.
     pub fn write_backup(&self, path: &Path, app_version: &str) -> Result<BackupManifest> {
+        self.write_backup_at(path, app_version, chrono::Utc::now())
+    }
+
+    /// The service uses the same creation time for the generated filename and
+    /// manifest, even if exporting the archive crosses a clock boundary.
+    pub fn write_backup_at(
+        &self,
+        path: &Path,
+        app_version: &str,
+        created_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<BackupManifest> {
         if path.exists() {
             return Err(AppError::Config(format!(
                 "备份文件已存在：{}",
@@ -142,7 +153,7 @@ impl PostgresWorkbenchRepository {
         // A failed create_new means another attempt owns this path. Never
         // remove its in-progress archive while handling our own failure.
         let file = std::fs::File::create_new(&partial)?;
-        let written = self.write_archive(file, app_version);
+        let written = self.write_archive(file, app_version, created_at);
         match written {
             Ok(manifest) => {
                 let published = if path.exists() {
@@ -166,7 +177,12 @@ impl PostgresWorkbenchRepository {
         }
     }
 
-    fn write_archive(&self, file: std::fs::File, app_version: &str) -> Result<BackupManifest> {
+    fn write_archive(
+        &self,
+        file: std::fs::File,
+        app_version: &str,
+        created_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<BackupManifest> {
         let mut connection = self.database.connection()?;
         let mut tx = connection.transaction()?;
         tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")?;
@@ -285,7 +301,7 @@ impl PostgresWorkbenchRepository {
             format: BACKUP_FORMAT.into(),
             version: BACKUP_VERSION,
             app_version: app_version.into(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: created_at.to_rfc3339(),
             migrations,
             tables,
             blobs,
@@ -328,4 +344,100 @@ impl PostgresWorkbenchRepository {
             })
             .collect()
     }
+
+    /// The live schema identity used when discovering compatible backups.
+    pub fn backup_migration_ids(&self) -> Result<Vec<String>> {
+        Ok(self
+            .database
+            .connection()?
+            .query("SELECT id FROM schema_migrations ORDER BY id", &[])?
+            .iter()
+            .map(|row| row.get(0))
+            .collect())
+    }
+}
+
+/// Reads bounded, current-format metadata without importing any database rows.
+/// This is an ownership/compatibility check, not a verification of blob bytes.
+pub fn inspect_backup_metadata(path: &Path, app_version: &str) -> Result<BackupManifest> {
+    inspect_archive(path, app_version).map(|(_, manifest)| manifest)
+}
+
+fn inspect_archive(
+    path: &Path,
+    app_version: &str,
+) -> Result<(zip::ZipArchive<std::fs::File>, BackupManifest)> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(AppError::Config("备份必须是普通文件，不能是链接".into()));
+    }
+    let mut file = std::fs::File::open(path)?;
+    super::restore::directory::validate(&mut file)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(archive_error)?;
+    let manifest = super::restore::read_manifest(&mut archive, app_version)?;
+    super::restore::validate_entries(&mut archive, &manifest)?;
+    Ok((archive, manifest))
+}
+
+/// Verifies every payload hash and size with bounded memory before retention
+/// may remove an archive. No database is touched and no archive is extracted.
+pub fn verify_backup_contents(path: &Path, app_version: &str) -> Result<BackupManifest> {
+    let (mut archive, manifest) = inspect_archive(path, app_version)?;
+    let mut buffer = [0u8; 64 * 1024];
+    for (name, expected_hash, expected_rows) in manifest
+        .tables
+        .iter()
+        .map(|table| {
+            (
+                format!("tables/{}.jsonl", table.name),
+                table.sha256.as_str(),
+                Some(table.rows),
+            )
+        })
+        .chain(
+            manifest
+                .blobs
+                .iter()
+                .map(|blob| (format!("blobs/{}", blob.hash), blob.hash.as_str(), None)),
+        )
+    {
+        let mut entry = archive.by_name(&name).map_err(archive_error)?;
+        let expected_size = entry.size();
+        let mut hasher = Sha256::new();
+        let (mut copied, mut rows, mut row_bytes) = (0u64, 0u64, 0u64);
+        loop {
+            let read = entry.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            copied += read as u64;
+            if copied > expected_size {
+                return Err(archive_error("归档条目超过登记大小"));
+            }
+            hasher.update(&buffer[..read]);
+            if let Some(expected_rows) = expected_rows {
+                for byte in &buffer[..read] {
+                    row_bytes += 1;
+                    if row_bytes > MAX_ROW_BYTES {
+                        return Err(archive_error("归档行超过大小限制"));
+                    }
+                    if *byte == b'\n' {
+                        rows += 1;
+                        row_bytes = 0;
+                    }
+                }
+                if rows > expected_rows {
+                    return Err(archive_error("归档行数与 manifest 不符"));
+                }
+            }
+        }
+        if copied != expected_size
+            || row_bytes != 0
+            || expected_rows.is_some_and(|expected| rows != expected)
+            || format!("{:x}", hasher.finalize()) != expected_hash
+        {
+            return Err(archive_error(format!("归档条目 {name} 的内容校验失败")));
+        }
+    }
+    Ok(manifest)
 }

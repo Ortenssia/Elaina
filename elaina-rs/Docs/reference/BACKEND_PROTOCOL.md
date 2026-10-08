@@ -945,7 +945,7 @@ owned by `postgres_workbench/backup.rs`).
 | `stardust_backup_create` | `directory` (an absolute path to an existing directory) | `{path, createdAt, appVersion, tables, rows, blobs, blobBytes, archiveBytes}` |
 | `stardust_backup_restore` | `archive_path` (absolute path to an existing archive), `confirmed: true` | The same report, describing the restored archive |
 
-- The archive `elaina-workbench-<UTC yyyymmddThhmmssZ>.zip` holds
+- The archive `elaina-workbench-<UTC yyyymmddThhmmss.nanosecondsZ>.zip` holds
   `tables/<table>.jsonl` (one `row_to_json` object per line, deflated),
   `blobs/<sha256>` (each registered blob file, stored) and
   `manifest.json`: `{format: "elaina-workbench-backup", version: 1,
@@ -980,6 +980,22 @@ owned by `postgres_workbench/backup.rs`).
   retains verified blob files because the server may already have committed.
   Restart recovery reconciles files against the database; do not assume the
   failed acknowledgement means the database is empty.
+- `stardust.workbench.backup` stores `{schedule: "off" | "daily" | "weekly",
+  directory, keep}` through the existing compare-and-save settings command.
+  Older settings load with scheduling off and keep 7; keep must be 1-100.
+  An enabled schedule requires an absolute, dedicated backup directory.
+- `settings_read` scope `stardust_backup_status` returns `{running,
+  lastSuccess: BackupReport | null, lastAttempt: string | null,
+  error: string | null, retentionWarning: string | null, nextDue: string | null}`.
+  Startup, hourly checks and settings changes inspect the saved schedule;
+  intervals are 24 hours / 7 days from the most recent eligible archive.
+  Published archive metadata survives restart; errors and attempts are in memory.
+- Manual and scheduled backups share one operation lock. Only successful
+  scheduled creation prunes excess archives in the dedicated directory.
+  Filename and bounded manifest metadata must agree; candidates are fully
+  hash-checked before deletion. Unknown files, links, partial files, damaged
+  and incompatible archives are preserved. Cleanup failures are warnings.
+  Due discovery checks metadata; restore and deletion also verify content.
 
 ## 13. Plugin Descriptors
 

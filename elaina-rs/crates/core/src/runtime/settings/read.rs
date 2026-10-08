@@ -26,6 +26,10 @@ impl super::super::AppRuntime {
         if scope == "tts_export" {
             return serde_json::to_value(self.tts_exports.snapshot()).map_err(AppError::from);
         }
+        if scope == "stardust_backup_status" {
+            return serde_json::to_value(self.stardust.backup_service()?.status())
+                .map_err(AppError::from);
+        }
 
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {

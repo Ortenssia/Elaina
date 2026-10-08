@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use zip::{CompressionMethod, ZipArchive};
 
-mod directory;
+pub(super) mod directory;
 
 const STAGE_BATCH_BYTES: usize = 1024 * 1024;
 
@@ -28,7 +28,10 @@ fn invalid(message: impl std::fmt::Display) -> AppError {
     AppError::Config(format!("备份恢复已拒绝：{message}"))
 }
 
-fn read_manifest(archive: &mut ZipArchive<File>, app_version: &str) -> Result<BackupManifest> {
+pub(super) fn read_manifest(
+    archive: &mut ZipArchive<File>,
+    app_version: &str,
+) -> Result<BackupManifest> {
     let entry = archive.by_name("manifest.json").map_err(invalid)?;
     let declared_size = entry.size();
     if declared_size > MAX_MANIFEST_BYTES {
@@ -76,7 +79,10 @@ fn read_manifest(archive: &mut ZipArchive<File>, app_version: &str) -> Result<Ba
     Ok(manifest)
 }
 
-fn validate_entries(archive: &mut ZipArchive<File>, manifest: &BackupManifest) -> Result<()> {
+pub(super) fn validate_entries(
+    archive: &mut ZipArchive<File>,
+    manifest: &BackupManifest,
+) -> Result<()> {
     let mut expected: HashMap<String, (u64, Option<u64>)> = HashMap::new();
     expected.insert("manifest.json".into(), (MAX_MANIFEST_BYTES, None));
     for table in BACKUP_TABLES {

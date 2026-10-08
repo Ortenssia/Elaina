@@ -16,7 +16,7 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
-pub(super) fn validate(file: &mut File) -> Result<()> {
+pub(in crate::infra::database::postgres_workbench) fn validate(file: &mut File) -> Result<()> {
     let length = file.metadata()?.len();
     let tail_length = length.min(65_557);
     file.seek(SeekFrom::End(-(tail_length as i64)))?;

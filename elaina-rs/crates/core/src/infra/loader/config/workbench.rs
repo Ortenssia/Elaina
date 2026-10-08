@@ -15,6 +15,7 @@ pub struct StardustWorkbenchConfig {
     pub translation: StardustTranslationDefaults,
     pub drawing: StardustDrawingDefaults,
     pub hub: StardustHubDefaults,
+    pub backup: StardustBackupSettings,
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
@@ -40,6 +41,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             #[serde(rename = "code")]
             _retired_code: serde::de::IgnoredAny,
             hub: StardustHubDefaults,
+            backup: StardustBackupSettings,
             #[serde(default, deserialize_with = "present_catalog")]
             chat_workspaces: Option<AssistantCatalog>,
             #[serde(default, deserialize_with = "present_catalog")]
@@ -71,9 +73,54 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             translation: wire.translation,
             drawing: wire.drawing,
             hub: wire.hub,
+            backup: wire.backup,
             legacy_chat_workspaces,
             legacy_drawing_workspaces,
         })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupSchedule {
+    #[default]
+    Off,
+    Daily,
+    Weekly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustBackupSettings {
+    pub schedule: BackupSchedule,
+    pub directory: String,
+    pub keep: u16,
+}
+
+impl Default for StardustBackupSettings {
+    fn default() -> Self {
+        Self {
+            schedule: BackupSchedule::Off,
+            directory: String::new(),
+            keep: 7,
+        }
+    }
+}
+
+impl StardustBackupSettings {
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=100).contains(&self.keep) {
+            return Err(AppError::Config("备份保留数量须在 1～100 之间".into()));
+        }
+        if self.directory.contains('\0')
+            || (!self.directory.is_empty() && !std::path::Path::new(&self.directory).is_absolute())
+        {
+            return Err(AppError::Config("备份目录须为有效的绝对路径".into()));
+        }
+        if self.schedule != BackupSchedule::Off && self.directory.is_empty() {
+            return Err(AppError::Config("请先选择定时备份目录".into()));
+        }
+        Ok(())
     }
 }
 
@@ -163,6 +210,7 @@ impl StardustWorkbenchConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.backup.validate()?;
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
         if let Some(route) = &self.drawing.default_model {
@@ -206,6 +254,48 @@ impl StardustWorkbenchConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_settings_load_disabled_and_round_trip() {
+        let mut config: StardustWorkbenchConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.backup, StardustBackupSettings::default());
+        config.backup = StardustBackupSettings {
+            schedule: BackupSchedule::Weekly,
+            directory: std::env::temp_dir().to_string_lossy().into_owned(),
+            keep: 3,
+        };
+        config.validate().unwrap();
+        let encoded = serde_json::to_value(&config).unwrap();
+        assert_eq!(encoded["backup"]["schedule"], "weekly");
+        let restored: StardustWorkbenchConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored.backup, config.backup);
+    }
+
+    #[test]
+    fn backup_settings_reject_invalid_schedule_directory_and_retention() {
+        let mut settings = StardustBackupSettings::default();
+        settings.schedule = BackupSchedule::Daily;
+        assert!(settings.validate().is_err());
+        settings.directory = "relative-directory".into();
+        assert!(settings.validate().is_err());
+        settings.directory = std::env::temp_dir().to_string_lossy().into_owned();
+        settings.validate().unwrap();
+        for keep in [0, 101] {
+            settings.keep = keep;
+            assert!(settings.validate().is_err());
+        }
+        settings.keep = 1;
+        settings.directory.push('\0');
+        assert!(settings.validate().is_err());
+        assert!(serde_json::from_value::<StardustBackupSettings>(
+            serde_json::json!({"schedule":"hourly"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<StardustBackupSettings>(
+            serde_json::json!({"unknown":true})
+        )
+        .is_err());
+    }
 
     #[test]
     fn legacy_defaults_and_new_topic_ownership_are_independent() {

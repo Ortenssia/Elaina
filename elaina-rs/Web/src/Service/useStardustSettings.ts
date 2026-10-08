@@ -3,6 +3,7 @@ import { commandBus, type ModelCatalogSnapshot } from "./commandBus";
 import { normalizeStardustConfig, type ProviderConfig, type StardustConfig } from "./tts";
 import { connectionKey, matchingCatalog, modelCatalogSourceId } from "./settings/modelCatalogState";
 import type { ModelChoiceGroup } from "./settings/modelRoutePolicy";
+import { stardustBackupConfigError } from "./stardustBackupTypes";
 
 const copy = <T,>(value: T): T => structuredClone(value);
 const hasProvider = (providers: Record<string, ProviderConfig>, id: string) => Object.prototype.hasOwnProperty.call(providers, id);
@@ -154,6 +155,8 @@ export function useStardustSettings(onBusyChange?: (busy: boolean) => void) {
 
   const saveDefaults = async () => {
     if (writeLock.current || loadingRef.current || !draft || !authoritativeStardust.current) return;
+    const backupError = stardustBackupConfigError(draft.workbench.backup);
+    if (backupError) { setMessage(backupError); return; }
     writeLock.current = true;
     onBusyChange?.(true);
     setSaving(true);

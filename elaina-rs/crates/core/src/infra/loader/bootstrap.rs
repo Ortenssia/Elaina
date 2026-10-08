@@ -141,6 +141,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     {
         tracing::error!("Stardust workbench storage is unavailable: {error}");
     }
+    if let Ok(backups) = runtime.stardust.backup_service() {
+        backups.start();
+    }
     if let Err(error) = runtime.attach_stardust_tool_host() {
         tracing::warn!("Stardust chat tools are unavailable: {error}");
     }

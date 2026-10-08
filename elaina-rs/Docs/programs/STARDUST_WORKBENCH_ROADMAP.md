@@ -509,7 +509,7 @@ follow-ups and the 0.7 plan and step records are there.
 
 ### 0.8 Plan: Polish
 
-Status: planned (2026-10-08); 0.3–0.7 are complete on main, releases
+Status: in progress (2026-10-08); 0.3–0.7 are complete on main, releases
 deferred by the user.
 
 Baseline (inspected 2026-10-08):
@@ -721,6 +721,57 @@ Result (2026-10-08):
 - Risks: a failed COMMIT acknowledgement retains verified files until restart
   recovery; large backups hold blob locks. Visual/provider quality unverified.
 - Commit: `feat(workbench): restore backups into an empty Workbench`.
+
+### 0.8 Step 3: Backup Schedule And Settings
+
+Status: complete (2026-10-08).
+
+Scope: manual backup controls, optional daily/weekly backups and bounded
+retention in Workbench Global settings; recovery instructions use the
+startup-before-bootstrap entry point because normal startup seeds catalogs.
+Affected surfaces: Workbench configuration, backup service/runtime/bootstrap,
+settings commands, Global settings UI/client, protocol and smoke fixtures.
+Path/OS compatibility check: existing user-selected absolute directories;
+only regular generated archives are eligible for retention, never links,
+unknown files or partial archives. Each Workbench uses its own directory.
+Implementation steps:
+- Add `workbench.backup` settings: schedule (`off`, `daily`, `weekly`),
+  directory and keep (1-100, default 7); existing settings load as off.
+- Serialize manual and scheduled work inside the blocking worker; inspect
+  immediately on startup and hourly, and wake on configuration changes.
+- Derive the last success from bounded, verified archive metadata; use one
+  timestamp for manifest and nanosecond filename. Record errors/status.
+- Prune only after a scheduled backup succeeds, only matching owned archive
+  names/manifests in the configured dedicated directory. Preserve unknowns.
+- Add directory selection, back up now, schedule/retention, result/error
+  status and explicit safe recovery guidance to Global settings.
+Verification: deterministic due/retention/concurrency/restart tests; settings
+round trip; rendered controls; workspace check; Web build with all gates.
+Real-run plan: extend isolated reliability smoke with due checks and retention
+inside its owned root, and verify through the deployed debug artifact.
+Startup sync plan: build and deploy debug with deploy-debug.
+Rollback/follow-up risks: backups contain private material; directory ownership
+is explicit. Unknown or older incompatible archives are retained. A failed
+prune reports a warning without discarding the newly successful backup.
+
+Result (2026-10-08):
+- Changed: shared backup service, disabled-by-default schedule, bounded
+  retention, Global settings controls/status and offline recovery guidance.
+- Verified: `cargo check --workspace --offline`; 11 backup service, 3 archive
+  and 4 Workbench configuration tests passed on isolated PostgreSQL schemas.
+- Web: full build gates passed through the Tauri build script; backup and
+  existing Workbench rendered suites, prompt settings and chat protocol passed.
+- Windows debug: `deploy-debug.ps1 -NoRestart` built and synced Startup;
+  SHA-256 `3BD9C61B1B1FFC07F26FAB18DDBC1807EA60ACC1E68A94CA533AAD8265D1D71B`.
+- Exact Startup `--reliability-smoke` passed: 20 tables, 81 rows, 3 blobs;
+  restore equality and schedule off/due/retention/restart/error flags passed.
+  Evidence: `target/step3-smoke.json`, test/build/deploy logs beside it.
+- Problems fixed: legacy Web default fixture; incompatible migration archives
+  entering retention; manual backups in another directory affecting next due.
+- Risks: use a dedicated backup directory. Due discovery verifies metadata;
+  restore and deletion verify payloads. Windows tested; Unix links have a
+  platform-specific test. Pixel quality and paid providers remain unverified.
+- Commit: `feat(workbench): schedule backups and expose backup settings`.
 
 ## Friction Log
 

@@ -2,12 +2,13 @@
 //! ownership while keeping separate stores, execution, and recovery state.
 use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
+use crate::interface::embedding::TextEmbedder;
 use crate::interface::ActivityStore;
+use crate::service::stardust::backup::BackupService;
 use crate::service::stardust::conversation::ConversationService;
 use crate::service::stardust::drawing::StardustDrawingService;
 use crate::service::stardust::hub::HubService;
 use crate::service::stardust::mcp::McpService;
-use crate::interface::embedding::TextEmbedder;
 use crate::service::stardust::resources::indexer::KnowledgeIndexer;
 use crate::service::stardust::resources::StardustResourcesService;
 use crate::service::stardust::workbench::WorkbenchChatService;
@@ -19,6 +20,7 @@ pub struct StardustPlatform {
     pub(crate) activities: ActivitySubsystem,
     conversation_service: OnceLock<Arc<ConversationService>>,
     workbench_store: OnceLock<Arc<PostgresWorkbenchRepository>>,
+    backup_service: OnceLock<Arc<BackupService>>,
     workbench_chat: OnceLock<std::result::Result<Arc<WorkbenchChatService>, String>>,
     resources: OnceLock<std::result::Result<Arc<StardustResourcesService>, String>>,
     drawing: OnceLock<std::result::Result<Arc<StardustDrawingService>, String>>,
@@ -36,6 +38,7 @@ impl StardustPlatform {
             activities: ActivitySubsystem::new(activity_store),
             conversation_service: OnceLock::new(),
             workbench_store: OnceLock::new(),
+            backup_service: OnceLock::new(),
             workbench_chat: OnceLock::new(),
             resources: OnceLock::new(),
             drawing: OnceLock::new(),
@@ -65,6 +68,13 @@ impl StardustPlatform {
             .get()
             .cloned()
             .ok_or_else(|| crate::AppError::Other("Stardust 工作台存储尚未初始化".into()))
+    }
+
+    pub fn backup_service(&self) -> crate::Result<Arc<BackupService>> {
+        self.backup_service
+            .get()
+            .cloned()
+            .ok_or_else(|| crate::AppError::Other("Stardust 备份服务尚未初始化".into()))
     }
 
     pub(crate) fn compose_workbench_chat(&self, service: crate::Result<Arc<WorkbenchChatService>>) {
@@ -408,6 +418,24 @@ impl super::AppRuntime {
                 tracing::error!("Could not attach Stardust resource context: {error}");
             }
         }
-        self.stardust.attach_workbench_store(store)
+        self.stardust.attach_workbench_store(store.clone())?;
+        let config = self.config.clone();
+        self.stardust
+            .backup_service
+            .set(BackupService::new(
+                store,
+                Arc::new(move || {
+                    config
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .stardust
+                        .workbench
+                        .backup
+                        .clone()
+                }),
+            ))
+            .map_err(|_| {
+                crate::AppError::Other("Stardust backup service is already composed".into())
+            })
     }
 }

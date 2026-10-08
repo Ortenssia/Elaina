@@ -417,6 +417,9 @@ impl super::super::AppRuntime {
                     self.publish_runtime_config(config.clone());
                     config
                 };
+                if let Ok(backups) = self.stardust.backup_service() {
+                    backups.wake();
+                }
                 Some(Ok(serde_json::json!({
                     "success": true,
                     "stardust": config.stardust,

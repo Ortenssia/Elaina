@@ -15,6 +15,8 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+mod schedule;
+
 /// Tables no background work writes to once the other smokes are done.
 const STABLE_TABLES: [&str; 6] = [
     "workbench_assistants",
@@ -169,11 +171,12 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
         )?;
     }
     let restored = restore_round_trip(&path, root, &manifest)?;
+    let scheduling = schedule::run(runtime, root).await?;
     Ok(json!({"command_path":true,"missing_directory_refused":true,
         "manifest_matches_entries":true,"stable_counts_match_database":true,
         "blob_hashes_verified":true,"derived_vectors_skipped":true,
         "tables":manifest.tables.len(),"rows":report["rows"],"blobs":manifest.blobs.len(),
-        "restore":restored}))
+        "restore":restored,"schedule":scheduling}))
 }
 
 /// The application service restores into a separate disposable schema and

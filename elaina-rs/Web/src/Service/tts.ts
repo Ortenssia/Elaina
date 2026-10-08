@@ -160,11 +160,18 @@ export interface StardustHubDefaults {
   turnTimeoutMinutes: number;
 }
 
+export interface StardustBackupConfig {
+  schedule: "off" | "daily" | "weekly";
+  directory: string;
+  keep: number;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
   hub: StardustHubDefaults;
+  backup: StardustBackupConfig;
 }
 
 export interface StardustConfig {
@@ -415,6 +422,12 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
         ...config.workbench?.hub,
         maxParallelRuns: config.workbench?.hub?.maxParallelRuns ?? 2,
         turnTimeoutMinutes: config.workbench?.hub?.turnTimeoutMinutes ?? 60,
+      },
+      backup: {
+        ...config.workbench?.backup,
+        schedule: config.workbench?.backup?.schedule ?? "off",
+        directory: config.workbench?.backup?.directory ?? "",
+        keep: config.workbench?.backup?.keep ?? 7,
       },
     },
     promptPresets: {

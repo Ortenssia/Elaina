@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useStardustSettings } from "../Service/useStardustSettings";
 import type { ConversationDirectorSettings } from "../Service/tts";
 import { ModelRouteSelect } from "./Settings/ModelRouteSelect";
@@ -6,6 +6,8 @@ import { ProviderApiField } from "./Settings/ProviderApiField";
 import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustMcpServers from "./StardustMcpServers";
+import StardustBackupSettings from "./StardustBackupSettings";
+import { stardustBackupConfigError } from "../Service/stardustBackupTypes";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
 import { Button } from "./ui/button";
@@ -14,10 +16,21 @@ import { Input, Textarea } from "./ui/input";
 const integer = (event: ChangeEvent<HTMLInputElement>) => event.target.value === "" ? NaN : Number(event.target.value);
 
 export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?: (busy: boolean) => void }) {
-  const settings = useStardustSettings(onBusyChange);
+  const busyReasons = useRef(new Set<string>());
+  const busyCallback = useRef(onBusyChange);
+  busyCallback.current = onBusyChange;
+  const [backupBusy, setBackupBusy] = useState(false);
+  const reportBusy = useCallback((reason: string, busy: boolean) => {
+    if (busy) busyReasons.current.add(reason); else busyReasons.current.delete(reason);
+    busyCallback.current?.(busyReasons.current.size > 0);
+  }, []);
+  const settingsBusyChanged = useCallback((busy: boolean) => reportBusy("settings", busy), [reportBusy]);
+  const backupBusyChanged = useCallback((busy: boolean) => { setBackupBusy(busy); reportBusy("backup", busy); }, [reportBusy]);
+  useEffect(() => () => { busyReasons.current.clear(); busyCallback.current?.(false); }, []);
+  const settings = useStardustSettings(settingsBusyChanged);
   const [manualModel, setManualModel] = useState("");
   const { draft, providerDraft } = settings;
-  const locked = settings.loading || settings.saving;
+  const locked = settings.loading || settings.saving || backupBusy;
   const providerSaved = Object.prototype.hasOwnProperty.call(settings.providers, settings.providerId);
   const providerNumber = (key: "max_tokens" | "timeout_seconds" | "temperature", label: string, min: number, max: number, step = 1) => (
     <label className="space-y-1.5" key={key}>
@@ -61,7 +74,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
             <h2 className="font-serif text-2xl font-bold tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-violet-100 via-[#fff8dc] to-violet-200">全局设置</h2>
             <p className="mt-1 text-xs leading-6 text-zinc-400">共享连接供各工作区选择；篇章的模型与演绎偏好单独保存。</p>
           </div>
-          <Button disabled={settings.loading || settings.saving} onClick={() => void settings.reload()}>重新读取配置</Button>
+          <Button disabled={locked} onClick={() => void settings.reload()}>重新读取配置</Button>
         </div>
         <p role="status" aria-live="polite" className="min-h-5 text-xs leading-6 text-violet-200">{settings.message || (settings.loading ? "正在读取平台设置…" : "编辑后请保存对应部分。")}</p>
 
@@ -76,7 +89,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               <Select
                 aria-label="已保存的连接"
                 value={providerSaved ? settings.providerId : ""}
-                disabled={settings.loading || settings.saving}
+                disabled={locked}
                 onChange={(val) => settings.selectProvider(val)}
                 placeholder="选择连接"
                 options={[
@@ -86,10 +99,10 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
               />
             </label>
             <label className="min-w-48 flex-1 space-y-1"><span className="text-xs">新连接标识</span>
-              <Input aria-label="新连接标识" value={settings.newProviderId} disabled={settings.loading || settings.saving}
+              <Input aria-label="新连接标识" value={settings.newProviderId} disabled={locked}
                 onChange={(event) => settings.setNewProviderId(event.target.value)} placeholder="例如 MyProvider" />
             </label>
-            <Button disabled={settings.loading || settings.saving} onClick={settings.createProvider}>添加连接</Button>
+            <Button disabled={locked} onClick={settings.createProvider}>添加连接</Button>
           </div>
 
           {providerDraft && <div className="mt-5 space-y-4" data-stardust-provider={settings.providerId}>
@@ -185,6 +198,9 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
 
         <StardustMcpServers />
 
+        {draft && <StardustBackupSettings config={draft.workbench.backup} disabled={settings.loading || settings.saving}
+          onBusyChange={backupBusyChanged} onChange={(backup) => settings.update({ workbench: { ...draft.workbench, backup } })} />}
+
         {draft && <section className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm">
           <div className="flex items-center gap-2">
             <span className="text-violet-300 font-bold">✦</span>
@@ -215,7 +231,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
             </fieldset>
             <p className="mt-3 text-xs leading-6 text-zinc-500">角色卡、世界书和高级提示词在篇章设置中检查与确认。全局保存会保留其配置。</p>
           </details>
-          <Button variant="primary" className="mt-5" disabled={locked} onClick={() => void settings.saveDefaults()}>保存全部默认设置</Button>
+          <Button variant="primary" className="mt-5" disabled={locked || Boolean(stardustBackupConfigError(draft.workbench.backup))} onClick={() => void settings.saveDefaults()}>保存全部默认设置</Button>
         </section>}
       </div>
     </section>

@@ -1,7 +1,7 @@
 //! Workbench backup commands (Workbench roadmap 0.8). An archive goes to a
 //! directory the user chose; writing it runs off the async path.
 use crate::interface::command::AppCommand;
-use crate::service::stardust::backup::{create_backup, restore_backup};
+use crate::service::stardust::backup::restore_backup;
 use crate::{AppError, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,11 +34,13 @@ impl super::super::AppRuntime {
                 let repository = self.stardust.workbench_store()?;
                 match request {
                     Write::Create { directory } => {
-                        let report = tokio::task::spawn_blocking(move || {
-                            create_backup(&repository, &directory)
-                        })
-                        .await
-                        .map_err(|error| AppError::Other(format!("备份任务中断：{error}")))??;
+                        let service = self.stardust.backup_service()?;
+                        let report =
+                            tokio::task::spawn_blocking(move || service.create_now(&directory))
+                                .await
+                                .map_err(|error| {
+                                    AppError::Other(format!("备份任务中断：{error}"))
+                                })??;
                         Ok(serde_json::to_value(report)?)
                     }
                     Write::Restore {

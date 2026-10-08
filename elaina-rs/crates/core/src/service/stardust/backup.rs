@@ -7,6 +7,12 @@ use crate::{AppError, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+mod retention;
+mod scheduler;
+pub use scheduler::{BackupService, BackupStatus};
+#[cfg(test)]
+mod schedule_tests;
+
 /// Archives this app makes start with it.
 pub const ARCHIVE_PREFIX: &str = "elaina-workbench-";
 
@@ -25,9 +31,9 @@ pub struct BackupReport {
 }
 
 /// The archive name for a creation time, e.g.
-/// `elaina-workbench-20261008T120000Z.zip`.
+/// `elaina-workbench-20261008T120000.123456789Z.zip`.
 pub fn archive_name(at: chrono::DateTime<chrono::Utc>) -> String {
-    format!("{ARCHIVE_PREFIX}{}.zip", at.format("%Y%m%dT%H%M%SZ"))
+    format!("{ARCHIVE_PREFIX}{}.zip", at.format("%Y%m%dT%H%M%S%.9fZ"))
 }
 
 /// A directory archives may be written to: an absolute path to an existing
@@ -52,8 +58,23 @@ pub fn create_backup(
     repository: &PostgresWorkbenchRepository,
     directory: &str,
 ) -> Result<BackupReport> {
-    let path = backup_directory(directory)?.join(archive_name(chrono::Utc::now()));
-    let manifest = repository.write_backup(&path, env!("CARGO_PKG_VERSION"))?;
+    create_backup_at(repository, directory, chrono::Utc::now())
+}
+
+fn create_backup_at(
+    repository: &PostgresWorkbenchRepository,
+    directory: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<BackupReport> {
+    let path = backup_directory(directory)?.join(archive_name(at));
+    // Distinct calls normally have distinct nanosecond names; a frozen or
+    // low-resolution clock must still never replace an earlier archive.
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Err(AppError::Config(
+            "同一时间戳的备份已存在，请稍后重试".into(),
+        ));
+    }
+    let manifest = repository.write_backup_at(&path, env!("CARGO_PKG_VERSION"), at)?;
     report(&path, &manifest)
 }
 
@@ -92,7 +113,10 @@ mod tests {
     #[test]
     fn archives_are_named_by_their_utc_time() {
         let at = chrono::Utc.with_ymd_and_hms(2026, 10, 8, 9, 5, 7).unwrap();
-        assert_eq!(archive_name(at), "elaina-workbench-20261008T090507Z.zip");
+        assert_eq!(
+            archive_name(at),
+            "elaina-workbench-20261008T090507.000000000Z.zip"
+        );
     }
 
     #[test]

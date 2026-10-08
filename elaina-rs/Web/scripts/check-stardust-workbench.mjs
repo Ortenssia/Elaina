@@ -66,6 +66,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  const c=args.command,p=c.payload;assert(c.source==='ui.frontend','wrong source');
  const ok=payload=>({ok:true,payload});const fail=message=>({ok:false,error:{message}});
  if(p.scope==='runtime_config')return ok(copy(saved));
+ if(p.scope==='stardust_backup_status')return ok({running:false,lastSuccess:null,lastAttempt:null,error:null,retentionWarning:null,nextDue:null});
  if(p.scope==='model_catalog'){
   const snapshot={version:1,providers:{Alpha:await entry(copy(originalProvider),['model-a'])}};
   return await new Promise(resolve=>initialCatalogRelease=()=>resolve(ok(snapshot)));
