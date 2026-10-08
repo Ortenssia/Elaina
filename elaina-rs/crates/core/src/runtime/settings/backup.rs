@@ -1,7 +1,7 @@
 //! Workbench backup commands (Workbench roadmap 0.8). An archive goes to a
 //! directory the user chose; writing it runs off the async path.
 use crate::interface::command::AppCommand;
-use crate::service::stardust::backup::create_backup;
+use crate::service::stardust::backup::{create_backup, restore_backup};
 use crate::{AppError, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -11,6 +11,11 @@ use serde_json::Value;
 enum Write {
     #[serde(rename = "stardust_backup_create")]
     Create { directory: String },
+    #[serde(rename = "stardust_backup_restore")]
+    Restore {
+        archive_path: String,
+        confirmed: bool,
+    },
 }
 
 impl super::super::AppRuntime {
@@ -34,6 +39,22 @@ impl super::super::AppRuntime {
                         })
                         .await
                         .map_err(|error| AppError::Other(format!("备份任务中断：{error}")))??;
+                        Ok(serde_json::to_value(report)?)
+                    }
+                    Write::Restore {
+                        archive_path,
+                        confirmed,
+                    } => {
+                        if !confirmed {
+                            return Err(AppError::Config(
+                                "请先确认恢复备份；目标工作台必须为空".into(),
+                            ));
+                        }
+                        let report = tokio::task::spawn_blocking(move || {
+                            restore_backup(&repository, &archive_path)
+                        })
+                        .await
+                        .map_err(|error| AppError::Other(format!("恢复任务中断：{error}")))??;
                         Ok(serde_json::to_value(report)?)
                     }
                 }

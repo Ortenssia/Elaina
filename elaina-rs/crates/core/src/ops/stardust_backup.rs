@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Tables no background work writes to once the other smokes are done.
 const STABLE_TABLES: [&str; 6] = [
@@ -149,8 +150,96 @@ pub async fn run(runtime: &AppRuntime, root: &Path) -> Result<Value> {
             .is_err(),
         "derived vectors were archived",
     )?;
+    for confirmed in [false, true] {
+        let refused = runtime
+            .dispatch(
+                AppCommand::new(
+                    crate::interface::new_protocol_id("restore-smoke"),
+                    "ui.frontend",
+                    "runtime.elaina",
+                    CommandKind::SettingsWrite,
+                )
+                .with_payload(json!({"action":"stardust_backup_restore",
+                    "archive_path":path.to_string_lossy(),"confirmed":confirmed})),
+            )
+            .await;
+        require(
+            refused.map_or(true, |result| !result.ok),
+            "restore accepted an unconfirmed request or a populated Workbench",
+        )?;
+    }
+    let restored = restore_round_trip(&path, root, &manifest)?;
     Ok(json!({"command_path":true,"missing_directory_refused":true,
         "manifest_matches_entries":true,"stable_counts_match_database":true,
         "blob_hashes_verified":true,"derived_vectors_skipped":true,
-        "tables":manifest.tables.len(),"rows":report["rows"],"blobs":manifest.blobs.len()}))
+        "tables":manifest.tables.len(),"rows":report["rows"],"blobs":manifest.blobs.len(),
+        "restore":restored}))
+}
+
+/// The application service restores into a separate disposable schema and
+/// blob root. Export it again to compare every row and file, including branch
+/// references; storage order is deliberately irrelevant.
+fn restore_round_trip(path: &Path, root: &Path, manifest: &BackupManifest) -> Result<Value> {
+    use crate::infra::database::postgres::PostgresDatabase;
+    use crate::infra::database::postgres_workbench::PostgresWorkbenchRepository;
+    use crate::service::stardust::backup::restore_backup;
+    let database = Arc::new(PostgresDatabase::isolated_from_env()?);
+    let restored_root = root.join("RestoredWorkbench");
+    let repository = PostgresWorkbenchRepository::open(database.clone(), &restored_root)?;
+    let restored = restore_backup(&repository, &path.to_string_lossy())?;
+    require(
+        restored.rows == manifest.tables.iter().map(|table| table.rows).sum::<u64>(),
+        "restore report has a different row count",
+    )?;
+    let round_trip = restored_root.join("round-trip.zip");
+    let rewritten = repository.write_backup(&round_trip, env!("CARGO_PKG_VERSION"))?;
+    require(
+        rewritten.blobs == manifest.blobs,
+        "restored blob registry changed",
+    )?;
+    let mut original = zip::ZipArchive::new(std::fs::File::open(path)?)
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    let mut actual = zip::ZipArchive::new(std::fs::File::open(&round_trip)?)
+        .map_err(|error| AppError::Other(error.to_string()))?;
+    for table in &manifest.tables {
+        let name = format!("tables/{}.jsonl", table.name);
+        require(
+            canonical_rows(&entry(&mut original, &name)?)?
+                == canonical_rows(&entry(&mut actual, &name)?)?,
+            &format!("restored rows differ in {}", table.name),
+        )?;
+    }
+    for blob in &manifest.blobs {
+        let name = format!("blobs/{}", blob.hash);
+        require(
+            entry(&mut original, &name)? == entry(&mut actual, &name)?,
+            "restored blob bytes differ",
+        )?;
+    }
+    let vector_count: i64 = database
+        .connection()?
+        .query_one("SELECT count(*) FROM workbench_chunk_embeddings", &[])?
+        .get(0);
+    require(vector_count == 0, "restore imported derived vectors")?;
+    require(
+        restore_backup(&repository, &path.to_string_lossy()).is_err(),
+        "a second restore overwrote the populated target",
+    )?;
+    Ok(
+        json!({"isolated_schema":true,"all_rows_match":true,"all_blobs_match":true,
+        "nonempty_refused":true,"confirmation_required":true,"derived_vectors_empty":true}),
+    )
+}
+
+fn canonical_rows(bytes: &[u8]) -> Result<Vec<String>> {
+    let text = std::str::from_utf8(bytes).map_err(|error| AppError::Parse(error.to_string()))?;
+    let mut rows = text
+        .lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line)?;
+            Ok(serde_json::to_string(&row)?)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    rows.sort();
+    Ok(rows)
 }

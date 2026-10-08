@@ -185,3 +185,20 @@ fn an_archive_holds_the_tables_and_blobs_it_lists() {
         .is_err());
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn a_busy_backup_preserves_another_writers_partial_file() {
+    let repository = PostgresWorkbenchRepository::new_for_tests().unwrap();
+    let directory = std::env::temp_dir().join(crate::interface::new_protocol_id("backup_busy"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("archive.zip");
+    let partial = directory.join("archive.zip.partial");
+    std::fs::write(&partial, b"another writer owns this file").unwrap();
+    assert!(repository.write_backup(&path, "9.9.9").is_err());
+    assert_eq!(
+        std::fs::read(&partial).unwrap(),
+        b"another writer owns this file"
+    );
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(directory);
+}

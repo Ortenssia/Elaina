@@ -15,8 +15,18 @@ use zip::{CompressionMethod, ZipWriter};
 
 pub const BACKUP_FORMAT: &str = "elaina-workbench-backup";
 pub const BACKUP_VERSION: u32 = 1;
-/// Rows fetched from a table's cursor at a time.
-const PAGE_ROWS: i64 = 500;
+/// Export and restore share these bounds: a successful backup must be restorable.
+pub(super) const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_ROW_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_TABLE_BYTES: u64 = 1024 * 1024 * 1024;
+pub(super) const MAX_BLOB_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub(super) const MAX_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+pub(super) const MAX_BLOBS: usize = 50_000;
+pub(super) const MAX_ENTRIES: usize = MAX_BLOBS + BACKUP_TABLES.len() + 1;
+pub(super) const MAX_TABLE_ROWS: u64 = 1_000_000;
+/// At most 64 MiB of JSON crosses from PostgreSQL per cursor page. Oversized
+/// individual rows are rejected by SQL before transmission to the client.
+const PAGE_ROWS: i64 = 2;
 
 /// One table of the backup plan.
 #[derive(Debug, Clone, Copy)]
@@ -129,12 +139,24 @@ impl PostgresWorkbenchRepository {
             )));
         }
         let partial = partial_path(path);
-        let written = std::fs::File::create_new(&partial)
-            .map_err(AppError::from)
-            .and_then(|file| self.write_archive(file, app_version));
+        // A failed create_new means another attempt owns this path. Never
+        // remove its in-progress archive while handling our own failure.
+        let file = std::fs::File::create_new(&partial)?;
+        let written = self.write_archive(file, app_version);
         match written {
             Ok(manifest) => {
-                std::fs::rename(&partial, path)?;
+                let published = if path.exists() {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        "The backup destination was created while writing",
+                    ))
+                } else {
+                    std::fs::rename(&partial, path)
+                };
+                if let Err(error) = published {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(error.into());
+                }
                 Ok(manifest)
             }
             Err(error) => {
@@ -152,9 +174,15 @@ impl PostgresWorkbenchRepository {
         // blob file disappears while it is copied; new references still
         // register.
         let blob_rows = tx.query(
-            "SELECT hash, byte_len FROM workbench_blobs ORDER BY hash FOR KEY SHARE",
+            &format!(
+                "SELECT hash, byte_len FROM workbench_blobs ORDER BY hash LIMIT {} FOR KEY SHARE",
+                MAX_BLOBS + 1
+            ),
             &[],
         )?;
+        if blob_rows.len() > MAX_BLOBS {
+            return Err(archive_error("blob 数量超过 50000，备份已取消"));
+        }
         let migrations: Vec<String> = tx
             .query("SELECT id FROM schema_migrations ORDER BY id", &[])?
             .iter()
@@ -168,23 +196,39 @@ impl PostgresWorkbenchRepository {
             .compression_method(CompressionMethod::Stored)
             .large_file(true);
         let mut tables = Vec::with_capacity(BACKUP_TABLES.len());
+        let mut total_bytes = 0u64;
         for table in BACKUP_TABLES {
             zip.start_file(format!("tables/{}.jsonl", table.name), deflated)
                 .map_err(archive_error)?;
             tx.batch_execute(&format!(
-                "DECLARE backup_rows NO SCROLL CURSOR FOR SELECT row_to_json(t)::text FROM {} t",
+                "DECLARE backup_rows NO SCROLL CURSOR FOR SELECT CASE
+                 WHEN octet_length(row_to_json(t)::text) < {MAX_ROW_BYTES}
+                 THEN row_to_json(t)::text ELSE NULL END FROM {} t",
                 table.name
             ))?;
             let mut hasher = Sha256::new();
             let mut rows = 0u64;
+            let mut table_bytes = 0u64;
             loop {
                 let page = tx.query(&format!("FETCH {PAGE_ROWS} FROM backup_rows"), &[])?;
                 if page.is_empty() {
                     break;
                 }
                 for row in page {
-                    let mut line: String = row.get(0);
+                    let mut line: String = row.get::<_, Option<String>>(0).ok_or_else(|| {
+                        archive_error(format!("{} 单行超过 32 MiB，备份已取消", table.name))
+                    })?;
                     line.push('\n');
+                    table_bytes += line.len() as u64;
+                    total_bytes += line.len() as u64;
+                    if rows >= MAX_TABLE_ROWS
+                        || table_bytes > MAX_TABLE_BYTES
+                        || total_bytes > MAX_ARCHIVE_BYTES
+                    {
+                        return Err(archive_error(
+                            "表超过 100 万行 / 1 GiB，或解压总量超过 32 GiB，备份已取消",
+                        ));
+                    }
                     zip.write_all(line.as_bytes())?;
                     hasher.update(line.as_bytes());
                     rows += 1;
@@ -203,6 +247,14 @@ impl PostgresWorkbenchRepository {
             let hash: String = row.get(0);
             let byte_len = u64::try_from(row.get::<_, i64>(1))
                 .map_err(|_| AppError::Database("Negative blob length".into()))?;
+            total_bytes = total_bytes
+                .checked_add(byte_len)
+                .ok_or_else(|| archive_error("归档大小溢出"))?;
+            if byte_len > MAX_BLOB_BYTES || total_bytes > MAX_ARCHIVE_BYTES {
+                return Err(archive_error(
+                    "blob 超过 8 GiB，或解压总量超过 32 GiB，备份已取消",
+                ));
+            }
             zip.start_file(format!("blobs/{hash}"), stored)
                 .map_err(archive_error)?;
             let mut file = self.blobs.open_file(&hash)?;
@@ -213,9 +265,14 @@ impl PostgresWorkbenchRepository {
                 if read == 0 {
                     break;
                 }
+                copied += read as u64;
+                if copied > byte_len {
+                    return Err(archive_error(format!(
+                        "资料文件 {hash} 超过登记大小，备份已取消"
+                    )));
+                }
                 hasher.update(&buffer[..read]);
                 zip.write_all(&buffer[..read])?;
-                copied += read as u64;
             }
             if copied != byte_len || format!("{:x}", hasher.finalize()) != hash {
                 return Err(AppError::Other(format!(
@@ -234,9 +291,17 @@ impl PostgresWorkbenchRepository {
             blobs,
             skipped: SKIPPED_TABLES.iter().map(|name| (*name).into()).collect(),
         };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES
+            || total_bytes + manifest_bytes.len() as u64 > MAX_ARCHIVE_BYTES
+        {
+            return Err(archive_error(
+                "manifest 超过 8 MiB，或解压总量超过 32 GiB，备份已取消",
+            ));
+        }
         zip.start_file("manifest.json", deflated)
             .map_err(archive_error)?;
-        zip.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+        zip.write_all(&manifest_bytes)?;
         let file = zip
             .finish()
             .map_err(archive_error)?

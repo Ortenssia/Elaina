@@ -672,6 +672,56 @@ Result (2026-10-08):
 - Startup sync: deployed and verified (SHA-256) before the smoke.
 - Commit: `feat(workbench): back up the Workbench to an archive`.
 
+### 0.8 Step 2: Restore Archive
+
+Status: complete (2026-10-08).
+
+Scope: restore a validated backup into an empty Workbench with matching
+migration ids. Existing Workbench data must never be merged or overwritten.
+Affected surfaces: PostgreSQL Workbench backup/restore repository, blob
+store, backup service, settings action, protocol record, Tauri startup
+recovery command and reliability smoke.
+Path/OS compatibility check: accept a user-selected archive; never extract
+archive paths directly; use the blob store's content-addressed path helpers.
+Implementation steps:
+- Validate the manifest, exact table/blob entry set, sizes and hashes;
+  reject incompatible versions, migrations and corrupt or unsafe archives.
+- Lock Workbench tables, check emptiness, import rows in the existing
+  restore plan order, and resolve deferred/self references transactionally.
+- Restore verified blob bytes before commit; leave no database rows on
+  failure and preserve any pre-existing files.
+- Preserve another writer's `.partial` file when archive creation fails;
+  clean up only the partial file owned by this backup attempt.
+- Expose `stardust_backup_restore` and verify a disposable-schema round trip.
+- Normal startup seeds assistant/drawing catalogs, so also provide
+  `--restore-workbench <archive> --confirm-restore` before normal bootstrap.
+  It targets the configured database/root, refuses any non-empty Workbench,
+  prints a result and exits; it never deletes bootstrap defaults or user data.
+Verification: isolated-schema round trip and refusal tests; focused core
+tests; workspace check; protocol/release/document gates; debug build.
+Real-run plan: extend the reliability smoke with export/restore into an
+isolated schema and compare rows and blobs without touching user data.
+Startup sync plan: deploy the verified debug artifact through deploy-debug.
+Rollback/follow-up risks: large archives require temporary disk space;
+restore refuses non-empty stores, so use a fresh Workbench for recovery.
+
+Result (2026-10-08):
+- Changed: bounded, validated transactional restore, streaming blob install,
+  the confirmed settings action and startup-before-bootstrap recovery command;
+  export now shares restore limits and preserves another writer's partial.
+- Verified: 57 Workbench repository tests and 6 Tauri recovery argument tests;
+  workspace check; protocol, release, documentation and core-boundary gates.
+- Real-run: exact Startup debug reliability smoke passed on Windows; all 20
+  tables / 81 rows / 3 blobs round-tripped in an isolated schema; populated
+  and unconfirmed restores refused. Native CLI missing-argument/file checks
+  exited with the expected errors. Detailed logs: ignored `target/step2-*`.
+- Startup sync: deployed with SHA-256 verification.
+- Problems: sandbox blocked local database sockets; isolated database tests
+  and native smoke passed outside it. Existing test-only warnings remain.
+- Risks: a failed COMMIT acknowledgement retains verified files until restart
+  recovery; large backups hold blob locks. Visual/provider quality unverified.
+- Commit: `feat(workbench): restore backups into an empty Workbench`.
+
 ## Friction Log
 
 Empty until daily use begins.

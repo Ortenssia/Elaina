@@ -57,6 +57,20 @@ pub fn create_backup(
     report(&path, &manifest)
 }
 
+/// Restore only into an empty Workbench. The repository owns validation and
+/// the transaction, so callers cannot opt out of the non-overwrite guarantee.
+pub fn restore_backup(
+    repository: &PostgresWorkbenchRepository,
+    archive_path: &str,
+) -> Result<BackupReport> {
+    let path = Path::new(archive_path);
+    if !path.is_absolute() || !path.is_file() {
+        return Err(AppError::Config("请选择现有备份文件的绝对路径".into()));
+    }
+    let manifest = repository.restore_backup(path, env!("CARGO_PKG_VERSION"))?;
+    report(path, &manifest)
+}
+
 fn report(path: &Path, manifest: &BackupManifest) -> Result<BackupReport> {
     Ok(BackupReport {
         path: path.to_string_lossy().into_owned(),

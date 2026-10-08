@@ -22,6 +22,31 @@ pub struct StagedRemoval {
     staged: PathBuf,
 }
 
+/// A file created during restore, removed on failure until the database commits.
+/// Pre-existing, verified files never acquire a removal guard.
+pub struct RestoredBlob {
+    created: Option<PathBuf>,
+}
+
+impl RestoredBlob {
+    pub fn keep(mut self) {
+        self.created = None;
+    }
+}
+
+impl Drop for RestoredBlob {
+    fn drop(&mut self) {
+        if let Some(path) = &self.created {
+            if let Err(error) = std::fs::remove_file(path) {
+                tracing::warn!(
+                    "Cannot clean up failed blob restore {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
 impl StagedRemoval {
     pub fn finish(self) -> Result<()> {
         Ok(std::fs::remove_file(&self.staged)?)
@@ -36,11 +61,19 @@ impl StagedRemoval {
 /// follow the store's patterns are not listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlobEntry {
-    Blob { hash: String, len: u64 },
+    Blob {
+        hash: String,
+        len: u64,
+    },
     /// Moved aside by a release that may not have committed.
-    Staged { hash: String, path: PathBuf },
+    Staged {
+        hash: String,
+        path: PathBuf,
+    },
     /// Temporary file of an interrupted write.
-    Abandoned { path: PathBuf },
+    Abandoned {
+        path: PathBuf,
+    },
 }
 
 impl BlobStore {
@@ -63,9 +96,8 @@ impl BlobStore {
     /// A store in a fresh temporary directory that is removed on drop.
     #[cfg(test)]
     pub fn ephemeral() -> Result<Self> {
-        let mut store = Self::open(
-            std::env::temp_dir().join(crate::interface::new_protocol_id("blob-store")),
-        )?;
+        let mut store =
+            Self::open(std::env::temp_dir().join(crate::interface::new_protocol_id("blob-store")))?;
         store.ephemeral = true;
         Ok(store)
     }
@@ -141,6 +173,90 @@ impl BlobStore {
             )));
         }
         Ok(std::fs::File::open(&path)?)
+    }
+
+    /// Streams and verifies an archive blob, then installs it without replacing
+    /// any existing file. The caller must hold the blob registry's write lock.
+    /// Publication uses create_new on all platforms; the exclusive registry
+    /// lock prevents readers from referring to the file until commit.
+    pub fn restore_file(
+        &self,
+        hash: &str,
+        byte_len: u64,
+        reader: &mut impl Read,
+    ) -> Result<RestoredBlob> {
+        let path = self.path(hash)?;
+        let temp = self.root.join(format!(
+            "{hash}.{}.tmp",
+            crate::interface::new_protocol_id("blob")
+        ));
+        let mut temp_guard = RestoredBlob { created: None };
+        let mut file = std::fs::File::create_new(&temp)?;
+        temp_guard.created = Some(temp.clone());
+        let mut hasher = Sha256::new();
+        let mut copied = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            copied = copied
+                .checked_add(read as u64)
+                .ok_or_else(|| AppError::Config("Blob size overflow".into()))?;
+            if copied > byte_len {
+                return Err(AppError::Config(format!(
+                    "Blob {hash} exceeds its registered size"
+                )));
+            }
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read])?;
+        }
+        if copied != byte_len || format!("{:x}", hasher.finalize()) != hash {
+            return Err(AppError::Config(format!(
+                "Blob {hash} does not match its registered content"
+            )));
+        }
+        file.sync_all()?;
+        drop(file);
+        let mut restored = RestoredBlob { created: None };
+        match std::fs::File::create_new(&path) {
+            Ok(mut destination) => {
+                restored.created = Some(path);
+                let mut source = std::fs::File::open(&temp)?;
+                std::io::copy(&mut source, &mut destination)?;
+                destination.sync_all()?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let mut existing = self.open_file(hash)?;
+                if existing.metadata()?.len() != byte_len {
+                    return Err(AppError::Config(format!(
+                        "Stored blob {hash} has a different size"
+                    )));
+                }
+                let mut hasher = Sha256::new();
+                let mut read_bytes = 0u64;
+                loop {
+                    let read = existing.read(&mut buffer)?;
+                    if read == 0 {
+                        break;
+                    }
+                    read_bytes += read as u64;
+                    if read_bytes > byte_len {
+                        return Err(AppError::Config(format!(
+                            "Stored blob {hash} changed during restore"
+                        )));
+                    }
+                    hasher.update(&buffer[..read]);
+                }
+                if read_bytes != byte_len || format!("{:x}", hasher.finalize()) != hash {
+                    return Err(AppError::Config(format!("Stored blob {hash} is corrupt")));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        drop(temp_guard);
+        Ok(restored)
     }
 
     /// Moves a blob aside; `None` when it does not exist.
@@ -293,7 +409,10 @@ mod tests {
         assert!(store.get(&hash, 4).is_err(), "read bound ignored");
         std::fs::write(store.root().join(format!("{hash}.blob")), b"tampered bytes").unwrap();
         assert!(store.get(&hash, 1024).is_err());
-        assert!(store.put(b"original bytes").is_err(), "corrupt blob accepted");
+        assert!(
+            store.put(b"original bytes").is_err(),
+            "corrupt blob accepted"
+        );
     }
 
     #[test]
@@ -321,7 +440,12 @@ mod tests {
         staged.restore().unwrap();
         assert_eq!(store.get(&kept, 64).unwrap(), b"kept");
         let gone = store.put(b"gone").unwrap();
-        store.stage_removal(&gone).unwrap().unwrap().finish().unwrap();
+        store
+            .stage_removal(&gone)
+            .unwrap()
+            .unwrap()
+            .finish()
+            .unwrap();
         assert!(store.stage_removal(&gone).unwrap().is_none());
         let abandoned = store.root().join(format!("{gone}.blob_1_2.tmp"));
         std::fs::write(&abandoned, b"partial").unwrap();

@@ -21,6 +21,9 @@ pub mod import;
 pub mod knowledge_index;
 pub mod mcp;
 pub mod resources;
+pub mod restore;
+#[cfg(test)]
+mod restore_tests;
 
 use std::path::Path;
 use std::sync::Arc;

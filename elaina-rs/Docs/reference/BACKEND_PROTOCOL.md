@@ -943,6 +943,7 @@ owned by `postgres_workbench/backup.rs`).
 | `settings_write` action | Payload | Result |
 |---|---|---|
 | `stardust_backup_create` | `directory` (an absolute path to an existing directory) | `{path, createdAt, appVersion, tables, rows, blobs, blobBytes, archiveBytes}` |
+| `stardust_backup_restore` | `archive_path` (absolute path to an existing archive), `confirmed: true` | The same report, describing the restored archive |
 
 - The archive `elaina-workbench-<UTC yyyymmddThhmmssZ>.zip` holds
   `tables/<table>.jsonl` (one `row_to_json` object per line, deflated),
@@ -960,6 +961,25 @@ owned by `postgres_workbench/backup.rs`).
 - The archive is written as `<name>.partial` and renamed when complete;
   an existing file is never overwritten and a failed backup leaves
   nothing behind.
+- Restore requires matching archive/app versions and migration ids, exact
+  table/blob entries, row counts and SHA-256 hashes. Every Workbench table
+  must be empty; existing data is never merged or overwritten. The import
+  runs in one transaction, with verified blob files in place before commit.
+  Tool grants and derived vectors are not restored.
+- Export and restore share bounded resource limits: 32 MiB per JSONL row,
+  one million rows / 1 GiB per table, 50,000 blobs, 8 GiB per blob, an
+  8 MiB manifest and 32 GiB of decoded content. Export refuses data outside
+  those bounds instead of publishing an archive that restore cannot accept.
+- Normal startup imports default catalogs, so recovery into a fresh database
+  is also available before bootstrap: `elaina-tauri --restore-workbench
+  <absolute-archive-path> --confirm-restore`. Close the running app first and
+  configure the intended empty database and runtime root through the usual
+  environment settings. The command restores, reports the result and exits;
+  the next normal launch resumes indexing and marks interrupted work.
+- If database commit acknowledgement fails, restore reports an error and
+  retains verified blob files because the server may already have committed.
+  Restart recovery reconciles files against the database; do not assume the
+  failed acknowledgement means the database is empty.
 
 ## 13. Plugin Descriptors
 
