@@ -4042,3 +4042,138 @@ Result (2026-10-08):
   restore and deletion verify payloads. Windows tested; Unix links have a
   platform-specific test. Pixel quality and paid providers remain unverified.
 - Commit: `feat(workbench): schedule backups and expose backup settings`.
+
+### 0.8 Step 4: Global Shortcut Helper
+
+Status: complete (2026-10-08).
+
+Scope: one named native shortcut registry, preserving the Companion's
+Ctrl+Space interaction and exposing truthful registration status in settings.
+Quick Ask registration and its configurable shortcut belong to step 5.
+Affected surfaces: Tauri shortcut helper/Companion/lib, authorized settings
+read transport, Workbench settings client/UI, protocol and native/rendered tests.
+Path/OS compatibility check: no filesystem paths; native desktop registration
+has explicit supported/degraded/unsupported states and a reason. In-window
+Companion keys and tray access remain available when registration fails.
+Implementation steps:
+- Move plugin installation and named registration to a shared helper; route
+  press/release callbacks while retaining Companion mailbox/ready/ACK behavior.
+- Validate duplicate/invalid chords before change; register a replacement
+  before removing the previous chord, and preserve the old binding on failure.
+- Report requested/active chord, registration result, platform state and reason
+  through authorized `settings_read` scope `global_shortcuts` and Global UI.
+- Archive completed 0.8 steps 1-3 in the existing history to keep this plan small.
+Verification: native registry unit tests with controllable registration errors;
+Companion held-key/ACK tests and rendered suite; settings state rendered tests;
+workspace check and Web build gates.
+Real-run plan: extend hidden `--shortcut-smoke` to multiple named native
+registrations, replacement failure and cleanup; run exact deployed artifact.
+Startup sync plan: deploy debug with `deploy-debug.ps1 -NoRestart` and run
+reliability smoke. Risk/rollback: OS conflicts remain visible; restore the
+previous executable if registration behavior regresses. No foreground keys.
+
+Result (2026-10-08):
+- Changed: shared native registry and main-thread async rebinding, Companion
+  adapter, authorized status read and Global settings status/retry controls.
+- Verified: 7 registry/routing and 2 Companion mailbox tests; workspace check;
+  Web build with all gates; shortcut, Companion, backup and Workbench rendered
+  suites passed. Completed backup records moved to the existing history.
+- Windows debug: built and synced Startup with `deploy-debug.ps1 -NoRestart`;
+  SHA-256 `A6AB9D74860C90DBBA91922AB64450C640DAEF43C767319A02C87F6210B74FA6`.
+- Exact Startup `--shortcut-smoke` passed three named native registrations,
+  invalid/duplicate/native-failure preservation, async dispatch and cleanup,
+  with no windows. Exact Startup `--reliability-smoke` also passed.
+  Evidence: `target/step4-shortcut-smoke.json`, `target/step4-smoke.json`.
+- Problems addressed: plugin callback locking, held-state release after
+  rebinding, failed rollback ownership and dynamic main-thread dispatch.
+- Risks: OS conflicts are reported; Linux/macOS runtime behavior and physical
+  keyboard/focus ergonomics remain unverified. No foreground input was sent.
+- Commit: `feat(desktop): unify global shortcuts and report registration status`.
+
+### 0.8 Step 5: Quick Ask
+
+Status: complete (2026-10-08).
+
+Scope: a managed quick-ask window, a configurable global shortcut and assistant,
+and reliable handoff of its persisted conversation to the Workbench.
+Affected surfaces: Workbench configuration, native shortcut/window transport,
+managed-window routing/capabilities, shared chat hook, Global settings, protocol
+and isolated native/rendered acceptance fixtures.
+Path/OS compatibility check: asset URLs and existing window helpers; no fixed
+filesystem paths. Shortcut failures retain visible status and a settings button
+can open Quick Ask. Native registration changes use main-thread async dispatch.
+Implementation steps:
+- Add `workbench.quickAsk {shortcut, assistantId}` with Ctrl+Shift+Space and no
+  selected assistant by default; validate before saving and expose its state.
+- Add managed `quick_ask`; close/Esc hides it and retains draft/stream state.
+  Reopening an existing visible-requested window shows/unminimizes/focuses it;
+  hidden acceptance requests remain hidden and never steal focus.
+  Share only the platform window-control grants for minimize, toggle maximize
+  and observed maximized state; acceptance must read the real capability scope.
+- Add one atomic chat `createAndSend(text)` operation using the selected
+  assistant revision and returned topic defaults. Quick Ask owns its input,
+  opens no unrelated previous topic, and never changes the shared catalog's
+  selection. Buffer early response/tool events until their response exists.
+- Reuse the chat timeline, cancellation and tool approval paths. A successful
+  send saves every question as a distinct topic; failed sends preserve input.
+- Native handoff validates the persisted topic and owns a latest-request
+  mailbox. Platform readiness replays it; only adoption of the matching topic
+  acknowledges it. Old ACKs cannot clear newer work, and busy/loading views
+  retain the request. Explicit Workbench opening may select its assistant.
+Verification: configuration round trip/validation; shared chat/Quick Ask and
+handoff rendered races, existing chat/Workbench/shortcut regressions; native
+mailbox and hidden window lifecycle tests; workspace check and full Web build.
+Real-run plan: isolated chat/default/persistence fixtures and exact Startup
+hidden window/handoff acceptance, shortcut smoke and reliability smoke.
+Startup sync plan: build and deploy debug. Risks: OS shortcut conflicts and
+provider failures remain visible; user visual/focus ergonomics and real paid
+providers are not inferred from background tests. Rollback: previous executable.
+
+Result (2026-10-08):
+- Changed: dedicated Quick Ask window, assistant/shortcut settings, atomic new
+  topic sends, retained input/streams on hide, and acknowledged Workbench handoff.
+- Verified: `cargo check --workspace --offline`; focused core and Tauri tests
+  (17 total); Web build with all gates; Quick Ask two-window rendered suite;
+  existing chat/message, backup, shortcuts, Workbench and window routing suites.
+- Rendered coverage includes early text/tool events, missing assistants/models,
+  failed sends and reads, input preservation, busy/latest-request handling,
+  actual topic adoption before ACK, replay/retry, settings CAS and native ACLs.
+- Real-run: final Startup `--quick-ask-smoke`, `--shortcut-smoke` and
+  `--reliability-smoke` passed on Windows. Isolated loopback chat persisted two
+  separate questions with captured defaults and unchanged catalog selection;
+  backup/restore and schedule checks also passed. Evidence: `target/step5-*`.
+- Startup sync: deployed with `scripts/deploy-debug.ps1 -NoRestart`.
+- Problems addressed: early event loss, stale handoff/ACK races, same-topic read
+  retry, Quick Ask draft isolation, startup reserved keys and window-control ACLs.
+  A registry routing gate was preserved by resolving the target through it.
+- Remaining risks: native OS conflicts remain visible; physical keyboard/focus
+  ergonomics, user visual judgement and live-provider quality are unverified.
+- Commit: `feat(workbench): add quick ask with reliable conversation handoff`.
+
+### 0.8 Step 6: Friction Review
+
+Status: complete (2026-10-08).
+
+Scope: review the recorded daily-use friction for translation, drawing, notes
+and the Coding Hub, and close this step without inventing additional features.
+Affected surfaces: this planning record only.
+Path/OS compatibility check: no runtime or platform behavior changes.
+Implementation: inspect the friction log and the reported task findings;
+record whether any user-reported refinement remains actionable.
+Verification: documentation links and release gate.
+Real-run/Startup sync: not applicable to this documentation-only review;
+the verified step 5 Startup executable remains current.
+Risk/follow-up: automated fixtures do not replace daily use; later findings
+enter the friction log and require their own planned fix or explicit deferral.
+
+Result (2026-10-08):
+- Changed: closed the friction review. The log contains no user-reported
+  translation, drawing, notes or Hub refinement; no additional feature is added.
+- Verified: the recorded scope and prior step findings; all defects discovered
+  during implementation are addressed in their owning step results.
+  Documentation links (158 in 29 files) and the release gate passed.
+- Problems: no daily-use evidence has been supplied, so an empty log is not
+  evidence that everyday use is defect-free.
+- Startup sync: unchanged; step 5's verified debug deployment remains current.
+- Remaining risks: daily-use and visual/ergonomic acceptance remain open for 1.0.
+- Commit: `docs(workbench): close polish friction review`.

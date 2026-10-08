@@ -58,6 +58,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  assert(name==='dispatch_app_command','unexpected native call '+name);const c=args.command,p=c.payload,ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
  assert(c.source==='ui.frontend'&&c.target==='runtime.elaina','wrong owner');commands.push(copy(c));
  try{
+ if(p.action==='stardust_chat_handoff_ready'){assert(c.kind==='settings_write','handoff readiness must use settings_write');return ok({pending:false});}
  if(p.scope==='runtime_config')return ok(copy(saved));if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='stardust_assistants')return ok(copy(chatWorkspaceCatalog));
  if(p.scope==='stardust_chat_tool_catalog'||p.scope==='stardust_assistant_tool_grants'||p.scope==='stardust_assistant_presets')return ok([]);

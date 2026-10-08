@@ -26,6 +26,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'platform'},currentWe
 writeFileSync(join(fixture, "entry.tsx"), `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
 import App from ${source("App.tsx")};import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts")};
+import {DEFAULT_STARDUST_CHAT_DISPLAY} from ${source("Service/stardustWorkspaceTypes.ts")};
 const copy=v=>structuredClone(v),assert=(v,m)=>{if(!v)throw Error(m)},pause=()=>new Promise(r=>setTimeout(r,20));
 const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
 const selectTrigger=target=>typeof target==='string'?Array.from(document.querySelectorAll('[data-name="'+target+'"],[role="combobox"][aria-label="'+target+'"]')).find(e=>!e.closest('[hidden]'))??null:target;
@@ -59,6 +60,12 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  assert(name==='dispatch_app_command','unexpected native call '+name);const c=args.command,p=c.payload,ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
  assert(c.source==='ui.frontend'&&c.target==='runtime.elaina','wrong command owner');commands.push(copy(c));
  try{
+ if(p.action==='stardust_chat_handoff_ready'){assert(c.kind==='settings_write','handoff readiness must use settings_write');return ok({pending:false});}
+ if(['stardust_assistants','stardust_mcp_servers','stardust_backup_status','global_shortcuts'].includes(p.scope))assert(c.kind==='settings_read','global settings additions must remain read-only');
+ if(p.scope==='stardust_assistants')return ok({revision:1,selectedId:'default',assistants:[{id:'default',name:'Default',revision:1,settings:{models:copy(saved.stardust.workbench.chat.defaultModels),systemPrompt:'',maxContextMessages:40,sourceLanguage:'auto',targetLanguage:'zh'},display:copy(DEFAULT_STARDUST_CHAT_DISPLAY),outputDirectory:null}]});
+ if(p.scope==='stardust_mcp_servers')return ok([]);
+ if(p.scope==='stardust_backup_status')return ok({running:false,lastSuccess:null,lastAttempt:null,error:null,retentionWarning:null,nextDue:null});
+ if(p.scope==='global_shortcuts')return ok({shortcuts:[]});
  if(p.scope==='runtime_config')return ok(copy(saved));if(p.scope==='dialogue_history')return ok([]);
  if(p.scope==='model_catalog'){const result={version:1,providers:{}};for(const[id,savedConnection]of Object.entries(saved.providers)){const connection=staleCatalog&&id==='Alpha'?{...savedConnection,base_url:'https://fixture.invalid/v1'}:savedConnection;result.providers[id]={host:id==='Alpha'?'fixture.invalid':'unsupported.invalid',endpoint:connection.base_url,source_id:await modelCatalogSourceId(connection),status:'ok',models:[{id:'image',source:'manual',capabilities:[],confidence:'unknown'}]};}return ok(result)}
  if(p.scope==='stardust_drawing_workspaces')return ok(copy(drawingCatalog()));

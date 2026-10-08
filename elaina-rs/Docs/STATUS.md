@@ -55,8 +55,12 @@ This table is the authoritative list. A plan not listed here is historical.
   place of the Code workspace, hub tools with a conductor assistant,
   companion notices) and 0.7.0 knowledge (hybrid keyword and local E5
   retrieval, background indexing with visible progress, citations that
-  open their source).
-- **Next**: Workbench 0.8.0 Polish.
+  open their source), and 0.8.0 polish (backup archives, confirmed empty-target
+  restore, optional schedules and retention, shared shortcut status, Quick Ask
+  with independent topics and reliable Workbench handoff).
+- **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
+  primary AI client, including real Coding Hub work, with no open P0/P1 defects.
+  No user-confirmed daily-use run has been recorded; 1.0 is not yet accepted.
 
 ## Paused
 
@@ -94,12 +98,13 @@ Open items from archived plans that are not on the current route.
 
 - Visual layout, animation quality, audible output and live-provider quality
   are judged by the user; background verification does not prove them.
-- The main frontend JavaScript chunk is about 569 KB; Workbench views load as
-  separate chunks.
-- `cargo check --workspace --tests` reports about 90 unused imports in
-  emptied test modules; the non-test build is warning-free.
-- The 10 headless-browser check scripts each repeat their browser launch setup;
-  the Playwright checks share `Web/scripts/lib/playwright-browser.mjs`.
+- The main frontend JavaScript chunk is about 574 KB; Workbench views and the
+  shared chat timeline load as separate chunks. Bundle-size warnings remain.
+- Core library tests report 92 existing warnings, mostly unused imports;
+  the Windows desktop build reports the conditional shortcut `Unsupported`
+  variant as unused. These warnings are not acceptance failures.
+- Most rendered checks share `Web/scripts/lib/playwright-browser.mjs`;
+  drawing and Hub still have their own headless-browser launch setup.
 - Windows incremental compilation falls back from hard links to copies on the
   repository volume.
 - Headless Edge prints no DOM while its own update waits for a restart; run
