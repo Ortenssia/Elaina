@@ -61,6 +61,7 @@ This table is the authoritative list. A plan not listed here is historical.
 - **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
   primary AI client, including real Coding Hub work, with no open P0/P1 defects.
   No user-confirmed daily-use run has been recorded; 1.0 is not yet accepted.
+  Record actual usage in the [daily-use ledger](./programs/STARDUST_WORKBENCH_ROADMAP.md#daily-use-acceptance-ledger).
 
 ## Paused
 

@@ -659,6 +659,59 @@ Result (2026-10-08):
   established; visual/ergonomic and live-provider acceptance remain outstanding.
 - Commit: `test(workbench): complete polish acceptance`.
 
+### 1.0 Plan: Daily-use Acceptance
+
+Status: preparation complete; awaiting actual daily-use evidence (2026-10-08).
+
+Scope: prepare the existing 1.0 acceptance gate and evidence ledger, without
+counting automated runs as actual use or advancing the released version.
+Affected surfaces: this roadmap and STATUS; documentation only.
+Path/OS compatibility check: local calendar dates (Asia/Taipei) and build IDs;
+no filesystem, provider, packaging or platform behavior changes.
+Implementation steps:
+- Keep a daily record of real workflows and whether the Workbench was the
+  primary AI client; include real Coding Hub coding work during the period.
+- Record friction with severity, evidence and disposition. Fix it or explicitly
+  defer it, while keeping every P0/P1 defect blocking acceptance.
+- After at least 14 consecutive confirmed days and no open P0/P1 defects,
+  follow the existing release checklist for version, changelog, gates and tag.
+Verification: documentation links and release gate; inspect that the ledger
+contains no fabricated dates, activity or acceptance claims.
+Real-run/Startup sync: not applicable to this documentation-only preparation;
+continue using the deployed step 5 build and identify later builds per day.
+Risk/follow-up: a missing or unconfirmed day cannot count toward continuity;
+future regressions require their own planned fix and verification. Actual
+usage and human judgements remain necessary before accepting 1.0.
+
+Preparation result (2026-10-08):
+- Changed: added the daily-use ledger, continuity rules and explicit release
+  gate, linked from STATUS. No start date or user activity was invented.
+- Verified: documentation links (159 in 29 files), release gate and diff check
+  passed. The version remains 0.2.0 under the user's deferred-release decision.
+- Real-run result / Startup sync: not applicable; current debug build retained.
+- Problems: no confirmed real-use evidence is available to evaluate 1.0 yet.
+- Remaining work: record 14 consecutive actual-use days, resolve or explicitly
+  defer friction with no open P0/P1 defects, then perform release verification.
+- Commit: `docs(workbench): prepare daily-use acceptance ledger`.
+
+## Daily-use Acceptance Ledger
+
+Status: not started; 0 confirmed days and no confirmed consecutive run.
+Start and finish dates remain unset until actual usage is supplied.
+Use local calendar dates. Fixture tests, smoke runs and development time do
+not count as primary-client usage. Real Coding Hub work must occur during
+the qualifying period; there is no requirement to exercise every feature daily.
+
+| Date | Build / commit | Actual workflows and outcome | Primary AI client? | Real Coding Hub work | Friction / resolution |
+|---|---|---|---|---|---|
+
+No user-confirmed entries yet.
+
+Completion requires at least 14 consecutive confirmed days, real Coding Hub
+coding work during that period, a recorded fix or explicit deferral for every
+friction item, and no open P0/P1 Workbench defects. Only then can the existing
+release procedure bump and tag `1.0.0`.
+
 ## Friction Log
 
 Empty until daily use begins.
