@@ -28,12 +28,17 @@ try {
       status:{running:false,lastSuccess:null,lastAttempt:null,error:null,retentionWarning:null,nextDue:null},
       chosen:{status:'cancelled'},report:{path:'C:/Backups/workbench-fixture.zip',createdAt:'2026-10-08T14:00:00Z',appVersion:'0.8.0',tables:18,rows:123,blobs:4,blobBytes:1000,archiveBytes:10240}};
     const ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
-    window.__TAURI_INTERNALS__={invoke:async(name,args)=>{
+    const callbacks=new Map(),listeners=new Map();let callbackId=0;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener:(_event,id)=>listeners.delete(id)};
+    window.__TAURI_INTERNALS__={transformCallback:fn=>{callbacks.set(++callbackId,fn);return callbackId;},unregisterCallback:id=>callbacks.delete(id),invoke:async(name,args)=>{
+      if(name==='plugin:event|listen'){listeners.set(++callbackId,args);return callbackId;}
+      if(name==='plugin:event|unlisten'){listeners.delete(args.eventId);return;}
       check(name==='dispatch_app_command','Unexpected native call '+name);
       const c=args.command,p=c.payload;check(c.target==='runtime.elaina'&&c.source==='ui.frontend','Wrong command route');
       if(p.scope==='runtime_config'){t.configReads++;return ok(copy(t.saved));}
       if(p.scope==='model_catalog')return ok({version:1,providers:{}});
       if(p.scope==='stardust_mcp_servers')return ok([]);
+      if(p.scope==='global_shortcuts')return ok({shortcuts:[{id:'companion',requested:'Ctrl+Space',active:'Ctrl+Space',state:'supported',registration:'registered',message:''}]});
       if(p.scope==='stardust_backup_status'){
         check(c.kind==='settings_read','Status must be read-only');
         if(t.failRead)return fail('fixture status unavailable');

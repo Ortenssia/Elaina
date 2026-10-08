@@ -2,7 +2,7 @@
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 use tauri::{Emitter, Listener, Manager};
 
@@ -49,12 +49,40 @@ impl SummonMailbox {
 
 #[derive(Clone, serde::Serialize)]
 struct ShortcutStatus {
-    state: &'static str,
-    message: &'static str,
+    state: String,
+    message: String,
 }
 struct ShortcutRuntime {
     mailbox: SummonMailbox,
-    status: Mutex<ShortcutStatus>,
+}
+
+fn status(app: &tauri::AppHandle) -> ShortcutStatus {
+    let registered = crate::global_shortcuts::snapshot(app)
+        .into_iter()
+        .find(|status| status.id == "companion");
+    match registered {
+        // A rejected replacement may leave an active native binding. The
+        // Companion uses this flag to suppress its duplicate DOM key handler.
+        Some(status) if status.active.is_some() => ShortcutStatus {
+            state: "supported".into(),
+            message: String::new(),
+        },
+        Some(status) => ShortcutStatus {
+            state: status.state,
+            message: format!(
+                "Ctrl＋Space 全局呼唤未能启用，可在伊蕾娜窗口内使用，或从托盘打开。{}",
+                status.message
+            ),
+        },
+        None => ShortcutStatus {
+            state: "unknown".into(),
+            message: "全局呼唤尚未注册，可在窗口内按 Ctrl＋Space。".into(),
+        },
+    }
+}
+
+fn emit_status(app: &tauri::AppHandle) {
+    let _ = app.emit_to("main", "companion-shortcut-status", status(app));
 }
 
 fn emit_pending(app: &tauri::AppHandle) {
@@ -74,22 +102,14 @@ fn needs_window_restore(app: &tauri::AppHandle) -> bool {
 pub(crate) fn setup(app: &mut tauri::App, show: fn(&tauri::AppHandle)) {
     app.manage(ShortcutRuntime {
         mailbox: SummonMailbox::default(),
-        status: Mutex::new(ShortcutStatus {
-            state: "unsupported",
-            message: "此平台暂不支持全局呼唤，可在窗口内按 Ctrl＋Space。",
-        }),
     });
     let handle = app.handle().clone();
     app.listen("companion-shortcuts-ready", move |_| {
-        let status = handle
-            .state::<ShortcutRuntime>()
-            .status
-            .lock()
-            .unwrap()
-            .clone();
-        let _ = handle.emit_to("main", "companion-shortcut-status", status);
+        emit_status(&handle);
         emit_pending(&handle);
     });
+    let handle = app.handle().clone();
+    app.listen("global-shortcuts-changed", move |_| emit_status(&handle));
     let handle = app.handle().clone();
     app.listen("companion-summon-handled", move |event| {
         if let Ok(ack) = serde_json::from_str::<SummonAcknowledgement>(event.payload()) {
@@ -100,57 +120,23 @@ pub(crate) fn setup(app: &mut tauri::App, show: fn(&tauri::AppHandle)) {
         }
     });
 
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    {
-        use tauri_plugin_global_shortcut::{
-            Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-        };
-        let shortcut = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
-        let installed = app.handle().plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, key, event| {
-                    if key != &shortcut {
-                        return;
-                    }
-                    let state = app.state::<ShortcutRuntime>();
-                    match event.state() {
-                        ShortcutState::Pressed
-                            if state.mailbox.press(needs_window_restore(app)) =>
-                        {
-                            show(app);
-                            emit_pending(app);
-                        }
-                        ShortcutState::Released => state.mailbox.release(),
-                        _ => {}
-                    }
-                })
-                .build(),
-        );
-        let result = installed.map_err(|error| error.to_string()).and_then(|_| {
-            app.global_shortcut()
-                .register(shortcut)
-                .map_err(|error| error.to_string())
-        });
-        let status = match result {
-            Ok(()) => {
-                tracing::info!("Companion global shortcut registered: Ctrl+Space");
-                ShortcutStatus {
-                    state: "supported",
-                    message: "",
+    crate::global_shortcuts::bind(
+        app.handle(),
+        "companion",
+        "Ctrl+Space",
+        Arc::new(move |app, event| {
+            use crate::global_shortcuts::ShortcutEvent;
+            let state = app.state::<ShortcutRuntime>();
+            match event {
+                ShortcutEvent::Pressed if state.mailbox.press(needs_window_restore(app)) => {
+                    show(app);
+                    emit_pending(app);
                 }
+                ShortcutEvent::Released => state.mailbox.release(),
+                _ => {}
             }
-            Err(error) => {
-                tracing::warn!("Ctrl+Space global shortcut unavailable: {error}");
-                ShortcutStatus {
-                    state: "degraded",
-                    message: "Ctrl＋Space 全局呼唤未能启用，可在伊蕾娜窗口内使用，或从托盘打开。",
-                }
-            }
-        };
-        *app.state::<ShortcutRuntime>().status.lock().unwrap() = status;
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    let _ = show;
+        }),
+    );
 }
 
 #[cfg(test)]
@@ -187,32 +173,5 @@ mod tests {
         assert_eq!(mailbox.pending()[0].id, 2);
         mailbox.acknowledge(2);
         assert!(mailbox.pending().is_empty());
-    }
-}
-
-#[cfg(all(debug_assertions, target_os = "windows"))]
-pub(crate) fn smoke() -> i32 {
-    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
-    let mut context = crate::app_context();
-    context.config_mut().app.windows.clear();
-    let result = tauri::Builder::default().setup(|app| {
-        setup(app, |_| {});
-        let key = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
-        let available = app.state::<ShortcutRuntime>().status.lock().unwrap().state == "supported";
-        let registered = available && app.global_shortcut().is_registered(key);
-        let cleanup = available && app.global_shortcut().unregister(key).is_ok();
-        let removed = available && !app.global_shortcut().is_registered(key);
-        let ok = registered && cleanup && removed;
-        println!("{}", serde_json::json!({"ok":ok,"native_registration":registered,"unregistered":removed,"no_windows":app.webview_windows().is_empty()}));
-        let handle = app.handle().clone();
-        tauri::async_runtime::spawn(async move { handle.exit(if ok {0} else {1}); });
-        Ok(())
-    }).build(context);
-    match result {
-        Ok(app) => app.run_return(|_, _| {}),
-        Err(error) => {
-            eprintln!("{error}");
-            1
-        }
     }
 }

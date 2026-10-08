@@ -505,7 +505,7 @@ Steps and the D5 and D6 decisions are in the
 Completed records move to
 [STARDUST_WORKBENCH_HISTORY.md](../archive/STARDUST_WORKBENCH_HISTORY.md)
 when this file nears its 800-line cap; all 0.3–0.6 records, the 0.4
-follow-ups and the 0.7 plan and step records are there.
+follow-ups, the 0.7 plan and step records, and 0.8 steps 1-3 are there.
 
 ### 0.8 Plan: Polish
 
@@ -595,183 +595,52 @@ Rollback/follow-up risks:
 - A shortcut that another program holds stays unregistered and the
   settings say so.
 
-### 0.8 Step 1: Backup Archive
+### 0.8 Step 4: Global Shortcut Helper
 
 Status: complete (2026-10-08).
 
-Scope: writing a Workbench backup archive to a chosen directory. Restore
-is step 2; the schedule and the settings view are step 3.
-
-Baseline: 21 `workbench_` tables; foreign keys form one cycle (topics'
-`selected_root_id` and messages' `topic_id`) and two self-references
-(messages' `parent_id` and `selected_child_id`, hub runs' `resume_of`);
-a CHECK requires an assistant message's `parent_id`, so it cannot be
-filled in after its row. Live blob files are registered in
-`workbench_blobs`; the blob store hides file paths.
-
-Design:
-
-- `postgres_workbench/backup.rs` holds the backup plan: every Workbench
-  table in restore order with its rule (plain, parents first by a column,
-  or columns filled in after all rows), and the skipped derived table
-  (`workbench_chunk_embeddings`). A test reads the catalog and fails when
-  a Workbench table or foreign key is not covered, so a new migration
-  must extend the plan.
-- The export runs in one repeatable-read transaction that first locks
-  the blob rows (`FOR SHARE`), so no blob file can be released while it
-  is copied; tables stream through a cursor as `row_to_json` lines.
-- The archive is a zip: `tables/<name>.jsonl`, `blobs/<hash>` (stored)
-  and `manifest.json` (format and version, app version, creation time,
-  migration ids, per-table row counts and SHA-256, blob hashes and sizes,
-  skipped tables). It is written to a `.partial` file and renamed when
-  complete.
-- `service/stardust/backup.rs` names archives
-  (`elaina-workbench-<UTC time>.zip`) and checks the directory; settings
-  action `stardust_backup_create` (`directory`) runs it off the async
-  path and returns the report.
-
-Verification: repository tests on isolated schemas (the plan matches the
-catalog; an archive's manifest, table lines and blob bytes match the
-database; no partial file remains); `cargo check --workspace --tests`;
-all `elaina-core` tests; deploy; the smoke (a backup of the smoke's
-Workbench in its disposable root, checked against the database).
-
-Affected surfaces: `infra/blob_store.rs` (read access to a blob file),
-`postgres_workbench/{mod,backup}.rs`, `service/stardust/{mod,backup}.rs`,
-`runtime/settings/` (the action), `ops/` (smoke); `BACKEND_PROTOCOL.md`.
-
-Path/OS compatibility check: the archive path joins the chosen directory
-with a generated file name; entry names use `/` as zip requires.
-
-Startup sync plan: deploy after verification.
-
-Rollback/follow-up risks: a large table is held in memory one cursor page
-at a time only; an archive needs free space about the size of the blobs.
-
-Result (2026-10-08):
-
-- Changed: the backup plan and archive writer
-  (`postgres_workbench/backup.rs`, 20 tables in restore order, the chunk
-  vectors skipped), `BlobStore::open_file`, `service/stardust/backup.rs`,
-  the `stardust_backup_create` action, the smoke part
-  `ops/stardust_backup.rs`, `BACKEND_PROTOCOL.md` 12.7. Blob rows are
-  locked `FOR KEY SHARE` (releases wait, new references do not) and each
-  blob is hashed while it is copied.
-- Verified: `cargo check --workspace --tests` (warning-free library); 729
-  `elaina-core` tests (4 new: the plan matches the catalog's tables and
-  foreign keys; an archive's manifest, lines, hashes and blob bytes match
-  the database and no partial file remains; archive names; directory
-  checks); `check:core-boundaries`; deploy; the smoke (22 s): a missing
-  directory refused, 20 tables, 81 rows and 3 blobs checked against the
-  manifest, the database and their hashes.
-- Problems: `cargo fmt -p elaina-core` rewrote the whole (not rustfmt-clean)
-  crate; restored, only new files formatted. The other smokes clean up,
-  so the backup smoke imports its own file.
-- Risks: a resource or drawing delete that releases a blob fails after the
-  5 s lock timeout while a long backup runs; it can be retried.
-- Startup sync: deployed and verified (SHA-256) before the smoke.
-- Commit: `feat(workbench): back up the Workbench to an archive`.
-
-### 0.8 Step 2: Restore Archive
-
-Status: complete (2026-10-08).
-
-Scope: restore a validated backup into an empty Workbench with matching
-migration ids. Existing Workbench data must never be merged or overwritten.
-Affected surfaces: PostgreSQL Workbench backup/restore repository, blob
-store, backup service, settings action, protocol record, Tauri startup
-recovery command and reliability smoke.
-Path/OS compatibility check: accept a user-selected archive; never extract
-archive paths directly; use the blob store's content-addressed path helpers.
+Scope: one named native shortcut registry, preserving the Companion's
+Ctrl+Space interaction and exposing truthful registration status in settings.
+Quick Ask registration and its configurable shortcut belong to step 5.
+Affected surfaces: Tauri shortcut helper/Companion/lib, authorized settings
+read transport, Workbench settings client/UI, protocol and native/rendered tests.
+Path/OS compatibility check: no filesystem paths; native desktop registration
+has explicit supported/degraded/unsupported states and a reason. In-window
+Companion keys and tray access remain available when registration fails.
 Implementation steps:
-- Validate the manifest, exact table/blob entry set, sizes and hashes;
-  reject incompatible versions, migrations and corrupt or unsafe archives.
-- Lock Workbench tables, check emptiness, import rows in the existing
-  restore plan order, and resolve deferred/self references transactionally.
-- Restore verified blob bytes before commit; leave no database rows on
-  failure and preserve any pre-existing files.
-- Preserve another writer's `.partial` file when archive creation fails;
-  clean up only the partial file owned by this backup attempt.
-- Expose `stardust_backup_restore` and verify a disposable-schema round trip.
-- Normal startup seeds assistant/drawing catalogs, so also provide
-  `--restore-workbench <archive> --confirm-restore` before normal bootstrap.
-  It targets the configured database/root, refuses any non-empty Workbench,
-  prints a result and exits; it never deletes bootstrap defaults or user data.
-Verification: isolated-schema round trip and refusal tests; focused core
-tests; workspace check; protocol/release/document gates; debug build.
-Real-run plan: extend the reliability smoke with export/restore into an
-isolated schema and compare rows and blobs without touching user data.
-Startup sync plan: deploy the verified debug artifact through deploy-debug.
-Rollback/follow-up risks: large archives require temporary disk space;
-restore refuses non-empty stores, so use a fresh Workbench for recovery.
+- Move plugin installation and named registration to a shared helper; route
+  press/release callbacks while retaining Companion mailbox/ready/ACK behavior.
+- Validate duplicate/invalid chords before change; register a replacement
+  before removing the previous chord, and preserve the old binding on failure.
+- Report requested/active chord, registration result, platform state and reason
+  through authorized `settings_read` scope `global_shortcuts` and Global UI.
+- Archive completed 0.8 steps 1-3 in the existing history to keep this plan small.
+Verification: native registry unit tests with controllable registration errors;
+Companion held-key/ACK tests and rendered suite; settings state rendered tests;
+workspace check and Web build gates.
+Real-run plan: extend hidden `--shortcut-smoke` to multiple named native
+registrations, replacement failure and cleanup; run exact deployed artifact.
+Startup sync plan: deploy debug with `deploy-debug.ps1 -NoRestart` and run
+reliability smoke. Risk/rollback: OS conflicts remain visible; restore the
+previous executable if registration behavior regresses. No foreground keys.
 
 Result (2026-10-08):
-- Changed: bounded, validated transactional restore, streaming blob install,
-  the confirmed settings action and startup-before-bootstrap recovery command;
-  export now shares restore limits and preserves another writer's partial.
-- Verified: 57 Workbench repository tests and 6 Tauri recovery argument tests;
-  workspace check; protocol, release, documentation and core-boundary gates.
-- Real-run: exact Startup debug reliability smoke passed on Windows; all 20
-  tables / 81 rows / 3 blobs round-tripped in an isolated schema; populated
-  and unconfirmed restores refused. Native CLI missing-argument/file checks
-  exited with the expected errors. Detailed logs: ignored `target/step2-*`.
-- Startup sync: deployed with SHA-256 verification.
-- Problems: sandbox blocked local database sockets; isolated database tests
-  and native smoke passed outside it. Existing test-only warnings remain.
-- Risks: a failed COMMIT acknowledgement retains verified files until restart
-  recovery; large backups hold blob locks. Visual/provider quality unverified.
-- Commit: `feat(workbench): restore backups into an empty Workbench`.
-
-### 0.8 Step 3: Backup Schedule And Settings
-
-Status: complete (2026-10-08).
-
-Scope: manual backup controls, optional daily/weekly backups and bounded
-retention in Workbench Global settings; recovery instructions use the
-startup-before-bootstrap entry point because normal startup seeds catalogs.
-Affected surfaces: Workbench configuration, backup service/runtime/bootstrap,
-settings commands, Global settings UI/client, protocol and smoke fixtures.
-Path/OS compatibility check: existing user-selected absolute directories;
-only regular generated archives are eligible for retention, never links,
-unknown files or partial archives. Each Workbench uses its own directory.
-Implementation steps:
-- Add `workbench.backup` settings: schedule (`off`, `daily`, `weekly`),
-  directory and keep (1-100, default 7); existing settings load as off.
-- Serialize manual and scheduled work inside the blocking worker; inspect
-  immediately on startup and hourly, and wake on configuration changes.
-- Derive the last success from bounded, verified archive metadata; use one
-  timestamp for manifest and nanosecond filename. Record errors/status.
-- Prune only after a scheduled backup succeeds, only matching owned archive
-  names/manifests in the configured dedicated directory. Preserve unknowns.
-- Add directory selection, back up now, schedule/retention, result/error
-  status and explicit safe recovery guidance to Global settings.
-Verification: deterministic due/retention/concurrency/restart tests; settings
-round trip; rendered controls; workspace check; Web build with all gates.
-Real-run plan: extend isolated reliability smoke with due checks and retention
-inside its owned root, and verify through the deployed debug artifact.
-Startup sync plan: build and deploy debug with deploy-debug.
-Rollback/follow-up risks: backups contain private material; directory ownership
-is explicit. Unknown or older incompatible archives are retained. A failed
-prune reports a warning without discarding the newly successful backup.
-
-Result (2026-10-08):
-- Changed: shared backup service, disabled-by-default schedule, bounded
-  retention, Global settings controls/status and offline recovery guidance.
-- Verified: `cargo check --workspace --offline`; 11 backup service, 3 archive
-  and 4 Workbench configuration tests passed on isolated PostgreSQL schemas.
-- Web: full build gates passed through the Tauri build script; backup and
-  existing Workbench rendered suites, prompt settings and chat protocol passed.
-- Windows debug: `deploy-debug.ps1 -NoRestart` built and synced Startup;
-  SHA-256 `3BD9C61B1B1FFC07F26FAB18DDBC1807EA60ACC1E68A94CA533AAD8265D1D71B`.
-- Exact Startup `--reliability-smoke` passed: 20 tables, 81 rows, 3 blobs;
-  restore equality and schedule off/due/retention/restart/error flags passed.
-  Evidence: `target/step3-smoke.json`, test/build/deploy logs beside it.
-- Problems fixed: legacy Web default fixture; incompatible migration archives
-  entering retention; manual backups in another directory affecting next due.
-- Risks: use a dedicated backup directory. Due discovery verifies metadata;
-  restore and deletion verify payloads. Windows tested; Unix links have a
-  platform-specific test. Pixel quality and paid providers remain unverified.
-- Commit: `feat(workbench): schedule backups and expose backup settings`.
+- Changed: shared native registry and main-thread async rebinding, Companion
+  adapter, authorized status read and Global settings status/retry controls.
+- Verified: 7 registry/routing and 2 Companion mailbox tests; workspace check;
+  Web build with all gates; shortcut, Companion, backup and Workbench rendered
+  suites passed. Completed backup records moved to the existing history.
+- Windows debug: built and synced Startup with `deploy-debug.ps1 -NoRestart`;
+  SHA-256 `A6AB9D74860C90DBBA91922AB64450C640DAEF43C767319A02C87F6210B74FA6`.
+- Exact Startup `--shortcut-smoke` passed three named native registrations,
+  invalid/duplicate/native-failure preservation, async dispatch and cleanup,
+  with no windows. Exact Startup `--reliability-smoke` also passed.
+  Evidence: `target/step4-shortcut-smoke.json`, `target/step4-smoke.json`.
+- Problems addressed: plugin callback locking, held-state release after
+  rebinding, failed rollback ownership and dynamic main-thread dispatch.
+- Risks: OS conflicts are reported; Linux/macOS runtime behavior and physical
+  keyboard/focus ergonomics remain unverified. No foreground input was sent.
+- Commit: `feat(desktop): unify global shortcuts and report registration status`.
 
 ## Friction Log
 

@@ -997,6 +997,25 @@ owned by `postgres_workbench/backup.rs`).
   and incompatible archives are preserved. Cleanup failures are warnings.
   Due discovery checks metadata; restore and deletion also verify content.
 
+### 12.8. Global Shortcuts
+
+`settings_read` scope `global_shortcuts` returns `{shortcuts: [{id, requested,
+active, state, registration, message}]}`. `active` is the registered chord or
+null; `state` is `supported`, `degraded`, `unsupported` or `unknown`;
+`registration` is `registered`, `conflict`, `invalid`, `failed` or `unsupported`.
+The desktop transport returns observed native state after authorization and
+audit. Other transports explicitly return unsupported instead of guessing.
+
+- The native registry owns one plugin handler and routes named press/release
+  callbacks. `companion` retains Ctrl+Space and its existing summon mailbox,
+  held-key deduplication, ready replay and applied-request acknowledgement.
+- Replacement validates syntax and internal duplicate ownership, then registers
+  the new chord before removing the old one. Failed replacement keeps the old
+  active chord visible alongside the failed requested chord and its reason.
+- `global-shortcuts-changed` tells desktop clients to reread the snapshot.
+  OS registration failure is reported as a failure unless a conflict is known;
+  unsupported native registration retains the Companion's in-window/tray path.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

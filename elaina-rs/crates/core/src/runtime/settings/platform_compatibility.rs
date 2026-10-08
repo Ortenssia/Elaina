@@ -12,6 +12,14 @@ impl super::super::AppRuntime {
     ) -> Option<Result<serde_json::Value>> {
         match scope {
             "platform_compatibility" => Some(self.platform_compatibility_snapshot()),
+            // Tauri replaces this at the authorized transport boundary with
+            // actual native registration results. Other transports cannot
+            // infer that an OS shortcut was successfully registered.
+            "global_shortcuts" => Some(Ok(serde_json::json!({"shortcuts": [{
+                "id": "companion", "requested": "Ctrl+Space", "active": null,
+                "state": "unsupported", "registration": "unsupported",
+                "message": "当前连接没有原生快捷键注册状态，请在桌面应用中查看。"
+            }]}))),
             _ => None,
         }
     }

@@ -7,6 +7,7 @@ import StardustModelSetPicker from "./StardustModelSetPicker";
 import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustMcpServers from "./StardustMcpServers";
 import StardustBackupSettings from "./StardustBackupSettings";
+import StardustShortcutSettings from "./StardustShortcutSettings";
 import { stardustBackupConfigError } from "../Service/stardustBackupTypes";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -197,6 +198,8 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
         </section>}
 
         <StardustMcpServers />
+
+        <StardustShortcutSettings />
 
         {draft && <StardustBackupSettings config={draft.workbench.backup} disabled={settings.loading || settings.saving}
           onBusyChange={backupBusyChanged} onChange={(backup) => settings.update({ workbench: { ...draft.workbench, backup } })} />}

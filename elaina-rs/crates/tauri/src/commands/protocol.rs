@@ -60,6 +60,22 @@ pub async fn dispatch_app_command(
         return Ok(CommandResult::failed(&command, ProtocolError::from(&error)));
     }
 
+    // Registration belongs to the native shell. Report its observed state only
+    // after the same authorization/audit gate used by other settings reads.
+    if command.target == "runtime.elaina"
+        && matches!(&command.kind, CommandKind::SettingsRead)
+        && command
+            .payload
+            .get("scope")
+            .and_then(serde_json::Value::as_str)
+            == Some("global_shortcuts")
+    {
+        return Ok(CommandResult::finished(
+            &command,
+            serde_json::json!({"shortcuts": crate::global_shortcuts::snapshot(&app)}),
+        ));
+    }
+
     if let Some(result) =
         crate::commands::window::dispatch_window_command(&app, command.clone()).await
     {
