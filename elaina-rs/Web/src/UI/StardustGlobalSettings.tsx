@@ -8,6 +8,8 @@ import { STARDUST_LANGUAGES } from "../Service/stardustLanguages";
 import StardustMcpServers from "./StardustMcpServers";
 import StardustBackupSettings from "./StardustBackupSettings";
 import StardustShortcutSettings from "./StardustShortcutSettings";
+import StardustQuickAskSettings from "./StardustQuickAskSettings";
+import { quickAskConfigError } from "../Service/quickAskTypes";
 import { stardustBackupConfigError } from "../Service/stardustBackupTypes";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -199,6 +201,9 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
 
         <StardustMcpServers />
 
+        {draft && <StardustQuickAskSettings config={draft.workbench.quickAsk} disabled={locked}
+          onChange={(quickAsk) => settings.update({ workbench: { ...draft.workbench, quickAsk } })} />}
+
         <StardustShortcutSettings />
 
         {draft && <StardustBackupSettings config={draft.workbench.backup} disabled={settings.loading || settings.saving}
@@ -234,7 +239,7 @@ export default function StardustGlobalSettings({ onBusyChange }: { onBusyChange?
             </fieldset>
             <p className="mt-3 text-xs leading-6 text-zinc-500">角色卡、世界书和高级提示词在篇章设置中检查与确认。全局保存会保留其配置。</p>
           </details>
-          <Button variant="primary" className="mt-5" disabled={locked || Boolean(stardustBackupConfigError(draft.workbench.backup))} onClick={() => void settings.saveDefaults()}>保存全部默认设置</Button>
+          <Button variant="primary" className="mt-5" disabled={locked || Boolean(stardustBackupConfigError(draft.workbench.backup) || quickAskConfigError(draft.workbench.quickAsk))} onClick={() => void settings.saveDefaults()}>保存全部默认设置</Button>
         </section>}
       </div>
     </section>

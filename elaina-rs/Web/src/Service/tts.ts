@@ -166,12 +166,18 @@ export interface StardustBackupConfig {
   keep: number;
 }
 
+export interface StardustQuickAskConfig {
+  shortcut: string;
+  assistantId: string;
+}
+
 export interface StardustWorkbenchConfig {
   chat: StardustChatDefaults;
   translation: StardustTranslationDefaults;
   drawing: StardustDrawingDefaults;
   hub: StardustHubDefaults;
   backup: StardustBackupConfig;
+  quickAsk: StardustQuickAskConfig;
 }
 
 export interface StardustConfig {
@@ -428,6 +434,11 @@ export function normalizeStardustConfig(config: StardustConfig): StardustConfig 
         schedule: config.workbench?.backup?.schedule ?? "off",
         directory: config.workbench?.backup?.directory ?? "",
         keep: config.workbench?.backup?.keep ?? 7,
+      },
+      quickAsk: {
+        ...config.workbench?.quickAsk,
+        shortcut: config.workbench?.quickAsk?.shortcut ?? "Ctrl+Shift+Space",
+        assistantId: config.workbench?.quickAsk?.assistantId ?? "",
       },
     },
     promptPresets: {

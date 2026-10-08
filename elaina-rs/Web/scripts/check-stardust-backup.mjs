@@ -16,6 +16,7 @@ try {
   await build({ stdin: { resolveDir: web, loader: 'tsx', contents: `
     import React,{useState}from'react';import{createRoot}from'react-dom/client';
     import StardustGlobalSettings from ${source('UI/StardustGlobalSettings.tsx')};
+    import {DEFAULT_STARDUST_CHAT_DISPLAY} from ${source('Service/stardustWorkspaceTypes.ts')};
     const copy=value=>structuredClone(value),check=(value,message)=>{if(!value)throw Error(message)};
     const original={providers:{},companion:{session_id:'untouched'},stardust:{
       modelPrimary:{provider:'',model:''},modelBackup:null,persona:'chapter',voiceEnabled:false,
@@ -38,6 +39,10 @@ try {
       if(p.scope==='runtime_config'){t.configReads++;return ok(copy(t.saved));}
       if(p.scope==='model_catalog')return ok({version:1,providers:{}});
       if(p.scope==='stardust_mcp_servers')return ok([]);
+      if(p.scope==='stardust_assistants'){
+        check(c.kind==='settings_read','Assistant picker must only read the catalog');
+        return ok({revision:1,selectedId:'default',assistants:[{id:'default',name:'Default',revision:1,settings:{models:[],systemPrompt:'',maxContextMessages:40},display:DEFAULT_STARDUST_CHAT_DISPLAY,outputDirectory:null}]});
+      }
       if(p.scope==='global_shortcuts')return ok({shortcuts:[{id:'companion',requested:'Ctrl+Space',active:'Ctrl+Space',state:'supported',registration:'registered',message:''}]});
       if(p.scope==='stardust_backup_status'){
         check(c.kind==='settings_read','Status must be read-only');

@@ -134,6 +134,10 @@ fn main() {
         std::process::exit(elaina_tauri::run_shortcut_smoke());
     }
     #[cfg(all(debug_assertions, target_os = "windows"))]
+    if std::env::args().any(|arg| arg == "--quick-ask-smoke") {
+        std::process::exit(elaina_tauri::run_quick_ask_smoke());
+    }
+    #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--settings-window-smoke") {
         std::process::exit(elaina_tauri::run_settings_window_smoke());
     }

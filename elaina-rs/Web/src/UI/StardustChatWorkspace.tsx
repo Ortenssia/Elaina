@@ -12,8 +12,7 @@ import StardustAssistantSettings from "./StardustAssistantSettings";
 import StardustChatTimeline from "./StardustChatTimeline";
 import StardustCitationPreview, { StardustCitationContext } from "./StardustCitationPreview";
 import type { StardustResourceExcerpt } from "../Service/stardustResourceTypes";
-import { subscribeStardustChatOpen, takeStardustChatOpen, type StardustChatOpenRequest } from "../Service/stardustChatOpen";
-import { stardustWorkspaceOwner } from "../Service/stardustWorkspaceTypes";
+import { useStardustChatOpen } from "../Service/useStardustChatOpen";
 import { useStardustChatShortcuts } from "../Service/useStardustChatShortcuts";
 import { StardustModelChips, StardustModelMentionList, useStardustModelMention } from "./StardustModelMention";
 import { Select } from "./ui/select";
@@ -54,30 +53,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     stopAll: () => void chat.cancelAll(),
     streaming: () => chat.activeResponses.length > 0,
   });
-  // A topic or message the command palette asked this view to show: select
-  // its assistant first, then hand it to the chat.
-  const [opening, setOpening] = useState<StardustChatOpenRequest | null>(null);
-  const switching = useRef<string | null>(null);
-  useEffect(() => {
-    const take = () => { const request = takeStardustChatOpen(purpose); if (request) setOpening(request); };
-    take();
-    return subscribeStardustChatOpen(take);
-  }, [purpose]);
-  useEffect(() => {
-    const catalog = spaces.catalog;
-    if (!opening || !catalog || busyReasons.current.size) return;
-    const owner = stardustWorkspaceOwner(opening.assistantId, catalog.assistants.map((item) => item.id));
-    if (catalog.selectedId !== owner) {
-      // A finished switch that left another assistant selected failed; its message is shown.
-      if (switching.current === owner) { switching.current = null; setOpening(null); return; }
-      switching.current = owner;
-      void spaces.select(owner);
-      return;
-    }
-    switching.current = null;
-    setOpening(null);
-    chat.open(opening.topicId, opening.exchangeId, opening.responseId);
-  });
+  const opening = useStardustChatOpen(purpose, spaces, chat, () => busyReasons.current.size > 0);
   const display = spaces.selected?.display ?? DEFAULT_STARDUST_CHAT_DISPLAY;
   const [exportFormat, setExportFormat] = useState<StardustChatExportFormat>("markdown");
   const [exportBusy, setExportBusy] = useState(false), [exportMessage, setExportMessage] = useState("");
@@ -188,6 +164,7 @@ export default function StardustChatWorkspace({ purpose, onBusyChange }: { purpo
     </aside>
 
     <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {opening.error && <div role="alert" className="shrink-0 border-b border-rose-300/20 px-5 py-2 text-xs text-rose-200">{opening.error} <Button size="sm" disabled={busy} onClick={() => void opening.retry()}>重试打开话题</Button></div>}
       <div className="shrink-0 border-b border-violet-300/15 bg-black/20 px-5 py-3.5 backdrop-blur-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">

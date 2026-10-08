@@ -18,8 +18,8 @@ mod stardust_prompts;
 pub use stardust_prompts::{StardustPromptPreset, StardustPromptPresets};
 mod workbench;
 pub use workbench::{
-    BackupSchedule, StardustBackupSettings, StardustChatDefaults, StardustTranslationDefaults,
-    StardustWorkbenchConfig,
+    BackupSchedule, StardustBackupSettings, StardustChatDefaults, StardustQuickAskSettings,
+    StardustTranslationDefaults, StardustWorkbenchConfig,
 };
 
 const SETTING_FILE_NAME: &str = "setting.yaml";

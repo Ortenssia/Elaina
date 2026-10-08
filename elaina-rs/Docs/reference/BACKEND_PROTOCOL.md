@@ -1016,6 +1016,39 @@ audit. Other transports explicitly return unsupported instead of guessing.
   OS registration failure is reported as a failure unless a conflict is known;
   unsupported native registration retains the Companion's in-window/tray path.
 
+### 12.9. Quick Ask
+
+`stardust.workbench.quickAsk` stores `{shortcut, assistantId}` through the
+existing compare-and-save settings command. Defaults are `Ctrl+Shift+Space`
+and an empty assistant id; the user chooses an assistant before asking.
+The desktop validates chord syntax and reserved/internal ownership before
+saving. Native registration failures preserve the previous active chord and
+are visible in the `global_shortcuts` snapshot as `quick_ask`.
+
+- Managed window `quick_ask` uses the normal window commands. Closing it or
+  pressing Escape hides it; reopening shows and unminimizes the existing
+  window, retaining its input and running response. A settings button remains
+  available when the global shortcut cannot register.
+- Each question creates a new persisted chat topic from the chosen assistant
+  revision and sends with that returned topic's default models. Quick Ask
+  does not modify the shared catalog selection or reopen an unrelated topic.
+  Streaming, cancellation and tool approval use the existing chat protocol.
+- `settings_write` action `stardust_quick_ask_handoff` accepts `{topic_id,
+  assistant_id}` from the native `quick_ask` WebView. The desktop verifies the
+  persisted topic and owner, stores the latest request, then opens Workbench.
+- Event `stardust-chat-handoff`, targeted to the `platform` WebView, contains
+  `{requestId, purpose: "chat", assistantId, topicId}`; `requestId` is a string.
+  The platform installs its listener before sending `settings_write` action
+  `stardust_chat_handoff_ready`, which replays an unacknowledged request.
+- Busy or loading views retain the latest request. After the matching topic
+  and assistant are actually adopted, the platform sends
+  `stardust_chat_handoff_ack` with `{request_id}`. Only that matching id clears
+  the mailbox; stale acknowledgements cannot clear a newer request. Ready and
+  ACK actions validate the native WebView label, not a claimed payload source.
+- `quick-ask-config-changed` tells desktop clients to reread saved settings.
+  Handoff uses the authorized desktop transport to `runtime.elaina`; other
+  transports do not fabricate native window delivery.
+
 ## 13. Plugin Descriptors
 
 Plugin manifests may register:

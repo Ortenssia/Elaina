@@ -16,6 +16,7 @@ pub struct StardustWorkbenchConfig {
     pub drawing: StardustDrawingDefaults,
     pub hub: StardustHubDefaults,
     pub backup: StardustBackupSettings,
+    pub quick_ask: StardustQuickAskSettings,
     /// Import inputs for the PostgreSQL workspace catalogs. Read from older
     /// settings files, never written back.
     #[serde(skip_serializing)]
@@ -42,6 +43,7 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             _retired_code: serde::de::IgnoredAny,
             hub: StardustHubDefaults,
             backup: StardustBackupSettings,
+            quick_ask: StardustQuickAskSettings,
             #[serde(default, deserialize_with = "present_catalog")]
             chat_workspaces: Option<AssistantCatalog>,
             #[serde(default, deserialize_with = "present_catalog")]
@@ -74,9 +76,55 @@ impl<'de> Deserialize<'de> for StardustWorkbenchConfig {
             drawing: wire.drawing,
             hub: wire.hub,
             backup: wire.backup,
+            quick_ask: wire.quick_ask,
             legacy_chat_workspaces,
             legacy_drawing_workspaces,
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct StardustQuickAskSettings {
+    pub shortcut: String,
+    pub assistant_id: String,
+}
+
+impl Default for StardustQuickAskSettings {
+    fn default() -> Self {
+        Self {
+            shortcut: "Ctrl+Shift+Space".into(),
+            assistant_id: String::new(),
+        }
+    }
+}
+
+impl StardustQuickAskSettings {
+    /// Platform syntax and native conflicts are checked by the desktop shell;
+    /// config loading must also work on platforms without shortcut support.
+    pub fn validate(&self) -> Result<()> {
+        if self.shortcut.is_empty()
+            || self.shortcut != self.shortcut.trim()
+            || self.shortcut.len() > 128
+            || self.shortcut.chars().any(char::is_control)
+        {
+            return Err(AppError::Config(
+                "快速提问快捷键须为 1～128 字节，且不能包含控制字符或首尾空白".into(),
+            ));
+        }
+        // No catalog lookup here: settings may outlive a deleted assistant.
+        // Topic creation validates the chosen assistant and its revision.
+        if self.assistant_id.len() > 128
+            || !self
+                .assistant_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(AppError::Config(
+                "快速提问助手标识只能包含字母、数字、下划线或连字符，最多 128 字节".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -211,6 +259,7 @@ impl StardustWorkbenchConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.backup.validate()?;
+        self.quick_ask.validate()?;
         validate_models(&self.chat.default_models)?;
         validate_models(&self.translation.default_models)?;
         if let Some(route) = &self.drawing.default_model {
@@ -254,6 +303,79 @@ impl StardustWorkbenchConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_ask_defaults_load_from_old_config_and_round_trip() {
+        let mut config: StardustWorkbenchConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.quick_ask, StardustQuickAskSettings::default());
+        config.quick_ask = StardustQuickAskSettings {
+            shortcut: "Ctrl+Alt+Q".into(),
+            assistant_id: "assistant-fixture_2".into(),
+        };
+        config.validate().unwrap();
+        let encoded = serde_json::to_value(&config).unwrap();
+        assert_eq!(encoded["quickAsk"]["shortcut"], "Ctrl+Alt+Q");
+        assert_eq!(encoded["quickAsk"]["assistantId"], "assistant-fixture_2");
+        let restored: StardustWorkbenchConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored.quick_ask, config.quick_ask);
+        let partial: StardustWorkbenchConfig = serde_json::from_value(
+            serde_json::json!({"quickAsk":{"assistantId":"missing-but-valid"}}),
+        )
+        .unwrap();
+        partial.validate().unwrap();
+        assert_eq!(partial.quick_ask.shortcut, "Ctrl+Shift+Space");
+    }
+
+    #[test]
+    fn quick_ask_rejects_invalid_fields_without_normalizing_them() {
+        for shortcut in [
+            "".into(),
+            " ".into(),
+            " Ctrl+Q".into(),
+            "Ctrl+Q ".into(),
+            "Ctrl+\nQ".into(),
+            "x".repeat(129),
+        ] {
+            let settings = StardustQuickAskSettings {
+                shortcut: shortcut.clone(),
+                ..Default::default()
+            };
+            assert!(
+                settings.validate().is_err(),
+                "accepted shortcut {shortcut:?}"
+            );
+            assert_eq!(settings.shortcut, shortcut);
+        }
+        for assistant_id in [
+            " padded".into(),
+            "padded ".into(),
+            "bad\nid".into(),
+            "../escape".into(),
+            "助手".into(),
+            "x".repeat(129),
+        ] {
+            let settings = StardustQuickAskSettings {
+                assistant_id: assistant_id.clone(),
+                ..Default::default()
+            };
+            assert!(
+                settings.validate().is_err(),
+                "accepted assistant {assistant_id:?}"
+            );
+            assert_eq!(settings.assistant_id, assistant_id);
+        }
+        let mut config = StardustWorkbenchConfig::default();
+        config.quick_ask.shortcut.clear();
+        assert!(config.validate().is_err());
+        assert!(serde_json::from_value::<StardustQuickAskSettings>(
+            serde_json::json!({"extra":true})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<StardustWorkbenchConfig>(
+            serde_json::json!({"quickAsk":null})
+        )
+        .is_err());
+    }
 
     #[test]
     fn backup_settings_load_disabled_and_round_trip() {

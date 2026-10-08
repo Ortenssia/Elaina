@@ -10,7 +10,7 @@ import {
   type StardustAssistantPreset, type StardustChatAccepted, type StardustChatModelRoute, type StardustChatPurpose, type StardustChatToolDecision, type StardustChatToolInfo,
   type StardustChatTopic, type StardustChatTopicSummary,
 } from "./stardustChatTypes";
-import { applyStardustChatEvent, applyStardustChatToolEvent, parseStardustChatEvent, parseStardustChatToolEvent, type StardustChatResponseEvent } from "./stardustChatEvents";
+import { applyStardustChatEvent, applyStardustChatToolEvent, parseStardustChatEvent, parseStardustChatToolEvent, type StardustChatResponseEvent, type StardustChatToolEvent } from "./stardustChatEvents";
 import { useStardustChatSources } from "./useStardustChatSources";
 import { stardustWorkspaceOwner, type StardustAssistantCatalog } from "./stardustWorkspaceTypes";
 
@@ -34,8 +34,19 @@ const merge = (previous: StardustChatTopicSummary[], next: StardustChatTopicSumm
 }));
 /** Pause after the last keystroke before the composer text is saved as the topic draft. */
 const DRAFT_DELAY_MS = 600;
+const MAX_PENDING_EVENTS = 128;
+const hasResponse = (topic: StardustChatTopic, exchangeId: string, responseId: string) =>
+  topic.exchanges.some((exchange) => exchange.id === exchangeId && exchange.responses.some((response) => response.id === responseId));
+const modelChoices = (models: readonly ModelRoute[]) => {
+  const choices = models.map(stardustChatModelRoute);
+  if (choices.length < 1 || choices.length > 4 || choices.some((route) => !route.provider.trim() || !route.model.trim())) throw new Error("请选择 1–4 个模型。");
+  if (new Set(choices.map((route) => `${route.provider}\n${route.model}`)).size !== choices.length) throw new Error("同一提供方的同一模型只能选择一次。");
+  return choices;
+};
 
-export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustAssistantCatalog | null, onBusyChange?: (busy: boolean) => void) {
+export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustAssistantCatalog | null, onBusyChange?: (busy: boolean) => void, options: { autoReopen?: boolean; persistDrafts?: boolean } = {}) {
+  const autoReopen = options.autoReopen ?? true;
+  const persistDrafts = options.persistDrafts ?? true;
   const [topics, setTopics] = useState<StardustChatTopicSummary[]>([]);
   const [topic, setTopic] = useState<StardustChatTopic | null>(null);
   const sources = useStardustChatSources(topic?.id);
@@ -54,6 +65,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [mutationBusy, setMutationBusy] = useState(false);
   const [cancelling, setCancelling] = useState<string[]>([]);
   const [listenerReady, setListenerReady] = useState(false);
+  const [optionsReady, setOptionsReady] = useState(false);
   const [message, setMessage] = useState("");
   const alive = useRef(true);
   const generation = useRef(0);
@@ -71,6 +83,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
   const [focus, setFocus] = useState<{ exchangeId: string; at: number } | null>(null);
   const [, setOpenings] = useState(0);
   const pendingEvents = useRef(new Map<string, StardustChatResponseEvent>());
+  const pendingToolEvents = useRef(new Map<string, StardustChatToolEvent>());
   const readRevision = useRef(0);
   const listRevision = useRef(0);
   const optionsRevision = useRef(0);
@@ -87,6 +100,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
 
   // Draft writes run one at a time, so a later edit never lands before an earlier one.
   const persistDraft = useCallback((id: string, text: string) => {
+    if (!persistDrafts) return;
     if (sendingDrafts.current.has(id) || !savedDrafts.current.has(id) || savedDrafts.current.get(id) === text) return;
     const previous = savedDrafts.current.get(id)!;
     savedDrafts.current.set(id, text);
@@ -94,7 +108,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
       if (savedDrafts.current.get(id) === text) savedDrafts.current.set(id, previous);
       if (alive.current && activeId.current === id) setMessage(`草稿保存失败：${String(error)}`);
     }));
-  }, []);
+  }, [persistDrafts]);
   const cancelDraft = useCallback(() => {
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = null;
@@ -123,9 +137,14 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     if (current?.id === next.id && current.revision > next.revision) return;
     let merged = next;
     for (const [key, event] of pendingEvents.current) {
-      if (event.topicId !== next.id) continue;
+      if (event.topicId !== next.id || !hasResponse(merged, event.exchangeId, event.responseId)) continue;
       merged = applyStardustChatEvent(merged, event);
       pendingEvents.current.delete(key);
+    }
+    for (const [key, event] of pendingToolEvents.current) {
+      if (event.topicId !== next.id || !hasResponse(merged, event.exchangeId, event.responseId)) continue;
+      merged = applyStardustChatToolEvent(merged, event);
+      pendingToolEvents.current.delete(key);
     }
     topicRef.current = merged;
     setTopic(merged);
@@ -184,7 +203,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
         setTopic(null); setInput("");
       }
       const wanted = visible.find((item) => item.id === opening.current?.topicId);
-      const reopen = wanted ?? reopenStardustChatTopic(visible);
+      const reopen = wanted ?? (autoReopen ? reopenStardustChatTopic(visible) : undefined);
       if (reopen && (!activeId.current || (wanted && activeId.current !== wanted.id))) selectTopic(reopen.id);
       else if (!activeId.current) setLoading(false);
     } catch (error) {
@@ -193,17 +212,19 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
         setLoading(false);
       }
     }
-  }, [purpose, selectTopic, owns, cancelDraft]);
+  }, [purpose, selectTopic, owns, cancelDraft, autoReopen]);
 
   const loadOptions = useCallback(async () => {
     const revision = ++optionsRevision.current;
     const requestedGeneration = generation.current;
+    setOptionsReady(false);
     try {
       const [config, catalog, tools, presets] = await Promise.all([commandBus.getRuntimeConfig(), commandBus.getModelCatalog(), commandBus.getStardustChatToolCatalog(), commandBus.getStardustAssistantPresets()]);
       const identities = await Promise.all(Object.entries(config.providers).map(async ([id, connection]) =>
         [id, { key: connectionKey(connection), id: await modelCatalogSourceId(connection) }] as const,
       ));
       if (!alive.current || requestedGeneration !== generation.current || revision !== optionsRevision.current) return;
+      setOptionsReady(true);
       const identity = Object.fromEntries(identities);
       setToolCatalog(tools);
       setAssistantPresets(presets);
@@ -235,10 +256,19 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     void listenObjectEvents((envelope) => {
       const toolEvent = parseStardustChatToolEvent(envelope);
       if (toolEvent) {
+        if (toolEvent.workspace !== purpose || disposed || currentGeneration !== generation.current || activeId.current !== toolEvent.topicId) return;
         const current = topicRef.current;
-        if (toolEvent.workspace === purpose && !disposed && currentGeneration === generation.current && current?.id === toolEvent.topicId) {
+        if (current?.id === toolEvent.topicId && hasResponse(current, toolEvent.exchangeId, toolEvent.responseId)) {
           const next = applyStardustChatToolEvent(current, toolEvent);
           if (next !== current) { topicRef.current = next; setTopic(next); }
+        } else {
+          const key = `${toolEvent.topicId}\n${toolEvent.exchangeId}\n${toolEvent.responseId}\n${toolEvent.call.id}`;
+          const previous = pendingToolEvents.current.get(key);
+          if (!previous || previous.call.seq < toolEvent.call.seq) pendingToolEvents.current.set(key, toolEvent);
+          if (pendingToolEvents.current.size > MAX_PENDING_EVENTS) {
+            pendingToolEvents.current.delete(pendingToolEvents.current.keys().next().value!);
+            void refreshTopic();
+          }
         }
         return;
       }
@@ -257,7 +287,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
           const key = `${event.topicId}\n${event.exchangeId}\n${event.responseId}\n${event.provider}\n${event.model}`;
           const previous = pendingEvents.current.get(key);
           if (!previous || previous.seq < event.seq) pendingEvents.current.set(key, event);
-          if (pendingEvents.current.size > 32) pendingEvents.current.delete(pendingEvents.current.keys().next().value!);
+          if (pendingEvents.current.size > MAX_PENDING_EVENTS) { pendingEvents.current.delete(pendingEvents.current.keys().next().value!); void refreshTopic(); }
         }
         if (event.status !== "running" && event.status !== "queued") void refreshTopic();
       }
@@ -296,6 +326,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     flushDraft();
     if (activeId.current) draftInputs.current.set(activeId.current, inputRef.current);
     ++readRevision.current; ++listRevision.current;
+    pendingEvents.current.clear(); pendingToolEvents.current.clear();
     activeId.current = ""; topicRef.current = null;
     setTopic(null); setTopics([]); setInput(""); setLoading(true);
     if (assistantId) { void refreshList(); void loadOptions(); }
@@ -410,9 +441,7 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     });
   };
   const outgoing = () => {
-    const choices = models.map(stardustChatModelRoute);
-    if (choices.length < 1 || choices.length > 4 || choices.some((route) => !route.provider.trim() || !route.model.trim())) throw new Error("请选择 1–4 个模型。");
-    if (new Set(choices.map((route) => `${route.provider}\n${route.model}`)).size !== choices.length) throw new Error("同一提供方的同一模型只能选择一次。");
+    const choices = modelChoices(models);
     const attachmentRefs = sources.attachmentRefs.map((source) => ({ ...source })), noteRefs = sources.noteRefs.map((source) => ({ ...source })), knowledgeBaseRefs = sources.knowledgeBaseRefs.map((source) => ({ ...source }));
     if (attachmentRefs.length > 8 || noteRefs.length > 8 || knowledgeBaseRefs.length > 4) throw new Error("引用数量超过上限，请减少来源后重试。");
     // Every tool on sends no choice, so the topic's full set applies.
@@ -472,6 +501,51 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
       if (alive.current && activeId.current === current.id) scheduleDraft(current.id);
     }
   });
+
+  /** Creates one persisted topic and sends explicit text under one mutation lock.
+   * Quick Ask keeps its next question outside this hook's per-topic draft. */
+  const createAndSend = async (text: string): Promise<StardustChatAccepted | null> => {
+    if (!text.trim() || mutationLock.current) return null;
+    if (!listenerReady || !optionsReady || loading) { setMessage("正在读取聊天设置，请稍候再提问。"); return null; }
+    if (topicRef.current && busyTopic(topicRef.current)) { setMessage("请等待当前回答结束，或先停止回答。"); return null; }
+    let result: StardustChatAccepted | null = null;
+    await perform(async (requestedGeneration) => {
+      const value = catalogRef.current, assistant = value?.assistants.find((item) => item.id === value.selectedId);
+      if (!assistant) throw new Error("请先在全局设置中选择快速提问的助手。");
+      modelChoices(assistant.settings.models);
+      const next = await commandBus.createStardustChatTopic(purpose, "快速提问", undefined, assistant.id, assistant.revision);
+      if (!alive.current || requestedGeneration !== generation.current) return;
+      if (!next.id || next.purpose !== purpose || next.assistantId !== assistant.id || !owns(next)) throw new Error("话题标识不匹配，请重新读取设置。");
+      const request: Outgoing = { choices: modelChoices(next.settings.models), attachmentRefs: [], noteRefs: [], knowledgeBaseRefs: [], tools: undefined };
+      flushDraft();
+      if (activeId.current) draftInputs.current.set(activeId.current, inputRef.current);
+      ++readRevision.current; ++listRevision.current;
+      pendingEvents.current.clear(); pendingToolEvents.current.clear();
+      activeId.current = next.id; topicRef.current = null;
+      setInput(""); setLoading(false);
+      adopt(next, true);
+      markOpened(next.id);
+      sendingDrafts.current.add(next.id);
+      let appended = false;
+      try {
+        await draftChain.current;
+        const accepted = await dispatch(next, text, request, {});
+        appended = true;
+        if (!alive.current || requestedGeneration !== generation.current || activeId.current !== next.id) return;
+        checkAccepted(accepted, next, text, request);
+        ++readRevision.current;
+        savedDrafts.current.set(next.id, ""); draftInputs.current.delete(next.id);
+        sources.clear();
+        adopt(accepted.topic);
+        result = accepted;
+        void refreshList();
+      } finally {
+        sendingDrafts.current.delete(next.id);
+        if (savedDrafts.current.has(next.id)) savedDrafts.current.set(next.id, appended ? "" : null);
+      }
+    });
+    return result;
+  };
   /** Resends an edited input as a new sibling of `exchangeId`, with the panel's models and sources. */
   const edit = (exchangeId: string, text: string) => perform(async (requestedGeneration) => {
     const current = topicRef.current;
@@ -525,9 +599,14 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
     opening.current = { topicId, exchangeId, responseId };
     // Render once more so the request is settled even when nothing else changes.
     setOpenings((count) => count + 1);
-    if (activeId.current === topicId) return;
-    if (topics.some((item) => item.id === topicId)) selectTopic(topicId);
-    else void refreshList();
+    if (activeId.current === topicId) {
+      if (!topicRef.current) { setLoading(true); void refreshTopic(topicId, true); }
+      return;
+    }
+    // An external native handoff may be newer than our cached list. Read its
+    // concrete topic directly; adopt still verifies purpose and ownership.
+    ++listRevision.current;
+    selectTopic(topicId);
   };
   useEffect(() => {
     const request = opening.current;
@@ -584,9 +663,9 @@ export function useStardustChat(purpose: StardustChatPurpose, catalog: StardustA
 
   return {
     topics, topic, input, setInput, models, setModels, sourceLanguage, setSourceLanguage,
-    targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, message,
+    targetLanguage, setTargetLanguage, groups, loading, mutationBusy, listenerReady, optionsReady, message,
     activeResponses, selectionRequired, cancelling, create, selectTopic, rename, remove,
-    selectResponse, send, cancel, cancelAll, reload, sources, pin, movePinned,
+    selectResponse, send, createAndSend, cancel, cancelAll, reload, sources, pin, movePinned,
     path, edit, regenerate, selectBranch, deleteMessage, open, focus, toolCatalog, assistantPresets, decideTool, deciding,
     turnTools, turnOff, toggleTurnTool,
   };

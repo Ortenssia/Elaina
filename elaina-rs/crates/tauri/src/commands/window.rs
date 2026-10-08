@@ -61,7 +61,16 @@ pub async fn dispatch_window_command(
                     ),
                 ));
             };
-            match wm.open_window(descriptor) {
+            // Browser replacement waits for native destruction of its prior
+            // same-label window; keep that existing wait off the desktop loop.
+            let opened = if descriptor.id == "browser.elaina" {
+                wm.open_window(descriptor)
+            } else {
+                crate::global_shortcuts::on_main_thread(app, move |_| wm.open_window(descriptor))
+                    .await
+                    .and_then(|result| result)
+            };
+            match opened {
                 Ok(()) => CommandResult::finished(
                     &command,
                     serde_json::json!({ "id": window_id, "opened": true }),
@@ -114,7 +123,11 @@ pub async fn dispatch_window_command(
                     ),
                 ));
             };
-            match wm.close_window(&id) {
+            let close_id = id.clone();
+            match crate::global_shortcuts::on_main_thread(app, move |_| wm.close_window(&close_id))
+                .await
+                .and_then(|result| result)
+            {
                 Ok(()) => CommandResult::finished(
                     &command,
                     serde_json::json!({ "id": id, "closed": true }),

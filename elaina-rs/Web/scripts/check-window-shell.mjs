@@ -55,6 +55,9 @@ const managedWindowIds = idsMatch
 if (managedWindowIds.length === 0) {
   violations.push("managed window ids must be declared in MANAGED_WINDOW_IDS");
 }
+if (!managedWindowIds.includes("quick_ask") || !defaultCapability.windows?.includes("quick_ask")) {
+  violations.push("Quick Ask must have a registered managed route and default window capability");
+}
 
 for (const [name, text] of Object.entries(files)) {
   if (/index\.html#(?:settings|platform)/.test(text)) {

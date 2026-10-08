@@ -1,4 +1,4 @@
-const MANAGED_WINDOW_IDS = ["settings", "platform", "provider_setup"] as const;
+const MANAGED_WINDOW_IDS = ["settings", "platform", "provider_setup", "quick_ask"] as const;
 
 export type ManagedWindowId = (typeof MANAGED_WINDOW_IDS)[number];
 export type AppWindowTarget = ManagedWindowId | "main" | "unknown";
@@ -21,6 +21,19 @@ export interface ManagedWindowDescriptor {
 }
 
 export const MANAGED_WINDOWS: Record<ManagedWindowId, ManagedWindowDescriptor> = {
+  quick_ask: {
+    id: "quick_ask",
+    title: "Elaina · 快速提问",
+    url: "index.html?window=quick_ask",
+    width: 640,
+    height: 640,
+    min_width: 480,
+    min_height: 400,
+    transparent: true,
+    decorations: false,
+    resizable: true,
+    always_on_top: false,
+  },
   settings: {
     id: "settings",
     title: "Settings",

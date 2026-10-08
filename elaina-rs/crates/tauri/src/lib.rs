@@ -29,6 +29,7 @@ pub use e5_memory_smoke::run as run_e5_memory_smoke;
 pub use render_memory_smoke::run as run_render_memory_smoke;
 mod companion_shortcuts;
 mod global_shortcuts;
+mod quick_ask;
 pub mod mobile_server;
 pub mod window_manager;
 
@@ -806,6 +807,7 @@ pub fn run() {
             }
 
             global_shortcuts::setup(app);
+            quick_ask::setup(app);
             companion_shortcuts::setup(app, show_or_recreate_main_window);
 
             // Bootstrap async
@@ -828,6 +830,9 @@ pub fn run() {
                             let state = app_handle.state::<ManagedAppState>();
                             if let Ok(mut s) = state.lock() {
                                 s.app_context = Some(ctx.clone());
+                            }
+                            if let Err(error) = quick_ask::reconcile(&app_handle).await {
+                                tracing::warn!("Quick Ask shortcut unavailable: {error}");
                             }
                             tracing::info!("Bootstrap complete");
 
@@ -1158,6 +1163,9 @@ pub fn run_settings_window_smoke() -> i32 {
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
 pub fn run_shortcut_smoke() -> i32 { global_shortcuts::smoke() }
+
+#[cfg(all(debug_assertions, target_os = "windows"))]
+pub fn run_quick_ask_smoke() -> i32 { quick_ask::smoke() }
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
 mod companion_layout_smoke;

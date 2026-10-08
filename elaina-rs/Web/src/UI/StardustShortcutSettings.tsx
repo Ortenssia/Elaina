@@ -21,7 +21,7 @@ export default function StardustShortcutSettings() {
       {shortcuts.reading && <p className="text-violet-200">正在读取快捷键状态…</p>}
       {shortcuts.snapshot?.shortcuts.map((shortcut) => <div key={shortcut.id} data-global-shortcut={shortcut.id} className="space-y-2 rounded-2xl border border-violet-300/10 bg-black/20 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="font-semibold text-zinc-100">{shortcut.id === "companion" ? "Companion 陪伴窗口" : shortcut.id}</h4>
+          <h4 className="font-semibold text-zinc-100">{shortcut.id === "companion" ? "Companion 陪伴窗口" : shortcut.id === "quick_ask" ? "Quick Ask 快速提问" : shortcut.id}</h4>
           <span className={shortcut.registration === "registered" ? "text-emerald-300" : "text-amber-200"}>{registrationLabels[shortcut.registration]} · {stateLabels[shortcut.state]}</span>
         </div>
         <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">

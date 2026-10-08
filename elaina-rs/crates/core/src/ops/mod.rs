@@ -22,11 +22,13 @@ pub mod stardust_image_cards;
 pub mod stardust_global_settings;
 
 #[cfg(debug_assertions)]
-pub mod stardust_workbench;
-#[cfg(debug_assertions)]
 mod stardust_agent_import;
 #[cfg(debug_assertions)]
 mod stardust_mcp;
+#[cfg(debug_assertions)]
+mod stardust_quick_ask;
+#[cfg(debug_assertions)]
+pub mod stardust_workbench;
 
 #[cfg(debug_assertions)]
 pub mod stardust_workspaces;
@@ -38,13 +40,13 @@ pub mod stardust_resources;
 pub mod stardust_drawing;
 
 #[cfg(debug_assertions)]
+mod stardust_backup;
+#[cfg(debug_assertions)]
 mod stardust_hub;
 #[cfg(debug_assertions)]
 mod stardust_hub_conductor;
 #[cfg(debug_assertions)]
 mod stardust_hub_worker;
-#[cfg(debug_assertions)]
-mod stardust_backup;
 
 #[cfg(debug_assertions)]
 pub mod hub_worker_presets;

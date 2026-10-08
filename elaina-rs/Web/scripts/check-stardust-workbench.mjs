@@ -28,6 +28,7 @@ writeFileSync(join(fixture, "entry.tsx"), `
 import React,{useState}from'react';import{createRoot}from'react-dom/client';
 import App from ${source("App.tsx")};
 import{modelCatalogSourceId}from ${source("Service/settings/modelCatalogState.ts")};
+import{DEFAULT_STARDUST_CHAT_DISPLAY}from ${source("Service/stardustWorkspaceTypes.ts")};
 const copy=v=>structuredClone(v);const assert=(v,m)=>{if(!v)throw Error(m)};
 const pause=()=>new Promise(r=>setTimeout(r,20));
 const wait=async(fn,message='condition timeout')=>{await pause();for(let i=0;i<180;i++){if(fn())return;await pause()}throw Error(message+' '+String(fn))};
@@ -65,7 +66,15 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  assert(name==='dispatch_app_command','unexpected native call '+name);
  const c=args.command,p=c.payload;assert(c.source==='ui.frontend','wrong source');
  const ok=payload=>({ok:true,payload});const fail=message=>({ok:false,error:{message}});
+ if(p.action==='stardust_chat_handoff_ready'){
+  assert(c.kind==='settings_write'&&c.target==='runtime.elaina','handoff readiness ownership');
+  return ok({pending:false});
+ }
  if(p.scope==='runtime_config')return ok(copy(saved));
+ if(p.scope==='stardust_assistants'){
+  assert(c.kind==='settings_read'&&c.target==='runtime.elaina','assistant picker must only read the catalog');
+  return ok({revision:1,selectedId:'default',assistants:[{id:'default',name:'Default',revision:1,settings:{models:[],systemPrompt:'',maxContextMessages:40},display:DEFAULT_STARDUST_CHAT_DISPLAY,outputDirectory:null}]});
+ }
  if(p.scope==='stardust_backup_status')return ok({running:false,lastSuccess:null,lastAttempt:null,error:null,retentionWarning:null,nextDue:null});
  if(p.scope==='global_shortcuts')return ok({shortcuts:[{id:'companion',requested:'Ctrl+Space',active:'Ctrl+Space',state:'supported',registration:'registered',message:''}]});
  if(p.scope==='model_catalog'){

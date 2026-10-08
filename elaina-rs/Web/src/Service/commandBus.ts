@@ -1360,6 +1360,13 @@ export const commandBus = {
   getGlobalShortcuts: () =>
     dispatchProtocolPayload<GlobalShortcutSnapshot>("runtime.elaina", "settings_read", { scope: "global_shortcuts" }),
 
+  handoffStardustQuickAsk: (topicId: string, assistantId: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_quick_ask_handoff", topic_id: topicId, assistant_id: assistantId }).then(() => undefined),
+  readyStardustChatHandoff: () =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_chat_handoff_ready" }).then(() => undefined),
+  acknowledgeStardustChatHandoff: (requestId: string) =>
+    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_chat_handoff_ack", request_id: requestId }).then(() => undefined),
+
   createStardustBackup: (directory: string) =>
     dispatchProtocolPayload<StardustBackupReport>("runtime.elaina", "settings_write", { action: "stardust_backup_create", directory }),
 

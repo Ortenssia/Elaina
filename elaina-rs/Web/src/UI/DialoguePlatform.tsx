@@ -1,4 +1,6 @@
 import { isDismissKey } from "../Service/companionKeys";
+import { useStardustChatHandoff } from "../Service/useStardustChatHandoff";
+import { requestStardustChatOpen } from "../Service/stardustChatOpen";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Button } from "./ui/button";
@@ -92,6 +94,10 @@ export default function DialoguePlatform({ actions, model }: Props) {
     try { await actions.onClose(); }
     catch (error) { setCloseError(`关闭窗口失败：${String(error)}`); }
   };
+  const handoff = useStardustChatHandoff(!model.show || busyViews.size > 0, (request) => {
+    if (!model.show || busyRef.current.size > 0) return false;
+    requestStardustChatOpen(request); navigate(firstModuleOfView(request.purpose)); setPaletteOpen(false); return true;
+  });
   if (!model.show) return null;
   const [title, subtitle] = headingForView(view), area = areaOfView(view), activeModule = findStardustModule(view);
   const closeLocked = busyViews.size > 0;
@@ -119,6 +125,8 @@ export default function DialoguePlatform({ actions, model }: Props) {
     </header>
     <StardustCommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} onNavigate={navigate} />
     {closeError && <p data-stardust-close-error role="status" aria-live="polite" className="shrink-0 border-b border-rose-300/20 px-6 py-2 text-xs text-rose-200">{closeError}</p>}
+    {handoff.error && <div role="alert" className="shrink-0 border-b border-rose-300/20 px-6 py-2 text-xs text-rose-200">{handoff.error} <Button size="sm" onClick={handoff.retry}>重连话题接收</Button></div>}
+    {handoff.waiting && <p role="status" className="shrink-0 px-6 py-2 text-xs text-violet-200">当前操作结束后将打开快速提问的话题。</p>}
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
     {area === "workshop" && <StardustRail area={area} view={view} locked={navigationLocked} onNavigate={navigate} />}
     <div data-stardust-workspace={view} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

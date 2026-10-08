@@ -44,7 +44,9 @@ impl WindowDescriptor {
     fn uses_native_shadow(&self) -> bool {
         // Windows gives an undecorated shadowed window a native border and
         // corner shape. Stardust already clips its own single CSS frame.
-        !(self.id == "platform" && self.transparent && !self.decorations)
+        !(matches!(self.id.as_str(), "platform" | "quick_ask")
+            && self.transparent
+            && !self.decorations)
     }
 }
 
@@ -70,7 +72,6 @@ impl WindowManager {
         descriptor: WindowDescriptor,
         visible: bool,
     ) -> Result<()> {
-        let mut managed = self.managed_windows.lock().unwrap();
         let is_browser = descriptor.is_elaina_browser_window();
 
         // If already open, focus app windows. The dedicated browser is reopened
@@ -81,7 +82,7 @@ impl WindowManager {
                 let _ = window.close();
                 std::thread::sleep(std::time::Duration::from_millis(120));
             } else {
-                let _ = window.set_focus();
+                present_existing(&window, visible)?;
                 return Ok(());
             }
         }
@@ -153,6 +154,15 @@ impl WindowManager {
         let app_handle = self.app_handle.clone();
         let window_id = descriptor.id.clone();
         window.on_window_event(move |event| {
+            if window_id == "quick_ask" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if let Some(window) = app_handle.get_webview_window(&window_id) {
+                        let _ = window.hide();
+                    }
+                    return;
+                }
+            }
             if matches!(event, WindowEvent::Destroyed) {
                 if window_id == "settings" {
                     if let Some(child) = app_handle.get_webview_window("provider_setup") {
@@ -166,12 +176,21 @@ impl WindowManager {
                 );
             }
         });
-        managed.insert(descriptor.id.clone(), true);
+        // Native window operations can wait for the desktop thread. Never
+        // hold this bookkeeping mutex across them: the desktop thread may
+        // concurrently open Quick Ask or enumerate managed windows.
+        self.managed_windows
+            .lock()
+            .unwrap()
+            .insert(descriptor.id.clone(), true);
         Ok(())
     }
 
     pub fn close_window(&self, id: &str) -> Result<()> {
         if let Some(window) = self.app_handle.get_webview_window(id) {
+            if id == "quick_ask" {
+                return window.hide().map_err(|error| error.to_string());
+            }
             let _ = window.close();
         }
         let mut managed = self.managed_windows.lock().unwrap();
@@ -186,9 +205,45 @@ impl WindowManager {
             .map(|managed| managed.keys().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         for id in ids {
+            // An explicit lifecycle shutdown must free the retained Quick Ask
+            // webview; only its ordinary close control keeps the draft alive.
+            if id == "quick_ask" {
+                if let Some(window) = self.app_handle.get_webview_window(&id) {
+                    let _ = window.destroy();
+                }
+                if let Ok(mut managed) = self.managed_windows.lock() {
+                    managed.remove(&id);
+                }
+                continue;
+            }
             let _ = self.close_window(&id);
         }
     }
+}
+
+trait ExistingWindow {
+    fn show(&self) -> Result<()>;
+    fn unminimize(&self) -> Result<()>;
+    fn focus(&self) -> Result<()>;
+}
+impl ExistingWindow for tauri::WebviewWindow {
+    fn show(&self) -> Result<()> {
+        self.show().map_err(|error| error.to_string())
+    }
+    fn unminimize(&self) -> Result<()> {
+        self.unminimize().map_err(|error| error.to_string())
+    }
+    fn focus(&self) -> Result<()> {
+        self.set_focus().map_err(|error| error.to_string())
+    }
+}
+fn present_existing(window: &impl ExistingWindow, visible: bool) -> Result<()> {
+    if visible {
+        window.show()?;
+        window.unminimize()?;
+        window.focus()?;
+    }
+    Ok(())
 }
 
 /// Background acceptance of the real native manager, independently of the
@@ -246,7 +301,7 @@ pub fn verify_stardust_frame(app: &AppHandle) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::WindowDescriptor;
+    use super::*;
 
     fn descriptor(id: &str) -> WindowDescriptor {
         WindowDescriptor {
@@ -267,6 +322,7 @@ mod tests {
     #[test]
     fn css_platform_frame_owns_only_its_native_shadow() {
         assert!(!descriptor("platform").uses_native_shadow());
+        assert!(!descriptor("quick_ask").uses_native_shadow());
         assert!(descriptor("settings").uses_native_shadow());
         assert!(descriptor("provider_setup").uses_native_shadow());
         assert!(descriptor("main").uses_native_shadow());
@@ -276,5 +332,30 @@ mod tests {
         let mut opaque = descriptor("platform");
         opaque.transparent = false;
         assert!(opaque.uses_native_shadow());
+    }
+
+    #[test]
+    fn existing_visible_requests_restore_in_order_and_hidden_requests_do_nothing() {
+        #[derive(Default)]
+        struct Fixture(std::cell::RefCell<Vec<&'static str>>);
+        impl ExistingWindow for Fixture {
+            fn show(&self) -> Result<()> {
+                self.0.borrow_mut().push("show");
+                Ok(())
+            }
+            fn unminimize(&self) -> Result<()> {
+                self.0.borrow_mut().push("unminimize");
+                Ok(())
+            }
+            fn focus(&self) -> Result<()> {
+                self.0.borrow_mut().push("focus");
+                Ok(())
+            }
+        }
+        let fixture = Fixture::default();
+        present_existing(&fixture, false).unwrap();
+        assert!(fixture.0.borrow().is_empty());
+        present_existing(&fixture, true).unwrap();
+        assert_eq!(*fixture.0.borrow(), vec!["show", "unminimize", "focus"]);
     }
 }

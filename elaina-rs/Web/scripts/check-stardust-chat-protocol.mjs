@@ -18,6 +18,7 @@ assert.deepEqual(runtime.normalizeStardustConfig({}).workbench, {
   drawing: { defaultModel: null },
   hub: { maxParallelRuns: 2, turnTimeoutMinutes: 60 },
   backup: { schedule: "off", directory: "", keep: 7 },
+  quickAsk: { shortcut: "Ctrl+Shift+Space", assistantId: "" },
 }, "Legacy configs must not inherit chapter/Lumos models or prompts");
 const additive = runtime.normalizeStardustConfig({ workbench: { future: "keep", chat: { future: "keep-chat" }, translation: { future: "keep-translation" } } });
 assert.equal(additive.workbench.future, "keep");

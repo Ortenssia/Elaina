@@ -78,6 +78,7 @@ window.__TAURI_INTERNALS__.invoke=async(name,args)=>{
  assert(name==='dispatch_app_command','unexpected native call '+name);
  const c=args.command,p=c.payload,ok=payload=>({ok:true,payload}),fail=message=>({ok:false,error:{message}});
  assert(c.source==='ui.frontend'&&c.target==='runtime.elaina'&&['settings_read','settings_write'].includes(c.kind),'workbench owner route');commands.push(copy(c));
+ if(p.action==='stardust_chat_handoff_ready'){assert(c.kind==='settings_write','handoff readiness write');return ok({pending:false});}
  if(p.scope==='runtime_config')return ok(copy(saved));
  if(p.scope==='stardust_resources'||p.scope==='stardust_knowledgebases')return ok([]);
  if(p.scope==='model_catalog')return ok({version:1,providers:{Alpha:await entry(saved.providers.Alpha,['a','c']),Beta:await entry(saved.providers.Beta,['b','translate','d']),Chapter:await entry(saved.providers.Chapter,['chapter','lumos'])}});

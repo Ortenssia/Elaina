@@ -52,6 +52,7 @@ import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./S
 
 const DialoguePlatform = React.lazy(() => import("./UI/DialoguePlatform"));
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
+const StardustQuickAsk = React.lazy(() => import("./UI/StardustQuickAsk"));
 const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
@@ -907,6 +908,9 @@ export default function App() {
       break;
     case "platform":
       content = <AppErrorBoundary><PlatformWindow /></AppErrorBoundary>;
+      break;
+    case "quick_ask":
+      content = <AppErrorBoundary><StardustQuickAsk /></AppErrorBoundary>;
       break;
     case "main":
       content = <MainWindow />;

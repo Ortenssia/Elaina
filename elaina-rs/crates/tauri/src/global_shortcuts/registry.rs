@@ -121,7 +121,30 @@ impl<B: Backend, H: Clone> Registry<B, H> {
         }
     }
 
-    pub fn bind(&mut self, id: &str, requested: &str, handler: H) -> ShortcutStatus {
+    pub fn validate(&self, id: &str, requested: &str) -> Result<Binding, (&'static str, String)> {
+        let text = requested.trim();
+        if text.is_empty() || text.len() > 128 || text.chars().any(char::is_control) {
+            return Err((
+                "invalid",
+                "快捷键不能为空、包含控制字符或超过 128 字节。".into(),
+            ));
+        }
+        let binding = self
+            .backend
+            .parse(text)
+            .map_err(|error| ("invalid", error))?;
+        if let Some(owner) = self.owners.get(&binding.id) {
+            if owner != id {
+                return Err((
+                    "conflict",
+                    format!("{} 已由 {owner} 使用。", binding.display),
+                ));
+            }
+        }
+        Ok(binding)
+    }
+
+    fn record_request(&mut self, id: &str, requested: &str) {
         self.entries
             .entry(id.into())
             .or_insert_with(|| Entry {
@@ -138,26 +161,26 @@ impl<B: Backend, H: Clone> Registry<B, H> {
             })
             .status
             .requested = requested.into();
+    }
 
-        let text = requested.trim();
-        let parsed = if text.is_empty() || text.len() > 128 || text.chars().any(char::is_control) {
-            Err("快捷键不能为空、包含控制字符或超过 128 字节。".into())
-        } else {
-            self.backend.parse(text)
-        };
-        let binding = match parsed {
+    pub fn reject(
+        &mut self,
+        id: &str,
+        requested: &str,
+        registration: &str,
+        message: String,
+    ) -> ShortcutStatus {
+        self.record_request(id, requested);
+        self.set_result(id, registration, message)
+    }
+
+    pub fn bind(&mut self, id: &str, requested: &str, handler: H) -> ShortcutStatus {
+        self.record_request(id, requested);
+
+        let binding = match self.validate(id, requested) {
             Ok(binding) => binding,
-            Err(error) => return self.set_result(id, "invalid", error),
+            Err((registration, error)) => return self.set_result(id, registration, error),
         };
-        if let Some(owner) = self.owners.get(&binding.id) {
-            if owner != id {
-                return self.set_result(
-                    id,
-                    "conflict",
-                    format!("{} 已由 {owner} 使用。", binding.display),
-                );
-            }
-        }
         match &self.availability {
             Availability::Unsupported => {
                 return self.set_result(id, "unsupported", "此平台暂不支持全局快捷键。".into())
@@ -396,5 +419,27 @@ mod tests {
             assert_eq!(status.active, None);
             assert!(registry.backend.operations.is_empty());
         }
+    }
+
+    #[test]
+    fn preflight_is_read_only_even_when_registration_is_unavailable() {
+        let registry: Registry<FakeBackend, usize> =
+            Registry::new(FakeBackend::default(), Availability::Unsupported);
+        assert!(registry.validate("ask", "broken").is_err());
+        assert!(registry.validate("ask", "Ctrl+Shift+Space").is_ok());
+        assert!(registry.snapshot().is_empty());
+        assert!(registry.backend.operations.is_empty());
+    }
+
+    #[test]
+    fn reserved_request_rejection_preserves_active_handler_and_native_ownership() {
+        let mut registry = registry();
+        registry.bind("quick_ask", "Ctrl+Shift+Space", 20);
+        let operations = registry.backend.operations.clone();
+        let status = registry.reject("quick_ask", "Control+Space", "conflict", "reserved".into());
+        assert_eq!(status.registration, "conflict");
+        assert_eq!(status.active.as_deref(), Some("Ctrl+Shift+Space"));
+        assert_eq!(registry.routes(), HashMap::from([(2, 20)]));
+        assert_eq!(registry.backend.operations, operations);
     }
 }

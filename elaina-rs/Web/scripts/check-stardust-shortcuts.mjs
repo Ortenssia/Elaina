@@ -15,6 +15,7 @@ try {
     import React,{useState}from'react';import{createRoot}from'react-dom/client';
     import StardustGlobalSettings from ${source('UI/StardustGlobalSettings.tsx')};
     import {normalizeStardustConfig} from ${source('Service/tts.ts')};
+    import {DEFAULT_STARDUST_CHAT_DISPLAY} from ${source('Service/stardustWorkspaceTypes.ts')};
     const copy=value=>structuredClone(value),check=(value,message)=>{if(!value)throw Error(message)};
     const config={providers:{},stardust:normalizeStardustConfig({modelPrimary:{provider:'',model:''},modelBackup:null,
       persona:'',voiceEnabled:false,cardImportEnabled:true,director:{pace:'natural',initiative:'natural',narration:'light',perspective:'third_person',allowUserActions:false}})};
@@ -34,6 +35,7 @@ try {
       if(p.scope==='runtime_config')return ok(copy(config));
       if(p.scope==='model_catalog')return ok({version:1,providers:{}});
       if(p.scope==='stardust_mcp_servers')return ok([]);
+      if(p.scope==='stardust_assistants')return ok({revision:1,selectedId:'default',assistants:[{id:'default',name:'Default',revision:1,settings:{models:[],systemPrompt:'',maxContextMessages:40},display:DEFAULT_STARDUST_CHAT_DISPLAY,outputDirectory:null}]});
       if(p.scope==='stardust_backup_status')return ok({running:false,lastSuccess:null,lastAttempt:null,error:null,retentionWarning:null,nextDue:null});
       check(p.scope==='global_shortcuts','Unexpected settings scope '+p.scope);
       t.reads.push(copy(c));
@@ -71,7 +73,7 @@ try {
   assert.deepEqual(await companion.locator('dd').allTextContents(), ['Ctrl+Space', 'Ctrl+Space']);
   assert.match(await section.textContent(), /回到陪伴窗口按 Ctrl\+Space/);
   assert.match(await section.textContent(), /系统托盘/);
-  assert.equal(await section.getByRole('textbox').count(), 0, 'Step4 must not add shortcut configuration');
+  assert.equal(await section.getByRole('textbox').count(), 0, 'Native registration status must remain read-only');
 
   await update({ registration: 'conflict', state: 'degraded', active: null, message: 'Ctrl+Space 已被其他程序占用。' });
   await waitText('组合键冲突 · 功能受限');

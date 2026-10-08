@@ -642,6 +642,66 @@ Result (2026-10-08):
   keyboard/focus ergonomics remain unverified. No foreground input was sent.
 - Commit: `feat(desktop): unify global shortcuts and report registration status`.
 
+### 0.8 Step 5: Quick Ask
+
+Status: complete (2026-10-08).
+
+Scope: a managed quick-ask window, a configurable global shortcut and assistant,
+and reliable handoff of its persisted conversation to the Workbench.
+Affected surfaces: Workbench configuration, native shortcut/window transport,
+managed-window routing/capabilities, shared chat hook, Global settings, protocol
+and isolated native/rendered acceptance fixtures.
+Path/OS compatibility check: asset URLs and existing window helpers; no fixed
+filesystem paths. Shortcut failures retain visible status and a settings button
+can open Quick Ask. Native registration changes use main-thread async dispatch.
+Implementation steps:
+- Add `workbench.quickAsk {shortcut, assistantId}` with Ctrl+Shift+Space and no
+  selected assistant by default; validate before saving and expose its state.
+- Add managed `quick_ask`; close/Esc hides it and retains draft/stream state.
+  Reopening an existing visible-requested window shows/unminimizes/focuses it;
+  hidden acceptance requests remain hidden and never steal focus.
+  Share only the platform window-control grants for minimize, toggle maximize
+  and observed maximized state; acceptance must read the real capability scope.
+- Add one atomic chat `createAndSend(text)` operation using the selected
+  assistant revision and returned topic defaults. Quick Ask owns its input,
+  opens no unrelated previous topic, and never changes the shared catalog's
+  selection. Buffer early response/tool events until their response exists.
+- Reuse the chat timeline, cancellation and tool approval paths. A successful
+  send saves every question as a distinct topic; failed sends preserve input.
+- Native handoff validates the persisted topic and owns a latest-request
+  mailbox. Platform readiness replays it; only adoption of the matching topic
+  acknowledges it. Old ACKs cannot clear newer work, and busy/loading views
+  retain the request. Explicit Workbench opening may select its assistant.
+Verification: configuration round trip/validation; shared chat/Quick Ask and
+handoff rendered races, existing chat/Workbench/shortcut regressions; native
+mailbox and hidden window lifecycle tests; workspace check and full Web build.
+Real-run plan: isolated chat/default/persistence fixtures and exact Startup
+hidden window/handoff acceptance, shortcut smoke and reliability smoke.
+Startup sync plan: build and deploy debug. Risks: OS shortcut conflicts and
+provider failures remain visible; user visual/focus ergonomics and real paid
+providers are not inferred from background tests. Rollback: previous executable.
+
+Result (2026-10-08):
+- Changed: dedicated Quick Ask window, assistant/shortcut settings, atomic new
+  topic sends, retained input/streams on hide, and acknowledged Workbench handoff.
+- Verified: `cargo check --workspace --offline`; focused core and Tauri tests
+  (17 total); Web build with all gates; Quick Ask two-window rendered suite;
+  existing chat/message, backup, shortcuts, Workbench and window routing suites.
+- Rendered coverage includes early text/tool events, missing assistants/models,
+  failed sends and reads, input preservation, busy/latest-request handling,
+  actual topic adoption before ACK, replay/retry, settings CAS and native ACLs.
+- Real-run: final Startup `--quick-ask-smoke`, `--shortcut-smoke` and
+  `--reliability-smoke` passed on Windows. Isolated loopback chat persisted two
+  separate questions with captured defaults and unchanged catalog selection;
+  backup/restore and schedule checks also passed. Evidence: `target/step5-*`.
+- Startup sync: deployed with `scripts/deploy-debug.ps1 -NoRestart`.
+- Problems addressed: early event loss, stale handoff/ACK races, same-topic read
+  retry, Quick Ask draft isolation, startup reserved keys and window-control ACLs.
+  A registry routing gate was preserved by resolving the target through it.
+- Remaining risks: native OS conflicts remain visible; physical keyboard/focus
+  ergonomics, user visual judgement and live-provider quality are unverified.
+- Commit: `feat(workbench): add quick ask with reliable conversation handoff`.
+
 ## Friction Log
 
 Empty until daily use begins.

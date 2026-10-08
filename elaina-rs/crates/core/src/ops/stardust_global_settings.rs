@@ -159,6 +159,9 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
     // editing defaults from its authoritative snapshot without replacing them.
     let mut seeded = serde_json::to_value(&baseline.stardust)?;
     seeded["cardImportEnabled"] = json!(true);
+    seeded["workbench"]["quickAsk"] = json!({
+        "shortcut":"Ctrl+Alt+Q", "assistantId":"saved-quick-assistant"
+    });
     seeded["promptPresets"] = json!({"enabled":false,"selectedPresetId":"","preferCharacterPrompts":true,"presets":[{
         "id":"retained-chapter-preset","name":"Retained preset","mainPrompt":"RETAIN_MAIN","postHistoryInstructions":"RETAIN_POST"
     }]});
@@ -177,8 +180,9 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
     })).await?;
     require(
         saved["stardust"]["promptPresets"] == seeded["promptPresets"]
-            && saved["stardust"]["cardImportEnabled"] == true,
-        "global defaults lost chapter prompt/import settings",
+            && saved["stardust"]["cardImportEnabled"] == true
+            && saved["stardust"]["workbench"]["quickAsk"] == seeded["workbench"]["quickAsk"],
+        "global defaults lost chapter prompt/import or quick-ask settings",
     )?;
     let final_read = read(runtime).await?;
     require(
@@ -196,6 +200,23 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
     ] {
         reject_without_write(runtime, &setting_path, invalid).await?;
     }
+    for quick_ask in [
+        json!({"shortcut":"", "assistantId":""}),
+        json!({"shortcut":" Ctrl+Q", "assistantId":""}),
+        json!({"shortcut":"Ctrl+Q", "assistantId":"invalid/id"}),
+    ] {
+        let mut invalid = saved["stardust"].clone();
+        invalid["workbench"]["quickAsk"] = quick_ask;
+        reject_without_write(
+            runtime,
+            &setting_path,
+            json!({
+                "action":"save_stardust_config", "stardust":invalid,
+                "expected_stardust":saved["stardust"]
+            }),
+        )
+        .await?;
+    }
     let reopened = serde_json::to_value(load_runtime_config(&root.join("Config"))?)?;
     require(
         reopened == final_read,
@@ -205,7 +226,8 @@ async fn run_inner(runtime: &AppRuntime, root: &Path, baseline: &RuntimeConfig) 
         "runtime_command_path":true,"provider_add_update":true,"multiple_providers_preserved":true,
         "provider_model_overrides_preserved":true,"resolved_unrelated_domains_and_routes_preserved":true,
         "stale_and_invalid_writes_byte_identical":true,"stardust_snapshot_checked":true,
-        "chapter_prompt_and_import_settings_preserved":true,"authoritative_snapshots":true,"restart_equivalent":true
+        "chapter_prompt_and_import_settings_preserved":true,"quick_ask_settings_preserved":true,
+        "invalid_quick_ask_writes_byte_identical":true,"authoritative_snapshots":true,"restart_equivalent":true
     }))
 }
 
