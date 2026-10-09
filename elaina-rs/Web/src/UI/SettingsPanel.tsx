@@ -1,10 +1,7 @@
 import type { SettingsSaveState } from "../Service/settings/settingsAutosave";
 import { useState } from "react";
-import type {
-  RuntimeConfig,
-  TtsServiceStatus,
-  TtsProviderMatrixEntry,
-} from "../Service/tts";
+import type { TtsProviderMatrixEntry } from "../Service/tts";
+import type { RuntimeSnapshot } from "../Service/runtimeSnapshot";
 import type { SettingsTab } from "../Service/settingsTypes";
 import type {
   ProviderDescriptor,
@@ -31,37 +28,6 @@ import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
 import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
 import { useNavigationConfig } from "./Settings/useNavigationConfig";
 
-// ── Shared data types (exported for the binding layer) ───────────────
-
-interface MemoryCounts {
-  dialogue_history: number;
-  user_facts: number;
-  episodic_milestones: number;
-  world_book_total: number;
-  world_book_custom: number;
-  security_audit_log?: number;
-  security_grants?: number;
-}
-
-interface LoreEntry {
-  key: string;
-  value: string;
-  is_active: boolean;
-  source: string;
-  secondary_keys: string;
-  priority: number;
-  insertion_position: string;
-  scan_depth: number;
-  scope: string;
-  match_mode: string;
-  case_sensitive: boolean;
-}
-
-interface SkinOption {
-  name: string;
-  path: string;
-}
-
 // ── Domain sections ──────────────────────────────────────────────────
 
 export interface SettingsSections {
@@ -77,19 +43,8 @@ export interface SettingsSections {
 
 // ── Runtime snapshot data (not owned by any section) ─────────────────
 
-export interface SettingsRuntimeData {
-  runtimeConfig: RuntimeConfig | null;
+export interface SettingsRuntimeData extends RuntimeSnapshot {
   modelPresets: Record<string, string[]>;
-  skins: SkinOption[];
-  currentSkinPath: string;
-  selectedSkinPath: string;
-  memoryCounts: MemoryCounts;
-  loreEntries: LoreEntry[];
-  levelDesc: string;
-  currentMood: string;
-  intimacy: number;
-  ttsServices: TtsServiceStatus[];
-  ttsServiceBusy: string | null;
 }
 
 // ── Controller-level actions and shared read-only state ──────────────

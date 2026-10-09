@@ -1,21 +1,16 @@
 import React from "react";
 import { Select } from "../ui/select";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { CharacterSummary } from "../../Service/commandBus";
+import type { CharacterSummary, SkinInfo } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
 import { isGptSovitsProvider, isStyleBertProvider } from "../../Service/tts";
-
-interface SkinOption {
-  name: string;
-  path: string;
-}
 
 export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
 
 const SUPPORTED_MOODS = ["Neutral", "Happy", "Sad", "Angry", "Scared", "Surprised", "Gentle", "Proud"];
 
 interface SettingsTabAppearanceProps {
-  skins: SkinOption[];
+  skins: SkinInfo[];
   currentSkinPath: string;
   selectedSkinPath: string;
   onSetSelectedSkinPath: (path: string) => void;

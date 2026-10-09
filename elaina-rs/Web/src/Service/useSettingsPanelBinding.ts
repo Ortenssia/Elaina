@@ -48,18 +48,8 @@ export const useSettingsPanelBinding = ({
 
   // ── Runtime snapshot data (not owned by any section) ───────────
   const runtime: SettingsRuntimeData = {
-    runtimeConfig: snapshot.runtimeConfig,
+    ...snapshot,
     modelPresets: MODEL_PRESETS,
-    skins: snapshot.skins,
-    currentSkinPath: snapshot.currentSkinPath,
-    selectedSkinPath: snapshot.selectedSkinPath,
-    memoryCounts: snapshot.memoryCounts,
-    loreEntries: snapshot.loreEntries,
-    levelDesc: snapshot.levelDesc,
-    currentMood: snapshot.currentMood,
-    intimacy: snapshot.intimacy,
-    ttsServices: snapshot.ttsServices,
-    ttsServiceBusy: snapshot.ttsServiceBusy,
   };
 
   // ── Controller-level orchestration ─────────────────────────────

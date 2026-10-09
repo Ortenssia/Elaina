@@ -307,7 +307,6 @@ async function checkWelcomeIdentityAndLifetime() {
     "./audioSurfaceLease": { readAudioSurfaceOwner: () => "companion" },
     "../dialogues": {
       getRandomDialogue: () => ({}),
-      getRandomHoverGreeting: () => ({}),
       getRandomLongHoverGreeting: () => ({}),
     },
     "./openingAudio": { lookupOpeningAudio: async () => [], openingVoiceText: item => item.ja },

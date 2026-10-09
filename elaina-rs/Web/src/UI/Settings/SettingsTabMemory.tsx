@@ -2,28 +2,7 @@ import React from "react";
 import { Select } from "../ui/select";
 import { MemoryJobsPanel } from "./MemoryJobsPanel";
 import type { ClearScopes, NewLoreDraft } from "../../Service/settingsTypes";
-
-interface LoreEntry {
-  key: string;
-  value: string;
-  is_active: boolean;
-  source: string;
-  secondary_keys: string;
-  priority: number;
-  insertion_position: string;
-  scan_depth: number;
-  scope: string;
-  match_mode: string;
-  case_sensitive: boolean;
-}
-
-interface MemoryCounts {
-  dialogue_history: number;
-  user_facts: number;
-  episodic_milestones: number;
-  world_book_total: number;
-  world_book_custom: number;
-}
+import type { LoreEntry, MemoryCounts } from "../../Service/commandBus";
 
 interface SettingsTabMemoryProps {
   memoryCounts: MemoryCounts;

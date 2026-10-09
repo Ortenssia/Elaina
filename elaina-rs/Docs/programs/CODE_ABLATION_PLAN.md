@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: complete (2026-10-09); three verified batches, release sweep pending.
+Status: second pass in progress (2026-10-09); batches 1-3 are complete and pushed.
 
 ## Scope And Contract
 
@@ -243,7 +243,7 @@ No vendor engine, dependency, generated schema or asset was removed to inflate
 the code reduction. Existing live-provider and physical desktop limitations
 remain explicit in the batch results.
 
-## Final Reduction
+## First-Pass Reduction
 
 Compared with baseline `8b341b3`, source changes add 375 lines and remove 1435:
 **1060 fewer lines overall**, excluding documentation. Counts include physical
@@ -260,3 +260,81 @@ No behavioral test assertion was removed. This is a completed pass over
 identified equivalent deletions, not a claim that no further simplification is
 possible. Detailed evidence and metric output remain under ignored
 `target/code-ablation/`; the three commits are individually revertible.
+
+## Second Pass
+
+Requested by the user after the first pass was pushed. Baseline: `82d4951`,
+clean `main`, synchronized with `origin/main`.
+
+Scope: deeper inspection of remaining first-party production code for duplicate
+assembly, unused internal adapters, forwarding-only layers and decisions already
+guaranteed by the owning implementation. Reuse the contract and verification
+rules above; do not trade readability or boundary protection for a line target.
+Affected surfaces: this record and STATUS during inventory; each accepted source
+change receives an explicit batch scope and equivalence rationale before edits.
+Path/OS compatibility: retain runtime paths, provider error behavior and explicit
+platform handling. Keep fixtures isolated and real execution background-silent.
+Implementation: inspect Web, runtime/native and core service/infra in parallel;
+reject candidates lacking caller or invariant evidence, then complete, verify,
+deploy and commit each coherent batch before the next.
+Verification: source-specific existing tests and rendered suites, relevant build
+and boundary gates, workspace compilation and exact Startup lifecycle smoke.
+Real-run plan: use the existing executable evidence routes for the touched code.
+Startup sync plan: deploy-debug after production changes and test that artifact.
+Rollback/follow-up: retain public/plugin contracts without retirement evidence;
+record production and test deltas separately against this pass's baseline.
+
+### Batch 4: Web Types And Unconsumed Adapters
+
+Status: complete (2026-10-09).
+
+Scope: remove duplicated settings type/field assembly and unused Companion
+adapters while preserving all active settings and interaction behavior.
+Affected surfaces under `Web/src`: `Service/settings/settingsSectionTypes.ts`,
+`UI/SettingsPanel.tsx`, `Service/useSettingsPanelBinding.ts`,
+`UI/Settings/SettingsTabMemory.tsx`, `UI/Settings/SettingsTabAppearance.tsx`,
+`Service/useCompanionExpressionController.ts`, `App.tsx`,
+`Service/useCompanionInteractions.ts` and `dialogues.ts`; the obsolete mock
+field in `Web/scripts/check-startup-opening.mjs` may be removed.
+Implementation and equivalence evidence:
+- Derive eight settings section types from the owning hooks. Keep the explicit
+  VoiceRuntimeMode interface to avoid recursive inference, and retain Tts and
+  Appearance field boundaries with Omit. Actual TypeScript checker comparison
+  found each hook result assignable to its existing consumer interface.
+- Reuse the owning commandBus DTOs and RuntimeSnapshot instead of duplicate
+  declarations and eleven repeated snapshot fields; modelPresets remains the
+  binding's additional field. Snapshot fields were checked in both directions.
+- Inline the expression hook's two states at the same App hook position and
+  remove its unconsumed callback and wrapper. Keep Normal/Idle initialization.
+- Remove the unused short-hover greeting route and its exclusive dialogue
+  selector/data. Keep long-hover, part-click and welcome interactions intact.
+Path/OS compatibility: no path, native platform or protocol changes; imports
+used only for derived types are erased from the runtime bundle.
+Verification: TypeScript and full Web build/gates; settings budgets, provider
+setup and TTS selection/export rendered suites; Companion, loading, startup,
+Workbench and Quick Ask executable fixtures. Retain behavioral assertions.
+Real-run: hidden rendered fixtures plus exact Startup lifecycle/window smokes.
+Startup sync: deploy-debug after the frontend build; verify the deployed copy.
+Rollback/follow-up: revert this batch if an active dynamic consumer is found;
+do not merge the separate long-hover or voice-runtime contracts for line savings.
+
+Result (2026-10-09):
+- Changed: derived settings consumer types from their owners, reused DTOs and
+  snapshot data, and removed unused expression/short-hover adapters.
+  Net reduction: 284 production lines and one obsolete test mock field.
+- Verified: TypeScript, full Web build and all build gates passed; eight rendered
+  suites passed across settings/TTS, Companion/loading, Workbench and Quick Ask.
+  Startup-opening and speech-lifecycle executable checks also passed.
+- Independent review: the actual snapshot producer/reducer retains exactly the
+  original eleven fields; all eight settings section field sets match, with
+  internal owner methods still omitted. State order and active gestures match.
+- Real-run: exact Startup Quick Ask, shortcut and reliability smokes passed
+  on Windows using hidden processes and isolated fixtures.
+- Startup sync: deployed with `scripts/deploy-debug.ps1 -NoRestart`.
+- Problems encountered: the restricted process environment crashed Edge before
+  assertions; rerunning the same fixtures with executable-launch permission
+  passed. No scenario, assertion or production workaround was changed.
+- Remaining risks: native/provider mocks do not establish physical desktop,
+  audible output or live-provider quality; no Rust behavior changed in this batch.
+- Evidence: `target/code-ablation/batch4-*`; docs and release gates passed.
+- Commit: `refactor(web): derive settings types and remove unused adapters`.

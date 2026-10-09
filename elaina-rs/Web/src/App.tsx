@@ -24,7 +24,6 @@ import {
   listenForSkinChanges,
   listenForWardrobeConflict,
 } from "./Service/eventBus";
-import { useCompanionExpressionController } from "./Service/useCompanionExpressionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
 import { useCompanionPresentation } from "./Service/useCompanionPresentation";
@@ -211,13 +210,8 @@ function MainWindow() {
     });
   }, []);
 
-  const expression = useCompanionExpressionController();
-  const {
-    mascotMood,
-    motionGroup,
-    setMascotMood,
-    setMotionGroup,
-  } = expression;
+  const [mascotMood, setMascotMood] = useState("Normal");
+  const [motionGroup, setMotionGroup] = useState("Idle");
 
   const speechBubbles = useCompanionSpeechBubbles();
   const {

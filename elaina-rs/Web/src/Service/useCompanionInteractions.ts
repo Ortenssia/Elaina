@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { getRandomDialogue, getRandomHoverGreeting, getRandomLongHoverGreeting } from "../dialogues";
+import { getRandomDialogue, getRandomLongHoverGreeting } from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
 import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
@@ -157,17 +157,6 @@ export const useCompanionInteractions = ({
         // Background intimacy sync is best-effort; the visible interaction already happened.
       }
     }
-  };
-
-  const triggerHoverGreeting = () => {
-    const intentEpoch = audio.beginPlaybackIntent();
-    const greeting = getRandomHoverGreeting();
-    setMascotMood(greeting.mood);
-    setCurrentMood(greeting.mood);
-    setMotionGroup(greeting.motion);
-    dialogueStream.replaceText(greeting.zh, greeting.ja);
-    scheduleBubbleHide(6000);
-    void playInteractiveVoice("idle", undefined, intentEpoch);
   };
 
   const showWelcomeBubble = (chosen: Opening) => {
@@ -347,6 +336,5 @@ export const useCompanionInteractions = ({
   return {
     handlePartClick,
     showWelcomeBubble,
-    triggerHoverGreeting,
   };
 };

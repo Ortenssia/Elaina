@@ -112,14 +112,6 @@ const footDialogues: Record<FamiliarityBand, Dialogue[]> = {
   ],
 };
 
-const hoverGreetings: Greeting[] = [
-  { zh: "有什么事吗？", ja: "何かご用ですか？", motion: "Flick", mood: "Normal" },
-  { zh: "我注意到你了。", ja: "気づいていますよ。", motion: "Tap", mood: "Normal" },
-  { zh: "是在想怎么开口吗？", ja: "どう話しかけようか考えていますか？", motion: "Idle", mood: "Teasing" },
-  { zh: "如果有新发现，我愿意听听。", ja: "何か新しい発見があるなら、聞かせてください。", motion: "Tap", mood: "Happy" },
-  { zh: "旅行者？", ja: "旅人さん？", motion: "Idle", mood: "Normal" },
-];
-
 const longHoverGreetings: Greeting[] = [
   { zh: "你已经停在这里一会儿了。是想引起我的注意，还是还没想好要说什么？", ja: "しばらくここにいますね。私の注意を引きたいのですか、それとも、まだ話すことを考えているところですか？", motion: "Tap", mood: "Teasing" },
   { zh: "一直这样看着，我会以为你发现了什么细节。要分享吗？", ja: "そんなに見ていると、何か細かいことに気づいたのかと思います。話してみますか？", motion: "Idle", mood: "Normal" },
@@ -162,10 +154,6 @@ export function getRandomDialogue(partName: string, intimacy: number): Dialogue 
 
   const idx = Math.floor(Math.random() * pool.length);
   return pool[idx] as Dialogue;
-}
-
-export function getRandomHoverGreeting(): Greeting {
-  return hoverGreetings[Math.floor(Math.random() * hoverGreetings.length)] as Greeting;
 }
 
 export function getRandomLongHoverGreeting(): Greeting {
