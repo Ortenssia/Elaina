@@ -52,71 +52,109 @@ fn web_observation_extra() -> Value {
     })
 }
 
-// ── World Artifact Write ─────────────────────────────────────────────────
-
-pub struct WorldArtifactWriteCapability {
+// One registry adapter; each handler owns its tool logic and typed dependencies.
+pub struct BuiltinAgentCapability<H> {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
+    handler: H,
 }
 
-impl WorldArtifactWriteCapability {
-    pub fn new() -> Self {
+trait AgentTool: Send + Sync {
+    const METADATA_NAME: &'static str;
+    fn build_descriptor() -> CapabilityDescriptor;
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>>;
+}
+
+impl<H> BuiltinAgentCapability<H> {
+    fn from_handler(handler: H) -> Self
+    where
+        H: AgentTool,
+    {
+        let descriptor = H::build_descriptor();
+        let metadata =
+            ObjectMetadata::new(&descriptor.id, ObjectType::Capability, H::METADATA_NAME);
         Self {
-            metadata: ObjectMetadata::new(
-                "capability.write_world_artifact",
-                ObjectType::Capability,
-                "Write World Artifact Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.write_world_artifact".into(),
-                kind: CapabilityKind::Custom("world_artifact".into()),
-                name: "Write World Artifact".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["kind", "title", "content"],
-                    "properties": {
-                        "kind": {
-                            "type": "string",
-                            "description": "Artifact kind: note, web_clip, drawing, observation, or draft."
-                        },
-                        "title": {
-                            "type": "string",
-                            "description": "Human-readable artifact title."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "Markdown-safe artifact body."
-                        },
-                        "source_url": {
-                            "type": "string",
-                            "description": "Optional http/https source URL for web-derived artifacts."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Writes an Elaina-created action artifact under Characters/Elaina/World/Artifacts. Use this for web clips, self-written notes, drawing records, observations, and drafts; do not use it for Memora memory.".into(),
-                extra: world_artifact_extra(),
-            },
+            metadata,
+            descriptor,
+            handler,
         }
     }
 }
 
-impl Default for WorldArtifactWriteCapability {
-    fn default() -> Self {
-        Self::new()
+impl<H: Default> BuiltinAgentCapability<H> {
+    pub fn new() -> Self
+    where
+        Self: Default,
+    {
+        Self::default()
     }
 }
 
-impl AppObject for WorldArtifactWriteCapability {
+impl<H: AgentTool + Default> Default for BuiltinAgentCapability<H> {
+    fn default() -> Self {
+        Self::from_handler(H::default())
+    }
+}
+
+impl<H: Send + Sync> AppObject for BuiltinAgentCapability<H> {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
     }
 }
 
-impl Capability for WorldArtifactWriteCapability {
+impl<H: AgentTool> Capability for BuiltinAgentCapability<H> {
     fn descriptor(&self) -> &CapabilityDescriptor {
         &self.descriptor
+    }
+
+    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
+        self.handler.execute(input)
+    }
+}
+
+// ── World Artifact Write ─────────────────────────────────────────────────
+
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WorldArtifactWriteHandler;
+
+pub type WorldArtifactWriteCapability = BuiltinAgentCapability<WorldArtifactWriteHandler>;
+
+impl AgentTool for WorldArtifactWriteHandler {
+    const METADATA_NAME: &'static str = "Write World Artifact Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.write_world_artifact".into(),
+            kind: CapabilityKind::Custom("world_artifact".into()),
+            name: "Write World Artifact".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["kind", "title", "content"],
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "description": "Artifact kind: note, web_clip, drawing, observation, or draft."
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "Human-readable artifact title."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Markdown-safe artifact body."
+                    },
+                    "source_url": {
+                        "type": "string",
+                        "description": "Optional http/https source URL for web-derived artifacts."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Writes an Elaina-created action artifact under Characters/Elaina/World/Artifacts. Use this for web clips, self-written notes, drawing records, observations, and drafts; do not use it for Memora memory.".into(),
+            extra: world_artifact_extra(),
+        }
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -150,60 +188,38 @@ impl Capability for WorldArtifactWriteCapability {
 
 // ── World Artifact List ──────────────────────────────────────────────────
 
-pub struct WorldArtifactListCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WorldArtifactListHandler;
 
-impl WorldArtifactListCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.list_world_artifacts",
-                ObjectType::Capability,
-                "List World Artifacts Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.list_world_artifacts".into(),
-                kind: CapabilityKind::Custom("world_artifact".into()),
-                name: "List World Artifacts".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "kind": {
-                            "type": "string",
-                            "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of artifacts to return, clamped from 1 to 100."
-                        }
+pub type WorldArtifactListCapability = BuiltinAgentCapability<WorldArtifactListHandler>;
+
+impl AgentTool for WorldArtifactListHandler {
+    const METADATA_NAME: &'static str = "List World Artifacts Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.list_world_artifacts".into(),
+            kind: CapabilityKind::Custom("world_artifact".into()),
+            name: "List World Artifacts".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Lists Elaina-created action artifacts under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
-                extra: world_artifact_extra(),
-            },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of artifacts to return, clamped from 1 to 100."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Lists Elaina-created action artifacts under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
+            extra: world_artifact_extra(),
         }
-    }
-}
-
-impl Default for WorldArtifactListCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WorldArtifactListCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WorldArtifactListCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -226,57 +242,35 @@ impl Capability for WorldArtifactListCapability {
 
 // ── World Artifact Read ──────────────────────────────────────────────────
 
-pub struct WorldArtifactReadCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WorldArtifactReadHandler;
 
-impl WorldArtifactReadCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.read_world_artifact",
-                ObjectType::Capability,
-                "Read World Artifact Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.read_world_artifact".into(),
-                kind: CapabilityKind::Custom("world_artifact".into()),
-                name: "Read World Artifact".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["path"],
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Path returned by write_world_artifact or list_world_artifacts, such as Artifacts/note/example.md."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Reads one Elaina-created artifact from Characters/Elaina/World/Artifacts by relative artifact path.".into(),
-                extra: world_artifact_extra(),
-            },
+pub type WorldArtifactReadCapability = BuiltinAgentCapability<WorldArtifactReadHandler>;
+
+impl AgentTool for WorldArtifactReadHandler {
+    const METADATA_NAME: &'static str = "Read World Artifact Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.read_world_artifact".into(),
+            kind: CapabilityKind::Custom("world_artifact".into()),
+            name: "Read World Artifact".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path returned by write_world_artifact or list_world_artifacts, such as Artifacts/note/example.md."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Reads one Elaina-created artifact from Characters/Elaina/World/Artifacts by relative artifact path.".into(),
+            extra: world_artifact_extra(),
         }
-    }
-}
-
-impl Default for WorldArtifactReadCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WorldArtifactReadCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WorldArtifactReadCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -298,65 +292,43 @@ impl Capability for WorldArtifactReadCapability {
 
 // ── World Artifact Search ────────────────────────────────────────────────
 
-pub struct WorldArtifactSearchCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WorldArtifactSearchHandler;
 
-impl WorldArtifactSearchCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.search_world_artifacts",
-                ObjectType::Capability,
-                "Search World Artifacts Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.search_world_artifacts".into(),
-                kind: CapabilityKind::Custom("world_artifact".into()),
-                name: "Search World Artifacts".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["query"],
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "One or more search terms. All terms must be present in the artifact."
-                        },
-                        "kind": {
-                            "type": "string",
-                            "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum number of matches to return, clamped from 1 to 100."
-                        }
+pub type WorldArtifactSearchCapability = BuiltinAgentCapability<WorldArtifactSearchHandler>;
+
+impl AgentTool for WorldArtifactSearchHandler {
+    const METADATA_NAME: &'static str = "Search World Artifacts Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.search_world_artifacts".into(),
+            kind: CapabilityKind::Custom("world_artifact".into()),
+            name: "Search World Artifacts".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "One or more search terms. All terms must be present in the artifact."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
-                extra: world_artifact_extra(),
-            },
+                    "kind": {
+                        "type": "string",
+                        "description": "Optional kind filter: note, web_clip, drawing, observation, or draft."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of matches to return, clamped from 1 to 100."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
+            extra: world_artifact_extra(),
         }
-    }
-}
-
-impl Default for WorldArtifactSearchCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WorldArtifactSearchCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WorldArtifactSearchCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -384,74 +356,52 @@ impl Capability for WorldArtifactSearchCapability {
 
 // ── TODO Management ──────────────────────────────────────────────────────
 
-pub struct TodoManageCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct TodoManageHandler;
 
-impl TodoManageCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.manage_todos",
-                ObjectType::Capability,
-                "Manage Todos Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.manage_todos".into(),
-                kind: CapabilityKind::Custom("world_artifact".into()),
-                name: "Manage TODOs".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["action"],
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "description": "The TODO action: 'list', 'add', 'update' (toggles task checkbox), 'remove', 'clear'."
-                        },
-                        "task_text": {
-                            "type": "string",
-                            "description": "Optional task text description, required for the 'add' action."
-                        },
-                        "task_index": {
-                            "type": "integer",
-                            "description": "Optional 0-indexed task index, required for the 'update' and 'remove' actions."
-                        }
+pub type TodoManageCapability = BuiltinAgentCapability<TodoManageHandler>;
+
+impl AgentTool for TodoManageHandler {
+    const METADATA_NAME: &'static str = "Manage Todos Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.manage_todos".into(),
+            kind: CapabilityKind::Custom("world_artifact".into()),
+            name: "Manage TODOs".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "The TODO action: 'list', 'add', 'update' (toggles task checkbox), 'remove', 'clear'."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Manages Elaina's local markdown TODO checklist file under Characters/Elaina/World/TODO.md.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "world",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
+                    "task_text": {
+                        "type": "string",
+                        "description": "Optional task text description, required for the 'add' action."
+                    },
+                    "task_index": {
+                        "type": "integer",
+                        "description": "Optional 0-indexed task index, required for the 'update' and 'remove' actions."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Manages Elaina's local markdown TODO checklist file under Characters/Elaina/World/TODO.md.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "safe",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "world",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for TodoManageCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for TodoManageCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for TodoManageCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -487,52 +437,43 @@ impl Capability for TodoManageCapability {
 
 // ── Web Search ───────────────────────────────────────────────────────────
 
-pub struct WebSearchCapability {
+#[doc(hidden)]
+pub struct WebSearchHandler {
     config: std::sync::Arc<std::sync::RwLock<crate::infra::loader::config::RuntimeConfig>>,
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
 }
+
+pub type WebSearchCapability = BuiltinAgentCapability<WebSearchHandler>;
 
 impl WebSearchCapability {
     pub fn new(
         config: std::sync::Arc<std::sync::RwLock<crate::infra::loader::config::RuntimeConfig>>,
     ) -> Self {
-        Self {
-            config,
-            metadata: ObjectMetadata::new(
-                "capability.web_search",
-                ObjectType::Capability,
-                "Web Search Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.web_search".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Web Search".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["query"],
-                    "properties": {
-                        "query": { "type": "string", "description": "The search query string." }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Searches the web using the configured search backend to get current information.".into(),
-                extra: web_observation_extra(),
-            },
+        Self::from_handler(WebSearchHandler { config })
+    }
+}
+
+impl AgentTool for WebSearchHandler {
+    const METADATA_NAME: &'static str = "Web Search Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.web_search".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Web Search".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "The search query string." }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description:
+                "Searches the web using the configured search backend to get current information."
+                    .into(),
+            extra: web_observation_extra(),
         }
-    }
-}
-
-impl AppObject for WebSearchCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WebSearchCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -542,8 +483,11 @@ impl Capability for WebSearchCapability {
                 .get("query")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let config = self.config.read()
-                .map_err(|_| crate::AppError::Config("Settings lock unavailable".into()))?.clone();
+            let config = self
+                .config
+                .read()
+                .map_err(|_| crate::AppError::Config("Settings lock unavailable".into()))?
+                .clone();
             let result = super::web_search::configured_web_search(query, &config).await?;
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
@@ -555,54 +499,32 @@ impl Capability for WebSearchCapability {
 
 // ── Read Web Page ────────────────────────────────────────────────────────
 
-pub struct WebPageReadCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WebPageReadHandler;
 
-impl WebPageReadCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.read_web_page",
-                ObjectType::Capability,
-                "Read Web Page Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.read_web_page".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Read Web Page".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["url"],
-                    "properties": {
-                        "url": { "type": "string", "description": "The http or https URL to read." }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Reads a public http/https web page through Elaina's lightweight page reader. It does not execute JavaScript; use open_elaina_browser when a page needs visual inspection.".into(),
-                extra: web_observation_extra(),
-            },
+pub type WebPageReadCapability = BuiltinAgentCapability<WebPageReadHandler>;
+
+impl AgentTool for WebPageReadHandler {
+    const METADATA_NAME: &'static str = "Read Web Page Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.read_web_page".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Read Web Page".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "The http or https URL to read." }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Reads a public http/https web page through Elaina's lightweight page reader. It does not execute JavaScript; use open_elaina_browser when a page needs visual inspection.".into(),
+            extra: web_observation_extra(),
         }
-    }
-}
-
-impl Default for WebPageReadCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WebPageReadCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WebPageReadCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -623,56 +545,33 @@ impl Capability for WebPageReadCapability {
 
 // ── Extract Web Links ────────────────────────────────────────────────────
 
-pub struct WebLinkExtractCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WebLinkExtractHandler;
 
-impl WebLinkExtractCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.extract_web_links",
-                ObjectType::Capability,
-                "Extract Web Links Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.extract_web_links".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Extract Web Links".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["url"],
-                    "properties": {
-                        "url": { "type": "string", "description": "The http or https URL to inspect." }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description:
-                    "Extracts public http/https links from a page without executing JavaScript."
-                        .into(),
-                extra: web_observation_extra(),
-            },
+pub type WebLinkExtractCapability = BuiltinAgentCapability<WebLinkExtractHandler>;
+
+impl AgentTool for WebLinkExtractHandler {
+    const METADATA_NAME: &'static str = "Extract Web Links Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.extract_web_links".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Extract Web Links".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "The http or https URL to inspect." }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description:
+                "Extracts public http/https links from a page without executing JavaScript.".into(),
+            extra: web_observation_extra(),
         }
-    }
-}
-
-impl Default for WebLinkExtractCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WebLinkExtractCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WebLinkExtractCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -693,55 +592,33 @@ impl Capability for WebLinkExtractCapability {
 
 // ── Clip Web Page to World ───────────────────────────────────────────────
 
-pub struct WebClipToWorldCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct WebClipToWorldHandler;
 
-impl WebClipToWorldCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.clip_web_page_to_world",
-                ObjectType::Capability,
-                "Clip Web Page to World Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.clip_web_page_to_world".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Clip Web Page to World".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["url"],
-                    "properties": {
-                        "url": { "type": "string", "description": "The http or https URL to capture." },
-                        "note": { "type": "string", "description": "Optional note explaining why Elaina captured this page." }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Reads a public http/https page and saves the extracted text as a web_clip under Characters/Elaina/World/Artifacts. This creates a World artifact, not Memora memory.".into(),
-                extra: web_observation_extra(),
-            },
+pub type WebClipToWorldCapability = BuiltinAgentCapability<WebClipToWorldHandler>;
+
+impl AgentTool for WebClipToWorldHandler {
+    const METADATA_NAME: &'static str = "Clip Web Page to World Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.clip_web_page_to_world".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Clip Web Page to World".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "The http or https URL to capture." },
+                    "note": { "type": "string", "description": "Optional note explaining why Elaina captured this page." }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Reads a public http/https page and saves the extracted text as a web_clip under Characters/Elaina/World/Artifacts. This creates a World artifact, not Memora memory.".into(),
+            extra: web_observation_extra(),
         }
-    }
-}
-
-impl Default for WebClipToWorldCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for WebClipToWorldCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for WebClipToWorldCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -763,60 +640,49 @@ impl Capability for WebClipToWorldCapability {
 
 // ── Browser Open (EventBus fire-and-forget) ──────────────────────────────
 
-pub struct BrowserOpenCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
+#[doc(hidden)]
+pub struct BrowserOpenHandler {
     event_bus: crate::interface::bus::EventBus,
 }
 
+pub type BrowserOpenCapability = BuiltinAgentCapability<BrowserOpenHandler>;
+
 impl BrowserOpenCapability {
     pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.open_elaina_browser",
-                ObjectType::Capability,
-                "Open Elaina Browser Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.open_elaina_browser".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Open Elaina Browser".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["url"],
-                    "properties": {
-                        "url": { "type": "string", "description": "The http or https URL to open." },
-                        "title": { "type": "string", "description": "Optional browser window title." }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Opens a public http/https URL in Elaina's dedicated browser window using an isolated browser profile.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "fire_and_forget",
-                }),
-            },
-            event_bus,
+        Self::from_handler(BrowserOpenHandler { event_bus })
+    }
+}
+
+impl AgentTool for BrowserOpenHandler {
+    const METADATA_NAME: &'static str = "Open Elaina Browser Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.open_elaina_browser".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Open Elaina Browser".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["url"],
+                "properties": {
+                    "url": { "type": "string", "description": "The http or https URL to open." },
+                    "title": { "type": "string", "description": "Optional browser window title." }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Opens a public http/https URL in Elaina's dedicated browser window using an isolated browser profile.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "sensitive",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "web",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "fire_and_forget",
+            }),
         }
-    }
-}
-
-impl AppObject for BrowserOpenCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for BrowserOpenCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -845,52 +711,41 @@ impl Capability for BrowserOpenCapability {
 
 // ── Browser Close (EventBus fire-and-forget) ─────────────────────────────
 
-pub struct BrowserCloseCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
+#[doc(hidden)]
+pub struct BrowserCloseHandler {
     event_bus: crate::interface::bus::EventBus,
 }
 
+pub type BrowserCloseCapability = BuiltinAgentCapability<BrowserCloseHandler>;
+
 impl BrowserCloseCapability {
     pub fn new(event_bus: crate::interface::bus::EventBus) -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.close_elaina_browser",
-                ObjectType::Capability,
-                "Close Elaina Browser Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.close_elaina_browser".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Close Elaina Browser".into(),
-                input_schema: json!({ "type": "object", "additionalProperties": false }),
-                output_schema: result_output_schema(),
-                description: "Closes Elaina's dedicated browser window if it is open.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "fire_and_forget",
-                }),
-            },
-            event_bus,
+        Self::from_handler(BrowserCloseHandler { event_bus })
+    }
+}
+
+impl AgentTool for BrowserCloseHandler {
+    const METADATA_NAME: &'static str = "Close Elaina Browser Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.close_elaina_browser".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Close Elaina Browser".into(),
+            input_schema: json!({ "type": "object", "additionalProperties": false }),
+            output_schema: result_output_schema(),
+            description: "Closes Elaina's dedicated browser window if it is open.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "safe",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "web",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "fire_and_forget",
+            }),
         }
-    }
-}
-
-impl AppObject for BrowserCloseCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for BrowserCloseCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -908,56 +763,34 @@ impl Capability for BrowserCloseCapability {
 
 // ── Clear Browser Page Cache ─────────────────────────────────────────────
 
-pub struct BrowserClearCacheCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct BrowserClearCacheHandler;
 
-impl BrowserClearCacheCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.clear_browser_page_cache",
-                ObjectType::Capability,
-                "Clear Browser Page Cache Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.clear_browser_page_cache".into(),
-                kind: CapabilityKind::Custom("web".into()),
-                name: "Clear Browser Page Cache".into(),
-                input_schema: json!({ "type": "object", "additionalProperties": false }),
-                output_schema: result_output_schema(),
-                description: "Clears Elaina's lightweight web page text cache under Characters/Elaina/World/Browser/page_cache.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/web_search",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
+pub type BrowserClearCacheCapability = BuiltinAgentCapability<BrowserClearCacheHandler>;
+
+impl AgentTool for BrowserClearCacheHandler {
+    const METADATA_NAME: &'static str = "Clear Browser Page Cache Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.clear_browser_page_cache".into(),
+            kind: CapabilityKind::Custom("web".into()),
+            name: "Clear Browser Page Cache".into(),
+            input_schema: json!({ "type": "object", "additionalProperties": false }),
+            output_schema: result_output_schema(),
+            description: "Clears Elaina's lightweight web page text cache under Characters/Elaina/World/Browser/page_cache.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "safe",
+                "owner_layer": "service",
+                "owner_path": "service/agent/web_search",
+                "ui_category": "web",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for BrowserClearCacheCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for BrowserClearCacheCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for BrowserClearCacheCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -984,66 +817,44 @@ impl Capability for BrowserClearCacheCapability {
 
 // ── Read File (HIGH sensitivity — path traversal risk) ───────────────────
 
-pub struct FileReadCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FileReadHandler;
 
-impl FileReadCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.read_file",
-                ObjectType::Capability,
-                "Read File Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.read_file".into(),
-                kind: CapabilityKind::Custom("system".into()),
-                name: "Read File".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["filepath"],
-                    "properties": {
-                        "filepath": {
-                            "type": "string",
-                            "description": "Path under an approved project source/config/docs/test area."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Reads an approved project text file.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "dangerous",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "system",
-                    "agent_usable": true,
-                    "requires_grant": true,
-                    "execution_model": "sync",
-                }),
-            },
+pub type FileReadCapability = BuiltinAgentCapability<FileReadHandler>;
+
+impl AgentTool for FileReadHandler {
+    const METADATA_NAME: &'static str = "Read File Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.read_file".into(),
+            kind: CapabilityKind::Custom("system".into()),
+            name: "Read File".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["filepath"],
+                "properties": {
+                    "filepath": {
+                        "type": "string",
+                        "description": "Path under an approved project source/config/docs/test area."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Reads an approved project text file.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "dangerous",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "system",
+                "agent_usable": true,
+                "requires_grant": true,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for FileReadCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for FileReadCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for FileReadCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -1064,67 +875,45 @@ impl Capability for FileReadCapability {
 
 // ── Set System Volume (platform-specific, Windows PowerShell) ────────────
 
-pub struct SystemVolumeCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct SystemVolumeHandler;
 
-impl SystemVolumeCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.set_system_volume",
-                ObjectType::Capability,
-                "Set System Volume Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.set_system_volume".into(),
-                kind: CapabilityKind::Custom("system".into()),
-                name: "Set System Volume".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["volume_percent"],
-                    "properties": {
-                        "volume_percent": {
-                            "type": "integer",
-                            "minimum": 0, "maximum": 100,
-                            "description": "Volume percentage from 0 (mute) to 100 (maximum)."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: result_output_schema(),
-                description: "Sets the Windows system speaker volume percentage (0 to 100).".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "system",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
+pub type SystemVolumeCapability = BuiltinAgentCapability<SystemVolumeHandler>;
+
+impl AgentTool for SystemVolumeHandler {
+    const METADATA_NAME: &'static str = "Set System Volume Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.set_system_volume".into(),
+            kind: CapabilityKind::Custom("system".into()),
+            name: "Set System Volume".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["volume_percent"],
+                "properties": {
+                    "volume_percent": {
+                        "type": "integer",
+                        "minimum": 0, "maximum": 100,
+                        "description": "Volume percentage from 0 (mute) to 100 (maximum)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: result_output_schema(),
+            description: "Sets the Windows system speaker volume percentage (0 to 100).".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "sensitive",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "system",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for SystemVolumeCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for SystemVolumeCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for SystemVolumeCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -1134,9 +923,17 @@ impl Capability for SystemVolumeCapability {
                 .get("volume_percent")
                 .and_then(Value::as_i64)
                 .filter(|value| (0..=100).contains(value))
-                .ok_or_else(|| crate::AppError::Parse("volume_percent must be an integer between 0 and 100".into()))? as i32;
+                .ok_or_else(|| {
+                    crate::AppError::Parse(
+                        "volume_percent must be an integer between 0 and 100".into(),
+                    )
+                })? as i32;
             let result = super::tools::set_system_volume(volume_percent);
-            let status = if result.starts_with("Success:") { "succeeded" } else { "unknown_outcome" };
+            let status = if result.starts_with("Success:") {
+                "succeeded"
+            } else {
+                "unknown_outcome"
+            };
             Ok(CapabilityOutput {
                 payload: json!({ "status": status, "result": result }),
                 artifacts: vec![],
@@ -1147,68 +944,57 @@ impl Capability for SystemVolumeCapability {
 
 // ── Change Avatar Skin (EventBus fire-and-forget) ────────────────────────
 
-pub struct AvatarSkinCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
+#[doc(hidden)]
+pub struct AvatarSkinHandler {
     runtime: Weak<dyn crate::interface::AgentRuntimePort>,
 }
 
+pub type AvatarSkinCapability = BuiltinAgentCapability<AvatarSkinHandler>;
+
 impl AvatarSkinCapability {
     pub fn new(runtime: Weak<dyn crate::interface::AgentRuntimePort>) -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.change_avatar_skin",
-                ObjectType::Capability,
-                "Change Avatar Skin Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.change_avatar_skin".into(),
-                kind: CapabilityKind::Custom("renderer".into()),
-                name: "Change Avatar Skin".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "skin_name": {
-                            "type": "string",
-                            "description": "Name or keyword of the target clothing/skin (e.g. '学院', '私服'). If omitted or empty, a different valid skin will be selected."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" },
-                        "skin_path": { "type": "string" },
-                        "character_id": { "type": "string" },
+        Self::from_handler(AvatarSkinHandler { runtime })
+    }
+}
+
+impl AgentTool for AvatarSkinHandler {
+    const METADATA_NAME: &'static str = "Change Avatar Skin Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.change_avatar_skin".into(),
+            kind: CapabilityKind::Custom("renderer".into()),
+            name: "Change Avatar Skin".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "skin_name": {
+                        "type": "string",
+                        "description": "Name or keyword of the target clothing/skin (e.g. '学院', '私服'). If omitted or empty, a different valid skin will be selected."
                     }
-                }),
-                description: "Changes the active character's desktop avatar clothing or visual skin dynamically. Resolves the active character from runtime state rather than a hard-coded directory.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/tools",
-                    "ui_category": "renderer",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
-            runtime,
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "result": { "type": "string" },
+                    "skin_path": { "type": "string" },
+                    "character_id": { "type": "string" },
+                }
+            }),
+            description: "Changes the active character's desktop avatar clothing or visual skin dynamically. Resolves the active character from runtime state rather than a hard-coded directory.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "sensitive",
+                "owner_layer": "service",
+                "owner_path": "service/agent/tools",
+                "ui_category": "renderer",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl AppObject for AvatarSkinCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for AvatarSkinCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -1237,88 +1023,66 @@ impl Capability for AvatarSkinCapability {
 
 // ── Read System Time ──────────────────────────────────────────────────────
 
-pub struct SystemTimeCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+#[doc(hidden)]
+#[derive(Default)]
+pub struct SystemTimeHandler;
 
-impl SystemTimeCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.read_system_time",
-                ObjectType::Capability,
-                "Read System Time Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.read_system_time".into(),
-                kind: CapabilityKind::Custom("system".into()),
-                name: "Read System Time".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "local_rfc3339": {
-                            "type": "string",
-                            "description": "Local date and time in RFC 3339 format with numeric UTC offset (e.g. 2026-06-12T14:30:45+08:00)."
-                        },
-                        "local_date": {
-                            "type": "string",
-                            "description": "Local date in ISO format (e.g. 2026-06-12)."
-                        },
-                        "local_time": {
-                            "type": "string",
-                            "description": "Local time including seconds (e.g. 14:30:45)."
-                        },
-                        "utc_offset": {
-                            "type": "string",
-                            "description": "Numeric UTC offset as ±HH:MM (e.g. +08:00)."
-                        },
-                        "utc_rfc3339": {
-                            "type": "string",
-                            "description": "UTC date and time in RFC 3339 format (e.g. 2026-06-12T06:30:45Z)."
-                        },
-                        "unix_timestamp": {
-                            "type": "number",
-                            "description": "Unix timestamp in seconds since epoch."
-                        }
+pub type SystemTimeCapability = BuiltinAgentCapability<SystemTimeHandler>;
+
+impl AgentTool for SystemTimeHandler {
+    const METADATA_NAME: &'static str = "Read System Time Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.read_system_time".into(),
+            kind: CapabilityKind::Custom("system".into()),
+            name: "Read System Time".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "local_rfc3339": {
+                        "type": "string",
+                        "description": "Local date and time in RFC 3339 format with numeric UTC offset (e.g. 2026-06-12T14:30:45+08:00)."
+                    },
+                    "local_date": {
+                        "type": "string",
+                        "description": "Local date in ISO format (e.g. 2026-06-12)."
+                    },
+                    "local_time": {
+                        "type": "string",
+                        "description": "Local time including seconds (e.g. 14:30:45)."
+                    },
+                    "utc_offset": {
+                        "type": "string",
+                        "description": "Numeric UTC offset as ±HH:MM (e.g. +08:00)."
+                    },
+                    "utc_rfc3339": {
+                        "type": "string",
+                        "description": "UTC date and time in RFC 3339 format (e.g. 2026-06-12T06:30:45Z)."
+                    },
+                    "unix_timestamp": {
+                        "type": "number",
+                        "description": "Unix timestamp in seconds since epoch."
                     }
-                }),
-                description: "Reads the host system clock. Returns the current local date, time including seconds, UTC offset, and Unix timestamp. Use this whenever the user asks for the exact current time, date, or needs a precise timestamp. Safe, synchronous, cross-platform.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/capabilities",
-                    "ui_category": "system",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
+                }
+            }),
+            description: "Reads the host system clock. Returns the current local date, time including seconds, UTC offset, and Unix timestamp. Use this whenever the user asks for the exact current time, date, or needs a precise timestamp. Safe, synchronous, cross-platform.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "safe",
+                "owner_layer": "service",
+                "owner_path": "service/agent/capabilities",
+                "ui_category": "system",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for SystemTimeCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for SystemTimeCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for SystemTimeCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, _input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {

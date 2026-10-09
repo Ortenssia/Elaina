@@ -240,3 +240,76 @@ documentation and ignored verification evidence.
 Across all six passes, source is **1633 lines smaller** than `8b341b3`.
 Remaining profile defaults, persistence operations and tool fallbacks have
 different policies; their apparent duplication is retained.
+
+## Seventh Pass: Repeated Capability Adapters
+
+Baseline: `4a1347e`, clean `main` synchronized with `origin/main`.
+Scope: target a complete repeated adapter layer rather than small local helpers.
+Selected reference: `CORE_INTERNAL_BOUNDARY_STANDARD.md`, service ownership,
+typed runtime ports and capability registry boundaries.
+
+### Batch 11: Built-In Agent Capability Assembly
+
+Status: completed (2026-10-10).
+Scope: `crates/core/src/service/agent/capabilities.rs`, this record and STATUS.
+Implementation: consolidate 16 repeated metadata/descriptor/trait adapters into
+one generic capability wrapper with typed tool handlers. Keep existing public
+constructor names and arguments through type aliases and specialized constructors;
+retain `Default` for the same stateless tools only. Keep every original descriptor,
+metadata name (including TODO capitalization), execution body and dependency type.
+Retain registration order, runtime admission/audit paths, grant/sensitivity fields,
+input defaults, error propagation, EventBus cloning and weak runtime ownership.
+Path/OS compatibility: preserve all tool paths and platform behavior; no schema,
+wire protocol, platform port or bootstrap registration changes.
+Verification: compare all old/new metadata and complete descriptors with actual
+constructors; compare execution bodies and retain existing tests. Exercise shared
+trait dispatch with isolated safe tool cases and dependency/error paths. Rebuild
+Core tests, run isolated regression and workspace all-target check, then boundary
+self-test and documentation/release gates. Count real production and test changes
+separately; reject a refactor that merely moves duplication or changes contracts.
+Real-run/Startup: deploy debug with `-NoRestart`, compare deployed/build hashes and
+run background Startup Quick Ask, shortcut and reliability smokes with fixtures.
+Rollback/follow-up: revert if contracts or behavior differ. Record actual reduction,
+verification problems, remaining coverage limits and Startup status; commit and
+push the completed batch before expanding scope.
+
+### Batch 11 Result
+
+- Changed: one generic registry adapter for 16 typed built-in Agent handlers;
+  existing constructor names/arguments, stateless defaults and registration remain.
+- Size: 236 fewer production lines; existing tests/acceptance files unchanged.
+- Verified: actual old/new constructors produce identical complete metadata and
+  descriptors for all 16 tools; 12 defaults retain their constructor contracts.
+  Sixteen safe trait-dispatch cases and a poisoned-config-lock case passed.
+  Event comparisons retain both UI and Object payloads, excluding generated IDs/time.
+- Source proof: descriptors, metadata names, dependency types and execution tokens
+  preserved; only rustfmt's equivalent error-closure block is normalized.
+  Existing test block and the 789-test inventory are unchanged.
+- Rebuilt Core tests: isolated regression passed 758, ignored 29 and excluded the
+  same two real-bootstrap cases. Workspace all-target offline check passed.
+  Core boundary gate/self-test and documentation/release gates passed.
+- Real-run: rebuilt debug client; deployed Startup Quick Ask, shortcut and
+  reliability smokes exited 0 with `ok: true`. Startup sync status: deployed;
+  built/deployed SHA-256 hashes match. PostgreSQL fixtures use isolated schemas.
+- Problems: corrected private-helper visibility and dual-event probe fixtures;
+  all comparisons passed. Existing compiler warnings remain; adapter adds none.
+- Remaining risks: physical desktop interaction, audible volume output and live
+  external-provider quality remain unverified; safe cases avoid those side effects.
+- Evidence: ignored `target/code-ablation/batch11-*` records builds, regressions,
+  contract/dispatch comparisons, count checks and exact deployed-artifact smokes.
+- Commit: `refactor: unify built-in agent capability adapters`.
+
+### Seventh-Pass Accounting
+
+Compared with `4a1347e`, source adds 609 lines and removes 845, excluding
+documentation and ignored verification evidence.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -236 |
+| Tests and acceptance infrastructure | 0 |
+| Total | -236 |
+
+Across all seven passes, source is **1869 lines smaller** than `8b341b3`.
+Independent Git and physical counts agree for every changed source file, including
+tool scripts. This pass removes a repeated adapter layer rather than tool features.
