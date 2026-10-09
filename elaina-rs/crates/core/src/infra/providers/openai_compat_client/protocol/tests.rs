@@ -174,7 +174,15 @@ async fn native_tool_roundtrips_preserve_signatures_ids_and_json_arguments() {
                 messages.drain(1..);
             }
             let response = client
-                .chat_agent("fixture", "system", &messages, Some(&tools), None)
+                .chat_agent_with_tool_choice_and_thinking(
+                    "fixture",
+                    "system",
+                    &messages,
+                    Some(&tools),
+                    None,
+                    None,
+                    None,
+                )
                 .await
                 .unwrap();
             let message = response["choices"][0]["message"].clone();
@@ -190,7 +198,15 @@ async fn native_tool_roundtrips_preserve_signatures_ids_and_json_arguments() {
             messages.push(json!({"role":"tool","tool_call_id":id,"content":"晴"}));
         }
         client
-            .chat_agent("fixture", "system", &messages, Some(&tools), None)
+            .chat_agent_with_tool_choice_and_thinking(
+                "fixture",
+                "system",
+                &messages,
+                Some(&tools),
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         let requests = task.await.unwrap();
@@ -258,10 +274,11 @@ async fn all_protocols_stream_over_http_and_decode_single_byte_fragments() {
         assert_eq!(content, "你好");
         let (url, task) = server(vec![fixture]).await;
         let mut stream = client(url, api)
-            .chat_agent_stream(
+            .chat_agent_stream_with_thinking(
                 "fixture",
                 "system",
                 &[json!({"role":"user","content":"question"})],
+                None,
             )
             .await
             .unwrap();

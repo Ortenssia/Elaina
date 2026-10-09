@@ -39,7 +39,7 @@ impl super::AppRuntime {
             let Some(step) = plan.steps.get(plan.cursor).cloned() else {
                 break;
             };
-            let step_kind = command_kind_from_step(&step.command_kind);
+            let step_kind = crate::interface::CommandKind::from_wire(&step.command_kind);
             let mut step_payload = step.payload.clone();
             if step_kind == crate::interface::CommandKind::SpeechSynthesize {
                 let config = self.current_runtime_config();

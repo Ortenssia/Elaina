@@ -42,9 +42,6 @@ export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: U
     openPlatform: () => {
       void platformWindow.open();
     },
-    closePlatform: () => {
-      void platformWindow.close();
-    },
     quitApp,
     dismissMain: (action: "minimize" | "hide" = "minimize") => {
       const operation = action === "hide" ? appWindow.hide() : appWindow.minimize();

@@ -7,9 +7,9 @@ use std::sync::{Arc, RwLock};
 use crate::domain::memory::semantic::cosine_similarity;
 use crate::domain::memory::semantic::{stable_text_hash, vector_norm, CosineQuery};
 use crate::infra::database::MemoryRepo;
+use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::LoreEntry;
-use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::Result;
 
 const DEFAULT_SEMANTIC_THRESHOLD: f32 = 0.70;
@@ -155,30 +155,6 @@ impl SemanticMemoryRetriever {
             .release()
     }
 
-    /// Resolve a single embedding (in-memory cache → DB cache → network).
-    pub async fn get_embedding(
-        &self,
-        repo: &dyn MemoryRepo,
-        client: &OpenAiCompatClient,
-        model: &str,
-        text: &str,
-    ) -> Result<Vec<f32>> {
-        let namespace = embedding_namespace(client, model);
-        let text_hash = stable_text_hash(text);
-        let cache_key = format!("{namespace}:{text_hash}");
-        if let Some(emb) = self.cache_get(&cache_key) {
-            return Ok(emb.to_vec());
-        }
-        if let Ok(Some(emb)) = repo.get_cached_embedding(&namespace, &text_hash) {
-            self.cache_put(cache_key, emb.as_slice().into());
-            return Ok(emb);
-        }
-        let emb = client.embeddings(model, text).await?;
-        let _ = repo.insert_cached_embedding(&namespace, &text_hash, text, &emb);
-        self.cache_put(cache_key, emb.as_slice().into());
-        Ok(emb)
-    }
-
     fn cached_embeddings(
         &self,
         repo: &dyn MemoryRepo,
@@ -252,13 +228,6 @@ impl SemanticMemoryRetriever {
         if !missing.is_empty() {
             let missing_texts: Vec<&str> = missing.iter().map(|&i| texts[i].as_str()).collect();
             let fetched = client.embeddings_batch(model, &missing_texts).await?;
-            if fetched.len() != missing.len() {
-                return Err(crate::AppError::Api(format!(
-                    "Batch embeddings result count mismatch: expected {}, got {}",
-                    missing.len(),
-                    fetched.len()
-                )));
-            }
             for (&index, emb) in missing.iter().zip(fetched) {
                 let text_hash = stable_text_hash(&texts[index]);
                 let cache_key = format!("{namespace}:{text_hash}");
@@ -341,11 +310,6 @@ impl SemanticMemoryRetriever {
             let missing_texts: Vec<String> =
                 missing.iter().map(|&index| texts[index].clone()).collect();
             let fetched = local.embed_batch(&missing_texts).await?;
-            if fetched.len() != missing.len() {
-                return Err(crate::AppError::Api(
-                    "Local E5 embedding count mismatch".into(),
-                ));
-            }
             for (&index, embedding) in missing.iter().zip(fetched) {
                 let hash = stable_text_hash(&texts[index]);
                 let key = format!("{namespace}:{hash}");

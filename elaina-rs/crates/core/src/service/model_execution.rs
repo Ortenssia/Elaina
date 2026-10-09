@@ -78,7 +78,9 @@ pub async fn stream_chat_pieces(
         .await?
         .filter_map(|event| async move {
             match event {
-                Ok(ChatStreamEvent::ContentDelta { text, .. }) => Some(Ok(ChatStreamPiece::Text(text))),
+                Ok(ChatStreamEvent::ContentDelta { text, .. }) => {
+                    Some(Ok(ChatStreamPiece::Text(text)))
+                }
                 Ok(ChatStreamEvent::Usage(report)) => Some(Ok(ChatStreamPiece::Usage(report))),
                 Ok(_) => None,
                 Err(error) => Some(Err(error)),
@@ -103,18 +105,27 @@ pub async fn custom_chat(
         let choice =
             serde_json::json!({"type":"function","function":{"name":"submit_structured_response"}});
         client
-            .chat_agent_with_tool_choice(
+            .chat_agent_with_tool_choice_and_thinking(
                 &route.model,
                 system_prompt,
                 messages,
                 Some(&tools),
                 Some(&choice),
                 Some(4096),
+                None,
             )
             .await?
     } else {
         client
-            .chat_agent(&route.model, system_prompt, messages, None, Some(4096))
+            .chat_agent_with_tool_choice_and_thinking(
+                &route.model,
+                system_prompt,
+                messages,
+                None,
+                None,
+                Some(4096),
+                None,
+            )
             .await?
     };
     Ok(extract_custom_reply(&response))

@@ -110,14 +110,6 @@ impl OpenAiCompatClient {
         self.response_or_provider_error(response, operation).await
     }
 
-    pub fn with_context_budget(
-        self,
-        context_window_tokens: u32,
-        reserved_output_tokens: u32,
-    ) -> Self {
-        self.with_request_context_budget(Some(context_window_tokens), reserved_output_tokens)
-    }
-
     pub fn with_request_context_budget(
         mut self,
         context_window_tokens: Option<u32>,
@@ -217,46 +209,6 @@ impl OpenAiCompatClient {
 
     // ── Agent chat (with tool support) ─────────────────────────
 
-    pub async fn chat_agent(
-        &self,
-        model: &str,
-        system_prompt: &str,
-        messages: &[Value],
-        tools: Option<&[Value]>,
-        max_tokens_override: Option<u32>,
-    ) -> Result<Value> {
-        self.chat_agent_with_tool_choice(
-            model,
-            system_prompt,
-            messages,
-            tools,
-            None,
-            max_tokens_override,
-        )
-        .await
-    }
-
-    pub async fn chat_agent_with_tool_choice(
-        &self,
-        model: &str,
-        system_prompt: &str,
-        messages: &[Value],
-        tools: Option<&[Value]>,
-        tool_choice: Option<&Value>,
-        max_tokens_override: Option<u32>,
-    ) -> Result<Value> {
-        self.chat_agent_with_tool_choice_and_thinking(
-            model,
-            system_prompt,
-            messages,
-            tools,
-            tool_choice,
-            max_tokens_override,
-            None,
-        )
-        .await
-    }
-
     pub async fn chat_agent_with_tool_choice_and_thinking(
         &self,
         model: &str,
@@ -290,16 +242,6 @@ impl OpenAiCompatClient {
     }
 
     // ── Streaming chat ─────────────────────────────────────────
-
-    pub async fn chat_agent_stream(
-        &self,
-        model: &str,
-        system_prompt: &str,
-        messages: &[Value],
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
-        self.chat_agent_stream_with_thinking(model, system_prompt, messages, None)
-            .await
-    }
 
     pub async fn chat_agent_stream_with_thinking(
         &self,
@@ -785,5 +727,4 @@ mod tests {
             .starts_with("data:image/png;base64,"));
         let _ = std::fs::remove_file(image_path);
     }
-
 }

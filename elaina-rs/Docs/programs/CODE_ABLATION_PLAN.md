@@ -114,3 +114,61 @@ Other inventory findings: backup/restore, blob ownership and resource/CAS
 checks often protect different boundaries or lock epochs and are retained.
 Provider forwarding layers and duplicated runtime decisions are candidates
 for a subsequent batch, after this one is verified and committed.
+
+### Batch 2: Redundant Forwarding And Checks
+
+Status: complete (2026-10-09).
+
+Scope: remove redundant internal transport/assembly layers and checks whose
+invariants are already guaranteed by the exact lower-level implementation.
+Affected surfaces: Web commandBus/types, Companion stage binding/App/window
+shell; core model client/model_execution and their existing protocol/budget
+fixtures; Memory semantic retriever; runtime helpers/settings/task dispatch.
+Implementation and equivalence evidence:
+- Use existing CompanionStageModel/Actions types for the binding input instead
+  of duplicating every field and rebuilding the actions. Retain its refs,
+  toolbar synchronization, visibility calculation and all event callbacks.
+- Remove 19 Web command methods with no consumers, their exclusive types and
+  the now-unused closePlatform facade. Keep backend protocol actions intact.
+- Call the final model-client methods with the same explicit default arguments;
+  delete pure forwarding methods and update existing tests without changing
+  assertions. Preserve the tested scalar embeddings wire contract.
+- Delete the unused Memory single-embedding path and two result-count checks.
+  The concrete remote parser and local E5 worker reject count mismatches before
+  returning; retain those checks, dimensions/index checks and unresolved errors.
+- Remove the runtime command-kind forwarding chain and settings body facades;
+  use the existing serde Option parser and as_str semantics for redundant null
+  branches. Retain missing versus null patch semantics and exact error behavior.
+- Remove the unreachable world_artifacts fallback: task dispatch always returns
+  Some for that scope. Point its existing gate at the actual owning dispatcher.
+Path/OS compatibility: no path, platform, persistence schema or public wire
+changes; all boundary guards and cancellation/lifecycle owners remain.
+Verification: all-target compilation, full Web build/gates, focused provider
+protocol/budget/memory/runtime tests and Companion/Workbench/Quick Ask rendered
+suites. Run the broad core suite with isolated PostgreSQL schemas and a temporary
+root containing only required static character fixtures; preserve the two
+non-isolated bootstrap exclusions recorded by 0.8 acceptance.
+Real-run: deploy debug and run exact Startup reliability and window smokes.
+Startup sync: deploy-debug. Rollback: revert this batch if a hidden caller is
+discovered; do not delete externally tested compatibility paths to meet a quota.
+
+Result (2026-10-09):
+- Changed: collapsed unused client/runtime forwarding methods, redundant null
+  and embedding-count decisions, Web facades and duplicated Companion assembly.
+  Net reduction: 461 application lines; test/support changes add 25 lines.
+- Verified: `cargo check --workspace --all-targets --offline`, full Web build,
+  TypeScript, protocol/settings/release gates and Companion/Workbench/Quick Ask
+  rendered suites passed. Independent Web review found no behavior differences.
+- Core regression: 751 passed, 0 failed, 29 ignored and 2 filtered out, using
+  isolated PostgreSQL schemas and a temporary root with static character data.
+  The two real-bootstrap exclusions remain as documented in 0.8 acceptance.
+- Real-run: exact Startup Quick Ask, shortcut and reliability smokes passed
+  on Windows with hidden processes and isolated fixtures.
+- Startup sync: deployed with `scripts/deploy-debug.ps1 -NoRestart`.
+- Problems addressed: the first compile found five macro-contained calls to
+  the removed command-kind wrapper; all now use the existing enum constructor.
+  The final all-target check and core regression passed after this correction.
+- Remaining risks: ignored live-provider/bootstrap coverage and visual quality
+  are not inferred from these tests; public wire contracts remain intact.
+- Evidence: `target/code-ablation/batch2-*`.
+- Commit: `refactor: collapse redundant client and runtime layers`.

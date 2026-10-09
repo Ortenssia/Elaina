@@ -2,13 +2,12 @@
 //! Each scope is handled by its domain module; this file chains them together.
 
 use crate::interface::command::AppCommand;
-use crate::service::agent::world_artifacts::build_world_artifact_context;
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
 
 impl super::super::AppRuntime {
-    pub(super) fn handle_settings_read_body(
+    pub(in crate::runtime) fn handle_settings_read(
         &self,
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
@@ -94,9 +93,6 @@ impl super::super::AppRuntime {
         // Catch-all: scopes that cross domains or are handled inline.
         match scope {
             "status" => self.runtime_status(),
-            "world_artifacts" => {
-                build_world_artifact_context(&command.payload).map_err(AppError::Other)
-            }
             _ => Err(AppError::Unsupported(format!(
                 "Settings read scope '{scope}' is not supported"
             ))),

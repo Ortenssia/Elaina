@@ -83,13 +83,10 @@ impl super::super::AppRuntime {
                         .get("priority")
                         .and_then(serde_json::Value::as_i64)
                         .map(|v| v as i32),
-                    schedule: command.payload.get("schedule").map(|v| {
-                        if v.is_null() {
-                            None
-                        } else {
-                            v.as_str().map(ToString::to_string)
-                        }
-                    }),
+                    schedule: command
+                        .payload
+                        .get("schedule")
+                        .map(|v| v.as_str().map(ToString::to_string)),
                     status: command
                         .payload
                         .get("status")
@@ -102,13 +99,10 @@ impl super::super::AppRuntime {
                         .get("required_capabilities")
                         .map(default_required_capabilities),
                     memory_context: command.payload.get("memory_context").cloned(),
-                    last_error: command.payload.get("last_error").map(|v| {
-                        if v.is_null() {
-                            None
-                        } else {
-                            v.as_str().map(ToString::to_string)
-                        }
-                    }),
+                    last_error: command
+                        .payload
+                        .get("last_error")
+                        .map(|v| v.as_str().map(ToString::to_string)),
                 };
                 let task = self
                     .tasks

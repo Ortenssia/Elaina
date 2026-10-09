@@ -86,10 +86,6 @@ export interface ModelCatalogSnapshot {
   providers: Record<string, ModelCatalogProvider>;
 }
 
-export interface ModelCatalogRefreshResult extends ModelCatalogSnapshot {
-  refreshed?: ModelCatalogProvider[];
-}
-
 export interface AgentProfile {
   id: string;
   label: string;
@@ -361,17 +357,6 @@ export interface CreateTaskPayload {
   memory_context?: unknown;
 }
 
-export interface UpdateTaskPayload {
-  id: string;
-  title?: string;
-  priority?: number;
-  schedule?: string | null;
-  status?: TaskStatus;
-  required_capabilities?: string[];
-  memory_context?: unknown;
-  last_error?: string | null;
-}
-
 export type ActionPlanStatus = "planned" | "running" | "completed" | "failed" | "cancelled";
 export type ActionStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
 
@@ -568,36 +553,6 @@ export interface RelationshipMilestone {
   description: string;
   occurred_at: string;
   phase_at_time: string;
-}
-
-export interface WeatherConditions {
-  temperature: number;
-  humidity: number;
-  weather_code: number;
-  weather_description: string;
-  wind_speed: number;
-  queried_at: string;
-}
-
-export interface LumosTaskQueueSummary {
-  total: number;
-  pending: number;
-  running: number;
-  done: number;
-  failed: number;
-  items: LumosTaskQueueItem[];
-}
-
-export interface LumosTaskQueueItem {
-  id: string;
-  kind: "diary_generation" | "narration_synthesis";
-  day_number: number;
-  date: string;
-  status: "pending" | "running" | "done" | "failed";
-  retry_count: number;
-  max_retries: number;
-  last_error?: string | null;
-  created_at: string;
 }
 
 export interface OfflineTravelStory {
@@ -1014,11 +969,6 @@ export interface DiagnosticsWriteResult {
   success: boolean;
   path: string;
   bundle: DiagnosticsBundle;
-}
-
-export interface PluginInvokePayload {
-  target: string;
-  payload?: Record<string, unknown>;
 }
 
 export interface ElainaBrowserOpenPayload {
@@ -1634,13 +1584,6 @@ export const commandBus = {
       { action: "refresh_provider_models", provider, provider_config },
     ),
 
-  refreshAllProviderModels: (providers?: Record<string, ProviderConfig>) =>
-    dispatchProtocolPayload<ModelCatalogRefreshResult>(
-      "runtime.elaina",
-      "settings_write",
-      { action: "refresh_all_provider_models", providers },
-    ),
-
   upsertManualModel: (provider: string, model: string, provider_config?: ProviderConfig) =>
     dispatchProtocolPayload<ModelCatalogProvider>(
       "runtime.elaina",
@@ -1688,18 +1631,6 @@ export const commandBus = {
       skin_path: skinPath,
     }),
 
-  wardrobePreviewSkin: (
-    skinPath: string,
-    previewToken?: string,
-    baselineRevision?: number,
-  ) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "wardrobe_preview_skin",
-      skin_path: skinPath,
-      ...(previewToken ? { preview_token: previewToken } : {}),
-      ...(baselineRevision !== undefined ? { baseline_revision: baselineRevision } : {}),
-    }),
-
   wardrobeRefreshCache: (skinPath: string) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {
       action: "wardrobe_refresh_cache",
@@ -1719,17 +1650,6 @@ export const commandBus = {
       preview_token: previewToken,
       baseline_revision: baselineRevision,
     }),
-
-  getWardrobeState: () =>
-    dispatchProtocolPayload<{
-      committed_skin: string;
-      effective_skin: string;
-      has_preview_session: boolean;
-      revision: number;
-      preview_skin?: string;
-      preview_token?: string;
-      baseline_revision?: number;
-    }>("runtime.elaina", "settings_read", { scope: "wardrobe_state" }),
 
   // Outfit persona and voice profile
   getOutfitProfile: (skinPath: string) =>
@@ -1817,13 +1737,6 @@ export const commandBus = {
       { scope: "platform_compatibility" },
     ),
 
-  recordMemoryAudit: (summary: string, eventType: string = "memory_audit") =>
-    dispatchProtocolPayload<{ success: boolean; event_type: string; summary: string }>(
-      "runtime.elaina",
-      "settings_write",
-      { action: "record_memory_audit", summary, event_type: eventType },
-    ),
-
   clearMemory: (payload: ClearMemoryPayload) =>
     dispatchProtocolCommand("runtime.elaina", "state_update", {
       action: "clear_memory",
@@ -1896,12 +1809,6 @@ export const commandBus = {
   recoverFailedTtsServices: () =>
     dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_recover", {}),
 
-  invokePlugin: (request: PluginInvokePayload) =>
-    dispatchProtocolPayload<CommandResultEnvelope>("runtime.elaina", "plugin_invoke", {
-      target: request.target,
-      payload: request.payload ?? {},
-    }),
-
   getAvatarPath: () =>
     dispatchProtocolPayload<string>("capability.renderer_resource", "render_resource_read", {
       resource: "avatar_path",
@@ -1912,9 +1819,6 @@ export const commandBus = {
       resource: "mascot_layout",
     }),
 
-  getGlobalCursorPosition: () =>
-    dispatchProtocolPayload<[number, number]>("window.main", "pointer_position_read", {}),
-
   sendDialogueText: (text: string, options: DialogueTextOptions) =>
     dispatchDialogueText(text, options),
 
@@ -1923,16 +1827,6 @@ export const commandBus = {
     options: DialogueTextOptions,
     onPrepared?: (correlationId: string) => void,
   ) => startDialogueTextDispatch(text, options, onPrepared),
-
-  sendDialogueTextTracked: (text: string, options: DialogueTextOptions) => {
-    const handle = startDialogueTextDispatch(text, options);
-    return handle.completion.then(() => handle.correlationId);
-  },
-
-  sendDialogueAudio: (audio: number[]) =>
-    dispatchProtocolCommand("engine.dialogue", "dialogue_send_audio", { audio }, "turn").then(
-      () => undefined,
-    ),
 
   interruptDialogue: (request: DialogueInterruptionRequest = { kind: "direct_send" }) =>
     dispatchProtocolPayload<DialogueInterruptionResult>(
@@ -2016,13 +1910,6 @@ export const commandBus = {
       alternative_id: alternativeId,
     }),
 
-  createConversationBranch: (sessionId: string, forkTurnId?: string) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
-      action: "conversation_create_branch",
-      session_id: sessionId,
-      ...(forkTurnId ? { fork_turn_id: forkTurnId } : {}),
-    }),
-
   listTasks: () =>
     dispatchProtocolPayload<TaskRecord[]>("runtime.elaina", "settings_read", {
       scope: "tasks",
@@ -2053,21 +1940,9 @@ export const commandBus = {
       scope: "diagnostics_bundle",
     }),
 
-  getLumosTaskQueue: () =>
-    dispatchProtocolPayload<LumosTaskQueueSummary>("runtime.elaina", "settings_read", {
-      scope: "lumos_task_queue",
-    }),
-
   getLifeState: () =>
     dispatchProtocolPayload<LifeStateSnapshot>("runtime.elaina", "settings_read", {
       scope: "life_state",
-    }),
-
-  queryWeather: (lat: number, lon: number) =>
-    dispatchProtocolPayload<WeatherConditions>("runtime.elaina", "settings_write", {
-      action: "query_weather",
-      latitude: lat,
-      longitude: lon,
     }),
 
   getLifeNarrative: () =>
@@ -2162,53 +2037,6 @@ export const commandBus = {
       action: "create_task",
       ...payload,
     } as Record<string, unknown>),
-
-  updateTask: (payload: UpdateTaskPayload) =>
-    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
-      action: "update_task",
-      ...payload,
-    } as Record<string, unknown>),
-
-  cancelTask: (id: string) =>
-    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
-      action: "cancel_task",
-      id,
-    }),
-
-  createActionPlan: (taskId: string, steps?: ActionStep[]) =>
-    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
-      action: "create_action_plan",
-      task_id: taskId,
-      ...(steps ? { steps } : {}),
-    }),
-
-  startActionPlan: (id: string) =>
-    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
-      action: "start_action_plan",
-      id,
-    }),
-
-  executeActionPlan: (id: string) =>
-    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
-      action: "execute_action_plan",
-      id,
-    }),
-
-  completeActionStep: (planId: string, stepId: string, result?: unknown) =>
-    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
-      action: "complete_action_step",
-      plan_id: planId,
-      step_id: stepId,
-      result: result ?? null,
-    }),
-
-  failActionStep: (planId: string, stepId: string, error: string) =>
-    dispatchProtocolPayload<ActionPlan>("runtime.elaina", "settings_write", {
-      action: "fail_action_step",
-      plan_id: planId,
-      step_id: stepId,
-      error,
-    }),
 
   getSecurityAuditLog: (limit: number = 80) =>
     dispatchProtocolPayload<SecurityAuditEntry[]>("runtime.elaina", "settings_read", {
@@ -2422,12 +2250,6 @@ export const commandBus = {
   listSocialAccounts: () =>
     dispatchProtocolPayload<{ accounts: unknown[]; platforms: unknown[] }>("runtime.elaina", "settings_read", {
       scope: "social_accounts",
-    }),
-
-  getSocialAccountStatus: (connectorId: string) =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_read", {
-      scope: "social_account",
-      connector_id: connectorId,
     }),
 
   getSocialAccountInbox: (connectorId: string) =>

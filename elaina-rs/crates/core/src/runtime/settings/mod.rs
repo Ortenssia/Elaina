@@ -40,10 +40,6 @@ mod workspaces;
 mod write;
 
 impl super::AppRuntime {
-    pub(super) fn handle_settings_read(&self, command: &AppCommand) -> Result<serde_json::Value> {
-        self.handle_settings_read_body(command)
-    }
-
     /// Settings reads from commands: scopes that wait on other work (a
     /// knowledge search embeds its query) run here, every other scope
     /// through the synchronous read.
@@ -55,7 +51,7 @@ impl super::AppRuntime {
         if let Some(result) = self.dispatch_resources_read_async(scope, command).await {
             return result;
         }
-        self.handle_settings_read_body(command)
+        self.handle_settings_read(command)
     }
 
     pub(super) async fn handle_plugin_invoke(
@@ -154,13 +150,6 @@ impl super::AppRuntime {
         };
         let result = Box::pin(self.dispatch(nested)).await?;
         serde_json::to_value(result).map_err(AppError::from)
-    }
-
-    pub(super) async fn handle_settings_write(
-        &self,
-        command: &AppCommand,
-    ) -> Result<serde_json::Value> {
-        self.handle_settings_write_body(command).await
     }
 
     pub(super) fn handle_state_update(&self, command: &AppCommand) -> Result<serde_json::Value> {

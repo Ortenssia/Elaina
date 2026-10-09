@@ -7,7 +7,7 @@ use crate::{AppError, Result};
 use super::super::helpers::payload_str;
 
 impl super::super::AppRuntime {
-    pub(super) async fn handle_settings_write_body(
+    pub(in crate::runtime) async fn handle_settings_write(
         &self,
         command: &AppCommand,
     ) -> Result<serde_json::Value> {

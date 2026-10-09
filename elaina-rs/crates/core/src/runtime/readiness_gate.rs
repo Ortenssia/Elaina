@@ -107,14 +107,14 @@ impl super::AppRuntime {
             .map(|profile| profile.id)
             .collect();
         let plugin_invoke_surface_ok = matches!(
-            command_kind_from_wire("plugin_invoke"),
+            CommandKind::from_wire("plugin_invoke"),
             CommandKind::PluginInvoke
         );
         let service_command_surface_ok = matches!(
-            command_kind_from_wire("speech_service_restart"),
+            CommandKind::from_wire("speech_service_restart"),
             CommandKind::SpeechServiceRestart
         ) && matches!(
-            command_kind_from_wire("speech_service_logs"),
+            CommandKind::from_wire("speech_service_logs"),
             CommandKind::SpeechServiceLogs
         );
         let first_run_wizard_surface_ok = {
@@ -130,10 +130,10 @@ impl super::AppRuntime {
             read_result.is_ok()
         };
         let window_protocol_ok = matches!(
-            command_kind_from_wire("window_open"),
+            CommandKind::from_wire("window_open"),
             CommandKind::WindowOpen
         ) && matches!(
-            command_kind_from_wire("window_close"),
+            CommandKind::from_wire("window_close"),
             CommandKind::WindowClose
         );
         let proactive_os_surface_ok = self.proactive_os_snapshot().is_ok();

@@ -19,6 +19,7 @@ const files = {
   packageLock: read("Web", "package-lock.json"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
   runtimeSettings: read("crates", "core", "src", "runtime", "settings", "read.rs"),
+  taskSettings: read("crates", "core", "src", "runtime", "settings", "tasks.rs"),
   runtimeGate: read("crates", "core", "src", "runtime", "readiness_gate.rs"),
   proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
   diagnostics: read("crates", "core", "src", "ops", "diagnostics.rs"),
@@ -222,7 +223,7 @@ for (const marker of ["world_artifact_context", "WorldArtifactReference", "world
     violations.push(`Action plans must carry World artifact context marker ${marker}`);
   }
 }
-if (!files.runtime.includes('"world_artifacts"') || !files.worldArtifacts.includes("elaina.world.artifact-context.v1")) {
+if (!files.taskSettings.includes('"world_artifacts"') || !files.worldArtifacts.includes("elaina.world.artifact-context.v1")) {
   violations.push("Runtime must expose structured World artifact context");
 }
 if (!files.windowManager.includes("browser.elaina") || !files.windowManager.includes("get_elaina_world_dir")) {

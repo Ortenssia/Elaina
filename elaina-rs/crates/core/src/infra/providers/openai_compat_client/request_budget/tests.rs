@@ -67,7 +67,7 @@ async fn captured_http_request_obeys_budget_after_history_trimming() {
         request
     });
     let client = OpenAiCompatClient::new(endpoint, "fixture".into(), 2, 32, 0.0)
-        .with_context_budget(1200, 100);
+        .with_request_context_budget(Some(1200), 100);
     let messages = vec![
         json!({"role":"user","content":"old ".repeat(1000)}),
         json!({"role":"assistant","content":"old response"}),
@@ -75,7 +75,15 @@ async fn captured_http_request_obeys_budget_after_history_trimming() {
         json!({"role":"user","content":"post-history instructions"}),
     ];
     let result = client
-        .chat_agent("fixture", "mandatory", &messages, None, None)
+        .chat_agent_with_tool_choice_and_thinking(
+            "fixture",
+            "mandatory",
+            &messages,
+            None,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result["choices"][0]["message"]["content"], "ok");

@@ -66,14 +66,6 @@ pub(super) fn readiness_check(id: &str, ok: bool, details: serde_json::Value) ->
     })
 }
 
-pub(super) fn command_kind_from_wire(kind: &str) -> CommandKind {
-    CommandKind::from_wire(kind)
-}
-
-pub(super) fn command_kind_from_step(kind: &str) -> CommandKind {
-    command_kind_from_wire(kind)
-}
-
 pub(super) fn parse_scheduler_tick(tick: &str) -> Result<SchedulerTick> {
     match tick {
         "startup" => Ok(SchedulerTick::Startup),
@@ -87,15 +79,7 @@ pub(super) fn parse_scheduler_tick(tick: &str) -> Result<SchedulerTick> {
 }
 
 pub(super) fn payload_command_kind(command: &AppCommand, key: &str) -> Result<Option<CommandKind>> {
-    let Some(value) = command.payload.get(key) else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    serde_json::from_value(value.clone())
-        .map(Some)
-        .map_err(AppError::from)
+    serde_json::from_value(command.payload[key].clone()).map_err(AppError::from)
 }
 
 pub(super) fn security_grant_matches_command(
