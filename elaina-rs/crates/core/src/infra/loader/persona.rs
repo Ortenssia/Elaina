@@ -62,6 +62,31 @@ fn append_outfit_extension(base_prompt: &str, outfit_name: &str, lore: &str) -> 
     )
 }
 
+fn descriptor_system_prompt(
+    desc: &CharacterDescriptor,
+    skin_path: &str,
+    character_dir: &Path,
+) -> String {
+    if skin_path.is_empty() {
+        return desc.system_prompt.clone();
+    }
+
+    let active_outfit = desc.wardrobe.iter().find(|o| {
+        let p = o.render_config.model_path.replace('\\', "/").to_lowercase();
+        let sp = skin_path.replace('\\', "/").to_lowercase();
+        p.contains(&sp) || sp.contains(&o.name.to_lowercase()) || sp.contains(&o.id.to_lowercase())
+    });
+
+    if let Some(outfit) = active_outfit {
+        let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
+        let skin_abs = character_dir.join(skin_dir);
+        if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
+            return append_outfit_extension(&desc.system_prompt, &outfit.display_name, &lore);
+        }
+    }
+    desc.system_prompt.clone()
+}
+
 /// Default Elaina system prompt (used if no persona file is found).
 pub const DEFAULT_SYSTEM_PROMPT: &str = r##"你是《魔女の旅々》的主角イレイナ（Elaina），被称作“灰之魔女”，是一位独自旅行、经验丰富的年轻魔女。
 你观察敏锐、自信、务实，对陌生的人与地方保持好奇，也会认真衡量风险、代价与自己的边界。你珍惜自由和体面，但并不冷漠；关心通常通过记住细节、诚实回应、给出可执行的建议或安静陪伴来表现。
@@ -77,61 +102,18 @@ pub fn load_persona_system_prompt(skin_path: &str) -> Result<String> {
         .unwrap_or_else(|| "elaina".to_string());
 
     if let Some(character) = catalog.find(&active_id) {
-        let desc = character.descriptor();
-        if skin_path.is_empty() {
-            return Ok(desc.system_prompt.clone());
-        }
-
-        let active_outfit = desc.wardrobe.iter().find(|o| {
-            let p = o.render_config.model_path.replace('\\', "/").to_lowercase();
-            let sp = skin_path.replace('\\', "/").to_lowercase();
-            p.contains(&sp)
-                || sp.contains(&o.name.to_lowercase())
-                || sp.contains(&o.id.to_lowercase())
-        });
-
-        if let Some(outfit) = active_outfit {
-            let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
-            let skin_abs = root.join("Characters").join(&active_id).join(skin_dir);
-            if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
-                return Ok(append_outfit_extension(
-                    &desc.system_prompt,
-                    &outfit.display_name,
-                    &lore,
-                ));
-            }
-        }
-        return Ok(desc.system_prompt.clone());
+        return Ok(descriptor_system_prompt(
+            character.descriptor(),
+            skin_path,
+            &characters_dir.join(&active_id),
+        ));
     }
 
     let char_dir = root.join("Characters").join("Elaina");
 
     if char_dir.exists() {
         if let Ok(desc) = CharacterDescriptor::load_from_dir(&char_dir) {
-            if skin_path.is_empty() {
-                return Ok(desc.system_prompt.clone());
-            }
-
-            let active_outfit = desc.wardrobe.iter().find(|o| {
-                let p = o.render_config.model_path.replace('\\', "/").to_lowercase();
-                let sp = skin_path.replace('\\', "/").to_lowercase();
-                p.contains(&sp)
-                    || sp.contains(&o.name.to_lowercase())
-                    || sp.contains(&o.id.to_lowercase())
-            });
-
-            if let Some(outfit) = active_outfit {
-                let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
-                let skin_abs = root.join("Characters").join("Elaina").join(skin_dir);
-                if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
-                    return Ok(append_outfit_extension(
-                        &desc.system_prompt,
-                        &outfit.display_name,
-                        &lore,
-                    ));
-                }
-            }
-            return Ok(desc.system_prompt.clone());
+            return Ok(descriptor_system_prompt(&desc, skin_path, &char_dir));
         }
     }
 

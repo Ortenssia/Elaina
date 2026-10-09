@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: five passes completed (2026-10-09); batches 1-9 are verified.
+Status: sixth pass completed (2026-10-10); batches 1-10 are verified.
 
 ## Scope And Contract
 
@@ -161,3 +161,82 @@ Across all five passes, source is **1590 lines smaller** than `8b341b3`.
 Tool inventory found only small remaining exact duplicates; resampling, ASR,
 TTS smoke and restore helpers retain different failure/numeric/lifecycle policies,
 so those candidates remain separate. The result is not an exhaustion claim.
+
+## Sixth Pass: Local Duplication And Unconsumed State
+
+Baseline: `a5df407`, clean `main` synchronized with `origin/main`.
+Scope: inspect remaining first-party application assembly and unused internal
+state; select a coherent reduction only after caller and equivalence review.
+Affected surfaces: this record and STATUS during inventory; exact code files
+and executable verification are recorded before implementation.
+Implementation: structural graph exploration and focused literal-clone checks;
+preserve existing features, public contracts and critical failure boundaries.
+Path/OS compatibility: retain runtime roots and explicit platform adapters.
+Verification: build the affected layer and run its existing executable suites,
+boundary/docs/release gates and source/test preservation and count checks.
+Real-run/Startup: deploy debug with `-NoRestart` after application changes,
+compare artifact hashes and execute background Startup lifecycle smokes.
+Rollback/follow-up: retain candidates with meaningful policy differences;
+finish, record, commit and push the accepted batch before expanding again.
+
+### Batch 10: Persona And Environment Assembly
+
+Status: completed (2026-10-10).
+Scope: remove equivalent assembly in `crates/core/src/infra/loader/persona.rs`
+and `crates/core/src/runtime/settings/life.rs`; keep helpers private to each owner.
+Implementation: share descriptor/outfit prompt selection with an explicit
+character directory, and share the environment snapshot used by read, permission
+write and forced tick responses. Preserve matching order, prompt bytes, lore-file
+precedence, descriptor/YAML fallback, and catalog versus legacy directory names.
+Retain write-lock ownership, persistence errors and rollback, default read behavior,
+the separate environment and tick-count reads, diary work and all response fields.
+Path/OS compatibility: retain runtime-root joins and original path normalization;
+no transport, schema, capability or platform contract changes.
+Verification: compare original assembly and unchanged surrounding statements;
+run hermetic behavioral cases where needed, rebuild Core tests, run the complete
+isolated Core regression and workspace all-target check. Run boundary self-test,
+documentation/release gates and verify existing test inventories remain intact.
+Real-run/Startup: rebuild and deploy debug with `-NoRestart`, verify the deployed
+artifact hash and run existing background Quick Ask/shortcut/reliability smokes.
+Rollback/follow-up: revert if equivalence fails; retain policy-specific default
+profiles and other non-equivalent clones. Record actual source reduction and
+coverage limits, update STATUS, then commit and push the completed batch.
+
+### Batch 10 Result
+
+- Changed: shared descriptor/outfit prompt assembly and the six-field environment
+  response; retained catalog/legacy paths, fallback order, write rollback and ticks.
+- Size: 43 fewer production lines; tracked tests and acceptance files unchanged.
+- Verified: rebuilt Core test executable; isolated regression passed 758 tests,
+  with 29 existing ignored cases and the same two real-bootstrap exclusions.
+  The 789-test inventory is unchanged. Eleven hermetic public-loader cases compare
+  old/new prompt bytes and expected matching, file precedence and fallback behavior.
+- `cargo check --workspace --all-targets --offline`, boundary gate/self-test and
+  docs/release gates passed. Token comparisons preserve literals and confirm the
+  extracted assembly and surrounding statements; independent Git/physical counts agree.
+- Real-run: debug application rebuilt; exact deployed Startup Quick Ask, shortcut
+  and reliability smokes exited 0 with `ok: true`. Startup sync result: deployed;
+  built/deployed hashes match. Background fixtures use isolated PostgreSQL schemas.
+- Problems: sandbox loopback restrictions and a missing smoke database setting
+  required corrected reruns; a probe fixture needed required voice fields.
+  Completed runs pass; existing compiler warnings remain.
+- Remaining risks: physical desktop interaction, audible output and live-provider
+  quality remain unverified; this pass does not claim all remaining code is minimal.
+- Evidence: `target/code-ablation/batch10-*` holds builds, regression/probe logs,
+  unchanged test inventories, equivalence/count checks and deployed-artifact smokes.
+- Commit: `refactor: share persona and environment assembly`.
+
+### Sixth-Pass Accounting
+
+Compared with `a5df407`, source adds 56 lines and removes 99, excluding
+documentation and ignored verification evidence.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -43 |
+| Tests and acceptance infrastructure | 0 |
+| Total | -43 |
+
+Across all six passes, source is **1633 lines smaller** than `8b341b3`.
+Remaining profile defaults, persistence operations and tool fallbacks have
+different policies; their apparent duplication is retained.

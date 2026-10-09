@@ -6,6 +6,24 @@ use crate::Result;
 use super::super::helpers::*;
 
 impl super::super::AppRuntime {
+    fn environment_awareness_snapshot(&self) -> serde_json::Value {
+        let env = self
+            .lumos
+            .read()
+            .ok()
+            .map(|engine| engine.state.environment.clone())
+            .unwrap_or_default();
+        let policy = env.policy();
+        serde_json::json!({
+            "presence": env.presence,
+            "last_active_at": env.last_active_at,
+            "screen_context": env.screen_context,
+            "permission_granted": env.permission_granted,
+            "activity_patterns": env.activity_patterns,
+            "policy": policy,
+        })
+    }
+
     pub(super) fn dispatch_life_read(
         &self,
         scope: &str,
@@ -61,23 +79,7 @@ impl super::super::AppRuntime {
                     "diaries": diaries
                 })))
             }
-            "environment_awareness" => {
-                let env = self
-                    .lumos
-                    .read()
-                    .ok()
-                    .map(|engine| engine.state.environment.clone())
-                    .unwrap_or_default();
-                let policy = env.policy();
-                Some(Ok(serde_json::json!({
-                    "presence": env.presence,
-                    "last_active_at": env.last_active_at,
-                    "screen_context": env.screen_context,
-                    "permission_granted": env.permission_granted,
-                    "activity_patterns": env.activity_patterns,
-                    "policy": policy,
-                })))
-            }
+            "environment_awareness" => Some(Ok(self.environment_awareness_snapshot())),
             "lumos_task_queue" => {
                 let queue = self
                     .lumos
@@ -129,21 +131,7 @@ impl super::super::AppRuntime {
                 if let Err(error) = persist_result {
                     return Some(Err(error));
                 }
-                let env = self
-                    .lumos
-                    .read()
-                    .ok()
-                    .map(|engine| engine.state.environment.clone())
-                    .unwrap_or_default();
-                let policy = env.policy();
-                Some(Ok(serde_json::json!({
-                    "presence": env.presence,
-                    "last_active_at": env.last_active_at,
-                    "screen_context": env.screen_context,
-                    "permission_granted": env.permission_granted,
-                    "activity_patterns": env.activity_patterns,
-                    "policy": policy,
-                })))
+                Some(Ok(self.environment_awareness_snapshot()))
             }
             "force_life_tick" => {
                 let before_tick_count = self
@@ -159,30 +147,17 @@ impl super::super::AppRuntime {
                         tracing::error!("Failed to generate daily diary on forced tick: {e}");
                     }
                 }
-                let env = self
-                    .lumos
-                    .read()
-                    .ok()
-                    .map(|engine| engine.state.environment.clone())
-                    .unwrap_or_default();
-                let policy = env.policy();
+                let mut snapshot = self.environment_awareness_snapshot();
                 let after_tick_count = self
                     .lumos
                     .read()
                     .ok()
                     .map(|engine| engine.state.tick_count)
                     .unwrap_or(before_tick_count);
-                Some(Ok(serde_json::json!({
-                    "success": true,
-                    "tick_changed": after_tick_count > before_tick_count,
-                    "tick_count": after_tick_count,
-                    "presence": env.presence,
-                    "last_active_at": env.last_active_at,
-                    "screen_context": env.screen_context,
-                    "permission_granted": env.permission_granted,
-                    "activity_patterns": env.activity_patterns,
-                    "policy": policy,
-                })))
+                snapshot["success"] = serde_json::json!(true);
+                snapshot["tick_changed"] = serde_json::json!(after_tick_count > before_tick_count);
+                snapshot["tick_count"] = serde_json::json!(after_tick_count);
+                Some(Ok(snapshot))
             }
             "reset_life_state" => {
                 let confirmed = command
