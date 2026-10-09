@@ -289,6 +289,7 @@ mod audio_execution_tests {
 mod queued_execution_tests {
     use super::*;
     use crate::infra::loader::config::RuntimeConfig;
+    use crate::interface::{EventKind, ProtocolErrorKind};
     struct QueuedProbe(tokio::sync::mpsc::UnboundedSender<(String, Arc<Notify>)>);
     impl DialogueExecutor for QueuedProbe {
         fn execute<'a>(
@@ -381,6 +382,7 @@ mod queued_execution_tests {
                 .is_err()
         );
         let mut cancelled = false;
+        let mut lifecycle = Vec::new();
         while let Ok(event) = events.try_recv() {
             if let AppEvent::Object(event) = event {
                 if event.correlation_id.as_deref() == Some("queued")
@@ -392,6 +394,12 @@ mod queued_execution_tests {
                     !(event.correlation_id.as_deref() == Some("active")
                         && event.status == Some(OperationStatus::Cancelled))
                 );
+                if matches!(
+                    event.kind,
+                    EventKind::OutputStarted | EventKind::OutputFinished | EventKind::OutputFailed
+                ) {
+                    lifecycle.push(event);
+                }
             }
         }
         assert!(cancelled);
@@ -408,6 +416,78 @@ mod queued_execution_tests {
                 context()
             )
             .is_err());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let event = events.recv().await.expect("dialogue event bus closed");
+                if let AppEvent::Object(event) = event {
+                    if matches!(
+                        event.kind,
+                        EventKind::OutputStarted | EventKind::OutputFinished | EventKind::OutputFailed
+                    ) {
+                        let finished = event.kind == EventKind::OutputFinished
+                            && event.correlation_id.as_deref() == Some("active");
+                        lifecycle.push(event);
+                        if finished {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("active dialogue did not finish");
+        assert_eq!(lifecycle.len(), 3);
+        let mut event_ids = std::collections::HashSet::new();
+        for (event, (kind, status, turn, cause)) in lifecycle.iter().zip([
+            (
+                EventKind::OutputStarted,
+                OperationStatus::Started,
+                "active",
+                "cmd_active",
+            ),
+            (
+                EventKind::OutputFailed,
+                OperationStatus::Cancelled,
+                "queued",
+                "cmd_queued",
+            ),
+            (
+                EventKind::OutputFinished,
+                OperationStatus::Finished,
+                "active",
+                "cmd_active",
+            ),
+        ]) {
+            assert!(event.id.starts_with("evt_"));
+            assert!(event_ids.insert(event.id.as_str()), "event IDs must be fresh");
+            assert_eq!(
+                event.protocol_version,
+                crate::interface::protocol::BACKEND_PROTOCOL_VERSION
+            );
+            assert_eq!(event.source, "engine.stardust.conversation");
+            assert_eq!(event.target.as_deref(), Some("ui.frontend"));
+            assert_eq!(event.kind, kind);
+            assert_eq!(event.status, Some(status));
+            assert_eq!(event.correlation_id.as_deref(), Some(turn));
+            assert_eq!(event.causation_id.as_deref(), Some(cause));
+            assert_eq!(
+                event.payload,
+                serde_json::json!({
+                    "session_id": "chapter",
+                    "owner": "stardust",
+                    "subsystem": "conversation",
+                    "surface_mode": "stardust",
+                })
+            );
+        }
+        assert!(lifecycle[0].error.is_none());
+        assert!(lifecycle[2].error.is_none());
+        let error = lifecycle[1].error.as_ref().expect("cancellation error");
+        assert_eq!(error.kind, ProtocolErrorKind::Cancelled);
+        assert_eq!(error.code, "dialogue.cancelled");
+        assert_eq!(error.message, "Owned operation cancelled before execution");
+        assert!(!error.retryable);
+        assert_eq!(error.details, serde_json::Value::Null);
     }
 }
 

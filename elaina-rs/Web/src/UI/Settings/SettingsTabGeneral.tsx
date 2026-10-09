@@ -286,6 +286,7 @@ interface RouteCardProps {
   description: string;
   route: ModelRoute;
   modelGroups: ModelChoiceGroup[];
+  modelOptions: string[];
   syncing: boolean;
   onSync: () => void;
   onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
@@ -312,6 +313,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
   description,
   route,
   modelGroups,
+  modelOptions,
   syncing,
   onSync,
   onUpdateRoute,
@@ -331,86 +333,172 @@ const RouteCard: React.FC<RouteCardProps> = ({
   const providerCap = ttsProviderMatrix.find(
     (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
   )?.capability;
-  const styleCatalog = ttsCatalogEntry?.type === "style-bert" ? ttsCatalogEntry : undefined;
+  const isGptSovits = routeKey === "tts_primary" && isGptSovitsProvider(route.provider);
+  const weights = isGptSovits ? parseGptSovitsModel(route.model) : null;
+  const gptCatalog = ttsCatalogEntry?.type === "gpt-sovits" ? ttsCatalogEntry : undefined;
+  const gptOpts = !weights ? [] : gptCatalog ? [...gptCatalog.gpt_weights] : gptWeightOptions(modelOptions);
+  const sovitsOpts = !weights ? [] : gptCatalog ? [...gptCatalog.sovits_weights] : sovitsWeightOptions(modelOptions);
+  const styleCatalog = !isGptSovits && ttsCatalogEntry?.type === "style-bert" ? ttsCatalogEntry : undefined;
   const weightAvailable = routeKey !== "tts_primary" || Boolean(styleCatalog?.models.includes(route.model));
   const followsChat = (LUMOS_ROLE_ROUTE_KEYS as readonly string[]).includes(routeKey);
   const optional = followsChat || routeKey === "vision_primary" || routeKey === "asr_primary" || routeKey === "image_primary";
   const roleTrait = ROLE_TRAITS[routeKey];
+  const modelSelect = (
+    <ModelRouteSelect
+      name={`${routeKey}_model`}
+      route={route}
+      groups={modelGroups}
+      optional={optional}
+      {...(followsChat ? {
+        emptyLabel: "跟随主推理核心",
+        emptyHint: "未指定：使用主推理核心。选择模型即可让此职能单独使用它。",
+      } : {})}
+      localWeights={routeKey === "tts_primary"}
+      disabled={activationBusy}
+      className={modelInputClass}
+      onChange={(selection) => {
+        onUpdateRoute(routeKey, selection);
+        if (routeKey === "tts_primary" && selection.provider !== route.provider && runtimeConfig) {
+          const rememberedLanguage = ttsProviderLookupKeys(selection.provider)
+            .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
+            .find(Boolean);
+          const cap = ttsProviderMatrix.find(
+            (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(selection.provider)
+          )?.capability;
+          onVoiceLanguageChange?.(rememberedLanguage || cap?.default_language || "ja");
+        }
+      }}
+    />
+  );
+  const statusBadge = (
+    <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+      routeKey === "tts_primary" && isActiveTtsRoute
+        ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
+        : optional && !isModelRouteEnabled(route)
+        ? "border-[var(--elaina-border-glass)] bg-white/5 text-[var(--elaina-text-muted)]"
+        : routeStatusClass(route)
+    }`}>
+      {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : (optional && !isModelRouteEnabled(route) ? (followsChat ? "跟随主模型" : "未启用") : routeStatusLabel(route))}
+    </span>
+  );
 
   return (
     <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
       <div className="mb-2.5 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</span>
-            {roleTrait && <span className={`rounded-full border px-1.5 py-px text-[9px] font-bold ${roleTrait.live
-              ? "border-amber-300/30 bg-amber-300/10 text-amber-200"
-              : "border-sky-300/25 bg-sky-300/10 text-sky-200"}`} title={roleTrait.hint}>{roleTrait.label}</span>}
-          </div>
+          {isGptSovits ? (
+            <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</span>
+              {roleTrait && <span className={`rounded-full border px-1.5 py-px text-[9px] font-bold ${roleTrait.live
+                ? "border-amber-300/30 bg-amber-300/10 text-amber-200"
+                : "border-sky-300/25 bg-sky-300/10 text-sky-200"}`} title={roleTrait.hint}>{roleTrait.label}</span>}
+            </div>
+          )}
           <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
         </div>
-        <div className="flex flex-shrink-0 items-center gap-1.5">
-          {routeKey !== "tts_primary" && (
-            <button
-              onClick={onSync}
-              disabled={syncing}
-              title="刷新所有提供商的模型选项"
-              className="rounded-full border border-[var(--elaina-gold)]/35 bg-[var(--elaina-gold)]/10 px-2 py-0.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              {syncing ? "刷新中" : "刷新模型"}
-            </button>
-          )}
-          <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-            routeKey === "tts_primary" && isActiveTtsRoute
-              ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
-              : optional && !isModelRouteEnabled(route)
-              ? "border-[var(--elaina-border-glass)] bg-white/5 text-[var(--elaina-text-muted)]"
-              : routeStatusClass(route)
-          }`}>
-            {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前引擎" : "待启用") : (optional && !isModelRouteEnabled(route) ? (followsChat ? "跟随主模型" : "未启用") : routeStatusLabel(route))}
-          </span>
-        </div>
+        {isGptSovits ? statusBadge : (
+          <div className="flex flex-shrink-0 items-center gap-1.5">
+            {routeKey !== "tts_primary" && (
+              <button
+                onClick={onSync}
+                disabled={syncing}
+                title="刷新所有提供商的模型选项"
+                className="rounded-full border border-[var(--elaina-gold)]/35 bg-[var(--elaina-gold)]/10 px-2 py-0.5 text-[10px] font-bold text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {syncing ? "刷新中" : "刷新模型"}
+              </button>
+            )}
+            {statusBadge}
+          </div>
+        )}
       </div>
+      {isGptSovits && <div className="mb-2.5">{modelSelect}</div>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <ModelRouteSelect
-          name={`${routeKey}_model`}
-          route={route}
-          groups={modelGroups}
-          optional={optional}
-          {...(followsChat ? {
-            emptyLabel: "跟随主推理核心",
-            emptyHint: "未指定：使用主推理核心。选择模型即可让此职能单独使用它。",
-          } : {})}
-          localWeights={routeKey === "tts_primary"}
-          disabled={activationBusy}
-          className={modelInputClass}
-          onChange={(selection) => {
-            onUpdateRoute(routeKey, selection);
-            if (routeKey === "tts_primary" && selection.provider !== route.provider && runtimeConfig) {
-              const rememberedLanguage = ttsProviderLookupKeys(selection.provider)
-                .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
-                .find(Boolean);
-              const cap = ttsProviderMatrix.find(
-                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(selection.provider)
-              )?.capability;
-              onVoiceLanguageChange?.(rememberedLanguage || cap?.default_language || "ja");
-            }
-          }}
-        />
-        {routeKey === "tts_primary" && <label className="col-span-full block min-w-0">
-          <span className="mb-1 block text-[10px] font-bold text-[var(--elaina-gold)]/80">模型权重{styleCatalog?.runtime ? ` · ${styleCatalog.runtime === "onnx" ? "ONNX" : styleCatalog.runtime === "torch" ? "PyTorch" : "不可用"}` : ""}</span>
-          <Select name={`${routeKey}_weight`} value={route.model} disabled={activationBusy} className={modelInputClass} placeholder="请选择权重"
-            onChange={(model) => onUpdateRoute(routeKey, { model })}
-            options={[
-              ...(!weightAvailable && route.model ? [{ value: route.model, label: `${route.model}（当前后端不可用）`, disabled: true }] : []),
-              ...(styleCatalog?.models ?? []).map((model) => ({ value: model, label: model })),
-              ...(styleCatalog?.unavailable_models ?? []).filter((model) => model !== route.model)
-                .map((model) => ({ value: model, label: `${model}（尚未导出 ONNX）`, disabled: true })),
-            ]} />
-          {!weightAvailable && <span className="mt-1 block text-[10px] text-amber-200">{styleCatalog?.unavailable_reason || "请先选择当前后端可用的权重，再启动并应用。"}</span>}
-          {styleCatalog?.runtime === "onnx" && Boolean(styleCatalog.unavailable_models?.length) && <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">灰色权重尚未导出为 ONNX，当前后端无法加载。</span>}
-        </label>}
-        {styleCatalog && <TtsExportPanel catalog={styleCatalog} selectedModel={route.model} onCatalogChange={onTtsCatalogChange} />}
+        {!isGptSovits && modelSelect}
+        {weights ? (
+          <>
+            {ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length > 0 && (
+              <div className="col-span-full rounded border border-rose-300/30 bg-rose-400/10 px-2.5 py-1.5 text-[10px] text-rose-200">
+                <strong>未找到以下权重目录：</strong>
+                <ul className="list-inside list-disc mt-0.5">
+                  {ttsCatalogEntry.missing_folders.map((folder) => (
+                    <li key={folder}>{folder}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {(gptOpts.length === 0 || sovitsOpts.length === 0) && ttsCatalogEntry?.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length === 0 && (
+              <div className="col-span-full rounded border border-amber-300/30 bg-amber-400/10 px-2.5 py-1.5 text-[10px] text-amber-200">
+                没有在这个目录中找到任何支持格式的模型文件 (.ckpt, .pth)。
+              </div>
+            )}
+            <label className="min-w-0">
+              <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                GPT 权重
+              </span>
+              <Select
+                name={`${routeKey}_gpt_weight`}
+                value={weights.gptWeight}
+                disabled={activationBusy}
+                placeholder="请选择 GPT 权重"
+                onChange={(gptWeight) =>
+                  onUpdateRoute(routeKey, {
+                    model: joinGptSovitsModel(
+                      gptWeight,
+                      weights.sovitsWeight === "default"
+                        ? (sovitsOpts[0] ?? "default")
+                        : weights.sovitsWeight,
+                    ),
+                  })
+                }
+                className={modelInputClass}
+                options={gptOpts.map((g) => ({ value: g, label: g }))}
+              />
+            </label>
+            <label className="min-w-0">
+              <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
+                SoVITS 权重
+              </span>
+              <Select
+                name={`${routeKey}_sovits_weight`}
+                value={weights.sovitsWeight}
+                disabled={activationBusy}
+                placeholder="请选择 SoVITS 权重"
+                onChange={(sovitsWeight) =>
+                  onUpdateRoute(routeKey, {
+                    model: joinGptSovitsModel(
+                      weights.gptWeight === "default"
+                        ? (gptOpts[0] ?? "default")
+                        : weights.gptWeight,
+                      sovitsWeight,
+                    ),
+                  })
+                }
+                className={modelInputClass}
+                options={sovitsOpts.map((s) => ({ value: s, label: s }))}
+              />
+            </label>
+          </>
+        ) : (
+          <>
+            {routeKey === "tts_primary" && <label className="col-span-full block min-w-0">
+              <span className="mb-1 block text-[10px] font-bold text-[var(--elaina-gold)]/80">模型权重{styleCatalog?.runtime ? ` · ${styleCatalog.runtime === "onnx" ? "ONNX" : styleCatalog.runtime === "torch" ? "PyTorch" : "不可用"}` : ""}</span>
+              <Select name={`${routeKey}_weight`} value={route.model} disabled={activationBusy} className={modelInputClass} placeholder="请选择权重"
+                onChange={(model) => onUpdateRoute(routeKey, { model })}
+                options={[
+                  ...(!weightAvailable && route.model ? [{ value: route.model, label: `${route.model}（当前后端不可用）`, disabled: true }] : []),
+                  ...(styleCatalog?.models ?? []).map((model) => ({ value: model, label: model })),
+                  ...(styleCatalog?.unavailable_models ?? []).filter((model) => model !== route.model)
+                    .map((model) => ({ value: model, label: `${model}（尚未导出 ONNX）`, disabled: true })),
+                ]} />
+              {!weightAvailable && <span className="mt-1 block text-[10px] text-amber-200">{styleCatalog?.unavailable_reason || "请先选择当前后端可用的权重，再启动并应用。"}</span>}
+              {styleCatalog?.runtime === "onnx" && Boolean(styleCatalog.unavailable_models?.length) && <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">灰色权重尚未导出为 ONNX，当前后端无法加载。</span>}
+            </label>}
+            {styleCatalog && <TtsExportPanel catalog={styleCatalog} selectedModel={route.model} onCatalogChange={onTtsCatalogChange} />}
+          </>
+        )}
         {routeKey === "tts_primary" && providerCap && (
           <label className="col-span-full min-w-0 mt-1 block">
             <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
@@ -418,7 +506,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
             </span>
             <Select
               name={`${routeKey}_voice_language`}
-              value={voiceLanguage || runtimeConfig?.companion.tts_speech_language || "ja"}
+              value={isGptSovits ? voiceLanguage! : voiceLanguage || runtimeConfig?.companion.tts_speech_language || "ja"}
               disabled={activationBusy}
               onChange={(language) => onVoiceLanguageChange?.(language)}
               className={modelInputClass}
@@ -431,197 +519,8 @@ const RouteCard: React.FC<RouteCardProps> = ({
           <ActivationFeedback state={ttsActivationState} provider={route.provider} />
           <div className="col-span-full flex justify-end mt-2">
             <button
-              onClick={() => onActivateTtsProvider(route.provider, route.model, voiceLanguage || "ja")}
-              disabled={activationBusy || !weightAvailable || !route.model}
-              className={`px-4 py-1.5 rounded border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
-                activationBusy
-                  ? "animate-pulse border-cyan-300/35 bg-cyan-400/15 text-cyan-100 motion-reduce:animate-none"
-                  : "bg-[var(--elaina-gold)]/20 text-[var(--elaina-gold)] border-[var(--elaina-gold)]/40 hover:bg-[var(--elaina-gold)]/30"
-              }`}
-            >
-              {activationBusy ? activationPhaseLabel(ttsActivationState?.phase) : (isActiveTtsRoute ? "重新验证" : "启动并应用")}
-            </button>
-          </div>
-          </>
-        )}
-      </div>
-    </article>
-  );
-};
-
-interface GptSovitsRouteCardProps {
-  routeKey: RouteKey;
-  label: string;
-  description: string;
-  route: ModelRoute;
-  modelGroups: ModelChoiceGroup[];
-  modelOptions: string[];
-  onUpdateRoute: (key: RouteKey, patch: Partial<ModelRoute>) => void;
-  runtimeConfig: RuntimeConfig | null;
-  ttsProviderMatrix: import("../../Service/tts").TtsProviderMatrixEntry[];
-  ttsCatalogEntry?: import("../../Service/tts").TtsModelCatalogEntry;
-  onActivateTtsProvider: (provider: string, model: string, language: string) => void;
-  ttsActivationState: TtsActivationState | null;
-  voiceLanguage: string;
-  onVoiceLanguageChange: (language: string) => void;
-  isActiveTtsRoute: boolean;
-}
-
-const GptSovitsRouteCard: React.FC<GptSovitsRouteCardProps> = ({
-  routeKey,
-  label,
-  description,
-  route,
-  modelGroups,
-  modelOptions,
-  onUpdateRoute,
-  runtimeConfig,
-  ttsProviderMatrix,
-  ttsCatalogEntry,
-  onActivateTtsProvider,
-  ttsActivationState,
-  voiceLanguage,
-  onVoiceLanguageChange,
-  isActiveTtsRoute,
-}) => {
-  const activationBusy = Boolean(
-    ttsActivationState && !TERMINAL_ACTIVATION_PHASES.has(ttsActivationState.phase),
-  );
-  const weights = parseGptSovitsModel(route.model);
-  
-  let gptOpts = gptWeightOptions(modelOptions);
-  let sovitsOpts = sovitsWeightOptions(modelOptions);
-  
-  if (ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits") {
-    gptOpts = [...ttsCatalogEntry.gpt_weights];
-    sovitsOpts = [...ttsCatalogEntry.sovits_weights];
-  }
-
-  const providerCap = ttsProviderMatrix.find(
-    (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(route.provider)
-  )?.capability;
-
-  return (
-    <article className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/20 p-3.5">
-      <div className="mb-2.5 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm font-bold text-[var(--elaina-text-main)]">{label}</div>
-          <div className="mt-0.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">{description}</div>
-        </div>
-        <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-          isActiveTtsRoute
-            ? "border-emerald-300/25 bg-emerald-400/10 text-emerald-200"
-            : routeStatusClass(route)
-        }`}>
-          {isActiveTtsRoute ? "当前引擎" : "待启用"}
-        </span>
-      </div>
-      <div className="mb-2.5">
-        <ModelRouteSelect
-          name={`${routeKey}_model`}
-          route={route}
-          groups={modelGroups}
-          disabled={activationBusy}
-          localWeights
-          className={modelInputClass}
-          onChange={(selection) => {
-            onUpdateRoute(routeKey, selection);
-            if (selection.provider !== route.provider && runtimeConfig) {
-              const rememberedLanguage = ttsProviderLookupKeys(selection.provider)
-                .map((key) => runtimeConfig.companion.tts_provider_language_preferences?.[key])
-                .find(Boolean);
-              const cap = ttsProviderMatrix.find(
-                (entry) => normalizeTtsProvider(entry.capability.id) === normalizeTtsProvider(selection.provider)
-              )?.capability;
-              onVoiceLanguageChange(rememberedLanguage || cap?.default_language || "ja");
-            }
-          }}
-        />
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {ttsCatalogEntry && ttsCatalogEntry.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length > 0 && (
-          <div className="col-span-full rounded border border-rose-300/30 bg-rose-400/10 px-2.5 py-1.5 text-[10px] text-rose-200">
-            <strong>未找到以下权重目录：</strong>
-            <ul className="list-inside list-disc mt-0.5">
-              {ttsCatalogEntry.missing_folders.map((folder) => (
-                <li key={folder}>{folder}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {(gptOpts.length === 0 || sovitsOpts.length === 0) && ttsCatalogEntry?.type === "gpt-sovits" && ttsCatalogEntry.missing_folders.length === 0 && (
-          <div className="col-span-full rounded border border-amber-300/30 bg-amber-400/10 px-2.5 py-1.5 text-[10px] text-amber-200">
-            没有在这个目录中找到任何支持格式的模型文件 (.ckpt, .pth)。
-          </div>
-        )}
-        <label className="min-w-0">
-          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-            GPT 权重
-          </span>
-          <Select
-            name={`${routeKey}_gpt_weight`}
-            value={weights.gptWeight}
-            disabled={activationBusy}
-            placeholder="请选择 GPT 权重"
-            onChange={(gptWeight) =>
-              onUpdateRoute(routeKey, {
-                model: joinGptSovitsModel(
-                  gptWeight,
-                  weights.sovitsWeight === "default"
-                    ? (sovitsOpts[0] ?? "default")
-                    : weights.sovitsWeight,
-                ),
-              })
-            }
-            className={modelInputClass}
-            options={gptOpts.map((g) => ({ value: g, label: g }))}
-          />
-        </label>
-        <label className="min-w-0">
-          <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-            SoVITS 权重
-          </span>
-          <Select
-            name={`${routeKey}_sovits_weight`}
-            value={weights.sovitsWeight}
-            disabled={activationBusy}
-            placeholder="请选择 SoVITS 权重"
-            onChange={(sovitsWeight) =>
-              onUpdateRoute(routeKey, {
-                model: joinGptSovitsModel(
-                  weights.gptWeight === "default"
-                    ? (gptOpts[0] ?? "default")
-                    : weights.gptWeight,
-                  sovitsWeight,
-                ),
-              })
-            }
-            className={modelInputClass}
-            options={sovitsOpts.map((s) => ({ value: s, label: s }))}
-          />
-        </label>
-        {routeKey === "tts_primary" && providerCap && (
-          <label className="col-span-full min-w-0 mt-1 block">
-            <span className="mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80">
-              语音语言
-            </span>
-            <Select
-              name={`${routeKey}_voice_language`}
-              value={voiceLanguage}
-              disabled={activationBusy}
-              onChange={(language) => onVoiceLanguageChange(language)}
-              className={modelInputClass}
-              options={providerCap.normal_ui_languages.map((lang) => ({ value: lang, label: LANGUAGE_LABELS[lang] || lang }))}
-            />
-          </label>
-        )}
-        {routeKey === "tts_primary" && (
-          <>
-          <ActivationFeedback state={ttsActivationState} provider={route.provider} />
-          <div className="col-span-full flex justify-end mt-2">
-            <button
-              onClick={() => onActivateTtsProvider(route.provider, route.model, voiceLanguage)}
-              disabled={activationBusy || weights.gptWeight === "default" || weights.sovitsWeight === "default"}
+              onClick={() => onActivateTtsProvider(route.provider, route.model, isGptSovits ? voiceLanguage! : voiceLanguage || "ja")}
+              disabled={activationBusy || (weights ? weights.gptWeight === "default" || weights.sovitsWeight === "default" : !weightAvailable || !route.model)}
               className={`px-4 py-1.5 rounded border text-xs font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
                 activationBusy
                   ? "animate-pulse border-cyan-300/35 bg-cyan-400/15 text-cyan-100 motion-reduce:animate-none"
@@ -953,29 +852,6 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         && normalizeTtsProvider(route.provider) === normalizeTtsProvider(runtimeConfig.tts_primary.provider)
                         && route.model === runtimeConfig.tts_primary.model
                         && ttsDraftLanguage === (runtimeConfig.companion.tts_speech_language || "ja");
-                      const isGptSovits = key === "tts_primary" && isGptSovitsProvider(route.provider);
-                      if (isGptSovits) {
-                        return (
-                          <GptSovitsRouteCard
-                            key={key}
-                            routeKey={key}
-                            label={label}
-                            description={description}
-                            route={route}
-                            modelGroups={onRouteModelGroups(key)}
-                            modelOptions={modelOptions}
-                            onUpdateRoute={updateTtsDraft}
-                            runtimeConfig={runtimeConfig}
-                            ttsProviderMatrix={ttsProviderMatrix}
-                            ttsCatalogEntry={catalogEntry}
-                            onActivateTtsProvider={onActivateTtsProvider}
-                            ttsActivationState={ttsActivationState}
-                            voiceLanguage={ttsDraftLanguage}
-                            onVoiceLanguageChange={setTtsDraftLanguage}
-                            isActiveTtsRoute={isActiveTtsRoute}
-                          />
-                        );
-                      }
                       return (
                         <RouteCard
                           key={key}
@@ -984,6 +860,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           description={description}
                           route={route}
                           modelGroups={onRouteModelGroups(key)}
+                          modelOptions={modelOptions}
                           ttsCatalogEntry={catalogEntry}
                           onTtsCatalogChange={onTtsCatalogChange}
                           syncing={syncingAll || Object.values(syncingState).some(Boolean)}

@@ -36,7 +36,6 @@ This table is the authoritative list. A plan not listed here is historical.
 | Program | Purpose |
 |---|---|
 | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
-| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Expanded first-party ablation while preserving features and critical boundaries. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
 | [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |
@@ -59,8 +58,9 @@ This table is the authoritative list. A plan not listed here is historical.
   open their source), and 0.8.0 polish (backup archives, confirmed empty-target
   restore, optional schedules and retention, shared shortcut status, Quick Ask
   with independent topics and reliable Workbench handoff).
-- **Code ablation**: two passes are complete; an expanded third pass is active
-  across first-party modules and tools in the [ablation record](./programs/CODE_ABLATION_PLAN.md).
+- **Code ablation**: three passes are complete, including expanded first-party
+  inspection; seven verified batches preserve features and critical boundaries.
+  Results are in the [ablation record](./programs/CODE_ABLATION_PLAN.md).
 - **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
   primary AI client, including real Coding Hub work, with no open P0/P1 defects.
   No user-confirmed daily-use run has been recorded; 1.0 is not yet accepted.

@@ -19,6 +19,39 @@ use crate::interface::{
 };
 use crate::Result;
 
+fn result_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "result": { "type": "string" } }
+    })
+}
+
+fn world_artifact_extra() -> Value {
+    json!({
+        "source": "system.agent",
+        "sensitivity": "safe",
+        "owner_layer": "service",
+        "owner_path": "service/agent/world_artifacts",
+        "ui_category": "world",
+        "agent_usable": true,
+        "requires_grant": false,
+        "execution_model": "sync",
+    })
+}
+
+fn web_observation_extra() -> Value {
+    json!({
+        "source": "system.agent",
+        "sensitivity": "sensitive",
+        "owner_layer": "service",
+        "owner_path": "service/agent/web_search",
+        "ui_category": "web",
+        "agent_usable": true,
+        "requires_grant": false,
+        "execution_model": "sync",
+    })
+}
+
 // ── World Artifact Write ─────────────────────────────────────────────────
 
 pub struct WorldArtifactWriteCapability {
@@ -61,23 +94,9 @@ impl WorldArtifactWriteCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" }
-                    }
-                }),
+                output_schema: result_output_schema(),
                 description: "Writes an Elaina-created action artifact under Characters/Elaina/World/Artifacts. Use this for web clips, self-written notes, drawing records, observations, and drafts; do not use it for Memora memory.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/world_artifacts",
-                    "ui_category": "world",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: world_artifact_extra(),
             },
         }
     }
@@ -162,23 +181,9 @@ impl WorldArtifactListCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" }
-                    }
-                }),
+                output_schema: result_output_schema(),
                 description: "Lists Elaina-created action artifacts under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/world_artifacts",
-                    "ui_category": "world",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: world_artifact_extra(),
             },
         }
     }
@@ -249,23 +254,9 @@ impl WorldArtifactReadCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" }
-                    }
-                }),
+                output_schema: result_output_schema(),
                 description: "Reads one Elaina-created artifact from Characters/Elaina/World/Artifacts by relative artifact path.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/world_artifacts",
-                    "ui_category": "world",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: world_artifact_extra(),
             },
         }
     }
@@ -343,23 +334,9 @@ impl WorldArtifactSearchCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" }
-                    }
-                }),
+                output_schema: result_output_schema(),
                 description: "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts without reading Memora memory.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/world_artifacts",
-                    "ui_category": "world",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: world_artifact_extra(),
             },
         }
     }
@@ -443,12 +420,7 @@ impl TodoManageCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "result": { "type": "string" }
-                    }
-                }),
+                output_schema: result_output_schema(),
                 description: "Manages Elaina's local markdown TODO checklist file under Characters/Elaina/World/TODO.md.".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -500,7 +472,7 @@ impl Capability for TodoManageCapability {
                 .and_then(Value::as_i64)
                 .unwrap_or(-1) as i32;
 
-            let result = super::tools::manage_todos_for_capability(action, task_text, task_index);
+            let result = super::tools::manage_todos(action, task_text, task_index);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],
@@ -544,21 +516,9 @@ impl WebSearchCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Searches the web using the configured search backend to get current information.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/web_search",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: web_observation_extra(),
             },
         }
     }
@@ -620,21 +580,9 @@ impl WebPageReadCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Reads a public http/https web page through Elaina's lightweight page reader. It does not execute JavaScript; use open_elaina_browser when a page needs visual inspection.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/web_search",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: web_observation_extra(),
             },
         }
     }
@@ -700,23 +648,11 @@ impl WebLinkExtractCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description:
                     "Extracts public http/https links from a page without executing JavaScript."
                         .into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/web_search",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: web_observation_extra(),
             },
         }
     }
@@ -783,21 +719,9 @@ impl WebClipToWorldCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Reads a public http/https page and saves the extracted text as a web_clip under Characters/Elaina/World/Artifacts. This creates a World artifact, not Memora memory.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "sensitive",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/web_search",
-                    "ui_category": "web",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
+                extra: web_observation_extra(),
             },
         }
     }
@@ -866,10 +790,7 @@ impl BrowserOpenCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Opens a public http/https URL in Elaina's dedicated browser window using an isolated browser profile.".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -913,7 +834,7 @@ impl Capability for BrowserOpenCapability {
             .to_string();
         let bus = self.event_bus.clone();
         Box::pin(async move {
-            let result = super::tools::open_elaina_browser_for_capability(&url, &title, &bus);
+            let result = super::tools::open_elaina_browser(&url, &title, &bus);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],
@@ -943,10 +864,7 @@ impl BrowserCloseCapability {
                 kind: CapabilityKind::Custom("web".into()),
                 name: "Close Elaina Browser".into(),
                 input_schema: json!({ "type": "object", "additionalProperties": false }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Closes Elaina's dedicated browser window if it is open.".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -979,7 +897,7 @@ impl Capability for BrowserCloseCapability {
         let bus = self.event_bus.clone();
         Box::pin(async move {
             let _ = input; // no args needed
-            let result = super::tools::close_elaina_browser_for_capability(&bus);
+            let result = super::tools::close_elaina_browser(&bus);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],
@@ -1008,10 +926,7 @@ impl BrowserClearCacheCapability {
                 kind: CapabilityKind::Custom("web".into()),
                 name: "Clear Browser Page Cache".into(),
                 input_schema: json!({ "type": "object", "additionalProperties": false }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Clears Elaina's lightweight web page text cache under Characters/Elaina/World/Browser/page_cache.".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -1097,10 +1012,7 @@ impl FileReadCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Reads an approved project text file.".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -1141,7 +1053,7 @@ impl Capability for FileReadCapability {
                 .get("filepath")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let result = super::tools::read_file_for_capability(filepath);
+            let result = super::tools::read_file(filepath);
             Ok(CapabilityOutput {
                 payload: json!({ "result": result }),
                 artifacts: vec![],
@@ -1181,10 +1093,7 @@ impl SystemVolumeCapability {
                     },
                     "additionalProperties": false
                 }),
-                output_schema: json!({
-                    "type": "object",
-                    "properties": { "result": { "type": "string" } }
-                }),
+                output_schema: result_output_schema(),
                 description: "Sets the Windows system speaker volume percentage (0 to 100).".into(),
                 extra: json!({
                     "source": "system.agent",
@@ -1226,7 +1135,7 @@ impl Capability for SystemVolumeCapability {
                 .and_then(Value::as_i64)
                 .filter(|value| (0..=100).contains(value))
                 .ok_or_else(|| crate::AppError::Parse("volume_percent must be an integer between 0 and 100".into()))? as i32;
-            let result = super::tools::set_system_volume_for_capability(volume_percent);
+            let result = super::tools::set_system_volume(volume_percent);
             let status = if result.starts_with("Success:") { "succeeded" } else { "unknown_outcome" };
             Ok(CapabilityOutput {
                 payload: json!({ "status": status, "result": result }),
@@ -1314,8 +1223,7 @@ impl Capability for AvatarSkinCapability {
             let runtime = runtime
                 .upgrade()
                 .ok_or_else(|| crate::AppError::Other("Elaina runtime is unavailable".into()))?;
-            let result =
-                super::tools::change_avatar_skin_for_capability(&skin_name, runtime.as_ref()).await;
+            let result = super::tools::change_avatar_skin(&skin_name, runtime.as_ref()).await;
             // Parse structured result for the capability output
             let payload: Value =
                 serde_json::from_str(&result).unwrap_or(json!({ "result": result }));
@@ -1446,5 +1354,182 @@ impl Capability for SystemTimeCapability {
                 artifacts: vec![],
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::loader::config::RuntimeConfig;
+    use crate::interface::bus::EventBus;
+    use std::sync::{Arc, RwLock};
+
+    #[test]
+    fn descriptors_preserve_output_and_governance_contracts() {
+        let config = Arc::new(RwLock::new(RuntimeConfig::default()));
+        let (bus, _) = EventBus::new(16);
+        let capabilities: [Box<dyn Capability>; 14] = [
+            Box::new(WorldArtifactWriteCapability::new()),
+            Box::new(WorldArtifactListCapability::new()),
+            Box::new(WorldArtifactReadCapability::new()),
+            Box::new(WorldArtifactSearchCapability::new()),
+            Box::new(TodoManageCapability::new()),
+            Box::new(WebSearchCapability::new(config)),
+            Box::new(WebPageReadCapability::new()),
+            Box::new(WebLinkExtractCapability::new()),
+            Box::new(WebClipToWorldCapability::new()),
+            Box::new(BrowserOpenCapability::new(bus.clone())),
+            Box::new(BrowserCloseCapability::new(bus)),
+            Box::new(BrowserClearCacheCapability::new()),
+            Box::new(FileReadCapability::new()),
+            Box::new(SystemVolumeCapability::new()),
+        ];
+        // Expected protocol values are independent of the production builders.
+        let expected: [(&str, &str, &str, &str, bool, &str); 14] = [
+            (
+                "capability.write_world_artifact",
+                "safe",
+                "service/agent/world_artifacts",
+                "world",
+                false,
+                "sync",
+            ),
+            (
+                "capability.list_world_artifacts",
+                "safe",
+                "service/agent/world_artifacts",
+                "world",
+                false,
+                "sync",
+            ),
+            (
+                "capability.read_world_artifact",
+                "safe",
+                "service/agent/world_artifacts",
+                "world",
+                false,
+                "sync",
+            ),
+            (
+                "capability.search_world_artifacts",
+                "safe",
+                "service/agent/world_artifacts",
+                "world",
+                false,
+                "sync",
+            ),
+            (
+                "capability.manage_todos",
+                "safe",
+                "service/agent/tools",
+                "world",
+                false,
+                "sync",
+            ),
+            (
+                "capability.web_search",
+                "sensitive",
+                "service/agent/web_search",
+                "web",
+                false,
+                "sync",
+            ),
+            (
+                "capability.read_web_page",
+                "sensitive",
+                "service/agent/web_search",
+                "web",
+                false,
+                "sync",
+            ),
+            (
+                "capability.extract_web_links",
+                "sensitive",
+                "service/agent/web_search",
+                "web",
+                false,
+                "sync",
+            ),
+            (
+                "capability.clip_web_page_to_world",
+                "sensitive",
+                "service/agent/web_search",
+                "web",
+                false,
+                "sync",
+            ),
+            (
+                "capability.open_elaina_browser",
+                "sensitive",
+                "service/agent/tools",
+                "web",
+                false,
+                "fire_and_forget",
+            ),
+            (
+                "capability.close_elaina_browser",
+                "safe",
+                "service/agent/tools",
+                "web",
+                false,
+                "fire_and_forget",
+            ),
+            (
+                "capability.clear_browser_page_cache",
+                "safe",
+                "service/agent/web_search",
+                "web",
+                false,
+                "sync",
+            ),
+            (
+                "capability.read_file",
+                "dangerous",
+                "service/agent/tools",
+                "system",
+                true,
+                "sync",
+            ),
+            (
+                "capability.set_system_volume",
+                "sensitive",
+                "service/agent/tools",
+                "system",
+                false,
+                "sync",
+            ),
+        ];
+        let output_schema = json!({
+            "type": "object",
+            "properties": { "result": { "type": "string" } }
+        });
+        for (
+            capability,
+            (id, sensitivity, owner_path, category, requires_grant, execution_model),
+        ) in capabilities.into_iter().zip(expected)
+        {
+            assert_eq!(capability.id(), id, "{id} metadata ID");
+            assert_eq!(capability.object_type(), &ObjectType::Capability, "{id}");
+            let descriptor = capability.descriptor();
+            assert_eq!(descriptor.id, id, "{id} descriptor ID");
+            assert_eq!(
+                descriptor.output_schema, output_schema,
+                "{id} output schema"
+            );
+            assert_eq!(
+                descriptor.extra,
+                json!({
+                    "source": "system.agent",
+                    "sensitivity": sensitivity,
+                    "owner_layer": "service",
+                    "owner_path": owner_path,
+                    "ui_category": category,
+                    "agent_usable": true,
+                    "requires_grant": requires_grant,
+                    "execution_model": execution_model,
+                }),
+                "{id} governance metadata"
+            );
+        }
     }
 }

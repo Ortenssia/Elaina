@@ -7,7 +7,7 @@ pub use super::web_search::{
     validate_browser_url, web_search,
 };
 
-fn open_elaina_browser(
+pub(super) fn open_elaina_browser(
     url: &str,
     title: &str,
     event_bus: &crate::interface::bus::EventBus,
@@ -25,7 +25,7 @@ fn open_elaina_browser(
     format!("Requested Elaina browser open: {}", url)
 }
 
-fn close_elaina_browser(event_bus: &crate::interface::bus::EventBus) -> String {
+pub(super) fn close_elaina_browser(event_bus: &crate::interface::bus::EventBus) -> String {
     event_bus.emit(crate::interface::event_types::AppEvent::Ui(
         crate::interface::event_types::UiEvent::BrowserClose,
     ));
@@ -34,7 +34,7 @@ fn close_elaina_browser(event_bus: &crate::interface::bus::EventBus) -> String {
 
 // ── Tool 2: Read File ────────────────────────────────────────────────────────
 
-fn read_file(filepath: &str) -> String {
+pub(super) fn read_file(filepath: &str) -> String {
     let raw_path = std::path::PathBuf::from(filepath);
     let root = crate::infra::loader::paths::get_project_root();
 
@@ -171,7 +171,7 @@ pub(crate) fn get_system_volume() -> Option<i32> {
     None
 }
 
-fn set_system_volume(volume_percent: i32) -> String {
+pub(super) fn set_system_volume(volume_percent: i32) -> String {
     let val = volume_percent.clamp(0, 100);
 
     #[cfg(target_os = "windows")]
@@ -506,7 +506,7 @@ fn select_skin_candidate(
     ))
 }
 
-async fn change_avatar_skin(
+pub(super) async fn change_avatar_skin(
     skin_name: &str,
     runtime: &dyn crate::interface::AgentRuntimePort,
 ) -> String {
@@ -613,47 +613,7 @@ async fn change_avatar_skin(
 
 // ── Tool 5: Manage Todos ─────────────────────────────────────────────────────
 
-/// Public bridge for the TodoManageCapability wrapper.
-pub(crate) fn manage_todos_for_capability(
-    action: &str,
-    task_text: &str,
-    task_index: i32,
-) -> String {
-    manage_todos(action, task_text, task_index)
-}
-
-// ── Bridges for Phase 3B/3C capability wrappers ──────────────────────
-
-pub(crate) fn read_file_for_capability(filepath: &str) -> String {
-    read_file(filepath)
-}
-
-pub(crate) fn set_system_volume_for_capability(volume_percent: i32) -> String {
-    set_system_volume(volume_percent)
-}
-
-pub(crate) async fn change_avatar_skin_for_capability(
-    skin_name: &str,
-    runtime: &dyn crate::interface::AgentRuntimePort,
-) -> String {
-    change_avatar_skin(skin_name, runtime).await
-}
-
-pub(crate) fn open_elaina_browser_for_capability(
-    url: &str,
-    title: &str,
-    event_bus: &crate::interface::bus::EventBus,
-) -> String {
-    open_elaina_browser(url, title, event_bus)
-}
-
-pub(crate) fn close_elaina_browser_for_capability(
-    event_bus: &crate::interface::bus::EventBus,
-) -> String {
-    close_elaina_browser(event_bus)
-}
-
-fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
+pub(super) fn manage_todos(action: &str, task_text: &str, task_index: i32) -> String {
     let world_dir = crate::infra::loader::paths::get_elaina_world_dir();
     let todo_path = world_dir.join("TODO.md");
 

@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: expanded third pass in progress (2026-10-09); batches 1-5 are complete.
+Status: three passes complete (2026-10-09); all seven batches are verified.
 
 ## Scope And Contract
 
@@ -527,3 +527,101 @@ the gate and its existing self-test before committing this batch.
 - Evidence: `target/code-ablation/batch6-*` includes test inventories, source
   prefix checks and build/regression logs.
 - Commit: `refactor(test): remove orphaned test scaffolding`.
+
+### Batch 7: Repeated Production Assembly
+
+Status: completed (2026-10-09).
+Baseline: completed Batch 6.
+
+Scope: consolidate duplicate TTS route cards and shared control CSS; remove
+six unreferenced animation definitions. Consolidate fixed Agent output/schema
+metadata values, remove six transparent internal forwarding functions and an
+unused private name resolver. Capture dialogue event context once per queued
+operation and merge identical command-metadata match arms.
+Affected files: `Web/src/UI/Settings/SettingsTabGeneral.tsx`,
+`Web/src/index.css`, `Web/scripts/check-tts-selection.mjs`;
+`crates/core/src/service/agent/{capabilities,tools,tool_adapter}.rs`,
+`crates/core/src/engine/dialogue_engine.rs` and
+`crates/core/src/ops/dialogue_ownership_tests.rs`.
+Equivalence: keep each TTS engine's weight validation, missing-folder feedback,
+activation/draft persistence, export entry, language fallbacks and layout;
+ordinary model routes remain unchanged. Keep CSS specificity and checked/hover
+ordering, including checkbox-only grayscale. Preserve capability identifiers,
+schemas and permission metadata, runtime dispatch/audit checks and original
+tool implementation validation. Event IDs remain fresh per emission; routing,
+payload/error fields, cancellation timing, queue ordering and ownership stay.
+Path/OS compatibility: do not change paths, provider adapters, deployment
+configuration or native manifest. Local browser fixtures run hidden; database
+tests use the existing isolated roots and schemas. No new external dependency.
+Verification: extend the existing rendered TTS selection suite for language
+differences, engine-specific weight/feedback branches, export entry and ordinary
+routes; retain TTS export lifecycle coverage. Compare baseline and candidate
+computed checkbox/radio styles across checked/disabled/hover combinations.
+Add one independently expected descriptor-table test and extend the existing
+queued-cancellation test to check exact normal/cancelled lifecycle envelopes
+and unique IDs. Preserve every existing test assertion.
+Build Web with its full gates, run isolated Core regression and workspace
+all-target checks; independently review semantic diffs and separate production
+and test line counts. Deploy Windows debug with `-NoRestart`, compare the
+Startup artifact hash and run exact-artifact Quick Ask/shortcut/reliability
+smokes. Startup sync is required because this batch changes production code.
+Rollback/follow-up: revert an individual consolidation if equivalence fails;
+finish verification and commit/push this batch before expanding again. Defer
+wardrobe preview consolidation and database/LLM/TTS adapter abstractions whose
+lock, error or persistence differences make the small reduction unjustified.
+
+Verification adjustment: deleting the unused resolver shifts the existing
+`tool_adapter.rs` test-only AppRuntime import from line 302 to 293. Update only
+that exact occurrence in `Web/scripts/check-core-boundaries.mjs`; retain the
+same rule, path, source text and exemption count, then rerun the gate/self-test
+and the complete Web build. Do not replace line matching with a broad allowlist.
+
+### Batch 7 Result
+
+- Changed: unified TTS card assembly and control CSS, removed six unused
+  animations and six Agent bridges, shared descriptor values and event context.
+- Size: 383 fewer production lines; 358 additional test/acceptance lines;
+  source is 25 lines smaller overall. Existing executable tests remain intact.
+- Verified: isolated Core regression passed 756 tests, with 29 existing ignored
+  cases and the same two real-bootstrap exclusions; complete inventory adds one
+  descriptor test. Workspace all-target check and full Web build/gates passed.
+- Two rendered TTS suites and 16 control-state comparisons including `::after`
+  passed; hover used DevTools-forced pseudo states with independent assertions.
+  Boundary self-test, diff check and independent semantic/line review passed.
+- Real-run: debug deployed with `-NoRestart`; exact Startup Quick Ask, shortcut
+  and reliability smokes all exited 0 with `ok: true`. Startup sync hash:
+  `FB3EC766D2BFDB34BA0AC302D2AEFF69951C6B9158EEFA6D01A5641E58A7EEB3`.
+- Problems: corrected a hover merge during review and shifted one exact test
+  exemption line. Restricted Edge launches failed before assertions; hidden
+  unrestricted runs passed. Native headless hover required forced pseudo states.
+- Remaining risks: real mouse hover delivery, physical desktop/audible output
+  and live-provider quality are not established by these fixtures.
+- Evidence: `target/code-ablation/batch7-*` includes failed attempts, computed
+  styles, independent source counts, inventories and exact-artifact smoke logs.
+- Commit: `refactor: simplify settings and runtime assembly`.
+
+### Third-Pass Reduction
+
+Compared with `d5c122c`, tracked source adds 623 lines and removes 884:
+**261 fewer source lines overall**, excluding documentation and generated data.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -383 |
+| Tests and acceptance infrastructure | +122 |
+| Total | -261 |
+
+The test total combines 236 removed orphaned infrastructure lines with 358
+added regression/acceptance lines. No registered test was removed; the complete
+inventory grew from 786 to 787. Independent review checked original production
+prefixes, descriptor values, forwarding targets, event timing and UI semantics.
+
+Expanded inspection also covered first-party tool restore scripts, runtime-mode
+adapters and persistence/provider helpers. Their cleanup, encoding, locking or
+error differences did not justify a shared abstraction or retirement. Paused
+features and critical validation/ownership boundaries remain in place.
+
+Across all three passes, tracked source is **1598 lines smaller** than `8b341b3`:
+1667 fewer application lines, 259 retired script lines and 328 additional test/
+acceptance lines. These are accepted equivalent reductions, not an exhaustion
+claim about the remaining codebase.

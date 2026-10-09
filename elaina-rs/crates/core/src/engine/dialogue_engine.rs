@@ -573,22 +573,14 @@ impl DialogueEngine {
                 correlation_id,
                 session_id,
                 ..
-            } => (
-                causation_id.clone(),
-                correlation_id.clone(),
-                session_id.clone(),
-            ),
-            DialogueCommand::ProcessAudio {
+            }
+            | DialogueCommand::ProcessAudio {
                 causation_id,
                 correlation_id,
                 session_id,
                 ..
-            } => (
-                causation_id.clone(),
-                correlation_id.clone(),
-                session_id.clone(),
-            ),
-            DialogueCommand::CustomAgent {
+            }
+            | DialogueCommand::CustomAgent {
                 causation_id,
                 correlation_id,
                 session_id,
@@ -676,6 +668,23 @@ impl DialogueEngine {
                 session.clone(),
                 surface,
             );
+            let emit_lifecycle = |kind, status, error: Option<ProtocolError>| {
+                let mut event = ObjectEvent::new(new_protocol_id("evt"), source.as_str(), kind)
+                    .with_target("ui.frontend")
+                    .with_correlation(turn.as_str())
+                    .with_causation(causation.as_str())
+                    .with_status(status)
+                    .with_payload(serde_json::json!({
+                        "session_id": session,
+                        "owner": owner,
+                        "subsystem": subsystem,
+                        "surface_mode": surface,
+                    }));
+                if let Some(error) = error {
+                    event = event.with_error(error);
+                }
+                bus.emit_object(event);
+            };
             let prepared = async {
                 if let Some(predecessor) = predecessor {
                     predecessor.finished().await;
@@ -691,16 +700,8 @@ impl DialogueEngine {
                 tokio::select! {biased;_ = token.cancelled()=>None, result=prepared=>result.ok()};
             let Some(_permits) = permits else {
                 emit_lifecycle(
-                    &bus,
-                    &source,
                     EventKind::OutputFailed,
                     OperationStatus::Cancelled,
-                    &turn,
-                    &causation,
-                    &session,
-                    owner,
-                    subsystem,
-                    surface,
                     Some(ProtocolError::new(
                         crate::interface::ProtocolErrorKind::Cancelled,
                         "dialogue.cancelled",
@@ -715,16 +716,8 @@ impl DialogueEngine {
                 }
             }
             emit_lifecycle(
-                &bus,
-                &source,
                 EventKind::OutputStarted,
                 OperationStatus::Started,
-                &turn,
-                &causation,
-                &session,
-                owner,
-                subsystem,
-                surface,
                 None,
             );
             let run = async {
@@ -824,16 +817,8 @@ impl DialogueEngine {
             let result = tokio::select! {biased;_ = token.cancelled()=>Err(AppError::Other("cancelled".into())),result=run=>result};
             match result {
                 Ok(()) => emit_lifecycle(
-                    &bus,
-                    &source,
                     EventKind::OutputFinished,
                     OperationStatus::Finished,
-                    &turn,
-                    &causation,
-                    &session,
-                    owner,
-                    subsystem,
-                    surface,
                     None,
                 ),
                 Err(error) => {
@@ -848,20 +833,12 @@ impl DialogueEngine {
                         }));
                     }
                     emit_lifecycle(
-                        &bus,
-                        &source,
                         EventKind::OutputFailed,
                         if cancelled {
                             OperationStatus::Cancelled
                         } else {
                             OperationStatus::Failed
                         },
-                        &turn,
-                        &causation,
-                        &session,
-                        owner,
-                        subsystem,
-                        surface,
                         Some(if cancelled {
                             ProtocolError::new(
                                 crate::interface::ProtocolErrorKind::Cancelled,
@@ -1074,26 +1051,6 @@ impl CommandHandler for DialogueEngine {
             Ok(CommandResult::accepted(&command))
         })
     }
-}
-fn emit_lifecycle(
-    bus: &EventBus,
-    source: &str,
-    kind: EventKind,
-    status: OperationStatus,
-    turn: &str,
-    causation: &str,
-    session: &str,
-    owner: &str,
-    subsystem: &str,
-    surface: &str,
-    error: Option<ProtocolError>,
-) {
-    let mut event=ObjectEvent::new(new_protocol_id("evt"),source,kind).with_target("ui.frontend").with_correlation(turn).with_causation(causation).with_status(status)
-        .with_payload(serde_json::json!({"session_id":session,"owner":owner,"subsystem":subsystem,"surface_mode":surface}));
-    if let Some(error) = error {
-        event = event.with_error(error);
-    }
-    bus.emit_object(event);
 }
 #[cfg(test)]
 mod tests {

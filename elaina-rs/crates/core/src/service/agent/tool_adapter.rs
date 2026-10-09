@@ -196,15 +196,6 @@ fn command_result_to_tool_text(capability_id: &str, result: CommandResult) -> Re
         .unwrap_or_else(|| result.payload.to_string()))
 }
 
-/// Resolve a tool name to the full `capability.*` ID.
-fn _resolve_tool_name(tool_name: &str) -> String {
-    if tool_name.starts_with("capability.") {
-        tool_name.to_string()
-    } else {
-        format!("capability.{tool_name}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
