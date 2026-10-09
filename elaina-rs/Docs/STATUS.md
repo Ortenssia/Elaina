@@ -36,6 +36,7 @@ This table is the authoritative list. A plan not listed here is historical.
 | Program | Purpose |
 |---|---|
 | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
+| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Reduce redundant code while preserving functionality and critical boundaries. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
 | [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |

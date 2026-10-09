@@ -87,7 +87,7 @@ const fits=()=>{
 function Fixture(){
  const boot=useRuntimeBootstrap({setCharacterState:noop,setLevelDesc:noop,setMascotMood:noop,setRuntimeConfig:noop,setStatusText:noop,setTtsServices:noop,showSystemNotice:noop});current=boot;
  useToolbarRenderSync(boot.loadingVisible);
- const panels=useShellPanelsBinding({...boot,onQuit:()=>commandBus.quitApp(),closePlatform:noop,showPlatform:false,windowReady:true,showWelcomeBubble:opening=>{assert(opening===boot.startupOpening,'Welcome must use the selected cached opening');welcomes++;},onLoadingComplete:()=>completions++});
+ const panels=useShellPanelsBinding({...boot,onQuit:()=>commandBus.quitApp(),windowReady:true,showWelcomeBubble:opening=>{assert(opening===boot.startupOpening,'Welcome must use the selected cached opening');welcomes++;},onLoadingComplete:()=>completions++});
  return <><div data-main-ready={!boot.loadingVisible}>Companion</div><LoadingScreen model={panels.loading.model} actions={panels.loading.actions}/>{!boot.loadingVisible&&<><HeaderBadges isVisible intimacy={10} statusText="ready" micActive={false} buildMark="fixture" isLayoutEditable={false} onToggleLayoutEditable={noop} onResetLayout={noop} preparationSteps={boot.loadingSteps}/><div data-user-bubble><UserSpeechBubble bubbleVisible bubbleText="好吧，晚上好啊"/></div></>}</>;
 
 }

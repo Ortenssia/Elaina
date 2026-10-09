@@ -59,7 +59,6 @@ const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
 
 function MainWindow() {
   const generatedImages = useGeneratedImages();
-  const windowTarget = window.location.hash.replace(/^#/, "") || null;
   const runtime = useRuntimeSnapshot();
   const [skinRenderRevision, setSkinRenderRevision] = useState(0);
   const [companionCaptureSuppressed, setCompanionCaptureSuppressed] = useState(false);
@@ -544,19 +543,11 @@ function MainWindow() {
 
   const shellPanels = useShellPanelsBinding({
     onQuit: windowShell.quitApp,
-    closePlatform: () => {
-      if (windowTarget === "platform") {
-        import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
-      } else {
-        windowShell.closePlatform();
-      }
-    },
     launchMode,
     startupOpening,
     loadingSteps,
     loadingVisible,
     setLoadingVisible,
-    showPlatform,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     windowReady: windowShell.isWindowReady,
     suppressWelcomeBubble: submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,

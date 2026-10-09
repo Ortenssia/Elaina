@@ -168,13 +168,13 @@ function checkReadinessGate() {
     const { useShellPanelsBinding } = load("src/Service/useShellPanelsBinding.ts");
     const calls = []; let completions = 0;
     const props = {
-      closePlatform() {}, onQuit() {}, launchMode: "dev",
+      onQuit() {}, launchMode: "dev",
       loadingSteps: [{ id: "backend", label: "Core", status: "loading" },
         { id: "tts", label: "TTS", status: "loading", background: true },
         { id: "journey", label: "Journey", status: "loading", background: true }],
       loadingVisible: true, windowReady: false,
       setLoadingVisible(value) { props.loadingVisible = value; },
-      showPlatform: false, showWelcomeBubble(value) { calls.push(value); },
+      showWelcomeBubble(value) { calls.push(value); },
       suppressWelcomeBubble: false, onLoadingComplete() { completions++; },
     };
     const render = () => hooks.render(() => useShellPanelsBinding(props));

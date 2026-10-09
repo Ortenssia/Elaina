@@ -705,42 +705,6 @@ fn get_my_label(window: tauri::WebviewWindow) -> String {
     window.label().to_string()
 }
 
-#[tauri::command]
-async fn open_window_cmd(
-    _app: tauri::AppHandle,
-    state: tauri::State<'_, ManagedAppState>,
-    descriptor_json: String,
-) -> Result<(), String> {
-    let descriptor: crate::window_manager::WindowDescriptor =
-        serde_json::from_str(&descriptor_json).map_err(|e| e.to_string())?;
-    let wm = {
-        let lock = state.lock().map_err(|e| e.to_string())?;
-        lock.window_manager.clone()
-    };
-    if let Some(wm) = wm {
-        wm.open_window(descriptor).map_err(|e| e.to_string())
-    } else {
-        Err("Window manager not initialized".to_string())
-    }
-}
-
-#[tauri::command]
-async fn close_window_cmd(
-    _app: tauri::AppHandle,
-    state: tauri::State<'_, ManagedAppState>,
-    id: String,
-) -> Result<(), String> {
-    let wm = {
-        let lock = state.lock().map_err(|e| e.to_string())?;
-        lock.window_manager.clone()
-    };
-    if let Some(wm) = wm {
-        wm.close_window(&id).map_err(|e| e.to_string())
-    } else {
-        Err("Window manager not initialized".to_string())
-    }
-}
-
 /// The application context. `generate_context!` embeds the whole frontend
 /// bundle, so it expands only here; each call returns a fresh context.
 pub fn app_context() -> tauri::Context<tauri::Wry> {
@@ -1059,10 +1023,6 @@ pub fn run() {
             commands::status::get_registered_objects,
             commands::status::get_registered_capabilities,
             commands::status::get_registered_providers,
-            commands::status::list_characters,
-            commands::status::switch_character,
-            open_window_cmd,
-            close_window_cmd,
             get_system_stats,
             memory_release::release_memory,
         ])

@@ -244,10 +244,11 @@ if (JSON.stringify(mainControlsCapability.windows) !== JSON.stringify(["main"])
     .every((permission) => mainControlsCapability.permissions.includes(permission))) {
   violations.push("main window controls require scoped Tauri minimize/maximize permissions");
 }
-if (JSON.stringify(platformControlsCapability.windows) !== JSON.stringify(["platform"])
-  || !["core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized"]
-    .every((permission) => platformControlsCapability.permissions.includes(permission))) {
-  violations.push("Stardust native controls require their own narrowly scoped platform permissions");
+if (JSON.stringify(platformControlsCapability.windows) !== JSON.stringify(["platform", "quick_ask"])
+  || JSON.stringify(platformControlsCapability.permissions) !== JSON.stringify([
+    "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized",
+  ])) {
+  violations.push("Stardust and Quick Ask native controls require exactly their scoped minimize/maximize permissions");
 }
 
 if (

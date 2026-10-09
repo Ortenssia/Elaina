@@ -1,9 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  DialoguePlatformActions,
-  DialoguePlatformModel,
-} from "../UI/DialoguePlatform";
-import type {
   LoadingScreenActions,
   LoadingScreenModel,
 } from "../UI/LoadingScreen";
@@ -11,14 +7,12 @@ import type { BootstrapStep } from "./useRuntimeBootstrap";
 import type { Opening } from "./openingGenerator";
 
 interface UseShellPanelsBindingParams {
-  closePlatform: () => void;
   onQuit: () => void;
   launchMode: "prod" | "dev";
   loadingSteps: BootstrapStep[];
   loadingVisible: boolean;
   startupOpening?: Opening;
   setLoadingVisible: (visible: boolean) => void;
-  showPlatform: boolean;
   showWelcomeBubble: (opening: Opening) => void;
   suppressWelcomeBubble?: boolean;
   windowReady?: boolean;
@@ -26,14 +20,12 @@ interface UseShellPanelsBindingParams {
 }
 
 export const useShellPanelsBinding = ({
-  closePlatform,
   onQuit,
   launchMode,
   loadingSteps,
   loadingVisible,
   startupOpening,
   setLoadingVisible,
-  showPlatform,
   showWelcomeBubble,
   suppressWelcomeBubble = false,
   windowReady = true,
@@ -76,24 +68,10 @@ export const useShellPanelsBinding = ({
     },
   };
 
-  const hash = window.location.hash.replace(/^#/, "");
-  const windowTarget = hash || new URLSearchParams(window.location.search).get("window") || "main";
-
-  const platformModel: DialoguePlatformModel = {
-    show: showPlatform || windowTarget === "platform",
-  };
-  const platformActions: DialoguePlatformActions = {
-    onClose: closePlatform,
-  };
-
   return {
     loading: {
       actions: loadingActions,
       model: loadingModel,
-    },
-    platform: {
-      actions: platformActions,
-      model: platformModel,
     },
   };
 };
