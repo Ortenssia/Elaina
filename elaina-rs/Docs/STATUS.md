@@ -58,9 +58,9 @@ This table is the authoritative list. A plan not listed here is historical.
   open their source), and 0.8.0 polish (backup archives, confirmed empty-target
   restore, optional schedules and retention, shared shortcut status, Quick Ask
   with independent topics and reliable Workbench handoff).
-- **Code ablation**: three passes are complete, including expanded first-party
-  inspection; seven verified batches preserve features and critical boundaries.
-  Results are in the [ablation record](./programs/CODE_ABLATION_PLAN.md).
+- **Code ablation**: four passes are complete; accepted equivalent reductions
+  remove 1684 source lines overall while preserving features and boundaries.
+  See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
 - **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
   primary AI client, including real Coding Hub work, with no open P0/P1 defects.
   No user-confirmed daily-use run has been recorded; 1.0 is not yet accepted.

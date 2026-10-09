@@ -128,7 +128,7 @@ const TEST_ONLY_MATCHES = [
   ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 120, "runtime: Arc<crate::runtime::AppRuntime>,"],
   ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 136, "let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root("],
   ["engine-direct-infra", "engine/activity/effects.rs", 145, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
-  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 23, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
+  ["engine-direct-infra", "engine/activity/test_cartridges.rs", 13, "use crate::infra::database::postgres_activity::PostgresActivityRepository;"],
   ["engine-raw-external-io", "engine/life/mod.rs", 920, 'std::fs::create_dir_all(&path).expect("create test dir");'],
   ["engine-raw-external-io", "engine/life/mod.rs", 981, "std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();"],
   ["engine-raw-external-io", "engine/life/mod.rs", 983, "std::fs::write(&state_path, future).unwrap();"],

@@ -653,6 +653,17 @@ export default function CompanionStage(props: CompanionStageProps) {
   }, []);
   useRegisterHitRegion("camera_preview", cameraOpen, getCameraRegions);
 
+  const draggableProps = (id: string, label: string) => ({
+    id,
+    label,
+    baseRect: baseRects[id],
+    offset: visibleOffsets[id] || { x: 0, y: 0 },
+    isEditable: isLayoutEditable,
+    onOffsetChange: handleOffsetChange,
+    coordinateScale: sceneScale,
+    className: "z-50",
+  });
+
   return companionCaptureSuppressed ? null : (
     <InteractiveSurface
       regionId="companion_window"
@@ -704,14 +715,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           transform: `translate(${scenePosition.x}px, ${scenePosition.y}px) scale(${sceneScale})`, transformOrigin: "right bottom" }}>
       {!mascotOnlyCapture && (
       <DraggableWrapper
-        id="badges"
-        baseRect={baseRects.badges}
-        isEditable={isLayoutEditable}
-        offset={visibleOffsets.badges || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
-        className="z-50"
-        label="顶部徽章"
+        {...draggableProps("badges", "顶部徽章")}
         activeInteraction={isControlsVisible || preparationSteps?.some(step => step.status !== "done")}
         interactionQuery=".pointer-events-auto"
       >
@@ -733,15 +737,8 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       {!mascotOnlyCapture && (
         <DraggableWrapper
-          id="bubble"
-          baseRect={baseRects.bubble}
-          isEditable={isLayoutEditable}
-          offset={visibleOffsets.bubble || { x: 0, y: 0 }}
-          onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
-          className="z-50"
+          {...draggableProps("bubble", "魔女气泡")}
           activeInteraction={bubbleVisible}
-          label="魔女气泡"
         >
           <SpeechBubble
             bubbleVisible={bubbleVisible || isLayoutEditable}
@@ -757,15 +754,8 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       {!mascotOnlyCapture && (
       <DraggableWrapper
-        id="userBubble"
-        baseRect={baseRects.userBubble}
-        isEditable={isLayoutEditable}
-        offset={visibleOffsets.userBubble || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
-        className="z-50"
+        {...draggableProps("userBubble", "用户气泡")}
         activeInteraction={userBubbleVisible}
-        label="用户气泡"
       >
         <UserSpeechBubble 
           bubbleVisible={userBubbleVisible || isLayoutEditable}
@@ -781,15 +771,10 @@ export default function CompanionStage(props: CompanionStageProps) {
       ) : null}
 
       <DraggableWrapper
-          id="mascot"
-          baseRect={baseRects.mascot}
+          {...draggableProps("mascot", "看板娘")}
           isEditable={false}
-          offset={visibleOffsets.mascot || { x: 0, y: 0 }}
-          onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
           className="z-10"
           activeInteraction={false}
-          label="看板娘"
         >
           <div className="relative w-full h-full" data-no-drag title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，进入布局模式后可缩放"}>
             <MascotCanvas
@@ -836,14 +821,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       {!mascotOnlyCapture && (
       <DraggableWrapper
-        id="chatPanel"
-        baseRect={baseRects.chatPanel}
-        isEditable={isLayoutEditable}
-        offset={visibleOffsets.chatPanel || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
-        className="z-50"
-        label="输入框"
+        {...draggableProps("chatPanel", "输入框")}
         activeInteraction={keyboardOpen}
       >
         <ChatPanel
@@ -863,14 +841,7 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       {!mascotOnlyCapture && (
       <DraggableWrapper
-        id="controlBar"
-        baseRect={baseRects.controlBar}
-        isEditable={isLayoutEditable}
-        offset={visibleOffsets.controlBar || { x: 0, y: 0 }}
-        onOffsetChange={handleOffsetChange}
-        coordinateScale={sceneScale}
-        className="z-50"
-        label="控制栏"
+        {...draggableProps("controlBar", "控制栏")}
         activeInteraction={isControlsVisible}
       >
         <ControlBar

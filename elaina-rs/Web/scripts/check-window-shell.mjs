@@ -225,7 +225,8 @@ if (/<WindowControls/.test(files.app)
   || !/<WindowControls onQuit=\{onQuit\}/.test(files.controlBar)
   || /InteractiveSurface|className="fixed/.test(files.windowControls)
   || !/inert=\{!isControlsVisible\}/.test(files.controlBar)
-  || !/id="controlBar"[\s\S]*?activeInteraction=\{isControlsVisible\}/.test(files.stage)) {
+  || !/const draggableProps = \(id: string, label: string\) => \(\{\s*id,/.test(files.stage)
+  || !/<DraggableWrapper\s+\{\.\.\.draggableProps\("controlBar", "控制栏"\)\}\s+activeInteraction=\{isControlsVisible\}/.test(files.stage)) {
   violations.push("window controls must share ControlBar visibility and native hit-region ownership");
 }
 

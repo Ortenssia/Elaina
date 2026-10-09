@@ -27,7 +27,7 @@
     "check:provider-setup": "node scripts/check-provider-setup.mjs",
     "check:media-routing": "node scripts/check-media-provider-routing.mjs",
     "check:lumos": "node scripts/check-offline-journey.mjs && node scripts/check-voice-runtime-mode.mjs",
-    "check:lumos-ui": "node scripts/check-companion-window.mjs && node scripts/check-companion-paragraphs.mjs && node scripts/check-companion-shortcuts.mjs && node scripts/check-emotion-decoration.mjs && node scripts/check-window-controls-ui.mjs && node scripts/check-loading-readiness.mjs && node scripts/check-journey-reminder.mjs && node scripts/check-offline-journey-ui.mjs && node scripts/check-lumos-handbook-ui.mjs && node scripts/check-image-generation-ui.mjs && node scripts/check-settings-budgets.mjs && node scripts/check-tts-selection.mjs && node scripts/check-tts-export.mjs",
+    "check:lumos-ui": "node scripts/check-companion-window.mjs && node scripts/check-companion-paragraphs.mjs && node scripts/check-companion-shortcuts.mjs && node scripts/check-emotion-decoration.mjs && node scripts/check-window-controls-ui.mjs && node scripts/check-loading-readiness.mjs && node scripts/check-journey-reminder.mjs && node scripts/check-offline-journey-ui.mjs && node scripts/check-lumos-handbook-ui.mjs && node scripts/check-image-generation-ui.mjs && node scripts/check-settings-budgets.mjs && node scripts/check-tts-selection.mjs && node scripts/check-tts-export.mjs && node scripts/check-settings-appearance.mjs",
     "check:knip": "knip",
     "smoke:readiness": "cargo run -p elaina-core --bin readiness_smoke",
     "smoke:tts-provider": "cargo run -p elaina-core --bin tts_provider_smoke --",

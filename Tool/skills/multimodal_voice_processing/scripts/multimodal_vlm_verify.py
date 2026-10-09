@@ -8,7 +8,6 @@ to compare a cropped face frame with a reference image of Elaina to verify ident
 import os
 import sys
 import json
-import base64
 import argparse
 from pathlib import Path
 import requests
@@ -19,23 +18,10 @@ if sys.platform.startswith("win"):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 
-def load_env_file():
-    """Manually parse .env file to avoid external package dependencies."""
-    curr = Path(__file__).resolve().parent
-    for _ in range(6):
-        env_path = curr / ".env"
-        if env_path.exists():
-            with open(env_path, 'r', encoding='utf-8') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if "=" in line:
-                        k, v = line.split("=", 1)
-                        v = v.strip().strip('"').strip("'")
-                        os.environ[k.strip()] = v
-            break
-        curr = curr.parent
+if __package__:
+    from ._multimodal_common import load_env_file, extract_json_payload, encode_image_base64
+else:
+    from _multimodal_common import load_env_file, extract_json_payload, encode_image_base64
 
 
 # Load environment configuration
@@ -45,36 +31,6 @@ load_env_file()
 DEFAULT_BASE_URL = os.environ.get("MULTIMODELAPI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
 DEFAULT_API_KEY = os.environ.get("MULTIMODELAPI_API_KEY", "")
 DEFAULT_MODEL = "qwen3.5-omni-plus-2026-03-15"
-
-
-def encode_image_base64(image_path: Path) -> str:
-    """Encode local image file to base64 string."""
-    with open(image_path, "rb") as image_file:
-        encoded = base64.b64encode(image_file.read()).decode('utf-8')
-    # Guess mime type based on extension
-    ext = image_path.suffix.lower().replace(".", "")
-    mime = "image/jpeg" if ext in ["jpg", "jpeg"] else f"image/{ext}"
-    return f"data:{mime};base64,{encoded}"
-
-
-def extract_json_payload(text: str) -> dict:
-    """Robustly extract and parse JSON from LLM/VLM text response."""
-    text = text.strip()
-    try:
-        return json.loads(text)
-    except Exception:
-        pass
-        
-    start = text.find('{')
-    end = text.rfind('}')
-    if start != -1 and end != -1 and end > start:
-        json_str = text[start:end+1]
-        try:
-            return json.loads(json_str)
-        except Exception:
-            pass
-            
-    raise ValueError(f"Failed to find valid JSON block in content: {text[:100]}...")
 
 
 def query_vlm_compare(target_img_path: Path, ref_img_path: Path, api_url: str, api_key: str, model: str) -> dict:

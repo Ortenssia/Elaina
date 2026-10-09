@@ -1,14 +1,4 @@
-//! Hidden development/test cartridges for the V6.0 consistency gate.
-//!
-//! These cartridges are NOT exported from the public module. They exist
-//! only for internal testing and are hidden from the normal game lobby.
-//!
-//! Test cartridges:
-//! - `CounterCartridge`: sequential turn tracking with counter state
-//! - `SimultaneousCartridge`: simultaneous sealed submission test
-//! - `EffectsCartridge`: produces effect requests for testing
-//! - `GodCartridge`: handles GOD command interpretation
-//! - `FaultCartridge`: triggers fault states for recovery testing
+//! Internal effect cartridge and executable lifecycle fixture.
 
 #![cfg(test)]
 
@@ -21,142 +11,7 @@ use crate::domain::activity::{
 };
 use crate::engine::activity::{ProcessActionResult, SeededRandomProvider};
 use crate::infra::database::postgres_activity::PostgresActivityRepository;
-use crate::interface::{ActivityStore, BranchRecord};
-
-// ── CounterCartridge ──────────────────────────────────────────────
-
-/// Simple counter-based cartridge for sequential turn testing.
-pub struct CounterCartridge {
-    pub start_value: i64,
-    pub num_participants: usize,
-}
-
-impl CounterCartridge {
-    pub fn new(num_participants: usize) -> Self {
-        Self {
-            start_value: 0,
-            num_participants,
-        }
-    }
-}
-
-impl Cartridge for CounterCartridge {
-    fn cartridge_id(&self) -> CartridgeId {
-        CartridgeId::new("test.counter")
-    }
-    fn ruleset_version(&self) -> crate::domain::activity::RulesetVersion {
-        crate::domain::activity::RulesetVersion::new("1.0.0")
-    }
-    fn state_schema_version(&self) -> crate::domain::activity::StateSchemaVersion {
-        crate::domain::activity::StateSchemaVersion::new("1.0.0")
-    }
-    fn initial_state(&self) -> StateEnvelope {
-        StateEnvelope::new(
-            "test.counter",
-            serde_json::json!({
-                "counter": self.start_value,
-                "events": [],
-                "participants_acted": 0,
-            }),
-        )
-    }
-    fn action_schemas(&self) -> Vec<ActionSchema> {
-        vec![
-            ActionSchema::new(
-                "increment",
-                "Increment the counter",
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "amount": { "type": "integer" }
-                    }
-                }),
-            ),
-            ActionSchema::new(
-                "decrement",
-                "Decrement the counter",
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "amount": { "type": "integer" }
-                    }
-                }),
-            ),
-            ActionSchema::new(
-                "reset",
-                "Reset the counter to zero",
-                serde_json::json!({
-                    "type": "object"
-                }),
-            ),
-        ]
-    }
-    fn membership_policy(&self) -> MembershipPolicy {
-        MembershipPolicy::FixedAfterStart
-    }
-    fn action_windows(&self) -> Vec<ActionWindow> {
-        // One sequential window for all participants
-        let participants: Vec<ParticipantId> = (0..self.num_participants)
-            .map(|i| ParticipantId::new(format!("player_{}", i)))
-            .collect();
-        vec![ActionWindow::new(
-            "main",
-            WindowMode::Sequential,
-            participants,
-            vec!["increment".into(), "decrement".into(), "reset".into()],
-        )]
-    }
-    fn validate_action(&self, input: &TransitionInput) -> Result<(), String> {
-        let schema_id = &input.action.intent.schema_id;
-        match schema_id.as_str() {
-            "increment" | "decrement" | "reset" => Ok(()),
-            other => Err(format!("Unknown schema: {other}")),
-        }
-    }
-    fn apply(&self, input: TransitionInput) -> TransitionOutput {
-        let schema_id = &input.action.intent.schema_id;
-        let current = input.state.payload["counter"].as_i64().unwrap_or(0);
-
-        let new_counter = match schema_id.as_str() {
-            "increment" => {
-                let amount = input
-                    .action
-                    .intent
-                    .payload
-                    .get("amount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(1);
-                current + amount
-            }
-            "decrement" => {
-                let amount = input
-                    .action
-                    .intent
-                    .payload
-                    .get("amount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(1);
-                current - amount
-            }
-            "reset" => 0,
-            _ => current,
-        };
-
-        let new_state = StateEnvelope::new(
-            "test.counter",
-            serde_json::json!({
-                "counter": new_counter,
-                "events": [],
-            }),
-        );
-
-        // Close window so engine re-initializes from cartridge
-        TransitionOutput::new(new_state).with_window_changes(vec![
-            ActionWindowChange::new("main", WindowChangeKind::Close),
-            ActionWindowChange::new("main", WindowChangeKind::Open),
-        ])
-    }
-}
+use crate::interface::ActivityStore;
 
 // ── EffectsCartridge ──────────────────────────────────────────────
 
@@ -272,47 +127,6 @@ impl Cartridge for EffectsCartridge {
     }
 }
 
-// ── Fixtures ──────────────────────────────────────────────────────
-
-// ── Consistency tests ────────────────────────────────────────────
-
-/// Run a full consistency test: create engine, process actions, verify state.
-fn run_consistency_test(
-    cartridge: Box<dyn Cartridge>,
-    instance_id: &str,
-    actions: Vec<ActionIntent>,
-    expected_final_state: serde_json::Value,
-) {
-    let store: Arc<dyn ActivityStore> =
-        Arc::new(PostgresActivityRepository::new_for_tests().expect("PostgreSQL test store"));
-    let random: Arc<SeededRandomProvider> = Arc::new(SeededRandomProvider::new(42));
-
-    let mut engine = {
-        let s = crate::engine::activity::ActivityService::new(store.clone(), random.clone());
-        let e = s.create_activity(instance_id, cartridge).expect("create");
-        e.transition_lifecycle("running").expect("transition");
-        e
-    };
-
-    for intent in &actions {
-        let result = engine.process_action(intent.clone()).expect("process");
-        match result {
-            ProcessActionResult::Accepted { .. } => {}
-            ProcessActionResult::Rejected { reason } => panic!("Action rejected: {}", reason),
-            ProcessActionResult::InvalidWindow { reason } => panic!("Invalid window: {}", reason),
-            ProcessActionResult::Duplicate { .. } => {} // ok
-        }
-    }
-
-    // Replay from beginning and verify state
-    let replayed = engine.replay_from(0).expect("replay");
-    assert_eq!(
-        replayed.payload, expected_final_state,
-        "State mismatch after replay for {}",
-        instance_id
-    );
-}
-
 #[test]
 fn consistency_effects_cartridge_requests_effects() {
     let store: Arc<dyn ActivityStore> =
@@ -344,18 +158,4 @@ fn consistency_effects_cartridge_requests_effects() {
     let pending = store.get_pending_effects("consistency_effects").unwrap();
     assert!(!pending.is_empty(), "Expected at least one pending effect");
     assert_eq!(pending[0].capability, "llm.narration");
-}
-
-/// Deterministic fixture data for consistency tests.
-pub mod fixtures {
-    use crate::domain::activity::{ActionIntent, ParticipantId};
-
-    /// Create a standard test action intent.
-    pub fn increment(player: &str, amount: i64) -> ActionIntent {
-        ActionIntent::new(
-            "increment",
-            ParticipantId::new(player),
-            serde_json::json!({"amount": amount}),
-        )
-    }
 }

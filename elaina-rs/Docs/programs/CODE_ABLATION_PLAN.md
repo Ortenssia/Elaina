@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: three passes complete (2026-10-09); all seven batches are verified.
+Status: four passes completed (2026-10-09); batches 1-8 are verified.
 
 ## Scope And Contract
 
@@ -625,3 +625,119 @@ Across all three passes, tracked source is **1598 lines smaller** than `8b341b3`
 1667 fewer application lines, 259 retired script lines and 328 additional test/
 acceptance lines. These are accepted equivalent reductions, not an exhaustion
 claim about the remaining codebase.
+
+## Fourth Pass: Remaining First-Party Duplication
+
+Baseline: `341690c`, clean `main` synchronized with `origin/main`.
+Scope: continue the requested reduction across first-party application code
+and tools, preserving existing features and all critical boundaries. Inspect
+new Web/service/runtime areas and supporting tool pipelines; do not repeat
+previously rejected consolidations without new equivalence evidence.
+Affected surfaces during inventory: this record and STATUS. Record exact files
+and executable verification before implementing an accepted coherent batch.
+Implementation: use structural graph exploration, caller analysis and literal
+clone evidence; prefer meaningful repeated assembly or unused internal layers.
+Avoid formatting compression, generic frameworks and deletion of manual entry
+points based only on a lack of callers. Preserve every reachable test assertion.
+Path/OS compatibility: retain runtime roots and explicit platform adapters.
+Verification: use isolated fixtures and relevant existing executable suites,
+build the affected layer, run boundary/workspace gates and independently review
+equivalence and production/test counts. Deploy and smoke the exact Startup
+debug artifact after application changes, without foreground interaction.
+Rollback/follow-up: finish, record, commit and push each accepted batch before
+starting the next. Retain uncertain candidates and document remaining risks.
+
+### Batch 8: Local UI And Tool Helpers
+
+Status: completed (2026-10-09).
+Scope: share five appearance-slider renderings and repeated companion wrapper
+properties within their current modules. Share identical environment loading,
+JSON extraction, image encoding and dialogue prompts among four voice-tool
+scripts, retaining original helper names and script entry points. Remove only
+uncalled Counter/consistency/intent fixtures from the internal activity test
+cartridges; preserve the live Effects fixture and its registered test.
+Affected surfaces:
+- `Web/src/UI/Settings/SettingsTabAppearance.tsx`,
+  `Web/src/UI/CompanionStage.tsx`, `Web/package.json`,
+  `Web/scripts/check-settings-appearance.mjs` (new), and
+  `Web/scripts/check-companion-window.mjs`.
+- `Tool/skills/multimodal_voice_processing/scripts/{context_llm_filter,
+  multimodal_vlm_verify,precision_diarization_pipeline,run_multimodal_pipeline}.py`,
+  new sibling `_multimodal_common.py`, and new
+  `Tool/skills/multimodal_voice_processing/tests/test_multimodal_common.py`.
+- `crates/core/src/engine/activity/test_cartridges.rs` and its retained exact
+  test-import location in `Web/scripts/check-core-boundaries.mjs`.
+Equivalence: preserve slider labels/ranges/defaults/patch keys/provider visibility
+and loading/saving behavior, including the editable GPT style-weight control.
+Keep all companion child ordering, per-item interaction conditions and explicit
+mascot edit/layer overrides. Tool helper bodies and prompt bytes must match the
+originals; preserve environment search depth/precedence, explicit loading time,
+JSON recovery and errors, supported direct/package imports, HTTP/retry/TLS and
+failure policy. Never import a real model or read live credentials in fixtures.
+Path/OS compatibility: keep helpers beside callers so environment discovery
+starts in the same directory; use runtime file paths and stdlib only. Keep
+Windows stream handling and platform adapters unchanged.
+Implementation: small local UI helpers; one side-effect-free Python module with
+aliases for legacy names; remove compiler- and reference-proven dead test-only
+items. Do not remove production CounterCartridge or any registered test.
+Verification: full Web build; new rendered appearance fixture plus extended
+companion-window and existing autosave checks. Python unittest covers standalone
+helper behavior, baseline prompt equality, caller wiring, direct/package import
+and loopback provider response/error behavior; optional dependency shims are
+test-only and do not establish GPU/audio pipeline acceptance. Compare complete
+Core test inventories, run isolated Core regression, workspace all-target check,
+boundary gate/self-test, docs/release gates and independent source/test counts.
+Real-run/Startup: deploy rebuilt Windows debug with `-NoRestart`; run exact
+Startup Quick Ask/shortcut/reliability smokes and compare the deployed hash.
+Rollback/follow-up: restore any group that fails equivalence; retain differing
+HTTP policies and other candidates. Record fixture limitations, then commit/push
+this completed batch before beginning another.
+
+Verification adjustment: `Web/scripts/check-window-shell.mjs` recognizes the
+old inline controlBar ID. Migrate that exact assertion to the local property
+factory call while retaining the `isControlsVisible` condition and checking
+the factory's ID forwarding. Preserve all other window-shell checks and rerun
+the complete Web build and companion executable fixture.
+
+### Batch 8 Result
+
+- Changed: shared appearance slider and companion wrapper assembly, extracted
+  four identical voice-tool helpers and removed unused activity test fixtures.
+- Size: 259 fewer production lines; 173 additional test/acceptance lines;
+  source is 86 lines smaller overall. Every registered Core test is retained.
+- Verified: `cargo check --workspace --all-targets --offline` and
+  `npm --prefix Web run build` passed. Isolated Core regression passed 756 tests,
+  with 29 existing ignored cases and the same two real-bootstrap exclusions;
+  the complete 787-test inventory is identical to the baseline.
+- Python unittest passed all nine cases, including direct/package entry points
+  and loopback HTTP responses. Rendered appearance/companion fixtures, autosave,
+  boundary gate/self-test, docs/release gates and independent review passed.
+- Real-run: `scripts/deploy-debug.ps1 -NoRestart` rebuilt Windows debug; exact
+  Startup Quick Ask, shortcut and reliability smokes exited 0 with `ok: true`.
+  Startup sync result: deployed; source and deployment SHA-256 match.
+- Problems: updated the exact window-shell assembly assertion and one shifted
+  test-import exemption. Restricted Python temporary-file/socket attempts failed;
+  the unrestricted isolated run passed without changing production behavior.
+- Remaining risks: fixtures use optional-dependency shims and native API mocks;
+  GPU/audio pipelines, physical desktop behavior and live-provider quality were
+  not exercised. Existing unrelated build warnings remain.
+- Evidence: `target/code-ablation/batch8-*` holds semantic comparisons, counts,
+  inventories, build/test logs and exact-artifact deployment/smoke results.
+- Commit: `refactor: share local UI and voice-tool helpers`.
+
+### Fourth-Pass Reduction
+
+Compared with `341690c`, source adds 560 lines and removes 646:
+**86 fewer source lines overall**, excluding documentation and generated data.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -259 |
+| Tests and acceptance infrastructure | +173 |
+| Total | -86 |
+
+Independent review confirmed unchanged tool helper bodies/prompt bytes,
+preserved live activity fixture/test bodies and the original UI behavior guards.
+Across all four passes, source is **1684 lines smaller** than `8b341b3`.
+Remaining candidates with differing transport, persistence or ownership behavior
+remain separate; this result does not claim the codebase has no further waste.
