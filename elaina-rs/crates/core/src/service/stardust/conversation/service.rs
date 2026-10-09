@@ -752,71 +752,92 @@ mod tests {
     }
     #[tokio::test]
     async fn cancelled_custom_provider_reply_cannot_start_room_history_write() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let cancel = Arc::new(AtomicBool::new(false));
-        let provider_cancel = cancel.clone();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 8192];
-            loop {
-                let count = socket.read(&mut buffer).await.unwrap();
-                assert!(count > 0);
-                bytes.extend_from_slice(&buffer[..count]);
-                let Some(split) = bytes.windows(4).position(|v| v == b"\r\n\r\n") else {
-                    continue;
+        for schema in [None, Some(serde_json::json!({"type":"object"}))] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+            let cancel = Arc::new(AtomicBool::new(false));
+            let provider_cancel = cancel.clone();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let mut buffer = [0; 8192];
+                let request = loop {
+                    let count = socket.read(&mut buffer).await.unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&buffer[..count]);
+                    let Some(split) = bytes.windows(4).position(|v| v == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&bytes[..split]).to_lowercase();
+                    let length = headers
+                        .lines()
+                        .find_map(|v| v.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse::<usize>()
+                        .unwrap();
+                    if bytes.len() >= split + 4 + length {
+                        break serde_json::from_slice::<serde_json::Value>(
+                            &bytes[split + 4..split + 4 + length],
+                        )
+                        .unwrap();
+                    }
                 };
-                let headers = String::from_utf8_lossy(&bytes[..split]).to_lowercase();
-                let length = headers
-                    .lines()
-                    .find_map(|v| v.strip_prefix("content-length: "))
-                    .unwrap()
-                    .trim()
-                    .parse::<usize>()
-                    .unwrap();
-                if bytes.len() >= split + 4 + length {
-                    break;
+                // Cancellation happens after the provider request, before its reply can start a write.
+                provider_cancel.store(true, Ordering::SeqCst);
+                let body =
+                    serde_json::json!({"choices":[{"message":{"content":"room fixture reply"}}]})
+                        .to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                request
+            });
+            let provider = ProviderConfig {
+                base_url,
+                api_key: "local-only".into(),
+                timeout_seconds: 3,
+                max_tokens: 1024,
+                temperature: 0.5,
+                api_type: Default::default(),
+                model_parameters: Default::default(),
+            };
+            let settings = settings(provider);
+            let history = Arc::new(RoomProbe(std::sync::atomic::AtomicUsize::new(0)));
+            let service = ConversationService::new(
+                Arc::new(move || settings.clone()),
+                String::new(),
+                Arc::new(JsonConversationStore::in_memory()),
+            )
+            .with_room_history(history.clone());
+            let result = service
+                .chat_custom_owned(
+                    "",
+                    "",
+                    "room prompt",
+                    &[serde_json::json!({"role":"user","content":"context"})],
+                    schema.as_ref(),
+                    Some("room"),
+                    Some("participant"),
+                    cancel,
+                )
+                .await;
+            let request = server.await.unwrap();
+            assert_eq!(request["max_tokens"], 1024);
+            match schema {
+                Some(schema) => {
+                    assert_eq!(request["tools"][0]["function"]["parameters"], schema);
+                    assert_eq!(
+                        request["tool_choice"]["function"]["name"],
+                        "submit_structured_response"
+                    );
+                }
+                None => {
+                    assert!(request.get("tools").is_none());
+                    assert!(request.get("tool_choice").is_none());
                 }
             }
-            // Cancellation happens after the provider request, before its reply can start a write.
-            provider_cancel.store(true, Ordering::SeqCst);
-            let body =
-                serde_json::json!({"choices":[{"message":{"content":"room fixture reply"}}]})
-                    .to_string();
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-        });
-        let provider = ProviderConfig {
-            base_url,
-            api_key: "local-only".into(),
-            timeout_seconds: 3,
-            max_tokens: 1024,
-            temperature: 0.5,
-            api_type: Default::default(),
-            model_parameters: Default::default(),
-        };
-        let settings = settings(provider);
-        let history = Arc::new(RoomProbe(std::sync::atomic::AtomicUsize::new(0)));
-        let service = ConversationService::new(
-            Arc::new(move || settings.clone()),
-            String::new(),
-            Arc::new(JsonConversationStore::in_memory()),
-        )
-        .with_room_history(history.clone());
-        let result = service
-            .chat_custom_owned(
-                "",
-                "",
-                "room prompt",
-                &[serde_json::json!({"role":"user","content":"context"})],
-                None,
-                Some("room"),
-                Some("participant"),
-                cancel,
-            )
-            .await;
-        server.await.unwrap();
-        assert!(result.is_err());
-        assert_eq!(history.0.load(Ordering::SeqCst), 0);
+            assert!(result.is_err());
+            assert_eq!(history.0.load(Ordering::SeqCst), 0);
+        }
     }
+
 }

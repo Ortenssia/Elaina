@@ -2069,6 +2069,7 @@ struct DesktopCaptureProbe {
     metadata: ObjectMetadata,
     descriptor: CapabilityDescriptor,
     seen_payload: Mutex<Option<Value>>,
+    fail: Mutex<bool>,
 }
 
 impl DesktopCaptureProbe {
@@ -2098,6 +2099,7 @@ impl DesktopCaptureProbe {
                 }),
             },
             seen_payload: Mutex::new(None),
+            fail: Mutex::new(false),
         }
     }
 
@@ -2120,6 +2122,9 @@ impl Capability for DesktopCaptureProbe {
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
         Box::pin(async move {
             *self.seen_payload.lock().unwrap() = Some(input.payload.clone());
+            if *self.fail.lock().unwrap() {
+                return Err(AppError::Other("capture probe failed".into()));
+            }
             Ok(CapabilityOutput {
                 payload: serde_json::json!({ "path": "<test-capture>/desktop.png" }),
                 artifacts: Vec::new(),
@@ -2157,6 +2162,7 @@ async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
     assert_eq!(value["granted"], true);
     assert!(runtime.proactive_visual_roast_grant_active());
 
+    let mut events = runtime.event_bus.subscribe();
     // Capture now succeeds and the origin tag reaches the probe payload.
     let result = runtime
         .dispatch_proactive_visual_roast_capture()
@@ -2166,6 +2172,84 @@ async fn proactive_visual_roast_capture_allowed_with_scoped_grant() {
     let seen = probe.seen_payload().expect("probe ran");
     assert_eq!(seen["origin"], PROACTIVE_ORIGIN);
     assert_eq!(seen["automatic"], true);
+
+    *probe.fail.lock().unwrap() = true;
+    let error = runtime
+        .dispatch(
+            AppCommand::new(
+                "cmd_capture_failed",
+                PROACTIVE_SOURCE,
+                PROACTIVE_TARGET,
+                CommandKind::DesktopCapture,
+            )
+            .with_correlation("capture_test")
+            .with_payload(serde_json::json!({
+                "origin": PROACTIVE_ORIGIN, "automatic": true,
+            })),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AppError::Other(ref message) if message == "capture probe failed"));
+    let lifecycle: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::Object(event) if event.payload["capability_id"] == PROACTIVE_TARGET => {
+                Some(event)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycle.len(), 4);
+    let ids: std::collections::HashSet<_> = lifecycle.iter().map(|event| &event.id).collect();
+    assert_eq!(ids.len(), 4, "every lifecycle event has its own identity");
+    let expected = [
+        (
+            OperationStatus::Started,
+            "capability_started",
+            result.command_id.as_str(),
+            "",
+        ),
+        (
+            OperationStatus::Finished,
+            "capability_finished",
+            result.command_id.as_str(),
+            "",
+        ),
+        (
+            OperationStatus::Started,
+            "capability_started",
+            "cmd_capture_failed",
+            "capture_test",
+        ),
+        (
+            OperationStatus::Failed,
+            "capability_failed",
+            "cmd_capture_failed",
+            "capture_test",
+        ),
+    ];
+    for (event, (status, name, command_id, correlation)) in lifecycle.iter().zip(expected) {
+        assert!(event.id.starts_with("evt_cap"));
+        assert_eq!(event.source, "runtime.elaina");
+        assert_eq!(event.target.as_deref(), Some(PROACTIVE_TARGET));
+        assert_eq!(event.kind, EventKind::OutputDelta);
+        assert_eq!(event.status, Some(status));
+        assert_eq!(event.causation_id.as_deref(), Some(command_id));
+        assert_eq!(event.correlation_id.as_deref(), Some(correlation));
+        assert_eq!(
+            event.payload,
+            serde_json::json!({"capability_id": PROACTIVE_TARGET, "event": name})
+        );
+    }
+    assert!(lifecycle[..3].iter().all(|event| event.error.is_none()));
+    let failure = lifecycle[3]
+        .error
+        .as_ref()
+        .expect("failed event carries the error");
+    assert_eq!(failure.kind, ProtocolErrorKind::Internal);
+    assert_eq!(failure.code, "internal.error");
+    assert_eq!(failure.message, "capture probe failed");
+    assert!(!failure.retryable);
+    assert!(failure.details.is_null());
 }
 
 #[tokio::test]
@@ -2338,6 +2422,26 @@ async fn rejected_lumos_turn_restores_pending_cue_and_retired_payload_never_disp
         runtime.life_state_snapshot().unwrap()["relationship"],
         before["relationship"]
     );
+    for turn_id in [None, Some(""), Some(" padded"), Some("非ASCII")] {
+        let timeout = AppCommand::new(
+            "cmd_invalid_timeout",
+            "ui.frontend",
+            "engine.dialogue",
+            CommandKind::DialogueInterrupt,
+        )
+        .with_payload(serde_json::json!({
+            "kind": "turn_timeout", "turn_id": turn_id, "speech_id": "invalid id",
+        }));
+        assert!(
+            matches!(runtime.dispatch(timeout).await.unwrap_err(), AppError::Parse(message)
+            if message == "turn_timeout requires a canonical target turn_id")
+        );
+    }
+    assert_eq!(
+        runtime.life_state_snapshot().unwrap()["relationship"],
+        before["relationship"]
+    );
+    assert_eq!(probe.seen.lock().unwrap().len(), 1);
     drop(runtime);
     let _ = std::fs::remove_dir_all(root);
 }

@@ -1,9 +1,33 @@
-use crate::{window_manager::WindowDescriptor, ManagedAppState};
+use crate::{
+    window_manager::{WindowDescriptor, WindowManager},
+    ManagedAppState,
+};
 use elaina_core::interface::{
     new_protocol_id, AppCommand, CommandKind, CommandResult, EventKind, ObjectEvent,
     OperationStatus, ProtocolError, ProtocolErrorKind, RenderState,
 };
+use std::sync::Arc;
 use tauri::Manager;
+
+fn window_manager(state: &ManagedAppState) -> Result<Arc<WindowManager>, ProtocolError> {
+    let manager = {
+        let state = state.lock().map_err(|error| {
+            ProtocolError::new(
+                ProtocolErrorKind::Internal,
+                "window.lock_poisoned",
+                format!("Lock poisoned: {error}"),
+            )
+        })?;
+        state.window_manager.clone()
+    };
+    manager.ok_or_else(|| {
+        ProtocolError::new(
+            ProtocolErrorKind::Internal,
+            "window.manager_missing",
+            "Window manager not initialized".to_string(),
+        )
+    })
+}
 
 pub async fn dispatch_window_command(
     app: &tauri::AppHandle,
@@ -36,30 +60,9 @@ pub async fn dispatch_window_command(
                 Err(error) => return Some(CommandResult::failed(&command, error)),
             };
             let window_id = descriptor.id.clone();
-            let wm = {
-                match app.state::<ManagedAppState>().lock() {
-                    Ok(state) => state.window_manager.clone(),
-                    Err(error) => {
-                        return Some(CommandResult::failed(
-                            &command,
-                            ProtocolError::new(
-                                ProtocolErrorKind::Internal,
-                                "window.lock_poisoned",
-                                format!("Lock poisoned: {error}"),
-                            ),
-                        ));
-                    }
-                }
-            };
-            let Some(wm) = wm else {
-                return Some(CommandResult::failed(
-                    &command,
-                    ProtocolError::new(
-                        ProtocolErrorKind::Internal,
-                        "window.manager_missing",
-                        "Window manager not initialized".to_string(),
-                    ),
-                ));
+            let wm = match window_manager(app.state::<ManagedAppState>().inner()) {
+                Ok(manager) => manager,
+                Err(error) => return Some(CommandResult::failed(&command, error)),
             };
             // Browser replacement waits for native destruction of its prior
             // same-label window; keep that existing wait off the desktop loop.
@@ -98,30 +101,9 @@ pub async fn dispatch_window_command(
                     ),
                 ));
             }
-            let wm = {
-                match app.state::<ManagedAppState>().lock() {
-                    Ok(state) => state.window_manager.clone(),
-                    Err(error) => {
-                        return Some(CommandResult::failed(
-                            &command,
-                            ProtocolError::new(
-                                ProtocolErrorKind::Internal,
-                                "window.lock_poisoned",
-                                format!("Lock poisoned: {error}"),
-                            ),
-                        ));
-                    }
-                }
-            };
-            let Some(wm) = wm else {
-                return Some(CommandResult::failed(
-                    &command,
-                    ProtocolError::new(
-                        ProtocolErrorKind::Internal,
-                        "window.manager_missing",
-                        "Window manager not initialized".to_string(),
-                    ),
-                ));
+            let wm = match window_manager(app.state::<ManagedAppState>().inner()) {
+                Ok(manager) => manager,
+                Err(error) => return Some(CommandResult::failed(&command, error)),
             };
             let close_id = id.clone();
             match crate::global_shortcuts::on_main_thread(app, move |_| wm.close_window(&close_id))

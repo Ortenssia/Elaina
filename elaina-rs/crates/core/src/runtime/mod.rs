@@ -811,17 +811,15 @@ impl AppRuntime {
             } else {
                 serde_json::from_value::<InterruptionRequest>(command.payload.clone())?
             };
-            if request.kind == InterruptionKind::TurnTimeout {
-                let Some(turn_id) = request.turn_id.as_deref() else {
-                    return Err(AppError::Parse(
-                        "turn_timeout requires a canonical target turn_id".into(),
-                    ));
-                };
-                if !crate::interface::is_canonical_route_id(turn_id) {
-                    return Err(AppError::Parse(
-                        "turn_timeout requires a canonical target turn_id".into(),
-                    ));
-                }
+            if request.kind == InterruptionKind::TurnTimeout
+                && !request
+                    .turn_id
+                    .as_deref()
+                    .is_some_and(crate::interface::is_canonical_route_id)
+            {
+                return Err(AppError::Parse(
+                    "turn_timeout requires a canonical target turn_id".into(),
+                ));
             }
             for (field, value) in [
                 ("interruption turn_id", request.turn_id.as_deref()),
@@ -845,18 +843,10 @@ impl AppRuntime {
             // its own speech id). Sending the legacy `speech_id: all` command
             // here would incorrectly silence unrelated windows and sessions.
             if request.kind != InterruptionKind::TurnTimeout {
-                let speech_id = request
-                    .speech_id
-                    .as_deref()
-                    .filter(|value| crate::interface::is_canonical_route_id(value));
-                if request.speech_id.is_some() && speech_id.is_none() {
-                    return Err(AppError::Parse(
-                        "Dialogue interruption speech_id must be canonical".into(),
-                    ));
-                }
-                if let (Some(speech_id), Ok(Some(obj))) =
-                    (speech_id, self.registry.get_object("engine.multimodal"))
-                {
+                if let (Some(speech_id), Ok(Some(obj))) = (
+                    request.speech_id.as_deref(),
+                    self.registry.get_object("engine.multimodal"),
+                ) {
                     if let Some(handler) = obj.as_command_handler() {
                         let cancel_cmd = AppCommand::new(
                             crate::interface::new_protocol_id("cmd"),
@@ -900,22 +890,26 @@ impl AppRuntime {
             if let Some(handler) = obj.as_command_handler() {
                 handler.handle_command(command.clone()).await?
             } else if let Some(capability) = self.registry.get_capability(target_id)? {
-                // ── Emit capability lifecycle: started ─────────────────
-                self.event_bus.emit_object(
+                let capability_event = |status, event: &str| {
                     ObjectEvent::new(
                         new_protocol_id("evt_cap"),
                         "runtime.elaina",
                         EventKind::OutputDelta,
                     )
                     .with_target(target_id.clone())
-                    .with_status(OperationStatus::Started)
+                    .with_status(status)
                     .with_correlation(command.correlation_id.clone().unwrap_or_default())
                     .with_causation(command.id.clone())
                     .with_payload(serde_json::json!({
                         "capability_id": target_id,
-                        "event": "capability_started",
-                    })),
-                );
+                        "event": event,
+                    }))
+                };
+                // ── Emit capability lifecycle: started ─────────────────
+                self.event_bus.emit_object(capability_event(
+                    OperationStatus::Started,
+                    "capability_started",
+                ));
 
                 let exec_result = capability
                     .execute(CapabilityInput {
@@ -935,40 +929,17 @@ impl AppRuntime {
                 match exec_result {
                     Ok(output) => {
                         // ── Emit capability lifecycle: finished ────────
-                        self.event_bus.emit_object(
-                            ObjectEvent::new(
-                                new_protocol_id("evt_cap"),
-                                "runtime.elaina",
-                                EventKind::OutputDelta,
-                            )
-                            .with_target(target_id.clone())
-                            .with_status(OperationStatus::Finished)
-                            .with_correlation(command.correlation_id.clone().unwrap_or_default())
-                            .with_causation(command.id.clone())
-                            .with_payload(serde_json::json!({
-                                "capability_id": target_id,
-                                "event": "capability_finished",
-                            })),
-                        );
+                        self.event_bus.emit_object(capability_event(
+                            OperationStatus::Finished,
+                            "capability_finished",
+                        ));
                         CommandResult::finished(&command, output.payload)
                     }
                     Err(error) => {
                         // ── Emit capability lifecycle: failed ──────────
                         self.event_bus.emit_object(
-                            ObjectEvent::new(
-                                new_protocol_id("evt_cap"),
-                                "runtime.elaina",
-                                EventKind::OutputDelta,
-                            )
-                            .with_target(target_id.clone())
-                            .with_status(OperationStatus::Failed)
-                            .with_correlation(command.correlation_id.clone().unwrap_or_default())
-                            .with_causation(command.id.clone())
-                            .with_error(ProtocolError::from(&error))
-                            .with_payload(serde_json::json!({
-                                "capability_id": target_id,
-                                "event": "capability_failed",
-                            })),
+                            capability_event(OperationStatus::Failed, "capability_failed")
+                                .with_error(ProtocolError::from(&error)),
                         );
                         return Err(error);
                     }

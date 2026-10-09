@@ -25,16 +25,11 @@ pub struct ExternalServiceManifest {
     pub log_path: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum RestartPolicy {
     Never,
+    #[default]
     OnFailure,
-}
-
-impl Default for RestartPolicy {
-    fn default() -> Self {
-        Self::OnFailure
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

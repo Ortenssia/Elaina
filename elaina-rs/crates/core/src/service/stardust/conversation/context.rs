@@ -104,35 +104,19 @@ impl ConversationBeatStreamParser {
         self.pending.push_str(chunk);
         let mut items = Vec::new();
         loop {
-            if self.needs_separator {
-                let whitespace_bytes = self
-                    .pending
-                    .char_indices()
-                    .take_while(|(_, ch)| ch.is_whitespace())
-                    .map(|(index, ch)| index + ch.len_utf8())
-                    .last()
-                    .unwrap_or(0);
-                if whitespace_bytes > 0 {
-                    self.pending.drain(..whitespace_bytes);
-                    self.needs_separator = false;
-                } else if self.pending.is_empty() {
-                    break;
-                } else {
-                    return Err(AppError::Parse(
-                        "Stardust NDJSON objects must be separated by whitespace or a newline"
-                            .into(),
-                    ));
-                }
+            if self.pending.is_empty() {
+                break;
             }
-            let leading_whitespace = self
-                .pending
-                .char_indices()
-                .take_while(|(_, ch)| ch.is_whitespace())
-                .map(|(index, ch)| index + ch.len_utf8())
-                .last()
-                .unwrap_or(0);
+            let leading_whitespace = self.pending.len() - self.pending.trim_start().len();
+            if self.needs_separator && leading_whitespace == 0 {
+                return Err(AppError::Parse(
+                    "Stardust NDJSON objects must be separated by whitespace or a newline"
+                        .into(),
+                ));
+            }
             if leading_whitespace > 0 {
                 self.pending.drain(..leading_whitespace);
+                self.needs_separator = false;
             }
             if self.pending.is_empty() {
                 break;
@@ -152,9 +136,7 @@ impl ConversationBeatStreamParser {
             };
             let object = self.pending[..object_end].to_string();
             self.pending.drain(..object_end);
-            if let Some(item) = self.parse_line(&object)? {
-                items.push(item);
-            }
+            items.push(self.parse_line(&object)?);
             self.needs_separator = true;
         }
         Ok(items)
@@ -180,12 +162,8 @@ impl ConversationBeatStreamParser {
         Ok((Vec::new(), self.output))
     }
 
-    fn parse_line(&mut self, line: &str) -> Result<Option<ConversationStreamItem>> {
-        let line = line.trim();
-        if line.is_empty() {
-            return Ok(None);
-        }
-        if line.starts_with("```") || line.len() > MAX_BEAT_LINE_BYTES {
+    fn parse_line(&mut self, line: &str) -> Result<ConversationStreamItem> {
+        if line.len() > MAX_BEAT_LINE_BYTES {
             return Err(AppError::Parse(
                 "Stardust response must be raw NDJSON without Markdown fences".into(),
             ));
@@ -230,7 +208,7 @@ impl ConversationBeatStreamParser {
                 self.next_sequence = self.next_sequence.saturating_add(1);
                 self.terminal_seen = beat.final_beat;
                 self.output.beats.push(beat.clone());
-                Ok(Some(ConversationStreamItem::Beat(beat)))
+                Ok(ConversationStreamItem::Beat(beat))
             }
             "scene_delta" => {
                 reject_unknown_fields(
@@ -250,7 +228,7 @@ impl ConversationBeatStreamParser {
                 let delta: ConversationSceneDelta = serde_json::from_value(value)?;
                 validate_scene_delta(&delta)?;
                 self.output.scene_deltas.push(delta.clone());
-                Ok(Some(ConversationStreamItem::SceneDelta(delta)))
+                Ok(ConversationStreamItem::SceneDelta(delta))
             }
             other => Err(AppError::Parse(format!(
                 "Unsupported Stardust NDJSON object type '{other}'"
@@ -948,6 +926,61 @@ mod tests {
         assert!(parser
             .push(r#"{"type":"scene_delta","tension":101}"#)
             .is_err());
+    }
+
+    #[test]
+    fn separators_survive_empty_chunks_and_preserve_unicode_whitespace() {
+        let first = beat_line(1, false);
+        let second = beat_line(2, true);
+        for space in "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}".chars() {
+            let mut parser = stardust_parser();
+            assert!(parser.push("").unwrap().is_empty());
+            assert_eq!(parser.push(&format!("{space}{first}")).unwrap().len(), 1);
+            assert!(parser.push("").unwrap().is_empty());
+            assert!(parser.push(&space.to_string()).unwrap().is_empty());
+            assert!(parser.push("").unwrap().is_empty());
+            assert_eq!(parser.push(&second).unwrap().len(), 1);
+            assert_eq!(parser.finish().unwrap().1.raw, format!("{space}{first}{space}{second}"));
+        }
+        for (tail, error) in [
+            (second.as_str(), "objects must be separated"),
+            ("\u{200b}", "objects must be separated"),
+            ("garbage", "objects must be separated"),
+            (" garbage", "only raw JSON objects"),
+        ] {
+            let mut parser = stardust_parser();
+            parser.push(&first).unwrap();
+            assert!(parser.push("").unwrap().is_empty());
+            assert!(
+                matches!(parser.push(tail), Err(AppError::Parse(message)) if message.contains(error))
+            );
+        }
+    }
+
+    #[test]
+    fn object_limits_apply_per_object_including_complete_objects() {
+        let padded =
+            |wire: String, spaces| wire.replacen('{', &format!("{{{}", " ".repeat(spaces)), 1);
+        let combined = format!(
+            "{}\n{}",
+            padded(beat_line(1, false), 9000),
+            padded(beat_line(2, true), 9000)
+        );
+        assert!(combined.len() > MAX_BEAT_LINE_BYTES);
+        let mut parser = stardust_parser();
+        assert_eq!(parser.push(&combined).unwrap().len(), 2);
+        assert_eq!(parser.finish().unwrap().1.beats.len(), 2);
+
+        let prefix = format!("{{{}", " ".repeat(MAX_BEAT_LINE_BYTES));
+        let mut incomplete = stardust_parser();
+        assert!(
+            matches!(incomplete.push(&prefix), Err(AppError::Parse(message)) if message.contains("16 KiB"))
+        );
+        let mut complete = stardust_parser();
+        assert!(
+            matches!(complete.push(&padded(beat_line(1, true), MAX_BEAT_LINE_BYTES)),
+            Err(AppError::Parse(message)) if message == "Stardust response must be raw NDJSON without Markdown fences")
+        );
     }
 
     #[test]

@@ -224,10 +224,11 @@ impl Team {
 // ---------------------------------------------------------------------------
 
 /// Who may see an event, state projection, or fact.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum VisibilityScope {
     /// Visible to all participants and observers.
+    #[default]
     Public,
     /// Visible only to a specific participant.
     Participant(ParticipantId),
@@ -235,12 +236,6 @@ pub enum VisibilityScope {
     Team(TeamId),
     /// Visible only to GOD authority.
     AuthorityOnly,
-}
-
-impl Default for VisibilityScope {
-    fn default() -> Self {
-        Self::Public
-    }
 }
 
 impl VisibilityScope {

@@ -207,19 +207,14 @@ pub enum TriggerPattern {
 }
 
 /// Where in the prompt the World Book entry is inserted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InsertionPosition {
+    #[default]
     InContext,
     BeforeCharacter,
     AfterCharacter,
     AtEnd,
-}
-
-impl Default for InsertionPosition {
-    fn default() -> Self {
-        Self::InContext
-    }
 }
 
 /// A content pack package (images, data files, etc.).

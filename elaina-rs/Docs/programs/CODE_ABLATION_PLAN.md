@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: second pass in progress (2026-10-09); batches 1-3 are complete and pushed.
+Status: complete (2026-10-09); two passes and five verified batches.
 
 ## Scope And Contract
 
@@ -338,3 +338,106 @@ Result (2026-10-09):
   audible output or live-provider quality; no Rust behavior changed in this batch.
 - Evidence: `target/code-ablation/batch4-*`; docs and release gates passed.
 - Commit: `refactor(web): derive settings types and remove unused adapters`.
+
+### Batch 5: Core Assembly And Duplicate Decisions
+
+Status: complete (2026-10-09), after Batch 4 was verified, committed and pushed.
+
+Scope: remove equivalent internal assembly/decision layers while preserving
+public types, serialized defaults, parser-specific limits and side-effect order.
+Affected surfaces: core `service/dialogue/{service,companion_stream}.rs`,
+`service/stardust/conversation/{context,service}.rs` (existing inline tests),
+`service/model_execution.rs`,
+`runtime/{mod,tests}.rs`, Tauri `commands/window.rs`, and the default-only types
+in core `domain/activity/{package,participant}.rs`, `infra/loader/{config,
+dialogue_prompts}.rs`, `infra/supervisor/mod.rs`, `interface/{reply,
+social_account}.rs` and `service/proactive_os.rs`.
+Implementation and equivalence evidence:
+- Replace the private single-variant DialogueBeat parser/batch/output wrappers
+  with their existing Companion types; remove the always-empty final batch.
+  Fold the sole final-reply adapter into its caller without changing paragraph
+  joins, speech joins, action deduplication/order, mood fallback or metadata.
+- Scan leading whitespace once per parser iteration, preserving separator state
+  across empty chunks. Stardust's private parse_line receives complete objects
+  starting with `{`, so its empty-line/Markdown branches and Option are redundant.
+  Keep the complete-object 16 KiB check there. Companion's existing limit only
+  covers incomplete objects; preserve that difference and multi-object chunks.
+- Construct optional schema tools/choice once and issue the shared custom_chat
+  call once with identical arguments, limits, cancellation and error behavior.
+- Reuse one local capability-event constructor, generating a new ID each time;
+  keep started/terminal order, correlation semantics, payloads and failure error.
+  Remove the post-validation speech-ID filter; the same canonical predicate has
+  already rejected invalid IDs before state changes. Merge equal timeout errors.
+- Share WindowOpen/WindowClose manager acquisition while keeping validation
+  before acquisition, byte-identical errors and releasing the state lock before
+  any native operation or await. Do not change bootstrap/status dispatch.
+- Replace twelve compiler-confirmed manual Default implementations with standard
+  derivation: ten enum variants plus LumosConfig and DialoguePromptCacheState.
+  Give the cache's test-only source enum its same EmbeddedFallback default.
+  Reuse TurnOrigin::default for serde's existing Unknown fallback; retain every
+  non-default constructor, public type, enum wire value and security default.
+Path/OS compatibility: no persistence, provider protocol or native-platform
+change; all tests use existing isolated roots/DB schemas and loopback providers.
+Verification: focused dialogue/parser/provider/runtime tests; expand existing
+fixtures for whitespace/chunk limits, reply metadata, schema cancellation and
+capability event success/failure. Add a small window missing/poison error check.
+Verification adjustment before finalization: withdraw only that newly proposed
+window fixture. Constructing AppState pulls TaskDialogIndirect into the test
+executable, whose absent Common Controls v6 manifest prevents all native tests
+from starting. Keep existing tests, independently review unchanged lock/error
+semantics, and verify native behavior through the manifested Startup executable;
+do not expand this ablation into test-manifest/build configuration work.
+Run the isolated core library regression with the same two real-bootstrap
+exclusions, native window/shortcut/Quick Ask tests, workspace all-target check,
+and docs/release/boundary gates. Record test additions separately from reductions.
+Real-run: build/deploy debug and execute hidden exact Startup window, shortcut
+and reliability smokes. Startup sync: deploy-debug, then verify the copied file.
+Rollback/follow-up: revert the batch if error order or lifecycle evidence changes;
+do not repair parser-limit differences or introduce generalized factories here.
+
+Result (2026-10-09):
+- Changed: removed single-variant dialogue wrappers, duplicate reply/event/
+  window assembly, parser decisions and twelve manual Default implementations.
+- Size: 253 fewer production lines; tests gained 261 lines, so this batch adds
+  8 source lines overall. Existing behavioral assertions remain intact.
+- Verified: isolated core library regression passed 755 tests, with 29 existing
+  ignored cases and the same two real-bootstrap exclusions; workspace
+  all-target check and 16 native window/Quick Ask/shortcut tests passed.
+- Core-boundary, docs and release gates passed; independent review found no
+  behavior difference in defaults, parser limits, reply fields or requests.
+- Real-run: Windows debug deployed with `deploy-debug.ps1 -NoRestart`; exact
+  Startup Quick Ask, shortcut and reliability smokes exited 0 with `ok: true`.
+  Startup sync: copied hash matched the built executable:
+  `19F3D48E5F5910F737C6B2A37A99790EA335FCB4217598B4D7D105801C746504`.
+- Problems: corrected the proposed native fixture's EventBus path, then
+  withdrew that new fixture after PE evidence proved its manifest dependency
+  prevented test startup. Original native tests passed after withdrawal.
+  Whole-file rustfmt still reports pre-existing style in untouched lines.
+- Remaining risks: missing/poisoned window-state equivalence is source-reviewed;
+  physical desktop, audible output and live-provider quality remain unverified.
+- Evidence: `target/code-ablation/batch5-*`, including failed attempts and the
+  independent source/test counts and native entrypoint diagnosis.
+- Commit: `refactor(core): simplify parsing and runtime assembly`.
+
+### Second-Pass Reduction
+
+Compared with `82d4951`, source changes add 533 lines and remove 810:
+**277 fewer source lines overall**, excluding documentation. Production and
+test code are counted separately, including conditional test-only items.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -537 |
+| Tests and acceptance infrastructure | +260 |
+| Total | -277 |
+
+This pass simplifies settings type ownership, unused Web adapters, dialogue
+and event assembly, parser decisions and default implementations. It retains
+the critical boundaries recorded above. No existing behavioral assertion was
+removed; the attempted native fixture was new to this pass and was withdrawn
+without changing the existing test suite or production manifest.
+
+Across both passes, tracked source is **1337 lines smaller** than `8b341b3`:
+1284 fewer application lines, 259 retired script lines and 206 additional test/
+acceptance lines. This is the result of the accepted equivalent changes, not a
+claim that every remaining source line is necessary.

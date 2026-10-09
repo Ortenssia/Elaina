@@ -115,7 +115,7 @@ impl Default for RoastConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LumosConfig {
     /// UTC offset override in minutes. None = auto-detect from system.
     #[serde(default)]
@@ -141,21 +141,6 @@ pub struct LumosConfig {
     /// Weather: longitude for location-based query.
     #[serde(default)]
     pub weather_longitude: Option<f64>,
-}
-
-impl Default for LumosConfig {
-    fn default() -> Self {
-        Self {
-            timezone_offset_minutes: None,
-            custom_time_enabled: false,
-            custom_hour: None,
-            custom_day_of_week: None,
-            custom_season: None,
-            weather_units_imperial: false,
-            weather_latitude: None,
-            weather_longitude: None,
-        }
-    }
 }
 
 /// Proactive web-research policy for eligible proactive topic turns.

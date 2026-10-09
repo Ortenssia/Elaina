@@ -5,11 +5,12 @@ use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::infra::database::models::SecurityGrant;
 use crate::infra::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProactiveModeId {
     Focus,
     Quiet,
+    #[default]
     Companion,
     Maintenance,
 }
@@ -32,12 +33,6 @@ impl ProactiveModeId {
             Self::Companion => "companion",
             Self::Maintenance => "maintenance",
         }
-    }
-}
-
-impl Default for ProactiveModeId {
-    fn default() -> Self {
-        Self::Companion
     }
 }
 

@@ -193,9 +193,10 @@ pub fn load_dialogue_prompt_catalog() -> Arc<DialoguePromptCatalog> {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum DialoguePromptCatalogSource {
     Runtime,
+    #[default]
     EmbeddedFallback,
 }
 
@@ -230,6 +231,7 @@ fn dialogue_prompt_file_stamp(path: &Path) -> DialoguePromptFileStamp {
     }
 }
 
+#[derive(Default)]
 struct DialoguePromptCacheState {
     catalog: Option<Arc<DialoguePromptCatalog>>,
     #[cfg(test)]
@@ -238,20 +240,6 @@ struct DialoguePromptCacheState {
     failed_stamp: Option<DialoguePromptFileStamp>,
     warned_transient_stamp: Option<DialoguePromptFileStamp>,
     parse_attempts: usize,
-}
-
-impl Default for DialoguePromptCacheState {
-    fn default() -> Self {
-        Self {
-            catalog: None,
-            #[cfg(test)]
-            source: DialoguePromptCatalogSource::EmbeddedFallback,
-            accepted_stamp: None,
-            failed_stamp: None,
-            warned_transient_stamp: None,
-            parse_attempts: 0,
-        }
-    }
 }
 
 struct DialoguePromptCatalogLoader {

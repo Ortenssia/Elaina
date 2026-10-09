@@ -989,14 +989,12 @@ impl LumosDialogueService {
             let companion_reply_plan = prompt.companion_reply_plan.as_ref().ok_or_else(|| {
                 crate::AppError::Parse("Companion prompt is missing its semantic reply plan".into())
             })?;
-            let mut parser = DialogueBeatParser::Companion(
-                CompanionBeatStreamParser::new(
-                    companion_reply_plan.max_beats(),
-                    &config.companion.tts_speech_language,
-                )
-                .with_life_state(prompt.life_state.clone())
-                .with_emotion_style(config.companion.effective_emotion_decoration_style()),
-            );
+            let mut parser = CompanionBeatStreamParser::new(
+                companion_reply_plan.max_beats(),
+                &config.companion.tts_speech_language,
+            )
+            .with_life_state(prompt.life_state.clone())
+            .with_emotion_style(config.companion.effective_emotion_decoration_style());
             let mut stream_emitter = DialogueTurnStreamEmitter::new(
                 event_bus.clone(),
                 self.speech_stream_sink(),
@@ -1193,12 +1191,9 @@ impl LumosDialogueService {
                 "Dialogue phase completed"
             );
 
-            let (final_items, mut output) = parser.finish()?;
-            stream_emitter.publish(&final_items)?;
-            if let (DialogueBeatOutput::Companion(companion), Some(plan)) =
-                (&output, prompt.companion_reply_plan.as_ref())
-            {
-                let actual_zh_chars = companion.spoken_zh().chars().count();
+            let mut output = parser.finish()?;
+            if let Some(plan) = prompt.companion_reply_plan.as_ref() {
+                let actual_zh_chars = output.spoken_zh().chars().count();
                 tracing::info!(
                     turn_id = %turn_id,
                     companion_pacing = plan.pacing.label(),
@@ -1214,15 +1209,13 @@ impl LumosDialogueService {
             event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
 
             let reply_origin = resolve_turn_origin(origin.clone(), tool_executed);
-            let mut final_reply = match &output {
-                DialogueBeatOutput::Companion(output) => companion_output_to_reply(
-                    output,
-                    &config.companion.tts_speech_language,
-                    &prompt.mood,
-                    reply_origin.clone(),
-                    tool_executed,
-                ),
-            };
+            let mut final_reply = companion_output_to_reply(
+                &output,
+                &config.companion.tts_speech_language,
+                &prompt.mood,
+                reply_origin.clone(),
+                tool_executed,
+            );
             let pipeline =
                 crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
             let _ = pipeline.process(&mut final_reply);
@@ -1277,37 +1270,6 @@ impl AppObject for LumosDialogueService {
     }
 }
 
-enum DialogueBeatParser {
-    Companion(CompanionBeatStreamParser),
-}
-
-enum DialogueBeatBatch {
-    Companion(Vec<CompanionBeat>),
-}
-
-enum DialogueBeatOutput {
-    Companion(CompanionStreamOutput),
-}
-
-impl DialogueBeatParser {
-    fn push(&mut self, chunk: &str) -> Result<DialogueBeatBatch> {
-        match self {
-            Self::Companion(parser) => parser.push(chunk).map(DialogueBeatBatch::Companion),
-        }
-    }
-
-    fn finish(self) -> Result<(DialogueBeatBatch, DialogueBeatOutput)> {
-        match self {
-            Self::Companion(parser) => parser.finish().map(|output| {
-                (
-                    DialogueBeatBatch::Companion(Vec::new()),
-                    DialogueBeatOutput::Companion(output),
-                )
-            }),
-        }
-    }
-}
-
 struct DialogueTurnStreamEmitter {
     speech: crate::service::speech::owned_stream::OwnedSpeechStream,
     event_bus: EventBus,
@@ -1348,12 +1310,7 @@ impl DialogueTurnStreamEmitter {
         self.life_state = state;
         self
     }
-    fn publish(&mut self, batch: &DialogueBeatBatch) -> Result<()> {
-        match batch {
-            DialogueBeatBatch::Companion(beats) => self.publish_companion(beats),
-        }
-    }
-    fn publish_companion(&mut self, beats: &[CompanionBeat]) -> Result<()> {
+    fn publish(&mut self, beats: &[CompanionBeat]) -> Result<()> {
         for beat in beats {
             let prepared =
                 validated_stream_speech(&beat.speech, &beat.speech_language, &self.voice_language);
@@ -1395,14 +1352,13 @@ impl DialogueTurnStreamEmitter {
             String,
             crate::infra::providers::openai_compat_client::OpenAiCompatClient,
         >,
-        output: &mut DialogueBeatOutput,
+        output: &mut CompanionStreamOutput,
         cancel: &AtomicBool,
     ) -> Result<()> {
         let repaired = self
             .speech
             .repair_deferred_speech(&config.reason_primary, clients, cancel)
             .await?;
-        let DialogueBeatOutput::Companion(output) = output;
         for (sequence, speech) in repaired {
             if let Some(beat) = output.beats.iter_mut().find(|b| b.sequence == sequence) {
                 beat.speech = speech;
@@ -1432,57 +1388,23 @@ fn companion_output_to_reply(
     origin: crate::interface::reply::TurnOrigin,
     tool_executed: bool,
 ) -> crate::service::dialogue::reply_pipeline::ParsedReply {
-    let mut reply = finalized_spoken_reply(
-        output.spoken_zh(),
-        output.speech_text(),
-        output
-            .beats
-            .iter()
-            .map(|beat| (beat.emotion.as_str(), beat.motion.as_str()))
-            .collect(),
-        &output.raw,
-        "companion_beat_count",
-        voice_language,
-        fallback_mood,
-        origin,
-        tool_executed,
-    );
-    let display_speech = output.beats.iter()
+    let display_zh = output.spoken_zh();
+    let display_speech = output
+        .beats
+        .iter()
         .map(|beat| beat.speech.trim())
         .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>().join("\n");
-    match voice_language {
-        "ja" => { reply.display_ja = display_speech; reply.ja_text = reply.display_ja.clone(); }
-        "en" => reply.display_en = display_speech,
-        _ => {},
-    }
-    reply
-}
-
-fn finalized_spoken_reply(
-    display_zh: String,
-    voice_text: String,
-    performance: Vec<(&str, &str)>,
-    raw: &str,
-    count_key: &str,
-    voice_language: &str,
-    fallback_mood: &str,
-    origin: crate::interface::reply::TurnOrigin,
-    tool_executed: bool,
-) -> crate::service::dialogue::reply_pipeline::ParsedReply {
-    let display_ja = if voice_language == "ja" {
-        voice_text.clone()
-    } else {
-        String::new()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (display_ja, display_en) = match voice_language {
+        "ja" => (display_speech, String::new()),
+        "en" => (String::new(), display_speech),
+        _ => (String::new(), String::new()),
     };
-    let display_en = if voice_language == "en" {
-        voice_text.clone()
-    } else {
-        String::new()
-    };
-    let mood = performance
+    let mood = output
+        .beats
         .last()
-        .map(|(emotion, _)| (*emotion).to_string())
+        .map(|beat| beat.emotion.clone())
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| {
             if fallback_mood.trim().is_empty() {
@@ -1492,9 +1414,10 @@ fn finalized_spoken_reply(
             }
         });
     let mut action_labels = Vec::new();
-    for motion in performance
+    for motion in output
+        .beats
         .iter()
-        .map(|(_, motion)| motion.trim())
+        .map(|beat| beat.motion.trim())
         .filter(|motion| !motion.is_empty() && *motion != "none")
     {
         if !action_labels.iter().any(|existing| existing == motion) {
@@ -1505,7 +1428,7 @@ fn finalized_spoken_reply(
         display_zh: display_zh.clone(),
         display_ja: display_ja.clone(),
         display_en,
-        voice_text,
+        voice_text: output.speech_text(),
         voice_language: voice_language.to_string(),
         mood,
         action_text: action_labels
@@ -1513,10 +1436,10 @@ fn finalized_spoken_reply(
             .cloned()
             .unwrap_or_else(|| "none".into()),
         action_labels,
-        raw: raw.to_string(),
+        raw: output.raw.clone(),
         metadata: std::collections::HashMap::from([(
-            count_key.into(),
-            serde_json::json!(performance.len()),
+            "companion_beat_count".into(),
+            serde_json::json!(output.beats.len()),
         )]),
         ja_text: display_ja,
         zh_text: display_zh,
@@ -2112,7 +2035,7 @@ mod tests {
             std::time::Instant::now(),
         );
         emitter
-            .publish(&DialogueBeatBatch::Companion(vec![CompanionBeat {
+            .publish(&[CompanionBeat {
                 schema_id: crate::service::dialogue::companion::COMPANION_BEAT_SCHEMA_ID.into(),
                 sequence: 1,
                 spoken_zh: "欢迎回来。".into(),
@@ -2122,7 +2045,7 @@ mod tests {
                 motion: "smile_proud".into(),
                 pause_after_ms: 120,
                 final_beat: true,
-            }]))
+            }])
             .unwrap();
 
         let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap()
@@ -2153,6 +2076,27 @@ mod tests {
             assert_eq!(reply.voice_text, speech.join(" "));
             if language == "ja" { assert_eq!(reply.display_ja, speech.join("\n")); assert_eq!(reply.ja_text, reply.display_ja); }
             if language == "en" { assert_eq!(reply.display_en, speech.join("\n")); }
+
+            let mut output = output;
+            output.beats[0].motion = " small_nod ".into();
+            output.beats[1].motion = "small_nod".into();
+            output.beats[1].emotion = " ".into();
+            for (fallback, expected) in [("Proud", "Proud"), (" ", "Normal")] {
+                let reply = companion_output_to_reply(
+                    &output,
+                    language,
+                    fallback,
+                    crate::interface::reply::TurnOrigin::Vision,
+                    true,
+                );
+                assert_eq!(reply.mood, expected);
+                assert_eq!(reply.action_labels, ["small_nod"]);
+                assert_eq!(reply.action_text, "small_nod");
+                assert_eq!(reply.metadata["companion_beat_count"], 2);
+                assert_eq!(reply.raw, output.raw);
+                assert_eq!(reply.origin, crate::interface::reply::TurnOrigin::Vision);
+                assert!(reply.tool_executed);
+            }
         }
     }
 
@@ -2169,7 +2113,7 @@ mod tests {
             let beats = parser.push(&raw).unwrap();
             let (event_bus, mut rx) = EventBus::new(8);
             let mut emitter = DialogueTurnStreamEmitter::new(event_bus, None, "default".into(), "turn-decoration".into(), "ja".into(), 2, std::time::Instant::now());
-            emitter.publish(&DialogueBeatBatch::Companion(beats)).unwrap();
+            emitter.publish(&beats).unwrap();
             let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap() else { panic!("expected live beat") };
             let output = parser.finish().unwrap();
             let mut reply = companion_output_to_reply(&output, "ja", "Happy", crate::interface::reply::TurnOrigin::Direct, false);
@@ -2214,7 +2158,7 @@ mod tests {
         )
         .with_life_state(Some(view.clone()));
         emitter
-            .publish(&DialogueBeatBatch::Companion(beats))
+            .publish(&beats)
             .unwrap();
         let AppEvent::Dialogue(BusDialogueEvent::CompanionBeat { beat }) = rx.try_recv().unwrap()
         else {

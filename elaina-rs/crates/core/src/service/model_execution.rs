@@ -98,36 +98,25 @@ pub async fn custom_chat(
     let client = clients.get(&route.provider).ok_or_else(|| {
         crate::AppError::NotFound(format!("Provider '{}' not found", route.provider))
     })?;
-    let response = if let Some(schema) = schema {
-        let tools = [
+    let tools = schema.map(|schema| {
+        [
             serde_json::json!({"type":"function","function":{"name":"submit_structured_response","description":"Submit the single response object required by the caller.","parameters":schema}}),
-        ];
-        let choice =
-            serde_json::json!({"type":"function","function":{"name":"submit_structured_response"}});
-        client
-            .chat_agent_with_tool_choice_and_thinking(
-                &route.model,
-                system_prompt,
-                messages,
-                Some(&tools),
-                Some(&choice),
-                Some(4096),
-                None,
-            )
-            .await?
-    } else {
-        client
-            .chat_agent_with_tool_choice_and_thinking(
-                &route.model,
-                system_prompt,
-                messages,
-                None,
-                None,
-                Some(4096),
-                None,
-            )
-            .await?
-    };
+        ]
+    });
+    let choice = schema.map(|_| {
+        serde_json::json!({"type":"function","function":{"name":"submit_structured_response"}})
+    });
+    let response = client
+        .chat_agent_with_tool_choice_and_thinking(
+            &route.model,
+            system_prompt,
+            messages,
+            tools.as_ref().map(|tools| tools.as_slice()),
+            choice.as_ref(),
+            Some(4096),
+            None,
+        )
+        .await?;
     Ok(extract_custom_reply(&response))
 }
 pub fn extract_custom_reply(response: &Value) -> String {

@@ -113,34 +113,18 @@ impl CompanionBeatStreamParser {
         self.pending.push_str(chunk);
         let mut beats = Vec::new();
         loop {
-            if self.needs_separator {
-                let whitespace_bytes = self
-                    .pending
-                    .char_indices()
-                    .take_while(|(_, ch)| ch.is_whitespace())
-                    .map(|(index, ch)| index + ch.len_utf8())
-                    .last()
-                    .unwrap_or(0);
-                if whitespace_bytes > 0 {
-                    self.pending.drain(..whitespace_bytes);
-                    self.needs_separator = false;
-                } else if self.pending.is_empty() {
-                    break;
-                } else {
-                    return Err(AppError::Parse(
-                        "Companion NDJSON objects must be separated by whitespace".into(),
-                    ));
-                }
+            if self.pending.is_empty() {
+                break;
             }
-            let leading_whitespace = self
-                .pending
-                .char_indices()
-                .take_while(|(_, ch)| ch.is_whitespace())
-                .map(|(index, ch)| index + ch.len_utf8())
-                .last()
-                .unwrap_or(0);
+            let leading_whitespace = self.pending.len() - self.pending.trim_start().len();
+            if self.needs_separator && leading_whitespace == 0 {
+                return Err(AppError::Parse(
+                    "Companion NDJSON objects must be separated by whitespace".into(),
+                ));
+            }
             if leading_whitespace > 0 {
                 self.pending.drain(..leading_whitespace);
+                self.needs_separator = false;
             }
             if self.pending.is_empty() {
                 break;
@@ -428,4 +412,65 @@ mod tests {
         });
         assert!(rejects_rp.push(&rp.to_string()).is_err());
     }
+
+    #[test]
+    fn separators_survive_empty_chunks_and_preserve_unicode_whitespace() {
+        let first = line(1, false);
+        let second = line(2, true);
+        for space in "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}".chars() {
+            let mut parser = CompanionBeatStreamParser::new(2, "ja");
+            assert!(parser.push("").unwrap().is_empty());
+            assert_eq!(parser.push(&format!("{space}{first}")).unwrap().len(), 1);
+            assert!(parser.push("").unwrap().is_empty());
+            assert!(parser.push(&space.to_string()).unwrap().is_empty());
+            assert!(parser.push("").unwrap().is_empty());
+            assert_eq!(parser.push(&second).unwrap().len(), 1);
+            assert_eq!(parser.finish().unwrap().raw, format!("{space}{first}{space}{second}"));
+        }
+        for (tail, error) in [
+            (second.as_str(), "objects must be separated"),
+            ("\u{200b}", "objects must be separated"),
+            ("garbage", "objects must be separated"),
+            (" garbage", "only raw JSON objects"),
+        ] {
+            let mut parser = CompanionBeatStreamParser::new(2, "ja");
+            parser.push(&first).unwrap();
+            assert!(parser.push("").unwrap().is_empty());
+            assert!(
+                matches!(parser.push(tail), Err(AppError::Parse(message)) if message.contains(error))
+            );
+        }
+    }
+
+    #[test]
+    fn object_limits_keep_existing_complete_and_incomplete_behavior() {
+        let padded =
+            |wire: String, spaces| wire.replacen('{', &format!("{{{}", " ".repeat(spaces)), 1);
+        let combined = format!(
+            "{}\n{}",
+            padded(line(1, false), 9000),
+            padded(line(2, true), 9000)
+        );
+        assert!(combined.len() > MAX_BEAT_BYTES);
+        let mut parser = CompanionBeatStreamParser::new(2, "ja");
+        assert_eq!(parser.push(&combined).unwrap().len(), 2);
+        assert_eq!(parser.finish().unwrap().beats.len(), 2);
+
+        let prefix = format!("{{{}", " ".repeat(MAX_BEAT_BYTES));
+        let mut incomplete = CompanionBeatStreamParser::new(1, "ja");
+        assert!(
+            matches!(incomplete.push(&prefix), Err(AppError::Parse(message)) if message.contains("16 KiB"))
+        );
+        // Companion currently limits incomplete objects only; ablation preserves that policy.
+        let mut complete = CompanionBeatStreamParser::new(1, "ja");
+        assert_eq!(
+            complete
+                .push(&padded(line(1, true), MAX_BEAT_BYTES))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(complete.finish().unwrap().beats.len(), 1);
+    }
+
 }

@@ -89,18 +89,13 @@ impl Default for SocialEventRisk {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalVisibility {
+    #[default]
     Private,
     Group,
     Public,
-}
-
-impl Default for ExternalVisibility {
-    fn default() -> Self {
-        Self::Private
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,21 +175,16 @@ pub struct SocialDraftAudit {
     pub policy: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftStatus {
+    #[default]
     Pending,
     Approved,
     Rejected,
     Sent,
     Expired,
     Cancelled,
-}
-
-impl Default for DraftStatus {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 // ── Connector policy ────────────────────────────────────────────────────
@@ -241,19 +231,14 @@ pub struct ConnectorPolicy {
     pub rate_limits: ConnectorRateLimits,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocialAccessMode {
     /// Persist fresh, allowlisted events to the bounded social inbox only.
+    #[default]
     ObserveOnly,
     /// Allow the explicit slash-command bridge after event ingestion.
     CommandBridge,
-}
-
-impl Default for SocialAccessMode {
-    fn default() -> Self {
-        Self::ObserveOnly
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,11 +248,12 @@ pub enum SocialCommandCategory {
     Dialogue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutboundPolicy {
     /// All external messages are drafts and need approval
     #[serde(rename = "draft_external_messages")]
+    #[default]
     DraftExternalMessages,
     /// Private DMs auto-send, group/public drafts
     #[serde(rename = "draft_public_only")]
@@ -277,17 +263,12 @@ pub enum OutboundPolicy {
     AutoReplyStatusOnly,
 }
 
-impl Default for OutboundPolicy {
-    fn default() -> Self {
-        Self::DraftExternalMessages
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocialMemoryPolicy {
     /// No social messages enter long-term memory
     #[serde(rename = "no_long_term_memory_without_opt_in")]
+    #[default]
     NoLongTermMemoryWithoutOptIn,
     /// Trusted-sender private messages may be summarized into memory
     #[serde(rename = "trusted_private_summary")]
@@ -295,12 +276,6 @@ pub enum SocialMemoryPolicy {
     /// Explicit opt-in per-conversation
     #[serde(rename = "per_conversation_opt_in")]
     PerConversationOptIn,
-}
-
-impl Default for SocialMemoryPolicy {
-    fn default() -> Self {
-        Self::NoLongTermMemoryWithoutOptIn
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
