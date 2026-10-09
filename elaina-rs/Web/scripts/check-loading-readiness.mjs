@@ -1,18 +1,14 @@
-import { readFileSync, writeFileSync, mkdtempSync, existsSync, rmSync } from 'node:fs';
-import { resolve, join, sep, dirname } from 'node:path';
+import { runDomFixture } from './lib/dom-fixture.mjs';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
-import { build } from 'vite';
 
 // Production loading UI and bootstrap with a controllable native readiness boundary.
 // This fixture does not claim real model inference or foreground native input.
 const web = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = mkdtempSync(join(tmpdir(), 'elaina-loading-'));
 const source = file => JSON.stringify(join(web, 'src', file).replaceAll('\\', '/'));
-const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === 'win32'
-  ? join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe') : 'chromium');
 const assets = join(web, 'dist/assets');
 const css = readFileSync(join(assets, readFileSync(join(web,'dist/index.html'),'utf8').match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)[1]));
 writeFileSync(join(fixture, 'index.html'), '<html><head><meta charset="utf-8"><link rel="stylesheet" href="/style.css"><style>*,*::before,*::after{animation:none!important;transition:none!important}</style></head><body><div id="root"></div><script type="module" src="/entry.tsx"></script></body></html>');
@@ -136,33 +132,12 @@ function Fixture(){
  document.body.innerHTML='<pre id="evidence"></pre>';document.getElementById('evidence').textContent=JSON.stringify(evidence);
 })().catch(error=>{const pre=document.createElement('pre');pre.id='evidence';pre.textContent=JSON.stringify({passed:false,error:String(error),stack:error.stack,mode,minimizes,maximizes,quits,completions,statusPolls,steps:current?.loadingSteps,unexpected,errors,viewport:{width:innerWidth,height:innerHeight},dom:document.getElementById('root')?.innerHTML.slice(-1500)});document.body.append(pre);});
 `);
-let server;
-const profile = mkdtempSync(join(tmpdir(), 'elaina-loading-browser-'));
-try {
-  const out = join(fixture, 'dist');
-  await build({ root: fixture, configFile: join(web, 'vite.config.ts'), logLevel: 'warn', build: { outDir: out, emptyOutDir: true, rollupOptions: { input: { index: join(fixture, 'index.html') } } } });
-  server = createServer((req, res) => {
-    const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/style.css') { res.setHeader('Content-Type', 'text/css'); return res.end(css); }
-    const file = resolve(out, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
-    if (!file.startsWith(out + sep) || !existsSync(file)) { res.writeHead(404); return res.end(); }
-    res.setHeader('Content-Type', file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html');
-    res.end(readFileSync(file));
-  });
-  await new Promise(r => server.listen(0, '127.0.0.1', r));
-  let output = '', errors = '';
-  await new Promise((done, fail) => {
-    const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--user-data-dir=' + profile, '--virtual-time-budget=30000', '--window-size='+(process.env.ELAINA_TEST_WINDOW_SIZE||'520,520'), '--dump-dom', `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', b => output += b); child.stderr.on('data', b => errors += b); child.on('error', fail);
-    const timer = setTimeout(() => { child.kill(); fail(Error('browser timeout')); }, 45000);
-    child.on('close', code => { clearTimeout(timer); code === 0 ? done() : fail(Error('browser exit ' + code)); });
-  });
-  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
-  if (!match) throw Error('No browser evidence: ' + errors.slice(-1200));
-  const result = JSON.parse(match[1].replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<'));
-  console.log(JSON.stringify(result, null, 2));
-  if (!result.passed) throw Error(result.error);
-} finally {
-  if (server) await new Promise(r => server.close(r));
-  for (const path of [fixture, profile]) try { rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
-}
+const result = await runDomFixture(fixture, {
+  stylesheet: { path: '/style.css', content: css },
+  browserArgs: [
+    '--virtual-time-budget=30000',
+    '--window-size='+(process.env.ELAINA_TEST_WINDOW_SIZE||'520,520'),
+  ],
+});
+console.log(JSON.stringify(result, null, 2));
+if (!result.passed) throw Error(result.error);

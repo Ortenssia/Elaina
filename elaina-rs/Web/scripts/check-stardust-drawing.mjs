@@ -1,19 +1,14 @@
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync, existsSync, rmSync } from "node:fs";
-import { resolve, join, sep, dirname } from "node:path";
+import { runDomFixture } from './lib/dom-fixture.mjs';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from "node:fs";
+import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { build } from "vite";
 
 // Execute the real App router, React controls, controller and command bus.
 // Only native transport and its durable server records are deterministic.
 const web = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = mkdtempSync(join(tmpdir(), "elaina-stardust-drawing-"));
-const profile = mkdtempSync(join(tmpdir(), "elaina-stardust-drawing-browser-"));
 const source = (file) => JSON.stringify(join(web, "src", file).replaceAll("\\", "/"));
-const browser = process.env.ELAINA_TEST_BROWSER || (process.platform === "win32"
-  ? join(process.env["ProgramFiles(x86)"], "Microsoft/Edge/Application/msedge.exe") : "chromium");
 const assets = join(web, "dist/assets");
 const cssName = readFileSync(join(web, "dist/index.html"), "utf8").match(/<link[^>]+href="\/assets\/([^"/]+\.css)"/)?.[1];
 if (!cssName) throw new Error("Build the production Web CSS before running the rendered drawing test");
@@ -166,35 +161,12 @@ const checks=[],browserErrors=[];window.addEventListener('error',e=>browserError
  const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:true,checks,jobs:jobs.size,starts:generations,imageReads:reads('stardust_drawing_image').length,cancels:actions('stardust_drawing_cancel').length});document.body.append(evidence);
 })().catch(error=>{const evidence=document.createElement('pre');evidence.id='evidence';evidence.textContent=JSON.stringify({passed:false,error:String(error),checks,workspace:document.querySelector('[data-stardust-workspace]')?.dataset.stardustWorkspace,status:root()?.querySelector('[role="status"]')?.textContent,selected:status(),jobs:jobs.size,browserErrors,body:document.body.textContent.slice(-1500),lastCommands:commands.slice(-6).map(c=>c.payload.scope??c.payload.action)});document.body.append(evidence)});
 `);
-let server;
-try {
-  const out = join(fixture, "dist");
-  await build({ root: fixture, configFile: join(web, "vite.config.ts"), logLevel: "warn",
-    build: { outDir: out, emptyOutDir: true, rollupOptions: { input: { index: join(fixture, "index.html") } } } });
-  server = createServer((req, res) => {
-    const url = new URL(req.url, "http://localhost");
-    if (url.pathname === "/production.css") { res.setHeader("Content-Type", "text/css"); return res.end(css); }
-    const file = resolve(out, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
-    if (!file.startsWith(out + sep) || !existsSync(file)) { res.writeHead(404); return res.end(); }
-    res.setHeader("Content-Type", file.endsWith(".js") ? "application/javascript" : file.endsWith(".css") ? "text/css" : "text/html");
-    res.end(readFileSync(file));
-  });
-  await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  let output = "", errors = "";
-  await new Promise((done, fail) => {
-    const child = spawn(browser, ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "--user-data-dir=" + profile,
-      "--virtual-time-budget=24000", "--window-size=1280,1000", "--dump-dom", `http://127.0.0.1:${server.address().port}/`], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (bytes) => output += bytes); child.stderr.on("data", (bytes) => errors += bytes);
-    child.on("error", fail);
-    const timer = setTimeout(() => { child.kill(); fail(new Error("Rendered drawing browser timeout")); }, 45000);
-    child.on("close", (code) => { clearTimeout(timer); code === 0 ? done() : fail(new Error(`Browser exit ${code}`)); });
-  });
-  const match = output.match(/<pre id="evidence">([^<]+)<\/pre>/);
-  if (!match) throw new Error("No rendered drawing evidence: " + errors.slice(-1200));
-  const result = JSON.parse(match[1].replaceAll("&amp;", "&").replaceAll("&quot;", '"').replaceAll("&gt;", ">").replaceAll("&lt;", "<"));
-  console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
-  if (!result.passed) throw new Error(result.error);
-} finally {
-  if (server) await new Promise((done) => server.close(done));
-  for (const dir of [fixture, profile]) try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {}
-}
+const result = await runDomFixture(fixture, {
+  stylesheet: { path: '/production.css', content: css },
+  browserArgs: [
+    '--virtual-time-budget=24000',
+    '--window-size=1280,1000',
+  ],
+});
+console.log(JSON.stringify({ ...result, productionCss: cssName, productionStyles: cssNames }, null, 2));
+if (!result.passed) throw new Error(result.error);

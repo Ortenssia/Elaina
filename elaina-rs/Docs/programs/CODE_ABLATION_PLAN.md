@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: inventory in progress (2026-10-09).
+Status: complete (2026-10-09); three verified batches, release sweep pending.
 
 ## Scope And Contract
 
@@ -172,3 +172,91 @@ Result (2026-10-09):
   are not inferred from these tests; public wire contracts remain intact.
 - Evidence: `target/code-ablation/batch2-*`.
 - Commit: `refactor: collapse redundant client and runtime layers`.
+
+### Batch 3: Shared Rendered-Fixture Execution
+
+Status: complete (2026-10-09).
+
+Scope: remove repeated browser execution infrastructure from ten existing
+rendered acceptance scripts; retain every scenario and behavioral assertion.
+Affected surfaces: `Web/scripts/check-{companion-window,loading-readiness,
+settings-budgets,tts-export,tts-selection,provider-setup,stardust-message,
+stardust-drawing,stardust-workbench,stardust-hub}.mjs` and one script helper.
+Implementation: extract fixture Vite build, loopback server, disposable browser
+profile, headless dump-DOM process, evidence parsing and cleanup into
+`Web/scripts/lib/dom-fixture.mjs`. Call sites keep their fixture HTML/TSX,
+production stylesheet selection, scenario browser arguments, result metadata
+and assertions. Keep the current browser selector, resolver isolation, viewport,
+virtual-time budgets, screenshot environment variables and per-suite timeout.
+Do not replace the browser execution model with a different test framework.
+Path/OS compatibility: derive Web/config roots from the module location; retain
+ELAINA_TEST_BROWSER, platform-specific browser defaults, windowsHide, portable
+temporary paths, HTTP file containment and bounded profile cleanup retries.
+Verification: all ten existing rendered suites plus temporary negative fixtures
+for spawn failure, timeout, absent evidence and malformed evidence. Check timer,
+server and temporary-directory cleanup without adding a general test framework.
+Real-run: actual hidden headless-browser executions of all ten scenarios.
+Startup sync: not applicable; production source and embedded bundle are unchanged
+after Batch 2, whose deployed artifact and lifecycle evidence remain current.
+Rollback/follow-up risks: revert the helper extraction if a suite loses timing,
+CSS or evidence semantics. Do not reduce assertions to make the refactor pass.
+
+Result (2026-10-09):
+- Changed: ten scripts share one fixture runner; acceptance infrastructure is
+  net 80 lines smaller. Production source and fixture behavior are unchanged.
+- Verified: all ten existing rendered suites passed. Static comparison found
+  identical fixture HTML/TSX, assertions, CSS order, metadata, browser selection,
+  flags, screenshot options, viewports and scenario timing. Syntax checks passed.
+- Negative execution: missing executable, absent evidence, malformed JSON,
+  ordinary timeout and ignored-first-termination timeout all rejected correctly.
+  Owned processes, server ports, directories and timers were cleaned up; runners
+  exited naturally. Final cleanup changes also passed a real loading suite.
+- Problems addressed: review found that waiting for browser close after timeout
+  could hang. A bounded one-second termination grace now guarantees rejection
+  even if the first termination is ineffective; the specific negative case passed.
+- Real-run: hidden headless-browser fixtures on Windows; mocked native IPC.
+- Startup sync: not applicable; Batch 2's deployed production artifact is current.
+- Remaining risks: no physical desktop or Linux/macOS execution is claimed;
+  forced-termination behavior was exercised using an owned controlled child.
+- Evidence: `target/code-ablation/batch3-*`; final docs/release gates passed.
+- Commit: `refactor(test): share rendered fixture browser execution`.
+
+## Inventory Coverage And Retained Boundaries
+
+The inventory used structural call/ownership inspection, unused-surface reports
+and contract-focused source sampling across first-party areas. It is not a
+claim that every source line was manually reviewed.
+
+| Area | Disposition |
+|---|---|
+| Web and native shell | Removed retired entry points and unused adapters; retained authorized window dispatch, startup readiness, rendering and speech ownership. |
+| Runtime and providers | Removed pure forwarding and guaranteed duplicate decisions; retained missing/null update semantics, provider wire compatibility and error propagation. |
+| Infra, storage and Workbench services | Kept backup/restore, blob ownership, resource bounds and CAS checks: they protect different input or lock boundaries. |
+| Memory and character loading | Removed the unused embedding route and redundant count checks; kept dimension/index validation and Persona fallback when directory discovery fails. |
+| Domain and engines | Sampled Activity, Life, Memory, Expression, prompt security, Hub, Dialogue, Multimodal and Lumos; retained rule validation, queues, cancellation and restore ownership. |
+| Plugin and interface | Kept public traits/discovery and manifest checks across load, mutable public objects and registration; absence of local callers does not establish retirement. |
+| Renderer | Kept bubble/toolbar public types and tested mascot cache/hit-test behavior; merging similar implementations would introduce a new abstraction without proven net simplification. |
+| Social connector and agent-tool SDK | Kept whitelist, replay, clock, rate, identity and payload checks; these are separate protocol boundaries. A repeated SDK parse offers no material line reduction. |
+| Supporting scripts | Removed two launch/repair scripts with deleted targets; consolidated only duplicated test execution plumbing while retaining behavioral coverage. |
+
+No vendor engine, dependency, generated schema or asset was removed to inflate
+the code reduction. Existing live-provider and physical desktop limitations
+remain explicit in the batch results.
+
+## Final Reduction
+
+Compared with baseline `8b341b3`, source changes add 375 lines and remove 1435:
+**1060 fewer lines overall**, excluding documentation. Counts include physical
+source lines (comments and blanks); the categories separate test changes.
+
+| Category | Net lines removed |
+|---|---:|
+| Application code (Rust, native shell and Web) | 747 |
+| Retired maintenance/launch scripts | 259 |
+| Tests and acceptance infrastructure | 54 |
+| Total | 1060 |
+
+No behavioral test assertion was removed. This is a completed pass over
+identified equivalent deletions, not a claim that no further simplification is
+possible. Detailed evidence and metric output remain under ignored
+`target/code-ablation/`; the three commits are individually revertible.
