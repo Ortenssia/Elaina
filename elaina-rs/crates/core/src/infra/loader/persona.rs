@@ -207,10 +207,3 @@ fn resolve_character_id_for_skin(
 
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{load_persona_system_prompt, resolve_outfit_lore, DEFAULT_SYSTEM_PROMPT};
-    use std::fs;
-
-}

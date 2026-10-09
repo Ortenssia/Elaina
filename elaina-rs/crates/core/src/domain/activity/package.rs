@@ -304,10 +304,3 @@ pub struct ParticipantBindingSnapshot {
     pub world_book_bindings: Vec<WorldBookBinding>,
     pub assembled_at: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::activity::VisibilityScope;
-
-}

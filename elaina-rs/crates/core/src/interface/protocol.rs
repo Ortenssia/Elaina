@@ -171,9 +171,3 @@ impl ProtocolAudit {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

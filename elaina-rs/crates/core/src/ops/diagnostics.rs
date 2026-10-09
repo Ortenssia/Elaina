@@ -172,9 +172,3 @@ fn diagnostics_dir() -> PathBuf {
         .join("Runtime")
         .join("diagnostics")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

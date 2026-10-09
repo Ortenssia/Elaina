@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: complete (2026-10-09); two passes and five verified batches.
+Status: expanded third pass in progress (2026-10-09); batches 1-5 are complete.
 
 ## Scope And Contract
 
@@ -441,3 +441,89 @@ Across both passes, tracked source is **1337 lines smaller** than `8b341b3`:
 1284 fewer application lines, 259 retired script lines and 206 additional test/
 acceptance lines. This is the result of the accepted equivalent changes, not a
 claim that every remaining source line is necessary.
+
+## Third Pass: Expanded First-Party Scope
+
+Requested after the second pass was pushed. Baseline: `d5c122c`, clean `main`,
+synchronized with `origin/main`.
+
+Scope: expand inspection into application services, persistence/provider
+adapters, engine/domain glue, Web controllers/components/styles, first-party
+tools and remaining executable acceptance infrastructure. Preserve existing
+features, external contracts, security/lifecycle boundaries and deliberate
+platform behavior. Do not delete a paused product area merely because it is
+not on the main roadmap, or count vendors/generated assets as ablation.
+Affected surfaces: this record and STATUS during inventory; each accepted
+batch will identify exact files and equivalence evidence before implementation.
+Implementation: inspect independent areas in parallel using structural graph
+queries, compiler/dead-code evidence and clone candidates. Favor removing a
+whole unused internal surface or consolidating meaningful duplication over
+isolated syntax edits; reject abstractions that make ownership less clear.
+Path/OS compatibility: preserve runtime path resolution and OS adapters; use
+isolated fixtures, local provider servers and background-silent verification.
+Verification: use relevant existing tests and focused behavioral extensions,
+build the affected layer, run workspace/boundary gates, and deploy/verify the
+exact Startup artifact after production changes. Count tests separately.
+Rollback/follow-up: finish, verify, document, commit and push each coherent
+batch before implementing the next; preserve unrelated user changes. Record
+rejected candidates and remaining coverage limits without claiming exhaustion.
+
+### Batch 6: Orphaned Test Scaffolding
+
+Status: completed (2026-10-09).
+
+Scope: remove 21 empty private test modules and three private test modules
+containing only uncalled fixture helpers. These modules contain no registered
+tests. Preserve every executable test, test attribute, assertion in reachable
+tests and all production source. No public API or product feature is retired.
+Affected core files (only their trailing `#[cfg(test)] mod tests` blocks):
+- `domain/activity/package.rs`; `domain/life/{emotion,energy,environment,needs,
+  interruption}.rs`; `domain/prompt_security.rs`.
+- `infra/database/postgres/deadline.rs`, `infra/database/postgres_memory/
+  query_terms.rs`; `infra/loader/{paths,persona}.rs`, `infra/loader/config/
+  api_type.rs`; `infra/providers/catalog.rs`.
+- `interface/{event,protocol,registry}.rs`; `ops/diagnostics.rs`;
+  `runtime/settings/mod.rs`, `runtime/tts_scan.rs`.
+- `service/activity/builtin.rs`, `service/dialogue/companion.rs`,
+  `service/god/parser.rs`, `service/language_guard.rs`, `service/proactive_os.rs`.
+Equivalence: existing compiler warnings identify the unused imports/helpers;
+the complete modules have no test functions, external visibility or active
+consumers. Do not delete unused-looking helpers inside otherwise live test
+modules in this batch, where conditional callers require separate analysis.
+Path/OS compatibility: no runtime paths, platform adapters or test environment
+semantics change. Preserve the existing ignored and bootstrap exclusions.
+Verification: capture the current test executable's complete test-name list;
+compare it byte-for-byte after rebuilding, and run the isolated core library
+regression. Check unchanged production prefixes for all 24 files, build core,
+and run workspace all-target, docs, release and core-boundary checks.
+Real-run: use the rebuilt test executable with isolated data roots and local
+fixtures. Startup sync: not applicable to test-only source; no Tauri application
+build or deployment is needed for this batch.
+Rollback/follow-up: restore a module if its test inventory or production prefix
+changes. Count all reductions as test infrastructure, not production savings.
+
+Verification adjustment: the boundary gate correctly found the removed
+`service/activity/builtin.rs` test import still in its exact test-only baseline.
+Remove that one obsolete entry from `Web/scripts/check-core-boundaries.mjs`;
+keep all detection rules and remaining baseline entries unchanged, and rerun
+the gate and its existing self-test before committing this batch.
+
+### Batch 6 Result
+
+- Changed: removed 24 empty/helper-only private test modules and their one
+  obsolete boundary-gate exemption. Production prefixes are unchanged.
+- Size: 236 fewer test/acceptance infrastructure lines; no production savings.
+- Verified: all 786 registered test names match the baseline byte-for-byte;
+  isolated core regression passed 755 tests with 29 existing ignored cases
+  and the same two real-bootstrap exclusions. No executable test was removed.
+- Core build, workspace all-target check, docs/release/core-boundary gates,
+  boundary-gate self-test and diff check passed; independent review agreed.
+- Problems: the first boundary gate detected the stale test-only exemption;
+  removing only that entry resolved it without weakening detection rules.
+- Real-run: rebuilt test executable ran against isolated roots/local fixtures.
+  Startup sync: not applicable; this batch changes test infrastructure only.
+- Remaining risks: existing ignored/bootstrap coverage limits remain; this
+  batch does not establish live-provider or physical desktop acceptance.
+- Evidence: `target/code-ablation/batch6-*` includes test inventories, source
+  prefix checks and build/regression logs.
+- Commit: `refactor(test): remove orphaned test scaffolding`.

@@ -210,9 +210,3 @@ pub fn standard_emotion_events() -> Vec<EmotionEvent> {
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

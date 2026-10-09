@@ -332,8 +332,3 @@ fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKi
     kind.validate_unambiguous()?;
     Ok(kind)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::governed_companion_interaction_delta;
-}

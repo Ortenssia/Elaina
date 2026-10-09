@@ -105,30 +105,3 @@ pub fn evaluate_interruption(context: &InterruptionPolicyContext<'_>) -> Interru
         cue_required: true,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn context(
-        kind: InterruptionKind,
-        ratio: f64,
-        mood: &'static str,
-        phase: RelationshipPhase,
-        consecutive_count: u32,
-    ) -> InterruptionPolicyContext<'static> {
-        let request = Box::leak(Box::new(InterruptionRequest {
-            kind,
-            played_ratio: Some(ratio),
-            ..InterruptionRequest::default()
-        }));
-        InterruptionPolicyContext {
-            request,
-            mood,
-            relationship_phase: phase,
-            consecutive_count,
-            mode: InterruptionPolicyMode::Normal,
-        }
-    }
-
-}

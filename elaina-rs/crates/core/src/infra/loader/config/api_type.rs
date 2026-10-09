@@ -29,10 +29,3 @@ impl ProviderApiType {
         matches!(self, Self::OpenaiChat | Self::AzureOpenai)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::infra::loader::config::ProviderConfig;
-
-}

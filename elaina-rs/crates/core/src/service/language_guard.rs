@@ -46,9 +46,3 @@ pub(crate) fn looks_like_japanese(text: &str) -> bool {
 
     (kana >= 4 && kana > han) || has_japanese_grammar
 }
-
-#[cfg(test)]
-mod tests {
-    use super::looks_like_japanese;
-
-}

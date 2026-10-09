@@ -180,10 +180,3 @@ impl Cartridge for CounterCartridge {
             .with_versions(self.ruleset_version(), self.state_schema_version()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::activity::SeededRandomProvider;
-
-}

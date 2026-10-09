@@ -69,8 +69,3 @@ pub(super) fn bounded_wait<T>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

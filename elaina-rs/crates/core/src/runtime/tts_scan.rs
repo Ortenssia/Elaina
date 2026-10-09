@@ -157,8 +157,3 @@ impl super::AppRuntime {
         entries
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-}

@@ -221,9 +221,3 @@ pub fn standard_need_satisfactions() -> Vec<NeedSatisfaction> {
         },
     ]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

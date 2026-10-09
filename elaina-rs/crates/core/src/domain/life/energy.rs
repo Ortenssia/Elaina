@@ -99,9 +99,3 @@ pub(super) fn is_recharge_hour(current_hour: u8, recharge_start: u8, drain_start
         current_hour >= recharge_start && current_hour < drain_start
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

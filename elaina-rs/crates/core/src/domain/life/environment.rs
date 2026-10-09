@@ -192,9 +192,3 @@ impl EnvironmentState {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

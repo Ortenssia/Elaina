@@ -136,7 +136,6 @@ const TEST_ONLY_MATCHES = [
   ["service-concrete-layer", "service/social_account/tests.rs", 23, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/agent/tool_adapter.rs", 302, "use crate::runtime::AppRuntime;"],
   ["service-concrete-layer", "service/activity/mod.rs", 15, "use crate::engine::activity::{ActivityService, ProcessActionResult, SeededRandomProvider};"],
-  ["service-concrete-layer", "service/activity/builtin.rs", 187, "use crate::engine::activity::SeededRandomProvider;"],
   ["service-concrete-layer", "service/activity/trpg.rs", 707, "use crate::engine::activity::{ActivityService, ProcessActionResult, ReplayRandomProvider};"],
   ["service-concrete-layer", "service/activity/trpg.rs", 712, "fn engine_with_roll(id: &str, raw_roll: u64) -> crate::engine::activity::ActivityEngine {"],
   ["service-concrete-layer", "service/activity/trpg.rs", 730, "engine: &mut crate::engine::activity::ActivityEngine,"],

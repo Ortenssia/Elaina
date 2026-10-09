@@ -47,12 +47,3 @@ pub(super) fn patterns(query: &str) -> Vec<String> {
         .map(|term| format!("%{}%", escape_like_pattern(&term)))
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::infra::database::{
-        postgres::PgExecutor, postgres_memory::PostgresMemoryRepository, MemoryRepo,
-    };
-
-}

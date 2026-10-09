@@ -168,9 +168,3 @@ fn infer_vendor_from_name(name: &str) -> Option<String> {
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

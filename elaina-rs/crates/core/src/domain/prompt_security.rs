@@ -53,9 +53,3 @@ pub fn escape_reserved_context_markers(value: &str) -> String {
             "[escaped untrusted-context end marker]",
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

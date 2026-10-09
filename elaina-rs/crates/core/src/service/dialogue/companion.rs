@@ -123,9 +123,3 @@ pub fn plan_companion_reply(user_input: &str, expansion_bias: &str) -> Companion
 fn contains_any(input: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| input.contains(needle))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

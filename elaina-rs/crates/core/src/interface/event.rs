@@ -100,9 +100,3 @@ impl ObjectEvent {
         self
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}

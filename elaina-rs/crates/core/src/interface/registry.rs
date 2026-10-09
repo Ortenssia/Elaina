@@ -206,10 +206,3 @@ fn duplicate_registry_id(namespace: &str, id: &str) -> AppError {
         }),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::interface::object::DescriptorObject;
-
-}

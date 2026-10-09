@@ -158,9 +158,3 @@ impl GodParser {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-}
