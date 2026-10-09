@@ -11,14 +11,6 @@ interface CompanionDialogueBubbles {
   scheduleBubbleHide: (durationMs?: number, fallbackText?: string) => void;
   setBubbleActionText: (text: string) => void;
   setBubbleText: (text: string) => void;
-  setBubbleVisible: (visible: boolean) => void;
-}
-
-interface CompanionDialogueBubbles {
-  resetBubble: () => void;
-  scheduleBubbleHide: (durationMs?: number, fallbackText?: string) => void;
-  setBubbleActionText: (text: string) => void;
-  setBubbleText: (text: string) => void;
   setBubbleSubtitleText: (text: string) => void;
   setBubbleVisible: (visible: boolean) => void;
 }
@@ -69,13 +61,11 @@ export const useCompanionDialogueStream = ({
   const actionRef = useRef("none");
   const currentTurnIdRef = useRef<string | null>(null);
 
-  const pendingBubbleTextRef = useRef("");
   const pendingSegmentsRef = useRef<string[]>([]);
   const revealedSegmentsRef = useRef<string[]>([]);
   const pendingSubtitleTextRef = useRef("");
   const pendingSubtitleSegmentsRef = useRef<string[]>([]);
   const revealedSubtitleSegmentsRef = useRef<string[]>([]);
-  const revealTimerRef = useRef<number | null>(null);
 
   const optionsRef = useRef({
     interactionLanguage,
@@ -122,17 +112,23 @@ export const useCompanionDialogueStream = ({
   }, []);
 
   const clearReveal = useCallback(() => {
-    if (revealTimerRef.current) {
-      clearTimeout(revealTimerRef.current);
-      revealTimerRef.current = null;
-    }
-    pendingBubbleTextRef.current = "";
     pendingSegmentsRef.current = [];
     revealedSegmentsRef.current = [];
     pendingSubtitleTextRef.current = "";
     pendingSubtitleSegmentsRef.current = [];
     revealedSubtitleSegmentsRef.current = [];
   }, []);
+
+  const readCurrentDisplay = useCallback(() => renderInteractionText(
+    turnOptionsRef.current.interactionLanguage,
+    zhRef.current,
+    jaRef.current,
+    enRef.current,
+    turnOptionsRef.current.displayPrimaryLanguage,
+    turnOptionsRef.current.displaySubtitleEnabled,
+    turnOptionsRef.current.displaySubtitleLanguage,
+    turnOptionsRef.current.emotionDecorationStyle,
+  ), []);
 
   const beginStream = useCallback(
     (mood: string = "Normal", operationId?: string) => {
@@ -160,20 +156,11 @@ export const useCompanionDialogueStream = ({
     if (!finalizedRef.current && shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) {
       return;
     }
-    const { text, subtitle } = renderInteractionText(
-      turnOptionsRef.current.interactionLanguage,
-      zhRef.current,
-      jaRef.current,
-      enRef.current,
-      turnOptionsRef.current.displayPrimaryLanguage,
-      turnOptionsRef.current.displaySubtitleEnabled,
-      turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.emotionDecorationStyle,
-    );
+    const { text, subtitle } = readCurrentDisplay();
     bubbles.setBubbleText(text);
     bubbles.setBubbleSubtitleText(subtitle || "");
     bubbles.setBubbleVisible(hasVisibleDialogueText(text, subtitle));
-  }, [bubbles]);
+  }, [bubbles, readCurrentDisplay]);
 
   const appendBeat = useCallback((beat: CompanionBeat) => {
     const paragraph = (previous: string, next: string) => {
@@ -254,16 +241,7 @@ export const useCompanionDialogueStream = ({
       setSubmissionLocked(false);
       setStatusText("ready");
 
-      const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = renderInteractionText(
-        turnOptionsRef.current.interactionLanguage,
-        zhRef.current,
-        jaRef.current,
-        enRef.current,
-        turnOptionsRef.current.displayPrimaryLanguage,
-        turnOptionsRef.current.displaySubtitleEnabled,
-        turnOptionsRef.current.displaySubtitleLanguage,
-        turnOptionsRef.current.emotionDecorationStyle,
-      );
+      const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = readCurrentDisplay();
       const speechSources = beatSpeechRef.current ?? { zh: zhRef.current, ja: jaRef.current, en: enRef.current };
       const speech = currentSpeechText(
         turnOptionsRef.current.ttsSpeechLanguage,
@@ -279,7 +257,6 @@ export const useCompanionDialogueStream = ({
         const isVoiceSync =
           shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode) && hasVoice;
         if (isVoiceSync) {
-          pendingBubbleTextRef.current = finalBubbleText;
           pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
           revealedSegmentsRef.current = [];
           pendingSubtitleTextRef.current = finalBubbleSubtitleText || "";
@@ -300,6 +277,7 @@ export const useCompanionDialogueStream = ({
     [
       bubbles,
       clearIdleTimer,
+      readCurrentDisplay,
       setSubmissionLocked,
       setStatusText,
     ],
@@ -307,16 +285,7 @@ export const useCompanionDialogueStream = ({
 
   const revealFullText = useCallback(() => {
     clearReveal();
-    const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = renderInteractionText(
-      turnOptionsRef.current.interactionLanguage,
-      zhRef.current,
-      jaRef.current,
-      enRef.current,
-      turnOptionsRef.current.displayPrimaryLanguage,
-      turnOptionsRef.current.displaySubtitleEnabled,
-      turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.emotionDecorationStyle,
-    );
+    const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = readCurrentDisplay();
     if (hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) {
       const durationText = finalBubbleText || finalBubbleSubtitleText || "";
       bubbles.setBubbleText(finalBubbleText);
@@ -324,7 +293,7 @@ export const useCompanionDialogueStream = ({
       bubbles.setBubbleVisible(true);
       bubbles.scheduleBubbleHide(bubbleDurationForText(durationText), durationText);
     }
-  }, [bubbles, clearReveal]);
+  }, [bubbles, clearReveal, readCurrentDisplay]);
 
   const startReveal = useCallback((operationId: string) => {
     if (!shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) return;
@@ -335,19 +304,9 @@ export const useCompanionDialogueStream = ({
 
     clearReveal();
 
-    const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = renderInteractionText(
-      turnOptionsRef.current.interactionLanguage,
-      zhRef.current,
-      jaRef.current,
-      enRef.current,
-      turnOptionsRef.current.displayPrimaryLanguage,
-      turnOptionsRef.current.displaySubtitleEnabled,
-      turnOptionsRef.current.displaySubtitleLanguage,
-      turnOptionsRef.current.emotionDecorationStyle,
-    );
+    const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = readCurrentDisplay();
     if (!hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) return;
 
-    pendingBubbleTextRef.current = finalBubbleText;
     pendingSegmentsRef.current = splitVoiceSyncSegments(finalBubbleText);
     revealedSegmentsRef.current = [];
 
@@ -370,7 +329,7 @@ export const useCompanionDialogueStream = ({
       bubbles.setBubbleSubtitleText(revealedSubtitleSegmentsRef.current.join(""));
       bubbles.setBubbleVisible(true);
     }
-  }, [bubbles, clearReveal]);
+  }, [bubbles, clearReveal, readCurrentDisplay]);
 
   const updateRevealPacing = useCallback((operationId: string, currentTime: number, duration: number) => {
     if (!shouldApplyVoiceSyncReveal(turnOptionsRef.current.responseDisplayMode)) return;

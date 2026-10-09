@@ -405,6 +405,69 @@ impl LumosDialogueService {
         .await
     }
 
+    async fn finish_direct_reply(
+        &self,
+        user_prompt: &str,
+        zh: String,
+        ja: String,
+        config: &RuntimeConfig,
+        clients: &std::collections::HashMap<
+            String,
+            crate::infra::providers::openai_compat_client::OpenAiCompatClient,
+        >,
+        origin: crate::interface::reply::TurnOrigin,
+        event_bus: &EventBus,
+        cancel_flag: Arc<AtomicBool>,
+        tool_executed: bool,
+    ) -> Result<()> {
+        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
+            action: "none".to_string(),
+        }));
+        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
+            text: zh.clone(),
+        }));
+        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
+            text: ja.clone(),
+        }));
+        event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
+        self.memory_service
+            .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
+            .await?;
+        let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
+            display_zh: zh.clone(),
+            display_ja: ja.clone(),
+            display_en: "".to_string(),
+            voice_text: derive_voice_text_candidate(
+                "",
+                &ja,
+                &zh,
+                "",
+                &config.companion.tts_speech_language,
+            ),
+            voice_language: config.companion.tts_speech_language.clone(),
+            mood: "Normal".to_string(),
+            action_labels: Vec::new(),
+            raw: format!("ZH: {}\nJA: {}", zh, ja),
+            metadata: std::collections::HashMap::new(),
+            ja_text: ja.clone(),
+            zh_text: zh.clone(),
+            action_text: "none".to_string(),
+            origin: origin.clone(),
+            tool_executed,
+        };
+        let pipeline = crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(config);
+        let _ = pipeline.process(&mut reply);
+        let defer_voice = validate_and_rewrite_voice_text(
+            config,
+            clients,
+            event_bus,
+            &mut reply,
+            cancel_flag.clone(),
+        );
+        emit_semantic_events(event_bus, &mut reply, &[], None, 0.0, defer_voice);
+        Ok(())
+    }
+
     pub async fn reply_stream_owned(
         &self,
         user_prompt: &str,
@@ -474,53 +537,19 @@ impl LumosDialogueService {
                 &crate::infra::loader::paths::get_project_root(),
             );
             if let Some((zh, ja, _audio)) = fast_mgr.get_fast_reply(user_prompt) {
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                    action: "none".to_string(),
-                }));
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                    text: zh.clone(),
-                }));
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                    text: ja.clone(),
-                }));
-                event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-                self.memory_service
-                    .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
-                    .await?;
-                let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-                    display_zh: zh.clone(),
-                    display_ja: ja.clone(),
-                    display_en: "".to_string(),
-                    voice_text: derive_voice_text_candidate(
-                        "",
-                        &ja,
-                        &zh,
-                        "",
-                        &config.companion.tts_speech_language,
-                    ),
-                    voice_language: config.companion.tts_speech_language.clone(),
-                    mood: "Normal".to_string(),
-                    action_labels: Vec::new(),
-                    raw: format!("ZH: {}\nJA: {}", zh, ja),
-                    metadata: std::collections::HashMap::new(),
-                    ja_text: ja.clone(),
-                    zh_text: zh.clone(),
-                    action_text: "none".to_string(),
-                    origin: origin.clone(),
-                    tool_executed: false,
-                };
-                let pipeline =
-                    crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
-                let _ = pipeline.process(&mut reply);
-                let defer_voice = validate_and_rewrite_voice_text(
-                    &config,
-                    &clients,
-                    &event_bus,
-                    &mut reply,
-                    cancel_flag.clone(),
-                );
-                emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
-                return Ok(());
+                return self
+                    .finish_direct_reply(
+                        user_prompt,
+                        zh,
+                        ja,
+                        &config,
+                        &clients,
+                        origin,
+                        &event_bus,
+                        cancel_flag,
+                        false,
+                    )
+                    .await;
             }
         }
 
@@ -585,56 +614,19 @@ impl LumosDialogueService {
                 )
             };
 
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                action: "none".to_string(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                text: zh.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: ja.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
-                .await?;
-
-            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-                display_zh: zh.clone(),
-                display_ja: ja.clone(),
-                display_en: "".to_string(),
-                voice_text: derive_voice_text_candidate(
-                    "",
-                    &ja,
-                    &zh,
-                    "",
-                    &config.companion.tts_speech_language,
-                ),
-                voice_language: config.companion.tts_speech_language.clone(),
-                mood: "Normal".to_string(),
-                action_labels: Vec::new(),
-                raw: format!("ZH: {}\nJA: {}", zh, ja),
-                metadata: std::collections::HashMap::new(),
-                ja_text: ja.clone(),
-                zh_text: zh.clone(),
-                action_text: "none".to_string(),
-                origin: origin.clone(),
-                tool_executed: true,
-            };
-            let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
-            let _ = pipeline.process(&mut reply);
-            let defer_voice = validate_and_rewrite_voice_text(
-                &config,
-                &clients,
-                &event_bus,
-                &mut reply,
-                cancel_flag.clone(),
-            );
-            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
-
-            return Ok(());
+            return self
+                .finish_direct_reply(
+                    user_prompt,
+                    zh,
+                    ja,
+                    &config,
+                    &clients,
+                    origin,
+                    &event_bus,
+                    cancel_flag,
+                    true,
+                )
+                .await;
         }
 
         // Check for deterministic system volume intent
@@ -736,56 +728,19 @@ impl LumosDialogueService {
                 }
             };
 
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
-                action: "none".to_string(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::ZhToken {
-                text: zh.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::JaSentence {
-                text: ja.clone(),
-            }));
-            event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
-
-            self.memory_service
-                .consolidate_async(user_prompt.to_string(), ja.clone(), zh.clone())
-                .await?;
-
-            let mut reply = crate::service::dialogue::reply_pipeline::ParsedReply {
-                display_zh: zh.clone(),
-                display_ja: ja.clone(),
-                display_en: "".to_string(),
-                voice_text: derive_voice_text_candidate(
-                    "",
-                    &ja,
-                    &zh,
-                    "",
-                    &config.companion.tts_speech_language,
-                ),
-                voice_language: config.companion.tts_speech_language.clone(),
-                mood: "Normal".to_string(),
-                action_labels: Vec::new(),
-                raw: format!("ZH: {}\nJA: {}", zh, ja),
-                metadata: std::collections::HashMap::new(),
-                ja_text: ja.clone(),
-                zh_text: zh.clone(),
-                action_text: "none".to_string(),
-                origin: origin.clone(),
-                tool_executed: true,
-            };
-            let pipeline =
-                crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
-            let _ = pipeline.process(&mut reply);
-            let defer_voice = validate_and_rewrite_voice_text(
-                &config,
-                &clients,
-                &event_bus,
-                &mut reply,
-                cancel_flag.clone(),
-            );
-            emit_semantic_events(&event_bus, &mut reply, &[], None, 0.0, defer_voice);
-
-            return Ok(());
+            return self
+                .finish_direct_reply(
+                    user_prompt,
+                    zh,
+                    ja,
+                    &config,
+                    &clients,
+                    origin,
+                    &event_bus,
+                    cancel_flag,
+                    true,
+                )
+                .await;
         }
 
         // Resolve active profile's model_route.
@@ -1876,6 +1831,163 @@ fn wardrobe_catalog_for_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::infra::database::{postgres_memory::PostgresMemoryRepository, MemoryRepo};
+
+    #[tokio::test]
+    async fn direct_reply_preserves_event_order_fields_and_raw_exchange() {
+        use crate::interface::reply::TurnOrigin;
+
+        for (language, tool_executed, origin) in [
+            ("ja", false, TurnOrigin::Direct),
+            ("zh", true, TurnOrigin::Vision),
+            ("ja", true, TurnOrigin::Direct),
+        ] {
+            let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+            let mut config = RuntimeConfig::default();
+            config.providers.clear();
+            config.companion.session_id = "direct-reply-fixture".into();
+            config.companion.tts_speech_language = language.into();
+            let memory = Arc::new(MemoryService::new(repo.clone(), config.clone()));
+            let service = LumosDialogueService::new(config.clone(), String::new(), memory);
+            let (bus, mut rx) = EventBus::new(32);
+            let bus = bus.with_context(
+                "engine.dialogue",
+                Some("ui.frontend".into()),
+                Some("turn-direct".into()),
+                Some("cmd-direct".into()),
+            );
+            service
+                .finish_direct_reply(
+                    "测试输入",
+                    " 你好。 ".into(),
+                    "こんにちは。".into(),
+                    &config,
+                    &std::collections::HashMap::new(),
+                    origin.clone(),
+                    &bus,
+                    Arc::new(AtomicBool::new(false)),
+                    tool_executed,
+                )
+                .await
+                .unwrap();
+
+            let mut events = Vec::new();
+            let mut mirrored = 0;
+            while let Ok(event) = rx.try_recv() {
+                if let AppEvent::Object(_) = event {
+                    mirrored += 1;
+                } else {
+                    events.push(serde_json::to_value(event).unwrap());
+                }
+            }
+            let voice = if language == "zh" {
+                "你好。"
+            } else {
+                "こんにちは。"
+            };
+            assert_eq!(mirrored, 4);
+            assert_eq!(
+                events,
+                vec![
+                    serde_json::json!({"Dialogue": {"ActionChanged": {"action": "none"}}}),
+                    serde_json::json!({"Dialogue": {"ZhToken": {"text": " 你好。 "}}}),
+                    serde_json::json!({"Dialogue": {"JaSentence": {"text": "こんにちは。"}}}),
+                    serde_json::json!({"Dialogue": "StreamFinished"}),
+                    serde_json::json!({"Semantic": {"event_type": "message_raw_received", "payload": {
+                        "raw": "ZH:  你好。 \nJA: こんにちは。", "correlation_id": "turn-direct"
+                    }}}),
+                    serde_json::json!({"Semantic": {"event_type": "reply_parsed", "payload": {
+                        "correlation_id": "turn-direct", "reply": {
+                            "display_zh": "你好。", "display_ja": "こんにちは。", "display_en": "",
+                            "voice_text": voice, "voice_language": language, "mood": "Normal",
+                            "action_labels": [], "raw": "ZH:  你好。 \nJA: こんにちは。", "metadata": {},
+                            "ja_text": "こんにちは。", "zh_text": "你好。", "action_text": "none",
+                            "origin": origin, "tool_executed": tool_executed
+                        }
+                    }}}),
+                    serde_json::json!({"Semantic": {"event_type": "voice_text_ready", "payload": {
+                        "text": voice, "mood": "Normal", "language": language,
+                        "turn_id": "turn-direct", "correlation_id": "turn-direct"
+                    }}}),
+                    serde_json::json!({"Semantic": {"event_type": "expression_changed", "payload": {
+                        "expression": "Normal", "mood": "Normal", "action": "none",
+                        "correlation_id": "turn-direct"
+                    }}}),
+                ]
+            );
+            let turns = repo
+                .get_recent_dialogue_turns(4, &config.companion.session_id)
+                .unwrap();
+            assert_eq!(turns.len(), 2);
+            assert_eq!(
+                (&*turns[0].sender, &*turns[0].zh_text, &*turns[0].ja_text),
+                ("user", "测试输入", "")
+            );
+            assert_eq!(
+                (&*turns[1].sender, &*turns[1].zh_text, &*turns[1].ja_text),
+                ("elaina", " 你好。 ", "こんにちは。")
+            );
+            assert!(repo
+                .get_recent_dialogue_turns(4, "other-session")
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_reply_persistence_failure_stops_before_semantic_events() {
+        let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
+        // This constraint exists only in the repository's disposable test schema.
+        repo.database().connection().unwrap().batch_execute(
+            "ALTER TABLE dialogue_history ADD CONSTRAINT direct_reply_fail CHECK (sender <> 'elaina')",
+        ).unwrap();
+        let mut config = RuntimeConfig::default();
+        config.providers.clear();
+        let memory = Arc::new(MemoryService::new(repo.clone(), config.clone()));
+        let service = LumosDialogueService::new(config.clone(), String::new(), memory);
+        let (bus, mut rx) = EventBus::new(32);
+        service
+            .finish_direct_reply(
+                "不能丢失错误",
+                "你好。".into(),
+                "こんにちは。".into(),
+                &config,
+                &std::collections::HashMap::new(),
+                crate::interface::reply::TurnOrigin::Direct,
+                &bus,
+                Arc::new(AtomicBool::new(false)),
+                true,
+            )
+            .await
+            .expect_err("raw exchange persistence failure must propagate");
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if !matches!(event, AppEvent::Object(_)) {
+                events.push(serde_json::to_value(event).unwrap());
+            }
+        }
+        assert_eq!(
+            events,
+            vec![
+                serde_json::json!({"Dialogue": {"ActionChanged": {"action": "none"}}}),
+                serde_json::json!({"Dialogue": {"ZhToken": {"text": "你好。"}}}),
+                serde_json::json!({"Dialogue": {"JaSentence": {"text": "こんにちは。"}}}),
+                serde_json::json!({"Dialogue": "StreamFinished"}),
+            ]
+        );
+        assert!(repo
+            .get_recent_dialogue_turns(4, &config.companion.session_id)
+            .unwrap()
+            .is_empty());
+        let queued: i64 = repo
+            .database()
+            .connection()
+            .unwrap()
+            .query_one("SELECT COUNT(*) FROM memory_consolidation_jobs", &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 0, "failed exchange must not enqueue derived memory");
+    }
 
     fn sample_wardrobe_catalog() -> Vec<WardrobeCatalogEntry> {
         vec![

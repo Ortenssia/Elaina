@@ -114,8 +114,31 @@ try {
         window.fixtureBus.onObjectEvent(event('zh_token',{text:'第一句'}));
         window.fixtureBus.onObjectEvent(event('zh_token',{text:'，继续。'}));
         await wait(()=>text()==='第一句，继续。','legacy chunks');
+
+        // A turn owns its display/voice choices even if settings change mid-turn.
+        window.fixture.setView(scenarios[0]);
+        await wait(()=>window.fixture.view===scenarios[0],'snapshot initial options');
+        await new Promise(resolve=>setTimeout(resolve,20));
+        window.fixture.stream.beginStream('Happy','snapshot-turn');
+        window.fixture.stream.replaceText('回合中文','回合日本語','Turn English');
+        await wait(()=>text()==='回合中文'&&subtitle()==='回合日本語','initial turn display');
+        const nextView={...scenarios[0],primary:'en',subtitleLanguage:'zh',speechLanguage:'en'};
+        window.fixture.setView(nextView);
+        await wait(()=>window.fixture.view===nextView,'changed options');
+        await new Promise(resolve=>setTimeout(resolve,20));
+        window.fixture.stream.appendZh('追加');
+        window.fixture.stream.appendJa('追加');
+        window.fixture.stream.appendEn(' appended');
+        await wait(()=>text()==='回合中文追加'&&subtitle()==='回合日本語追加','captured streaming choices');
+        if(window.fixture.stream.finish(false).speech!=='回合日本語追加')throw Error('current turn adopted new speech language');
+        window.fixture.stream.revealFullText();
+        await wait(()=>text()==='回合中文追加'&&subtitle()==='回合日本語追加','captured completion choices');
+        window.fixture.stream.beginStream('Happy','next-snapshot-turn');
+        window.fixture.stream.replaceText('新回合中文','新回合日本語','Next turn English');
+        await wait(()=>text()==='Next turn English'&&subtitle()==='新回合中文','next turn display choices');
+        if(window.fixture.stream.finish(false).speech!=='Next turn English')throw Error('next turn missed new speech language');
         if(errors.length)throw Error(errors.join('; '));
-        root.unmount();return {passed:true,scenarios:9,splitterCases:4,checks:['production event bridge and hook','multiple beats and internal blank lines','primary and subtitle paragraphs','progressive voice-sync and final snapshot','canonical speech unchanged','empty speech does not invent paragraphs','pre-wrap style and real line geometry','legacy chunks remain contiguous'],limits:['synthetic transport; no external model or audible playback']};
+        root.unmount();return {passed:true,scenarios:9,splitterCases:4,snapshotChecks:2,checks:['production event bridge and hook','multiple beats and internal blank lines','primary and subtitle paragraphs','progressive voice-sync and final snapshot','canonical speech unchanged','empty speech does not invent paragraphs','pre-wrap style and real line geometry','legacy chunks remain contiguous','current and next turn preserve display/voice option snapshots'],limits:['synthetic transport; no external model or audible playback']};
       };
       ${nativeOutput ? "window.fixtureRunChecks().then(payload=>nativeInvoke('plugin:event|emit',{event:'layout-smoke-result',payload})).catch(error=>nativeInvoke('plugin:event|emit',{event:'layout-smoke-result',payload:{passed:false,error:String(error)}}));" : ''}
     `},
