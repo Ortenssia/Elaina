@@ -26,11 +26,13 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::infra::loader::paths::get_project_root;
-use crate::interface::{
-    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    ObjectMetadata, ObjectType,
-};
+use crate::interface::{CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput};
 use crate::{AppError, Result};
+
+use super::capabilities::{AgentTool, BuiltinAgentCapability};
+
+#[cfg(test)]
+use crate::interface::Capability;
 
 const OUTPUT_CAP: usize = 50 * 1024;
 const CMD_MAX: usize = 4096;
@@ -289,66 +291,44 @@ static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
 // ── capability.execute_command ────────────────────────────────────────────
 
 /// Governed wrapper exposing [`execute_command`]. Dangerous, grant-gated.
-pub struct ExecCommandCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+pub type ExecCommandCapability = BuiltinAgentCapability<ExecCommandHandler>;
 
-impl ExecCommandCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.execute_command",
-                ObjectType::Capability,
-                "Execute Command Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.execute_command".into(),
-                kind: CapabilityKind::Custom("agent_exec".into()),
-                name: "Execute Command".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["command"],
-                    "properties": {
-                        "command": {
-                            "type": "string",
-                            "description": "Shell command to run through the resolved system shell (max 4096 chars)."
-                        },
-                        "workdir": {
-                            "type": "string",
-                            "description": "Optional working directory within the project root."
-                        },
-                        "timeout_secs": {
-                            "type": "integer",
-                            "description": "Timeout seconds (default 30, max 120).",
-                            "default": 30
-                        }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ExecCommandHandler;
+
+impl AgentTool for ExecCommandHandler {
+    const METADATA_NAME: &'static str = "Execute Command Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.execute_command".into(),
+            kind: CapabilityKind::Custom("agent_exec".into()),
+            name: "Execute Command".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command to run through the resolved system shell (max 4096 chars)."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: exec_output_schema(),
-                description: "Runs a shell command under a timeout with capped output. Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
-                extra: exec_extra(),
-            },
+                    "workdir": {
+                        "type": "string",
+                        "description": "Optional working directory within the project root."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Timeout seconds (default 30, max 120).",
+                        "default": 30
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: exec_output_schema(),
+            description: "Runs a shell command under a timeout with capped output. Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
+            extra: exec_extra(),
         }
-    }
-}
-
-impl Default for ExecCommandCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for ExecCommandCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for ExecCommandCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -382,62 +362,40 @@ impl Capability for ExecCommandCapability {
 // ── capability.execute_code ───────────────────────────────────────────────
 
 /// Governed wrapper exposing [`execute_code`]. Dangerous, grant-gated.
-pub struct ExecCodeCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+pub type ExecCodeCapability = BuiltinAgentCapability<ExecCodeHandler>;
 
-impl ExecCodeCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.execute_code",
-                ObjectType::Capability,
-                "Execute Code Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.execute_code".into(),
-                kind: CapabilityKind::Custom("agent_exec".into()),
-                name: "Execute Code".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["code"],
-                    "properties": {
-                        "code": {
-                            "type": "string",
-                            "description": "Python code to execute (max 32768 chars)."
-                        },
-                        "timeout_secs": {
-                            "type": "integer",
-                            "description": "Timeout seconds (default 60, max 300).",
-                            "default": 60
-                        }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct ExecCodeHandler;
+
+impl AgentTool for ExecCodeHandler {
+    const METADATA_NAME: &'static str = "Execute Code Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.execute_code".into(),
+            kind: CapabilityKind::Custom("agent_exec".into()),
+            name: "Execute Code".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["code"],
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "Python code to execute (max 32768 chars)."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: exec_output_schema(),
-                description: "Runs Python code under a timeout with capped output. Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
-                extra: exec_extra(),
-            },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": "Timeout seconds (default 60, max 300).",
+                        "default": 60
+                    }
+                },
+                "additionalProperties": false
+            }),
+            output_schema: exec_output_schema(),
+            description: "Runs Python code under a timeout with capped output. Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
+            extra: exec_extra(),
         }
-    }
-}
-
-impl Default for ExecCodeCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for ExecCodeCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for ExecCodeCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {

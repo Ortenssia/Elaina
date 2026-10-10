@@ -12,11 +12,13 @@ use serde_json::{json, Value};
 
 use crate::infra::database::agent_memory::{AgentMemoryEntry, AgentMemoryStore};
 use crate::interface::validate_agent_profile_id;
-use crate::interface::{
-    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    ObjectMetadata, ObjectType,
-};
+use crate::interface::{CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput};
 use crate::{AppError, Result};
+
+use super::capabilities::{AgentTool, BuiltinAgentCapability};
+
+#[cfg(test)]
+use crate::interface::Capability;
 
 const MAX_KEY: usize = 255;
 const MAX_VALUE: usize = 10_000;
@@ -25,101 +27,77 @@ const MAX_NAMESPACE: usize = 64;
 const READ_LIMIT: usize = 50;
 
 /// Governed wrapper exposing [`AgentMemoryStore`] as `capability.agent_memory`.
-pub struct AgentMemoryCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
+pub type AgentMemoryCapability = BuiltinAgentCapability<AgentMemoryHandler>;
+
+#[doc(hidden)]
+pub struct AgentMemoryHandler {
     store: Arc<AgentMemoryStore>,
 }
 
 impl AgentMemoryCapability {
     pub fn new(store: Arc<AgentMemoryStore>) -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.agent_memory",
-                ObjectType::Capability,
-                "Agent Memory Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.agent_memory".into(),
-                kind: CapabilityKind::Custom("agent_memory".into()),
-                name: "Agent Memory".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["operation"],
-                    "properties": {
-                        "operation": {
-                            "type": "string",
-                            "enum": ["get", "set", "delete", "search", "list_keys"],
-                            "description": "Memory operation to perform."
-                        },
-                        "key": {
-                            "type": "string",
-                            "description": "Key for get/set/delete (max 255 chars)."
-                        },
-                        "value": {
-                            "type": "string",
-                            "description": "Value for set (max 10000 chars)."
-                        },
-                        "query": {
-                            "type": "string",
-                            "description": "Search query for the search operation (max 500 chars)."
-                        },
-                        "namespace": {
-                            "type": "string",
-                            "description": "Optional namespace grouping related keys (default 'default', max 64 chars)."
-                        }
+        Self::from_handler(AgentMemoryHandler { store })
+    }
+}
+
+impl AgentTool for AgentMemoryHandler {
+    const METADATA_NAME: &'static str = "Agent Memory Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.agent_memory".into(),
+            kind: CapabilityKind::Custom("agent_memory".into()),
+            name: "Agent Memory".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["operation"],
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["get", "set", "delete", "search", "list_keys"],
+                        "description": "Memory operation to perform."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "required": ["success"],
-                    "properties": {
-                        "success": { "type": "boolean" },
-                        "value": { "type": "string" },
-                        "entries": { "type": "array" },
-                        "total": { "type": "integer" }
+                    "key": {
+                        "type": "string",
+                        "description": "Key for get/set/delete (max 255 chars)."
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "Value for set (max 10000 chars)."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Search query for the search operation (max 500 chars)."
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace grouping related keys (default 'default', max 64 chars)."
                     }
-                }),
-                description: "Cross-session key-value memory for the agent, scoped per profile and namespace. Use it to remember facts, preferences, and working notes between turns and sessions.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "safe",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/agent_memory",
-                    "ui_category": "memory",
-                    "agent_usable": true,
-                    "requires_grant": false,
-                    "execution_model": "sync",
-                }),
-            },
-            store,
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "required": ["success"],
+                "properties": {
+                    "success": { "type": "boolean" },
+                    "value": { "type": "string" },
+                    "entries": { "type": "array" },
+                    "total": { "type": "integer" }
+                }
+            }),
+            description: "Cross-session key-value memory for the agent, scoped per profile and namespace. Use it to remember facts, preferences, and working notes between turns and sessions.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "safe",
+                "owner_layer": "service",
+                "owner_path": "service/agent/agent_memory",
+                "ui_category": "memory",
+                "agent_usable": true,
+                "requires_grant": false,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl AppObject for AgentMemoryCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-fn entries_to_json(entries: &[AgentMemoryEntry]) -> Vec<Value> {
-    entries
-        .iter()
-        .map(|entry| {
-            json!({
-                "key": entry.key,
-                "value": entry.value,
-                "updated_at": entry.updated_at,
-            })
-        })
-        .collect()
-}
-
-impl Capability for AgentMemoryCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -216,6 +194,19 @@ impl Capability for AgentMemoryCapability {
             })
         })
     }
+}
+
+fn entries_to_json(entries: &[AgentMemoryEntry]) -> Vec<Value> {
+    entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "key": entry.key,
+                "value": entry.value,
+                "updated_at": entry.updated_at,
+            })
+        })
+        .collect()
 }
 
 fn require_field<'a>(value: Option<&'a str>, field: &str) -> Result<&'a str> {

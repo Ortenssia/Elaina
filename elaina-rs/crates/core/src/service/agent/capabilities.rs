@@ -59,14 +59,14 @@ pub struct BuiltinAgentCapability<H> {
     handler: H,
 }
 
-trait AgentTool: Send + Sync {
+pub(super) trait AgentTool: Send + Sync {
     const METADATA_NAME: &'static str;
     fn build_descriptor() -> CapabilityDescriptor;
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>>;
 }
 
 impl<H> BuiltinAgentCapability<H> {
-    fn from_handler(handler: H) -> Self
+    pub(super) fn from_handler(handler: H) -> Self
     where
         H: AgentTool,
     {

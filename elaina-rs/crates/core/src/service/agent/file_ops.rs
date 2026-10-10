@@ -23,11 +23,10 @@ use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::infra::loader::paths::get_project_root;
-use crate::interface::{
-    AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput,
-    ObjectMetadata, ObjectType,
-};
+use crate::interface::{CapabilityDescriptor, CapabilityInput, CapabilityKind, CapabilityOutput};
 use crate::{AppError, Result};
+
+use super::capabilities::{AgentTool, BuiltinAgentCapability};
 
 /// Directories never descended into during a search.
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".elaina", "dist"];
@@ -363,99 +362,77 @@ fn match_to_json(item: &FileMatch) -> Value {
 // ── capability.search_files ──────────────────────────────────────────────
 
 /// Governed wrapper exposing [`run_search`] as `capability.search_files`.
-pub struct FileSearchCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+pub type FileSearchCapability = BuiltinAgentCapability<FileSearchHandler>;
 
-impl FileSearchCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.search_files",
-                ObjectType::Capability,
-                "Search Files Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.search_files".into(),
-                kind: CapabilityKind::Custom("agent_fs".into()),
-                name: "Search Files".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["pattern"],
-                    "properties": {
-                        "pattern": {
-                            "type": "string",
-                            "description": "Regex pattern for content search, or glob pattern for file search."
-                        },
-                        "target": {
-                            "type": "string",
-                            "enum": ["content", "files"],
-                            "description": "'content' searches inside file contents, 'files' searches for file names.",
-                            "default": "content"
-                        },
-                        "path": {
-                            "type": "string",
-                            "description": "Directory to search in, relative to the project root. Default: project root.",
-                            "default": "."
-                        },
-                        "file_glob": {
-                            "type": "string",
-                            "description": "Filter files by filename glob in content mode (e.g. '*.rs')."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "description": "Maximum results to return (default 50, clamped 1..200).",
-                            "default": 50
-                        },
-                        "context": {
-                            "type": "integer",
-                            "description": "Context lines before and after each content match (default 0, max 5).",
-                            "default": 0
-                        }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FileSearchHandler;
+
+impl AgentTool for FileSearchHandler {
+    const METADATA_NAME: &'static str = "Search Files Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.search_files".into(),
+            kind: CapabilityKind::Custom("agent_fs".into()),
+            name: "Search Files".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["pattern"],
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Regex pattern for content search, or glob pattern for file search."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "required": ["total_count", "matches", "truncated"],
-                    "properties": {
-                        "total_count": { "type": "integer" },
-                        "matches": { "type": "array" },
-                        "truncated": { "type": "boolean" }
+                    "target": {
+                        "type": "string",
+                        "enum": ["content", "files"],
+                        "description": "'content' searches inside file contents, 'files' searches for file names.",
+                        "default": "content"
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Directory to search in, relative to the project root. Default: project root.",
+                        "default": "."
+                    },
+                    "file_glob": {
+                        "type": "string",
+                        "description": "Filter files by filename glob in content mode (e.g. '*.rs')."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum results to return (default 50, clamped 1..200).",
+                        "default": 50
+                    },
+                    "context": {
+                        "type": "integer",
+                        "description": "Context lines before and after each content match (default 0, max 5).",
+                        "default": 0
                     }
-                }),
-                description: "Grant-gated regex/glob search over project files, scoped to the canonical project root. Never writes or executes; skips .git, target, node_modules, .elaina, and dist.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "dangerous",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/file_ops",
-                    "ui_category": "system",
-                    "agent_usable": true,
-                    "requires_grant": true,
-                    "execution_model": "sync",
-                }),
-            },
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "required": ["total_count", "matches", "truncated"],
+                "properties": {
+                    "total_count": { "type": "integer" },
+                    "matches": { "type": "array" },
+                    "truncated": { "type": "boolean" }
+                }
+            }),
+            description: "Grant-gated regex/glob search over project files, scoped to the canonical project root. Never writes or executes; skips .git, target, node_modules, .elaina, and dist.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "dangerous",
+                "owner_layer": "service",
+                "owner_path": "service/agent/file_ops",
+                "ui_category": "system",
+                "agent_usable": true,
+                "requires_grant": true,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for FileSearchCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for FileSearchCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for FileSearchCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -693,82 +670,60 @@ pub fn patch_file(
 
 /// Governed wrapper exposing [`write_file`] as `capability.write_file`.
 /// Dangerous and grant-gated: it is not in the default agent profile.
-pub struct FileWriteCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+pub type FileWriteCapability = BuiltinAgentCapability<FileWriteHandler>;
 
-impl FileWriteCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.write_file",
-                ObjectType::Capability,
-                "Write File Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.write_file".into(),
-                kind: CapabilityKind::Custom("agent_fs".into()),
-                name: "Write File".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["path", "content"],
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "File path relative to the project root (or absolute within it)."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "File content; overwrites any existing file entirely (max 1 MiB)."
-                        },
-                        "create_dirs": {
-                            "type": "boolean",
-                            "description": "Create parent directories if missing (default true).",
-                            "default": true
-                        }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FileWriteHandler;
+
+impl AgentTool for FileWriteHandler {
+    const METADATA_NAME: &'static str = "Write File Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.write_file".into(),
+            kind: CapabilityKind::Custom("agent_fs".into()),
+            name: "Write File".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path", "content"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "File path relative to the project root (or absolute within it)."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "required": ["bytes_written", "path"],
-                    "properties": {
-                        "bytes_written": { "type": "integer" },
-                        "path": { "type": "string" }
+                    "content": {
+                        "type": "string",
+                        "description": "File content; overwrites any existing file entirely (max 1 MiB)."
+                    },
+                    "create_dirs": {
+                        "type": "boolean",
+                        "description": "Create parent directories if missing (default true).",
+                        "default": true
                     }
-                }),
-                description: "Writes a file within the project root (never inside .git). Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "dangerous",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/file_ops",
-                    "ui_category": "system",
-                    "agent_usable": false,
-                    "requires_grant": true,
-                    "execution_model": "sync",
-                }),
-            },
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "required": ["bytes_written", "path"],
+                "properties": {
+                    "bytes_written": { "type": "integer" },
+                    "path": { "type": "string" }
+                }
+            }),
+            description: "Writes a file within the project root (never inside .git). Dangerous, grant-gated, and not enabled in the default agent profile.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "dangerous",
+                "owner_layer": "service",
+                "owner_path": "service/agent/file_ops",
+                "ui_category": "system",
+                "agent_usable": false,
+                "requires_grant": true,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for FileWriteCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for FileWriteCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for FileWriteCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
@@ -804,87 +759,65 @@ impl Capability for FileWriteCapability {
 
 /// Governed wrapper exposing [`patch_file`] as `capability.patch_file`.
 /// Dangerous and grant-gated: it is not in the default agent profile.
-pub struct FilePatchCapability {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-}
+pub type FilePatchCapability = BuiltinAgentCapability<FilePatchHandler>;
 
-impl FilePatchCapability {
-    pub fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.patch_file",
-                ObjectType::Capability,
-                "Patch File Capability",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.patch_file".into(),
-                kind: CapabilityKind::Custom("agent_fs".into()),
-                name: "Patch File".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "required": ["path", "old_string", "new_string"],
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "File path (same scoping rules as write_file)."
-                        },
-                        "old_string": {
-                            "type": "string",
-                            "description": "Exact text to find; must be unique unless replace_all is true (max 5000 chars)."
-                        },
-                        "new_string": {
-                            "type": "string",
-                            "description": "Replacement text; empty string deletes the match (max 5000 chars)."
-                        },
-                        "replace_all": {
-                            "type": "boolean",
-                            "description": "Replace all occurrences instead of requiring a unique match (default false).",
-                            "default": false
-                        }
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FilePatchHandler;
+
+impl AgentTool for FilePatchHandler {
+    const METADATA_NAME: &'static str = "Patch File Capability";
+
+    fn build_descriptor() -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            id: "capability.patch_file".into(),
+            kind: CapabilityKind::Custom("agent_fs".into()),
+            name: "Patch File".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path", "old_string", "new_string"],
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "File path (same scoping rules as write_file)."
                     },
-                    "additionalProperties": false
-                }),
-                output_schema: json!({
-                    "type": "object",
-                    "required": ["success", "diff", "replacements"],
-                    "properties": {
-                        "success": { "type": "boolean" },
-                        "diff": { "type": "string" },
-                        "replacements": { "type": "integer" }
+                    "old_string": {
+                        "type": "string",
+                        "description": "Exact text to find; must be unique unless replace_all is true (max 5000 chars)."
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Replacement text; empty string deletes the match (max 5000 chars)."
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Replace all occurrences instead of requiring a unique match (default false).",
+                        "default": false
                     }
-                }),
-                description: "Exact-match find-and-replace within a project file (never inside .git). Dangerous, grant-gated, and not enabled in the default agent profile. Fuzzy matching is a later step.".into(),
-                extra: json!({
-                    "source": "system.agent",
-                    "sensitivity": "dangerous",
-                    "owner_layer": "service",
-                    "owner_path": "service/agent/file_ops",
-                    "ui_category": "system",
-                    "agent_usable": false,
-                    "requires_grant": true,
-                    "execution_model": "sync",
-                }),
-            },
+                },
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "required": ["success", "diff", "replacements"],
+                "properties": {
+                    "success": { "type": "boolean" },
+                    "diff": { "type": "string" },
+                    "replacements": { "type": "integer" }
+                }
+            }),
+            description: "Exact-match find-and-replace within a project file (never inside .git). Dangerous, grant-gated, and not enabled in the default agent profile. Fuzzy matching is a later step.".into(),
+            extra: json!({
+                "source": "system.agent",
+                "sensitivity": "dangerous",
+                "owner_layer": "service",
+                "owner_path": "service/agent/file_ops",
+                "ui_category": "system",
+                "agent_usable": false,
+                "requires_grant": true,
+                "execution_model": "sync",
+            }),
         }
-    }
-}
-
-impl Default for FilePatchCapability {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AppObject for FilePatchCapability {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for FilePatchCapability {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
     }
 
     fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {

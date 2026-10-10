@@ -36,7 +36,7 @@ This table is the authoritative list. A plan not listed here is historical.
 | Program | Purpose |
 |---|---|
 | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
-| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Seven verified passes of first-party code reduction. |
+| [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Eight verified passes of first-party code reduction. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
 | [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |
@@ -59,9 +59,9 @@ This table is the authoritative list. A plan not listed here is historical.
   open their source), and 0.8.0 polish (backup archives, confirmed empty-target
   restore, optional schedules and retention, shared shortcut status, Quick Ask
   with independent topics and reliable Workbench handoff).
-- **Code ablation**: seven passes are complete; first-party source is 1869 lines
+- **Code ablation**: eight passes are complete; first-party source is 1987 lines
   smaller, with existing features and critical boundaries retained.
-  The seventh pass consolidates 16 built-in Agent capability adapters (-236 lines).
+  The two latest passes share one adapter across 22 Agent capabilities (-354 lines).
   See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
 - **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
   primary AI client, including real Coding Hub work, with no open P0/P1 defects.
@@ -106,7 +106,7 @@ Open items from archived plans that are not on the current route.
   are judged by the user; background verification does not prove them.
 - The main frontend JavaScript chunk is about 574 KB; Workbench views and the
   shared chat timeline load as separate chunks. Bundle-size warnings remain.
-- Core library tests report 92 existing warnings, mostly unused imports;
+- Core library tests report 52 existing warnings, mostly unused imports;
   the Windows desktop build reports the conditional shortcut `Unsupported`
   variant as unused. These warnings are not acceptance failures.
 - Most rendered checks share `Web/scripts/lib/playwright-browser.mjs`;

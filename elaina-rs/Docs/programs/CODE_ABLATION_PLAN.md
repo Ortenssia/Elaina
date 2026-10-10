@@ -1,6 +1,6 @@
 # Code Ablation
 
-Status: sixth pass completed (2026-10-10); batches 1-10 are verified.
+Status: eighth pass completed (2026-10-10); batches 1-12 are verified.
 
 ## Scope And Contract
 
@@ -313,3 +313,74 @@ documentation and ignored verification evidence.
 Across all seven passes, source is **1869 lines smaller** than `8b341b3`.
 Independent Git and physical counts agree for every changed source file, including
 tool scripts. This pass removes a repeated adapter layer rather than tool features.
+
+## Eighth Pass: Complete The Agent Adapter Layer
+
+Baseline: `5b1691d`, clean `main` synchronized with `origin/main`.
+Selected reference: `CORE_INTERNAL_BOUNDARY_STANDARD.md`, service locality,
+typed runtime ports and capability registration boundaries.
+
+### Batch 12: Remaining Agent Capability Adapters
+
+Status: completed (2026-10-10).
+Scope: `service/agent/{capabilities,file_ops,agent_memory,exec}.rs`, this record
+and STATUS. Reuse the existing generic adapter for the six sibling capabilities;
+keep the handler protocol and construction helper visible only to this owner.
+Implementation: preserve public constructor names and arguments, the same five
+stateless defaults, every descriptor and metadata name, and typed memory-store
+ownership. Retain execution bodies, filesystem helpers, principal/namespace
+validation, output caps, timeouts, cleanup and all existing tests. Keep process
+execution unregistered pending its existing containment acceptance requirement;
+preserve bootstrap order, dangerous grants and runtime audit/admission paths.
+Path/OS compatibility: keep canonical-root and symlink checks, `.git` rejection,
+platform shell/Python selection and explicit project-root joins unchanged.
+Verification: compare actual old/new constructor metadata and full descriptors,
+execution/helper tokens and existing test blocks. Exercise trait dispatch through
+isolated file and memory cases plus safe execution validation; rebuild Core tests,
+run the complete isolated regression and workspace all-target offline check.
+Run boundary gate/self-test and docs/release gates; independently count production
+and test changes. Reject reductions that change policy or merely relocate clones.
+Real-run/Startup: rebuild and deploy debug with `-NoRestart`, compare deployed and
+built hashes, then run background Quick Ask, shortcut and reliability smokes.
+Rollback/follow-up: revert failed equivalence; record results, problems, remaining
+risks, Startup sync status and commit name, then commit and push this batch.
+
+### Batch 12 Result
+
+- Changed: six more tools reuse the adapter (22 total); original APIs and ownership remain.
+- Size: source -118 lines (production -124; test-only import support +6).
+  Existing test blocks are byte-identical; no test or acceptance case was removed.
+- Contracts: six actual old/new metadata and complete descriptor snapshots match;
+  five stateless defaults match. Typed memory-store ownership is unchanged.
+- Dispatch: 42 isolated file, memory and command/code cases match, including file
+  side effects and principal/namespace isolation. Generated memory timestamps are
+  excluded from comparisons; their presence/type remains checked.
+- Source proof preserves execution, descriptor and helper/comment tokens; only
+  the shared handler protocol and construction helper gain owner-local visibility.
+- Rebuilt Core tests: 758 passed, 29 ignored and the same two existing exclusions;
+  the 789-test inventory and compiler warning inventory remain unchanged.
+- Workspace all-target offline check, boundary gate/self-test and docs/release
+  gates passed. Independent Git and physical source counts agree.
+- Real-run: debug rebuilt; exact Startup Quick Ask, shortcut and reliability
+  smokes exited 0 with `ok: true`. Startup sync status: deployed; hashes match.
+- Problems: corrected gate working directory and Windows probe stdout newline
+  expectation. Completed checks pass; existing compiler warnings remain.
+- Remaining risks: process-tree containment acceptance remains outstanding and
+  execution tools stay unregistered. Physical desktop/live-provider quality is unverified.
+- Evidence: ignored `target/code-ablation/batch12-*` holds verification artifacts.
+- Commit: `refactor: complete agent capability adapter consolidation`.
+
+### Eighth-Pass Accounting
+
+Compared with `5b1691d`, source adds 335 lines and removes 453, excluding
+documentation and ignored verification evidence.
+
+| Category | Net line change |
+|---|---:|
+| Production code | -124 |
+| Test-only import support | +6 |
+| Total | -118 |
+
+Across all eight passes, source is **1987 lines smaller** than `8b341b3`.
+The two adapter passes together remove 354 lines while preserving all 22 tools;
+existing tests remain intact and policy-specific storage/containment code is retained.
