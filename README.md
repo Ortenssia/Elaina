@@ -163,7 +163,7 @@ and their Python environments are provisioned separately. Set `ELAINA_ROOT` when
 launching outside the repository. The current installer resource list does not
 bundle this complete runtime, models or PostgreSQL.
 
-The two current Elaina voice models, their companions and the original dataset are preserved
+The two current Elaina voice models, their companions, character resources and original dataset are preserved
 separately in private Hugging Face repositories. Use the
 [asset restore instructions](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md)
 and the pinned inventory to restore their repository-relative paths.

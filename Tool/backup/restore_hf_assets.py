@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restore pinned private model/raw-data assets without loading model code."""
+"""Restore pinned private voice, character and original data assets."""
 from __future__ import annotations
 
 import argparse
@@ -70,12 +70,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--root", type=Path, default=ROOT, help="Elaina resource root")
-    parser.add_argument("--group", choices=("all", "models", "raw_data"), default="all")
+    parser.add_argument("--group", choices=("all", "models", "raw_data", "characters"), default="all")
     parser.add_argument("--dry-run", action="store_true", help="Show selected paths; no login, downloads or writes")
     parser.add_argument("--verify-only", action="store_true", help="Hash local assets; never download")
     parser.add_argument("--overwrite", action="store_true", help="Replace differing local files after downloaded hashes pass")
     args = parser.parse_args(argv)
     manifest = read_manifest(args.manifest)
+    if args.group != "all" and args.group not in manifest["repositories"]:
+        raise ValueError(f"This manifest does not include the {args.group} collection")
     root = args.root.resolve()
     files = [item for item in manifest["files"] if args.group == "all" or item["repository"] == args.group]
     targets = [(item, target_path(root, item["path"])) for item in files]

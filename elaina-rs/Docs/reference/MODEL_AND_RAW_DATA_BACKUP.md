@@ -1,8 +1,9 @@
-# Models And Original Dataset Restore
+# Voice Models, Character Resources And Original Dataset Restore
 
-The local asset snapshot lives in two **private** Hugging Face repositories:
+The local asset snapshot lives in **private** Hugging Face repositories:
 `Ortensia/Elaina-models` (the two current Elaina voice models and companions) and
-`Ortensia/Elaina-raw-data` (original dataset). Repository-relative paths are
+`Ortensia/Elaina-raw-data` (original dataset), and
+`Ortensia/Elaina-character-assets` (character resources). Repository-relative paths are
 preserved so restoration places each file back under the Elaina resource root.
 
 [The inventory](../../../Tool/backup/assets-manifest.json) records every path,
@@ -24,6 +25,13 @@ Dataset selection is only `Voice/Data/Raw`. Older training checkpoints,
 experimental exports, downloadable pretrained bases, ASR and embedding models,
 preprocessed datasets, caches, environments and databases are outside this snapshot.
 
+The character snapshot adds 1,171 files (517,999,333 bytes): installed wardrobe
+PSDs, rendered PNG layers/depth maps, JSON layout metadata, expression and
+wardrobe definitions, voice references and Persona/Voice/World-Canon definitions.
+The exported render-cache textures are included as wardrobe assets. Editor
+backups, logs, temporary folders and generated diary artifacts are excluded.
+The full inventory combines these with the voice/data snapshot described above.
+
 ## Restore
 
 Use Python 3.11 or later. Authenticate with an account which can read the private
@@ -41,7 +49,9 @@ python Tool/backup/restore_hf_assets.py --verify-only
 ```
 
 With an older CLI, `huggingface-cli login` uses the same local token cache.
-`--group models` or `--group raw_data` restores only that collection.
+`--group models`, `--group raw_data` or `--group characters` restores only that collection.
+For everyday use, restore `models` and `characters`; the original training data
+is needed when preparing another training run. The default `all` restores all groups.
 `--root /path/to/Elaina` selects another resource root. The default derives from
 the script location and does not depend on a drive letter or current directory.
 
@@ -58,7 +68,8 @@ can be removed if its temporary duplicate storage is no longer needed.
 
 ## Reproduction Boundaries
 
-This snapshot preserves the current trained voice models and original data bytes.
+This snapshot preserves the current trained voice models, character resources
+and original data bytes.
 Provision voice-engine source code, their downloadable pretrained dependencies,
 Python environments, PostgreSQL, API credentials and application settings using
 the existing project instructions. Original dataset files still need the
@@ -67,3 +78,5 @@ and licenses; the private backup does not grant a new redistribution license.
 
 The change and verification record is
 [MODELS_AND_RAW_DATA_SYNC_PLAN.md](../programs/MODELS_AND_RAW_DATA_SYNC_PLAN.md).
+Character resource verification is recorded in
+[CHARACTER_RESOURCES_BACKUP_PLAN.md](../programs/CHARACTER_RESOURCES_BACKUP_PLAN.md).
