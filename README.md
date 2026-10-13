@@ -163,6 +163,11 @@ and their Python environments are provisioned separately. Set `ELAINA_ROOT` when
 launching outside the repository. The current installer resource list does not
 bundle this complete runtime, models or PostgreSQL.
 
+Model weights, their companion files and the original dataset are preserved
+separately in private Hugging Face repositories. Use the
+[asset restore instructions](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md)
+and the pinned inventory to restore their repository-relative paths.
+
 目前可执行文件仍依赖项目资源目录和 PostgreSQL；它不是复制单个文件即可使用的独立安装包。
 Windows 是已验证的桌面平台，Linux/macOS 原生打包、图形和语音验收仍待完成。
 Unix 可先运行 `bash elaina-rs/start_elaina.sh --check` 检查路径和数据库配置是否存在；

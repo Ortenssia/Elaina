@@ -1,0 +1,2183 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-10-13T19:03:29.870317+00:00",
+  "status": "prepared_not_uploaded",
+  "repositories": {
+    "models": {
+      "repo_type": "model",
+      "repo_id": null,
+      "revision": null,
+      "private": true
+    },
+    "raw_data": {
+      "repo_type": "dataset",
+      "repo_id": null,
+      "revision": null,
+      "private": true
+    }
+  },
+  "selection": {
+    "original_dataset_root": "Voice/Data/Raw",
+    "preprocessed_data_included": false,
+    "file_count": 308,
+    "total_bytes": 50295436553
+  },
+  "files": [
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/config.json",
+      "bytes": 655,
+      "sha256": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/model.safetensors",
+      "bytes": 470641600,
+      "sha256": "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/sentencepiece.bpe.model",
+      "bytes": 5069051,
+      "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/special_tokens_map.json",
+      "bytes": 167,
+      "sha256": "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/tokenizer.json",
+      "bytes": 17082730,
+      "sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Data/Models/Embeddings/multilingual-e5-small/tokenizer_config.json",
+      "bytes": 443,
+      "sha256": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/long-training-final/model/Elaina_RP_long_100ep_b16_e100_s12058.safetensors",
+      "bytes": 251150980,
+      "sha256": "589ea46080e7a0c1e7d2d1551c3ccf2b7f0b20cc6b9d6677cefdc0796b90dbf1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/long-training-final/model/config.json",
+      "bytes": 2387,
+      "sha256": "153f773f9026f0aa9c4bd799d438e7ee6a0bc0d842e260d19799f3b8cf039d88",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/long-training-final/resume/D_12058.pth",
+      "bytes": 561099079,
+      "sha256": "55648b8da0076c45e3daaef643e046c4c67a0a04aebe41d88fcde0fc9ac590a5",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/long-training-final/resume/G_12058.pth",
+      "bytes": 880541451,
+      "sha256": "8572d586e70ca408441a1eb1304d117d2eb410d2c73c17641a7345fdc0a5936e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/long-training-final/resume/WD_12058.pth",
+      "bytes": 14102001,
+      "sha256": "31d1ec0558bc10f071919ac93432cd2db0d59150b3c352c5f62679dd8fc67e3f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/official-webui/model_assets/Elaina_RP_100ep/Elaina_RP_long_100ep_b16_e100_s12058.safetensors",
+      "bytes": 251150980,
+      "sha256": "589ea46080e7a0c1e7d2d1551c3ccf2b7f0b20cc6b9d6677cefdc0796b90dbf1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/official-webui/model_assets/Elaina_RP_100ep/config.json",
+      "bytes": 2387,
+      "sha256": "153f773f9026f0aa9c4bd799d438e7ee6a0bc0d842e260d19799f3b8cf039d88",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/training/quality-1000/candidate/candidate_e3_s1000.safetensors",
+      "bytes": 251150980,
+      "sha256": "61314f5836e8176b02ab5b00cd3aa5597bfc7ca4ec035dc6547476994476847e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/training/quality-1000/candidate/config.json",
+      "bytes": 2374,
+      "sha256": "b6d99e2ba2dc14d8dad4719ccc5547613e01482e604e7474d5e5c88211100975",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/training/quality-1000/control/config.json",
+      "bytes": 2373,
+      "sha256": "70fac323f92a79637a5c5b044a0c3b91ed9dfad2f05df2ccf8cdd4120c0caff1",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-5090d/evidence/training/quality-1000/control/control_e3_s1000.safetensors",
+      "bytes": 251150980,
+      "sha256": "0db23dca60b421339fea588ebac00d837394bcf6ad0b6245a2751feaddf766b2",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/acoustic-sorted.json",
+      "bytes": 221,
+      "sha256": "6b9460f367127b3dba1e8442914896ef08cc7531915a290ab5baea89707a7a09",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/acoustic-sorted.onnx",
+      "bytes": 1669246,
+      "sha256": "56a6a60aff7a3a028c990c067190bdca598d1643a4f86389c4bedfce8ef7e5e0",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/acoustic-sorted.onnx.data",
+      "bytes": 123805696,
+      "sha256": "2799aced8c4cfe298f0cca6e4bace24805dadbba93f091fe4d03c41ed45940be",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/acoustic.onnx",
+      "bytes": 1666160,
+      "sha256": "16392593705fa9fcdecaa88901bd7497904501b1718724d68a78bc8e66b5278b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/acoustic.onnx.data",
+      "bytes": 123805696,
+      "sha256": "2799aced8c4cfe298f0cca6e4bace24805dadbba93f091fe4d03c41ed45940be",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/bert.json",
+      "bytes": 210,
+      "sha256": "fb34110399e7534bbaed0da51ddacef8db90cd4634d7da0b1cee56eb2f7c1d93",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/bert.onnx",
+      "bytes": 1347455,
+      "sha256": "7e405e5ec852e2be5cb386a6df9b83d634f68ddc7ed6a9aba30286d9dbfac632",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/bert.onnx.data",
+      "bytes": 651753472,
+      "sha256": "0fefea2ca9f54cd3b4305a4f08ccc29fc51a6ce3e8f4c8fb9894c419bcdebe5c",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-isolated.json",
+      "bytes": 230,
+      "sha256": "efc6358e8a5b4591aea7c8095fcdc179666f04a137e105c91e4e71371f762698",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-isolated.onnx",
+      "bytes": 1804655,
+      "sha256": "5dae1c1dd154bce30c6f52374a2fd2db62ed9d16ac69a379c9f999eeb6ec85ee",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-isolated.onnx.data",
+      "bytes": 218334720,
+      "sha256": "15f28376e84aee2e3378686879b852f4e96c542d93ebe2c3ecea9488821cbec0",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-unique.json",
+      "bytes": 228,
+      "sha256": "8cdd927b535e3d730de6e4619858d6d8351079fa5fb4f1fbf77efb60e7f4502b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-unique.onnx",
+      "bytes": 3191334,
+      "sha256": "c99c555743d7c4d4fb1f45166c7ac16ffc3a55a322d804a17db9fd57779a256a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder-unique.onnx.data",
+      "bytes": 218334720,
+      "sha256": "b38389dea7aa3b350e10e2b6059f3c373e3284b03ea3c29157ce61e238f21be2",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder.onnx",
+      "bytes": 3179445,
+      "sha256": "4fe6f3fd1465964ed1bbbe12d54be1b1548d982174d8427c8f4f2fea18c9e64a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp16/decoder.onnx.data",
+      "bytes": 218334720,
+      "sha256": "b38389dea7aa3b350e10e2b6059f3c373e3284b03ea3c29157ce61e238f21be2",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp32/matmul.json",
+      "bytes": 219,
+      "sha256": "be2ffdb8ff211bcb23ef4757aa3110fd008d7dd2f3ba3e4abb31a42eaaf1f2d6",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp32/matmul.onnx",
+      "bytes": 1791847,
+      "sha256": "1a638613af45d5c009f22c88eab425c18460a81c627519587f3f00176452e51c",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/fp32/matmul.onnx.data",
+      "bytes": 247639552,
+      "sha256": "f7db9712f509c409cfcf4f8cc357074070f4ce406eb1f49c24b70870c334c6dd",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/int8/bert.json",
+      "bytes": 210,
+      "sha256": "390eb7b5ee26742f8732ae9e62a620331b99e74d4e0c8e0682e554caa64303ab",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/int8/bert.onnx",
+      "bytes": 2556229,
+      "sha256": "9540046df2756860b52b614e158f1bfdaf1ab4c96d8952426f3b993557d5f990",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-engine-cleanup/onnx-candidates/int8/bert.onnx.data",
+      "bytes": 473034752,
+      "sha256": "c04b2d2b430605049e07521b3e38d66c2a5246531c225453d0b2b8fe5b2f9ea1",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/export/Elaina_RP_v3_200ep_b16_e200_s21400.compact.onnx",
+      "bytes": 249591326,
+      "sha256": "e0a702f27fdc02d8acf8e8eb4489cc0a6b7fe264ce915cdbec6911046e0c36fd",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/export/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 2048032,
+      "sha256": "14e65cb18ff6ab63e23fb65fd3b36d4a9de79c532c491bce3d828979f4f9bd1e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/export/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "95c8ede0f3c43362aa96009d54423ed7509944ec9c3f8ef553682a28efaef42b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/export/Elaina_RP_v3_200ep_b16_e200_s21400.raw.onnx",
+      "bytes": 250946163,
+      "sha256": "fdb628e6aae55be6fd7e74ea620096ea582db8984583fa177f44b42f53471904",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/export/export.json",
+      "bytes": 426,
+      "sha256": "13d046bd81670fffbe97edd35b711729a7510cd1be9c11603863b7998deab434",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 2048032,
+      "sha256": "14e65cb18ff6ab63e23fb65fd3b36d4a9de79c532c491bce3d828979f4f9bd1e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "95c8ede0f3c43362aa96009d54423ed7509944ec9c3f8ef553682a28efaef42b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.json",
+      "bytes": 328,
+      "sha256": "b300921384971c69b02c9619971d5a1e191c75f6d40321b0b9177b29095b0687",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 2039932,
+      "sha256": "ee8355c331cd11fe5a3b03a53b16d1ee9fd1781feaf30682d3f73800e235374a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "7051a68a42873bfef203a4a0121d41894f32298a352dfdddda6ecd398eefb434",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.json",
+      "bytes": 342,
+      "sha256": "c5ee0c6dc2eefd6d6abc29be4380237e3597f476d744fc171cfe385fd8216892",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 2130025,
+      "sha256": "20a75e1c5bef2c8c30d130e437287237704bd985ca475ae22b8b1c691b84a26f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-deployment/rejected-simplified/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "cdd7d2fd4d91073501269aa0ec26a2db4af9c637be2fe9f9e1329fbea9009bec",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/converted/Elaina_RP_long_100ep_b16_e100_s12058.safetensors",
+      "bytes": 251097292,
+      "sha256": "4a4e5be6a94956054a6e91f5ea447b5acd88012f393b0cf5410d7941f9e7ffa5",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/converted/config.json",
+      "bytes": 2453,
+      "sha256": "7d5b04b094b005d3e5e32673117bbb43bc6dad109b838e98a20b293298d28b5c",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/converted/migration.json",
+      "bytes": 931,
+      "sha256": "1cfd983ad5f2079714af925ecf0a54a9f154fd9eabc63c89e3b5b0ddef10d745",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/model_assets/Elaina_RP_v3_pilot/Elaina_RP_v3_pilot_e1_s2.safetensors",
+      "bytes": 251097220,
+      "sha256": "c4aaeeb58f65a3c37863cc810fc1dbe08aece16883fcfff759a10d27cf3e86c2",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/model_assets/Elaina_RP_v3_pilot/Elaina_RP_v3_pilot_e1_s4.safetensors",
+      "bytes": 251097220,
+      "sha256": "827053d1301de35175d656b18f7c17fe663303e3c085dc9011cee56b219d71bd",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/model_assets/Elaina_RP_v3_pilot/Elaina_RP_v3_pilot_e1_s6.safetensors",
+      "bytes": 251097220,
+      "sha256": "3cf18a9e1062efeab697ba0787a4aa417c868300140f6f492a18a0ba0a5c68f4",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/model_assets/Elaina_RP_v3_pilot/config.json",
+      "bytes": 2583,
+      "sha256": "632ac64c8befb75256b5754c2e536121d8d83c93bc51f7719bce591b167bc55c",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/D_0.safetensors",
+      "bytes": 187000216,
+      "sha256": "8471b689c509c9a1842f0e6fb4754a90685df1053ab98b3364ec0dcdb348793b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/D_2.pth",
+      "bytes": 561078847,
+      "sha256": "dbf88f1432173c897fda6cac6e724963b2167f07a089ac1780354d9f44960e1a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/D_4.pth",
+      "bytes": 561078847,
+      "sha256": "69a0e2078631fb5a8695a9ed6a6ecb470dc88448c6c8166411eca5887eeb3b59",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/D_6.pth",
+      "bytes": 561078847,
+      "sha256": "3d88018916aea75e9efe30809008048ece2656605c6e05f1045d7f182bdbaf3d",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/G_0.safetensors",
+      "bytes": 293085548,
+      "sha256": "ebc5b5d5d8ab754d5575da442f918f7765ae621f6bceedde8f88beafc8531f1a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/G_2.pth",
+      "bytes": 880119683,
+      "sha256": "43317c2c8e44d6cb614154213e8c071a3a46b51e0d0442b8d862d4701dd0770c",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/G_4.pth",
+      "bytes": 880119683,
+      "sha256": "227c17bc93d654f8f9e6da1959416faa9a265b694348537bdabb18c8a1c51499",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/G_6.pth",
+      "bytes": 880119683,
+      "sha256": "1e538d55fcfe5f20e1c32517184cc3ee850a5ec38299a4f6172bc79f6c6811b6",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/WD_0.safetensors",
+      "bytes": 4695888,
+      "sha256": "732b5c3c45902d9637aa284266f7a682b6e476aa24b3bddd7aa15204ec8aab4b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/WD_2.pth",
+      "bytes": 14099177,
+      "sha256": "9f790289e4a775abdf2ae488835e8cb0d558b4c0e47c375b140364a149a3d264",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/WD_4.pth",
+      "bytes": 14099177,
+      "sha256": "4b20d361c18c1e8e0eef48a528c0c6265c6c5fed450728f4102cd7adf4f10307",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/models/WD_6.pth",
+      "bytes": 14099177,
+      "sha256": "2707801729f698eaecccc046682e6c20f72780ed6f082e5d080caf8b270eefbe",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/006c1d936a0139a607d3b5470341ecf78c4e23696de4209d340adc9c7e1723f0.bert.pt",
+      "bytes": 268635,
+      "sha256": "c1d9975aa5623d8472479b3b63246b8d82722854eb10e1d2f6762bae8b92c3b8",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/006c1d936a0139a607d3b5470341ecf78c4e23696de4209d340adc9c7e1723f0.spec.pt",
+      "bytes": 769115,
+      "sha256": "237a8a82afd537dc032d9b300fa23169101e71e24905fafca494cbd960b751f6",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00747eba6abc62c4decdb9ef12ed1ab06d96efe7c8dd26fe6da3d5421dfb09f7.bert.pt",
+      "bytes": 448859,
+      "sha256": "dca4dfd70fcd53ba6906d53707b6f5aa24543fb692d3f8885b7d4f52add6029f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00747eba6abc62c4decdb9ef12ed1ab06d96efe7c8dd26fe6da3d5421dfb09f7.spec.pt",
+      "bytes": 1371803,
+      "sha256": "107b10581bed89766dd217bd903f985c7110cb665bbc22beee3b819d63770025",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00855b678f0a6155fe84a6d6313f9b87918ec5906094d485f079db8a4b59cc3a.bert.pt",
+      "bytes": 407899,
+      "sha256": "ff082ec31a9f2939153b58b91f601f0343e0731301fa67680f4bdf47214cb6db",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00855b678f0a6155fe84a6d6313f9b87918ec5906094d485f079db8a4b59cc3a.spec.pt",
+      "bytes": 1334939,
+      "sha256": "7e0ff53418e4f4e0e84743e24a468597e23d3c1dbde462e79d67c6a8f0c44f2b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/0093fde5a17b14661d97c38ca34416d5ae7adde5928fecb2d815ca39f5081a63.bert.pt",
+      "bytes": 301403,
+      "sha256": "cebd75fdd547843589c52252f86f746b0889a7e8fd7ed5badf1e3b409ff60566",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00b111fd58086622b69056e529f97fb2a363d257953db38a2ceda6ce69c7bf71.bert.pt",
+      "bytes": 350555,
+      "sha256": "27963397a7397ec02e8fd9489c19ab97c864458e1f0bb651d56b27a1e414c606",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00b111fd58086622b69056e529f97fb2a363d257953db38a2ceda6ce69c7bf71.spec.pt",
+      "bytes": 1314395,
+      "sha256": "e564dd6c1963a1c63d42df94cd77149e53740fc0c226fb47fc659bf82e7ea73c",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/00c20fa5675501762e1e2ef07560dd4040c3db815aeef138144800e619547265.bert.pt",
+      "bytes": 432475,
+      "sha256": "172278544d1be2dcf56f18631841fa07d503d306b207bab4ebcb4306768678b0",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/013922358eedb2f63603cb99190198304b63bae74ad21d082f9e15d9f1a3cc11.bert.pt",
+      "bytes": 309595,
+      "sha256": "2e343fff5ec60139ef0b830a57515d4476bbcc002616f39bf9b616827009051b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/01457c82eda0b68628c7ac43fb2f166f3f36c0b370af55bc9007151ab7a3e894.bert.pt",
+      "bytes": 317787,
+      "sha256": "c8234f718300bf3aebcf72b9b8a3be4d6c758e0a674e6fde25948e20fe29128a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/0715f1c7c16e309a6d603ab1b1b4725150332b47be1f3db5daacd7e5190a3f12.bert.pt",
+      "bytes": 391515,
+      "sha256": "e73d5b2372187e4b9ae2b2eb11d1328ea44f58428688340742e53e3c3d502e21",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/0715f1c7c16e309a6d603ab1b1b4725150332b47be1f3db5daacd7e5190a3f12.spec.pt",
+      "bytes": 1314395,
+      "sha256": "294056bbdf866e1aa594b66548ee6d5814f73bc5e2e7c4125c6616c05819eb7e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/0fbcef773141fffe92c9504bf414574d408175621ee245b7eed422f129db1bca.bert.pt",
+      "bytes": 227675,
+      "sha256": "e831942efb1cf9f79a86a19414c9ff4796dc3069cd1c505c66cb7954b9204ea8",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-25-v3-migration/pilot/wavs/0fbcef773141fffe92c9504bf414574d408175621ee245b7eed422f129db1bca.spec.pt",
+      "bytes": 723995,
+      "sha256": "7b50f2215aa8c7cb847b0dc145a2985af114d560707f865ca1f7f19f1677b039",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/api-initial-wsl-pid.txt",
+      "bytes": 4,
+      "sha256": "9d0f9740bf708828641fecffa4c14fa25d195953b513e82203fd62533512d55d",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/cache-decision.json",
+      "bytes": 140,
+      "sha256": "0187e0623f26d3738facae511c6065a20534820eecf28c701bf307379cffa8f9",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/cache-waveform-parity.json",
+      "bytes": 621,
+      "sha256": "3d04b91c938e938dcf1d208299ba8028e35fe9528b930d01db3af4a0b772e786",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/encoder-source.json",
+      "bytes": 122,
+      "sha256": "e43a61711da2243f7faf588179e10028ba32b55f62a94679779cf77edc2abcae",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/encoder/manifest.json",
+      "bytes": 779,
+      "sha256": "94a7f378a3e2284b0a2c2be00381bdf16db86b0c724dd39641a03b1d09c84b9e",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/encoder/wespeaker.onnx",
+      "bytes": 26544013,
+      "sha256": "45cba31e9f80691b68653952b6ab3f9d8b527bf9ce1d23870fe60e0be0be4407",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/launcher-sync.json",
+      "bytes": 141,
+      "sha256": "bb7c96c6ee22bd03c31c5a3a2a598fa01d502fc17c3d6f160d27ac9a5f0a9cc9",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/manual-launch-pid.json",
+      "bytes": 14,
+      "sha256": "adc4e9154bd334763e92611a5c997a9ad415d370c289daa24b7cc6710f5d29a5",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/manual-readiness.json",
+      "bytes": 924,
+      "sha256": "85751cc352974e37bd7b334d9d6d9ef2493af8dda86a8d1c2f9198a67b61d80b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/model-switch.json",
+      "bytes": 90,
+      "sha256": "e145296017c7fe027913cd3b1c52edc3e3fa2f1d5bc91f600f47de8e6090b9a6",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/reference-http.json",
+      "bytes": 1254,
+      "sha256": "98d96d89a52729c2ff63f49a9cea3955d7ee8cd88d339d084807646ca63767cb",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/reference-waveforms.json",
+      "bytes": 1430,
+      "sha256": "6246b9bf8f9ac1aabe6262f0b235e745ef0d9f7281d8e4a2addff78f02b41d97",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/requirements-windows.txt",
+      "bytes": 1858,
+      "sha256": "a6525a323603b1a61c65183dd99e7b794f6c1794a888491d61756a1dee23fc29",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/startup-sync.json",
+      "bytes": 229,
+      "sha256": "d73bb78e2ec9f1687ad08f9d89d90fef38de9fff3611b256cad45a7aa1e5fd72",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/webui-config.json",
+      "bytes": 41540,
+      "sha256": "bc3a26a7b9a398bbb070331f463341928b1162a2b40ede682c0a9cac89dbae91",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/webui-verification.json",
+      "bytes": 220,
+      "sha256": "795b772687aae3b3bf5e19e55559fed544ddcb98c3dbf999fea07f293c76f0f9",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Artifacts/sbv2-rp/2026-09-26-inference-closure/wespeaker-pytorch_model.bin",
+      "bytes": 26645418,
+      "sha256": "366edf44f4c80889a3eb7a9d7bdf02c4aede3127f7dd15e274dcdb826b143c56",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 01.mp4",
+      "bytes": 170768886,
+      "sha256": "14c85ad526be02b077cff9f5fa48c6611f3392f1bccda80cdd1cf826fd0275a5",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 02.mp4",
+      "bytes": 157867735,
+      "sha256": "9e7e046d5cbdb963ca419f9d9286da2a8e1f91b5718d660c101aa70010695299",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 03.mp4",
+      "bytes": 167297097,
+      "sha256": "6b04a0b03d1b0efb7bbcd3d0d1d60853bf5d4dd40711395f38ae1afc30b99c29",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 04.mp4",
+      "bytes": 187910072,
+      "sha256": "f2db7c0fa06ee67ee794b4d3922081bc1723d8c690d12057090dea4a4c3fdea2",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 05.mp4",
+      "bytes": 175547927,
+      "sha256": "2a478388b1294e52f9615006ec699705d2f0b133a5ed2ab0211fe06cb6ebbf98",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 06.mp4",
+      "bytes": 158420179,
+      "sha256": "c6b81b1219ab1794a1435818c806f612d5567115baec3e4697ce48c3859c30af",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 07.mp4",
+      "bytes": 179533693,
+      "sha256": "9c8697f9bf0c2afb5149454311d7a948f7d3c6a0b9d96a466623e8ea44ef3c6c",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 08.mp4",
+      "bytes": 156174632,
+      "sha256": "3d49713fc5f5d18361af22f93f69cf22a4bde7591b51feff6b8709dff60c611e",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 09.mp4",
+      "bytes": 144358738,
+      "sha256": "8253d29ad39e806cd2cc239df97633f26b80a91717c0fee69de05344b83f4ec7",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 10.mp4",
+      "bytes": 152627969,
+      "sha256": "583b14dc222340b288fa88f1ed7ca39fbc5790d180b875515a3a276f596b607d",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 11.mp4",
+      "bytes": 121518709,
+      "sha256": "c1ae25ae1cd66fe35ebeef137c5adc986cc656cdabe2a020570bce169aaf3c58",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 动漫/魔女の旅 12.mp4",
+      "bytes": 153088907,
+      "sha256": "657854b709d24c62232572caaabdcff91e12b9a37b4b520cb98bad0222c9a214",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 1.8-01.よき師匠(Av115837633566760,P1).mp3",
+      "bytes": 26748131,
+      "sha256": "200fa6a63b2da02b8e377d9c23a73e5d0684b0dbd4c5e03c5b1e99756e1d8180",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 10.12-04.森の魔女とお菓子の家(Av115837633566760,P10).mp3",
+      "bytes": 16868412,
+      "sha256": "b559b66f953de963ca761bcca73b13b11c05dc28c234a429bfdacd63edae4a1b",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 11.14-01.イレイナさんのアルバイト(Av115837633566760,P11).mp3",
+      "bytes": 3843132,
+      "sha256": "e0d59bdb3af4a300a0b02689d775ca7e3c9a3f939a094c79c1edac3b8ebdcb6d",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 12.14-02.とある姉妹の会話(Av115837633566760,P12).mp3",
+      "bytes": 4323367,
+      "sha256": "9eb916e4b35038deca09722520d0aeff4e74085a5c11c30484f8ec5a1959fd7d",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 13.14-03.喫茶店での話(Av115837633566760,P13).mp3",
+      "bytes": 13383469,
+      "sha256": "0e5395f0994835fee5ea53c9b15aa2db4013d87003ccf4fb74b1b6aaf581e5f8",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 14.14-04.フラン先生のお料理教室(Av115837633566760,P14).mp3",
+      "bytes": 2284145,
+      "sha256": "40a762151320f5a048506632650fcb4bdae62c68846dc390412aecf91fb314a9",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 15.14-05.サヤさんと師匠の雑談(Av115837633566760,P15).mp3",
+      "bytes": 2396576,
+      "sha256": "7e670ee2f8dd5df07b7e0c04ae2bb7ea04e8b5349a57927629ad7201a22edf46",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 16.14-06.お亡くなりのイレイナさん(Av115837633566760,P16).mp3",
+      "bytes": 16160807,
+      "sha256": "4f760745052aedfd4416ffc2d4d24a5db46da4ad667ddc6418eb7db2070981a7",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 17.17-01.弟子二人と師匠の弱点(Av115837633566760,P17).mp3",
+      "bytes": 14124928,
+      "sha256": "63c4439a1afeab22487de29ee86e8fcf3f0b38b5dd5afeb4433ff7192819603f",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 18.17-02.変声機と師匠たち(Av115837633566760,P18).mp3",
+      "bytes": 13116811,
+      "sha256": "d84c4556c337c45f88dd61a42b8f9274f4154181099443677a38056c506220bb",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 19.17-03.変声機とこだわり強めのアヴィリアさん(Av115837633566760,P19).mp3",
+      "bytes": 6986603,
+      "sha256": "20304455341d1c132f4fe9035717a15a5dc739dc54935271fb8a8f6358dfbad4",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 2.8-02.魔女達の休息(Av115837633566760,P2).mp3",
+      "bytes": 30204236,
+      "sha256": "871d62b1aa64c4602b4bab1f2d62a43cc675bd26c13e2a76e05fdf0ff3bb3688",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 20.17-04.変声機のとても悪い使い方(Av115837633566760,P20).mp3",
+      "bytes": 8424383,
+      "sha256": "077f51c888e47269e1d086908c45c57b74e391001cf16ba05390eee90e8ddd6b",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 21.17-05.それからの話(Av115837633566760,P21).mp3",
+      "bytes": 3090388,
+      "sha256": "896eb3c38f622eec3d2ea9e4c655dd6cb144aace95c50d6d3fc513f7da43482c",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 22.19-01.イレイナさんのお誕生日(Av115837633566760,P22).mp3",
+      "bytes": 16261118,
+      "sha256": "e98c60767c91ede627e3cd1fbe8c85667aae0f5e33d3e28948cfd785b0a74dd2",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 23.19-02.灰の魔女の生態(Av115837633566760,P23).mp3",
+      "bytes": 16362264,
+      "sha256": "1b842a6a8f81402c6cc5d2bf76f31c921d2bd327ab95f0fd1143c337c7da02ab",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 24.19-03.イレイナさんへのプレゼント(Av115837633566760,P24).mp3",
+      "bytes": 12483185,
+      "sha256": "310c5ba5531d02459cd95707db3825d7fce96a092d2933364a3661b606c193c8",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 25.19-04.その後の話(Av115837633566760,P25).mp3",
+      "bytes": 3475746,
+      "sha256": "362ee014dbaa818593817c7c303ad0912cba3aaae07e0fa129bc390aa4781de9",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 26.21-01.教えて！　フラン先生(Av115837633566760,P26).mp3",
+      "bytes": 8931785,
+      "sha256": "3079bc247fbd2989025822e54d7b798684e4cfb18c5b332f9798f4af099cb14e",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 27.21-02.催眠術とアヴィリアさん(Av115837633566760,P27).mp3",
+      "bytes": 11394819,
+      "sha256": "0fef7a2a537f7c1a5da5f274fde0a715c9c07fa79f8eb041f6a327a65913a424",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 28.21-03.悪夢とシーラさん(Av115837633566760,P28).mp3",
+      "bytes": 9572517,
+      "sha256": "8878ada30087962cc5548e309eeef000c8d4b71f7f57e85f7e4ceae7f7ffc1fd",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 29.21-04.助けて！　フラン先生(Av115837633566760,P29).mp3",
+      "bytes": 9668229,
+      "sha256": "ebc34b29193fae99243a1f9faaaf2b83884ac7662e4a8afb98514d6e086d1553",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 3.10-01.あやしい薬と素直なイレイナさん(Av115837633566760,P3).mp3",
+      "bytes": 13917202,
+      "sha256": "fe0d69d25afed5944be364f26f6ff5af22f285bfab8ed227c2c3f2b535893c64",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 30.21-05.食べ過ぎアヴィリアさん(Av115837633566760,P30).mp3",
+      "bytes": 12368664,
+      "sha256": "21358b47e59e1b0d18f6d25fdfab05f8884bb134138ac6c2ee5524584f2119d4",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 31.23-01.たった今したいこと(Av115837633566760,P31).mp3",
+      "bytes": 8294398,
+      "sha256": "fd6cc91bda9934ab02feed5273c520c4de9f5cf56246b70a9fa267488bb0a96a",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 32.23-02.クイズ！　お姉ちゃんに詳しいのは誰だ!(Av115837633566760,P32).mp3",
+      "bytes": 12938760,
+      "sha256": "ef4d89dc151e12534b509f9d6050628d7b867ce3699c9752fdc64394a4246867",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 33.23-03.魔法開発記(Av115837633566760,P33).mp3",
+      "bytes": 18715792,
+      "sha256": "00e44ce6de24dfe173a8a9bde2c5031ceb9ec2734b48c96a5391e9d79d94109f",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 34.23-04.これまでとこれからの話(Av115837633566760,P34).mp3",
+      "bytes": 3094567,
+      "sha256": "13b285417466e327bf62b925f3ba5bc3ff26a0e483dc1dbc59a2a329a80ec0af",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 35.24-01.最近やりたいこと(Av115837633566760,P35).mp3",
+      "bytes": 7055149,
+      "sha256": "3a5afab5f7dcd3bc9a2c6765b4c1a089ad36874236113cc0197f96ec734ceb3d",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 36.24-02.威厳の出し方(Av115837633566760,P36).mp3",
+      "bytes": 7776128,
+      "sha256": "d8db6efede63d476b1b2ea69f689992f2fec0c96dc77d5cfabac4f8f494c122f",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 37.24-03.ユーモアセンスの磨き方(Av115837633566760,P37).mp3",
+      "bytes": 7963374,
+      "sha256": "ad6554c95ca246fae7ba202a5069b8abf84c7ebd3c35d610d3592b7c92d3e751",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 38.25-01.天才的な発想で新しい魔法を生み出したイレイナさんのお話(Av115837633566760,P38).mp3",
+      "bytes": 32234682,
+      "sha256": "805a408e2317ffb9cb9f261a801a29f1315616c9b63ecc6098e43993fe04865e",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 4.10-02.あやしい薬といつものイレイナさん(Av115837633566760,P4).mp3",
+      "bytes": 12130427,
+      "sha256": "8e421627ac67a05e50c565623cbf9e9e0ef96d7b1020ac3a6f509c7f9d3358f8",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 5.10-03.あやしい薬と猫のアヴィリアさん(Av115837633566760,P5).mp3",
+      "bytes": 13036562,
+      "sha256": "a4ba233b20b88cbf531669cd83b7f0375afb894e837908168ff0e3ba2610742d",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 6.10-04.世界迷作劇場.黄金の国と魔女(Av115837633566760,P6).mp3",
+      "bytes": 14208102,
+      "sha256": "8fd67d70178d8bbaee8bd74561f9e5584ff29d70364d23737b38dbdc31112fd8",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 7.12-01.イレイナさんとフラン先生の面接練習(Av115837633566760,P7).mp3",
+      "bytes": 11025761,
+      "sha256": "b57e4d0bc4744b2e97a1741babde574f263149e810118b575c3b95a4407f5901",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 8.12-02.グレる妹と察しの良い姉(Av115837633566760,P8).mp3",
+      "bytes": 10801735,
+      "sha256": "350187c9eb4435a4bc3559c0bf0e564d9dfb7bfbe00a2b98dbe7a68f781e21ee",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 特装版ドラマCD/魔女の旅々 特装版ドラマCD 合集（更新至25卷） - 9.12-03.取り調べ(Av115837633566760,P9).mp3",
+      "bytes": 12673356,
+      "sha256": "0e3457804e362d2598139a5265feeee46d8b0713916f0b0d2279a19616e78657",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Data/Raw/魔女の旅々 花絮/魔女之旅 新作剧场版 特报PV.mp3",
+      "bytes": 1040306,
+      "sha256": "5548e973b437146c04aa4551e09426cbf6574ef920d69d37b1b2319f9819017f",
+      "kind": "raw_dataset",
+      "repository": "raw_data"
+    },
+    {
+      "path": "Voice/Engines/Ecapa/classifier.ckpt",
+      "bytes": 5534328,
+      "sha256": "fd9e3634fe68bd0a427c95e354c0c677374f62b3f434e45b78599950d860d535",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Ecapa/embedding_model.ckpt",
+      "bytes": 83316686,
+      "sha256": "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Ecapa/hyperparams.yaml",
+      "bytes": 1919,
+      "sha256": "6f78854fa04ba59e761437b76a2575d3aba5e5016de3e9b69f0c9a5077fb1a41",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Ecapa/label_encoder.ckpt",
+      "bytes": 128619,
+      "sha256": "e13c3a167bb4112685670ee896d20e2b565af16b3a4ceeaa8689fa4d22adb8b9",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Ecapa/mean_var_norm_emb.ckpt",
+      "bytes": 1921,
+      "sha256": "cd70225b05b37be64fc5a95e24395d804231d43f74b2e1e5a513db7b69b34c33",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-hubert-base/config.json",
+      "bytes": 1380,
+      "sha256": "f6bd1bdef239518d022edcef31243acf344a2afa33d5428e16f221cac09cbcd0",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-hubert-base/preprocessor_config.json",
+      "bytes": 212,
+      "sha256": "dcd684124d06722947939d41ea6ae58dbf10968c60a11a29f23ddc602c64a29b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-hubert-base/pytorch_model.bin",
+      "bytes": 188811417,
+      "sha256": "24164f129c66499d1346e2aa55f183250c223161ec2770c0da3d3b08cf432d3c",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/config.json",
+      "bytes": 690,
+      "sha256": "53d086daf0ccdddbeb78f8798f34c685a3c48089fa21ec61300527f083fa2563",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/pytorch_model.bin",
+      "bytes": 651225145,
+      "sha256": "e53a693acc59ace251d143d068096ae0d7b79e4b1b503fa84c9dcf576448c1d8",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/special_tokens_map.json",
+      "bytes": 112,
+      "sha256": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/tokenizer.json",
+      "bytes": 268961,
+      "sha256": "53ff61207898738bbdc000f38abebef01041c8d23b6270c11855fc692d0a3ad6",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/tokenizer_config.json",
+      "bytes": 19,
+      "sha256": "61785aeaba176fba6d6489f27dccfd2ddee6aee2af0e590451cab7d8b57e0874",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large/vocab.txt",
+      "bytes": 109540,
+      "sha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/fast_langdetect/lid.176.bin",
+      "bytes": 131266198,
+      "sha256": "7e69ec5451bc261cc7844e49e4792a85d7f09c06789ec800fc4a44aec362764e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/s1_shared_v2pro_v4.ckpt",
+      "bytes": 155284856,
+      "sha256": "87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/sv/pretrained_eres2netv2w24s4ep4.ckpt",
+      "bytes": 107528697,
+      "sha256": "4f5a0bf73c61eb41b174e1bb54e7ee3c83233892be8e0af1f187024e8e581a35",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/v2Pro/s2Dv2Pro.pth",
+      "bytes": 126431971,
+      "sha256": "257a7f36ae49e9ff08790d2cd3d398592530852caba810197f8606e884a52c54",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/v2Pro/s2Dv2ProPlus.pth",
+      "bytes": 126432639,
+      "sha256": "635cd84bf6f7f9b8d41c88c7106f81d782c794c61f931845214ea037b0c5bef2",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/v2Pro/s2Gv2Pro.pth",
+      "bytes": 162303657,
+      "sha256": "0f8ead815234365edf045c6d86370ed6e4f440e8195be77ff0ea72684ad406a5",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_SoVITS/pretrained_models/v2Pro/s2Gv2ProPlus.pth",
+      "bytes": 200125741,
+      "sha256": "d42a22bbbf65fb2bbdd45ad6a66841156977db45c7aabe0a6992ff378d9c7d3b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus/Elaina_v2ProPlus-e10.ckpt",
+      "bytes": 155313075,
+      "sha256": "68bd28bda2aa0800f25721c69ddb3b5f75428223b6533e9172e9763d95d51785",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus/Elaina_v2ProPlus-e15.ckpt",
+      "bytes": 155313376,
+      "sha256": "9797538ee714123e006ed1d2fdb992bbf52fd300bbd40a7e0bb78639b3fc462d",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus/Elaina_v2ProPlus-e20.ckpt",
+      "bytes": 155313376,
+      "sha256": "80217db716748d5543c9e3e04c52c8498a11502a1a454a7c605f802812af67af",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus/Elaina_v2ProPlus-e5.ckpt",
+      "bytes": 155313376,
+      "sha256": "502d5d1430e302c1bce32ca1f7a466fed24adbd9d08c953dbbeff4f4937472c4",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus/Elaina_v2ProPlus_e10_s1530.pth",
+      "bytes": 172765363,
+      "sha256": "0b2aca8d054c0d60491a0da17a9768716713fa9aeb00baf026026d5d0f44f046",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus/Elaina_v2ProPlus_e11_s1683.pth",
+      "bytes": 172765363,
+      "sha256": "e74d840f49449c641917f2117b9dd1b4929db6cab3b74fc622f164cab831e08e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus/Elaina_v2ProPlus_e12_s1836.pth",
+      "bytes": 172765363,
+      "sha256": "3febed23fc00e67aa6e14eddc16ad80b3ce89aeee79e0ccf1de8c890a346be51",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus/Elaina_v2ProPlus_e5_s1015.pth",
+      "bytes": 172765030,
+      "sha256": "8bf98ca3ecef73382c1c58b677529b63d8f281c518fbe457d6b77445a44aa02f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v2ProPlus/logs_s1_v2ProPlus/ckpt/epoch=14-step=375.ckpt",
+      "bytes": 931422486,
+      "sha256": "1608765e2ed17c5d33a9fce121b7ef29dea6abd0bc14e34c339d5ae72c347b97",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v2ProPlus/logs_s2_v2ProPlus/D_1624.pth",
+      "bytes": 758456650,
+      "sha256": "e95ac68df0b9bad623864a9db4554251552a7c4e07eccf12b27bceb92002382b",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v2ProPlus/logs_s2_v2ProPlus/G_1624.pth",
+      "bytes": 1177882442,
+      "sha256": "e4c7c996b0eac1d041db4169d0c3663baa6c8918b77e9e8a8ccb36f99560c4ec",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v4/logs_s1_v4/ckpt/epoch=14-step=375.ckpt",
+      "bytes": 931422166,
+      "sha256": "17de417c609b9abef48db69411b6715527b17bb413068d0ebd1f86ee1c3dc9ad",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v4/logs_s2_v4/D_1624.pth",
+      "bytes": 561104122,
+      "sha256": "e4472a54760892df2b640498a2d38962b935cf20e49bbce3fd513fe94a53ccf2",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/logs/Elaina_v4/logs_s2_v4/G_1624.pth",
+      "bytes": 613539650,
+      "sha256": "a877d6d0a132d03a8ebdb01618a54375ddc449711ccd3cef98b74567f8b8682f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/asr/models/faster-whisper-large-v3/config.json",
+      "bytes": 2394,
+      "sha256": "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/asr/models/faster-whisper-large-v3/model.bin",
+      "bytes": 3087284237,
+      "sha256": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/asr/models/faster-whisper-large-v3/preprocessor_config.json",
+      "bytes": 340,
+      "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/asr/models/faster-whisper-large-v3/tokenizer.json",
+      "bytes": 2480617,
+      "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/asr/models/faster-whisper-large-v3/vocabulary.json",
+      "bytes": 1068114,
+      "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/uvr5/uvr5_weights/HP2-人声vocals+非人声instrumentals.pth",
+      "bytes": 63454827,
+      "sha256": "39796caa5db18d7f9382d8ac997ac967bfd85f7761014bb807d2543cc844ef05",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/uvr5/uvr5_weights/HP5-主旋律人声vocals+其他instrumentals.pth",
+      "bytes": 63454827,
+      "sha256": "5908891829634926119720241e8573d97cbeb8277110a7512bdb0bd7563258ee",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/GPT-SoVITS/tools/uvr5/uvr5_weights/onnx_dereverb_By_FoxJoy/vocals.onnx",
+      "bytes": 66780123,
+      "sha256": "233bb5c6aaa365e568659a0a81211746fa881f8f47f82d9e864fce1f7692db80",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/config.json",
+      "bytes": 2249,
+      "sha256": "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/model.bin",
+      "bytes": 75538270,
+      "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/tokenizer.json",
+      "bytes": 2203239,
+      "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/vocabulary.txt",
+      "bytes": 459861,
+      "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/added_tokens.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/audio_tokenizer_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/chat_template.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/model.safetensors",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/model.safetensors.index.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/processor_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/tokenizer.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/tokenizer_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/2785e99ab97df77a32b5bd0ece5c9fa188a02f19/model.safetensors",
+      "bytes": 1271405556,
+      "sha256": "c14e119e63c3dcabec7f869878e08850e31010df9608b0ab0bbdfb77dfa06821",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/config.json",
+      "bytes": 1567,
+      "sha256": "552b8c8c85c54a761899eb94b5eb3d58166e769df8e26cf515ab9da695772cd7",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/preprocessor_config.json",
+      "bytes": 158,
+      "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/pytorch_model.bin",
+      "bytes": 1271531927,
+      "sha256": "4f6821dcd79770fcd4c11487c4ee5c040b3a7e1863425224014ba5ea8fbc1b67",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/special_tokens_map.json",
+      "bytes": 85,
+      "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/HuggingFace/hub/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/vocab.json",
+      "bytes": 29298,
+      "sha256": "9ffedf9c2da2617b01c4227a4db875d2dfd4e8c31fb9a13182d03c3280679ffe",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/SileroVad/Hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad.onnx",
+      "bytes": 2327524,
+      "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/SileroVad/Hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad_16k.safetensors",
+      "bytes": 1239748,
+      "sha256": "c59271c284ae9c8335d795d60e0bfdb71aaaceec578d9bd9ffc1b8153c319ea1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/SileroVad/Hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad_16k_op15.onnx",
+      "bytes": 1289603,
+      "sha256": "7ed98ddbad84ccac4cd0aeb3099049280713df825c610a8ed34543318f1b2c49",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/SileroVad/Hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad_half.onnx",
+      "bytes": 1280395,
+      "sha256": "1e0b195ad4806595ef4466f419d16fca7e4afcfc6669b8c0b5f76ea87547c769",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/SileroVad/Hub/snakers4_silero-vad_master/src/silero_vad/data/silero_vad_op18_ifless.onnx",
+      "bytes": 2845718,
+      "sha256": "7671cd04b004e9076da0d4a7b1a5aec36adf161c39230c1cb94a4fd5db6bbd28",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/added_tokens.json",
+      "bytes": 4,
+      "sha256": "e3566b3a06430868d71e9287dfd6c6c520a3da027aabea01951d407ee131dc2f",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/config.json",
+      "bytes": 718,
+      "sha256": "d743e68ae64ef801eb564d495fc8c9d49fdf20ce59edcdd792dca97760d79b8b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/pytorch_model.bin",
+      "bytes": 1306484351,
+      "sha256": "4ac62d49144d770c5ca9a5d1d3039c4995665a080febe63198189857c6bd11cd",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/special_tokens_map.json",
+      "bytes": 114,
+      "sha256": "e2ec48739a11888e746df618cde98655790097ff219258f5f39f92f297e0a6ca",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/tokenizer.json",
+      "bytes": 459459,
+      "sha256": "d256e29c9b9d657b1a513381fdbb8bf91f1602ec6dcf8e670dcefb452fa24360",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/tokenizer_config.json",
+      "bytes": 21,
+      "sha256": "1bf6abbe0f34cb0f0d2037942937ac72fcf7889cca972fc69d0002c3cfa648da",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/chinese-roberta-wwm-ext-large/vocab.txt",
+      "bytes": 130668,
+      "sha256": "f7863b040bae29ac474065729355252248c92d41141c1e09fbf21dd3e593a238",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/config.json",
+      "bytes": 932,
+      "sha256": "4de07a05c06fb2e58e630dfc931af782a5f183fdc3ff83978b6611283b4c3966",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/model_fp16.onnx",
+      "bytes": 653075699,
+      "sha256": "23f633ae7c5900ff82b35a428b67a54e7e7911d5d6a6dcfc77967be8f1c94dc6",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/special_tokens_map.json",
+      "bytes": 132,
+      "sha256": "3c3507f36dff57bce437223db3b3081d1e2b52ec3e56ee55438193ecb2c94dd6",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/tokenizer.json",
+      "bytes": 453096,
+      "sha256": "f4fedbd225e7980d08baaacc90420d0aba824baddad57d198968f8e9338a98ac",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/tokenizer_config.json",
+      "bytes": 539,
+      "sha256": "2622c4ca065897e2488839cd81f4ed788bfaafec7683b275c1aae5449fe149bf",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm-onnx/vocab.txt",
+      "bytes": 110163,
+      "sha256": "fe15351ccc0778982c529321f75a75e071427792a4ed38eecb6fc5f6b79fa5dd",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/config.json",
+      "bytes": 932,
+      "sha256": "4de07a05c06fb2e58e630dfc931af782a5f183fdc3ff83978b6611283b4c3966",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/model.onnx",
+      "bytes": 1304829184,
+      "sha256": "2a39eb5649646529ac303b11ff8105b28c7766bdc533ae439c39e14245780235",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/pytorch_model.bin",
+      "bytes": 1318456639,
+      "sha256": "bf0dab8ad87bd7c22e85ec71e04f2240804fda6d33196157d6b5923af6ea1201",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/special_tokens_map.json",
+      "bytes": 132,
+      "sha256": "3c3507f36dff57bce437223db3b3081d1e2b52ec3e56ee55438193ecb2c94dd6",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/tokenizer.json",
+      "bytes": 430981,
+      "sha256": "21a17e4d0032739e82dc60f155b4ae37e94519103e0d399657fdd249ec3e7905",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/tokenizer_config.json",
+      "bytes": 539,
+      "sha256": "2622c4ca065897e2488839cd81f4ed788bfaafec7683b275c1aae5449fe149bf",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/bert/deberta-v2-large-japanese-char-wwm/vocab.txt",
+      "bytes": 110163,
+      "sha256": "fe15351ccc0778982c529321f75a75e071427792a4ed38eecb6fc5f6b79fa5dd",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina/Elaina_e100_s41000.onnx",
+      "bytes": 249408679,
+      "sha256": "a05f7dc65d948545737ceaafb050bddc51dbf8162dd0a395e37a5ba856a9d6fd",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina/Elaina_e100_s41000.safetensors",
+      "bytes": 251150980,
+      "sha256": "89f6a16b08635b3d43bd30d24f168da6e6cb6bec62bac06a34b749e470c1012a",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina/config.json",
+      "bytes": 2258,
+      "sha256": "319c229cab9563b6b8b2c7a6d442baa3939cd6ad7eeecceb393b46349631ec0d",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina/download_history.json",
+      "bytes": 165,
+      "sha256": "9339f268b4d82e473f16b8a88ee6c8901e8e0a5f983e23cb557242c44466bc6e",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.safetensors",
+      "bytes": 251097220,
+      "sha256": "b6138da80176aceb408b121587eb9a67bf9fc68295a658f09a052f9fe9f67d93",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/model_assets/Elaina_RP_v3_200ep_b16/config.json",
+      "bytes": 2529,
+      "sha256": "95c69cd04b2b827d04906c681acd781d0c90d44fc819f0cc9b479a77b4884331",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/bert/model_fp16.onnx",
+      "bytes": 1349970,
+      "sha256": "7f17294e64029c9779ce681c2898417910669c6754f70489e32594ba18e64cc3",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/bert/model_fp16.onnx.data",
+      "bytes": 1303506944,
+      "sha256": "effa6b14e6e475d7b8948c2c2b8e5e9212b288f124526cde59e9b5f36db9c310",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/dictionary/char.bin",
+      "bytes": 262496,
+      "sha256": "888ee94c5a8a7a26d24ab3f1b7155441351954fd51ea06b4a2f78bd742492b2f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/dictionary/matrix.bin",
+      "bytes": 3792262,
+      "sha256": "62fd16b4f64c851d5dc352ef0d5740c5fc83ddc7c203b2b0b1fc5271969a14ce",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/Elaina/Elaina_e100_s41000.onnx",
+      "bytes": 1803660,
+      "sha256": "a88a0b48bb2a5ebd2ce029a5678b1ab41dec2214d4f4fd55578cc7570a342827",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/Elaina/Elaina_e100_s41000.onnx.data",
+      "bytes": 247639552,
+      "sha256": "a81e5029cccd2dc776a3848240ba222b43b27c2a94213dbc82d28dfcd77910e7",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 3402882,
+      "sha256": "4f16d59d53fd2e83331098b23cd3a2094a298b0b4c124badb545fd20e81692e5",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "051f4a7741a7cf8c6502fae9d500e0ad18ff9f5be323f364bf2b9f97e1db8515",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina/Elaina_e100_s41000.json",
+      "bytes": 249,
+      "sha256": "a095042b90e6c021506287358eca46ee4043bc464a2928ba3ae03d4567ec34c3",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina/Elaina_e100_s41000.onnx",
+      "bytes": 1797376,
+      "sha256": "83e33eb24b223d349912f18b0120939c66e65d65e1dd91d4703046c555d61256",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina/Elaina_e100_s41000.onnx.data",
+      "bytes": 247639552,
+      "sha256": "f7db9712f509c409cfcf4f8cc357074070f4ce406eb1f49c24b70870c334c6dd",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.json",
+      "bytes": 328,
+      "sha256": "ef0852f4dda725e11f3737931e8d335c1bac07da7aedd9c7a24fbaff44765b3b",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 3394146,
+      "sha256": "b808938d2ec684ed039ae1994fad7da7bb7b19e2bcb6b9b63dee3abe556f2ea9",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/pointwise/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "22dc3af027071f2cd49d4a1614e569fdb69c76c889b3387e8cdeaefadb38b9ef",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/reference/manifest.json",
+      "bytes": 779,
+      "sha256": "94a7f378a3e2284b0a2c2be00381bdf16db86b0c724dd39641a03b1d09c84b9e",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/reference/wespeaker.onnx",
+      "bytes": 26544013,
+      "sha256": "45cba31e9f80691b68653952b6ab3f9d8b527bf9ce1d23870fe60e0be0be4407",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina/Elaina_e100_s41000.json",
+      "bytes": 299,
+      "sha256": "e6a6963ab6d79ce0632537c31d8ae3c9b3037b00b139dce7a0d994742891c1ae",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina/Elaina_e100_s41000.onnx",
+      "bytes": 1887244,
+      "sha256": "d0f484ec7035549a874b194e2d786aaa9e19face64d0b31a648b340bb96d8479",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina/Elaina_e100_s41000.onnx.data",
+      "bytes": 247639552,
+      "sha256": "98ef5a729bd0a792a95b89ebc7cd521d59edceda26dc416281da3ff8977d4805",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.json",
+      "bytes": 342,
+      "sha256": "5b0abd689fd9913ac7b581625132d804932767bffc96c452a0f9c1d6514fcdca",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx",
+      "bytes": 3477192,
+      "sha256": "d44fd1865f7deb8fe70308f592bbb10912420925154e0235eca19d0f3a55dc4c",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/onnx-runtime/spatial/models/Elaina_RP_v3_200ep_b16/Elaina_RP_v3_200ep_b16_e200_s21400.onnx.data",
+      "bytes": 247585024,
+      "sha256": "10608e852283d32aff1b5b9e626f0b8b5fc0db195b0d88a33befcfd4e50bb12c",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/pretrained_jp_extra/D_0.safetensors",
+      "bytes": 187000064,
+      "sha256": "2d8de5a29a00c4bbe682d27cd882b2837ac9a16cc9025d7be76b67954b743ef3",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/pretrained_jp_extra/G_0.safetensors",
+      "bytes": 292939468,
+      "sha256": "90c26f3dc5f6678a695c5308fdf9441fb5be15cdcb87f27e811084f25e87c92d",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/pretrained_jp_extra/WD_0.safetensors",
+      "bytes": 4695736,
+      "sha256": "ba4a0fb0d611f05ad2656c8cfe8282d53f42c61aeeb5aafcd1daf5c05ece6523",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/rp-runtime/dictionary/char.bin",
+      "bytes": 262496,
+      "sha256": "888ee94c5a8a7a26d24ab3f1b7155441351954fd51ea06b4a2f78bd742492b2f",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/rp-runtime/dictionary/matrix.bin",
+      "bytes": 3792262,
+      "sha256": "62fd16b4f64c851d5dc352ef0d5740c5fc83ddc7c203b2b0b1fc5271969a14ce",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/slm/wavlm-base-plus/config.json",
+      "bytes": 2331,
+      "sha256": "975af8abc176f67f84195375edd45ec86621af5ce412ffe7c05a5301d53be906",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/slm/wavlm-base-plus/preprocessor_config.json",
+      "bytes": 224,
+      "sha256": "9440f143fcde7d63852da438a69ed9214cb53c44babc891c0b7eb2f713bb31e7",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Style-Bert-VITS2/slm/wavlm-base-plus/pytorch_model.bin",
+      "bytes": 377617425,
+      "sha256": "3bb273a6ace99408b50cfc81afdbb7ef2de02da2eab0234e18db608ce692fe51",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Whisper/base.pt",
+      "bytes": 145262807,
+      "sha256": "ed3a0b6b1c0edf879ad9b11b1af5a0e6ab5db9205f891f668f8b0e6c6326e34e",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Whisper/large-v3.pt",
+      "bytes": 3087371615,
+      "sha256": "e5b1a55b89c1367dacf97e3e19bfd829a01529dbfdeefa8caeb59b3f1b81dadb",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Whisper/medium.pt",
+      "bytes": 1528008539,
+      "sha256": "345ae4da62f9b3d59415adc60127b97c714f32e89e936602e85993674d08dcb1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/Whisper/tiny.pt",
+      "bytes": 75572083,
+      "sha256": "65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/added_tokens.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/audio_tokenizer_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/chat_template.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/model.safetensors",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/model.safetensors.index.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/processor_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/tokenizer.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/.no_exist/cf031e020336460d15a417eba710bbc5bb43be9a/tokenizer_config.json",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/2785e99ab97df77a32b5bd0ece5c9fa188a02f19/model.safetensors",
+      "bytes": 1271405556,
+      "sha256": "c14e119e63c3dcabec7f869878e08850e31010df9608b0ab0bbdfb77dfa06821",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/config.json",
+      "bytes": 1567,
+      "sha256": "552b8c8c85c54a761899eb94b5eb3d58166e769df8e26cf515ab9da695772cd7",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/preprocessor_config.json",
+      "bytes": 158,
+      "sha256": "c403ce09975b90dff0dd8302c42d422e9de1f166cd7772df23490069893cb0cf",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/pytorch_model.bin",
+      "bytes": 1271531927,
+      "sha256": "4f6821dcd79770fcd4c11487c4ee5c040b3a7e1863425224014ba5ea8fbc1b67",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/special_tokens_map.json",
+      "bytes": 85,
+      "sha256": "bb7068de1150661a10b55f9e4b12a0e77af8bf91f5e45e1b58afaf1d0e17f675",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/Alignment/models--jonatasgrosman--wav2vec2-large-xlsr-53-japanese/snapshots/cf031e020336460d15a417eba710bbc5bb43be9a/vocab.json",
+      "bytes": 29298,
+      "sha256": "9ffedf9c2da2617b01c4227a4db875d2dfd4e8c31fb9a13182d03c3280679ffe",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478/config.json",
+      "bytes": 2394,
+      "sha256": "a9306624f5ec14270a014b647e5c316b6e03a662c369758d1b90697a7b0655b9",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478/model.bin",
+      "bytes": 3087284237,
+      "sha256": "69f74147e3334731bc3a76048724833325d2ec74642fb52620eda87352e3d4f1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478/preprocessor_config.json",
+      "bytes": 340,
+      "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478/tokenizer.json",
+      "bytes": 2480617,
+      "sha256": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-large-v3/snapshots/edaa852ec7e145841d8ffdb056a99866b5f0a478/vocabulary.json",
+      "bytes": 1068114,
+      "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-medium/snapshots/08e178d48790749d25932bbc082711ddcfdfbc4f/config.json",
+      "bytes": 2257,
+      "sha256": "3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-medium/snapshots/08e178d48790749d25932bbc082711ddcfdfbc4f/model.bin",
+      "bytes": 1527906378,
+      "sha256": "9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-medium/snapshots/08e178d48790749d25932bbc082711ddcfdfbc4f/tokenizer.json",
+      "bytes": 2203239,
+      "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-medium/snapshots/08e178d48790749d25932bbc082711ddcfdfbc4f/vocabulary.txt",
+      "bytes": 459861,
+      "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/config.json",
+      "bytes": 2249,
+      "sha256": "a73a28cdfe1c43ccc7202fa333d1f89c202477271407ae9a7f19afa52039cac8",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/model.bin",
+      "bytes": 75538270,
+      "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1",
+      "kind": "model_weight",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/tokenizer.json",
+      "bytes": 2203239,
+      "sha256": "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+      "kind": "model_companion",
+      "repository": "models"
+    },
+    {
+      "path": "Voice/Engines/WhisperX/models--Systran--faster-whisper-tiny/snapshots/d90ca5fe260221311c53c58e660288d3deb8d356/vocabulary.txt",
+      "bytes": 459861,
+      "sha256": "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+      "kind": "model_companion",
+      "repository": "models"
+    }
+  ]
+}
