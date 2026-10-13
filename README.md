@@ -167,6 +167,9 @@ The two current Elaina voice models, their companions, character resources and o
 separately in private Hugging Face repositories. Use the
 [asset restore instructions](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md)
 and the pinned inventory to restore their repository-relative paths.
+The separate novel/text resource library has its own private repository and
+manifest; restore it to an explicitly selected library directory using the same
+instructions.
 
 目前可执行文件仍依赖项目资源目录和 PostgreSQL；它不是复制单个文件即可使用的独立安装包。
 Windows 是已验证的桌面平台，Linux/macOS 原生打包、图形和语音验收仍待完成。

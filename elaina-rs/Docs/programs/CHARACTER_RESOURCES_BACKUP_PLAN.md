@@ -46,3 +46,38 @@ restore guards, real private-repository restore, and `check:docs`.
 - Runtime dependencies, credentials and PostgreSQL remain outside this snapshot;
   a clean-machine application launch has not been verified.
 Commit: `Back up Elaina character resources to a private HF repository`.
+
+## External Resource Library Extension (2026-10-14)
+
+Status: complete. Preserve every file in the separately stored Elaina resource
+library, including Chinese/Japanese novels and the Parsed_Text tree. Keep paths
+relative to that library root in a separate private dataset repository and
+manifest, so they cannot overwrite the installed character tree.
+
+1. Freeze file sizes, timestamps and content hashes for the complete library.
+2. Upload to `Ortensia/Elaina-resource-library`; verify private visibility and
+   every remote size/content hash. No paid storage or local deletion is authorized.
+3. Pin the completed revision in `Tool/backup/resource-library-manifest.json`.
+   Reuse the existing restore tool with an explicit manifest and library root.
+4. Verify the local inventory and representative real restores, run documentation
+   checks, record results, then commit and push `main`.
+
+Keep existing voice/data/character revisions unchanged. This extension changes
+backup metadata and instructions only; application/Startup deployment is not
+applicable. The destination root is caller-selected, without a production drive
+letter or user-specific path.
+
+### Extension Result Record
+
+- Complete library inventory: 1,656 files, 1,456,601,295 bytes; local hashes pass.
+- Private visibility confirmed; all remote sizes and content hashes match.
+- Completed library revision pinned in the separate manifest.
+- Existing voice/data/character inventories and pinned revisions are unchanged.
+- Explicit-root dry run and Unicode folder layout verification: pass.
+- Real restore of Chinese/Japanese EPUBs, PDF and both text language trees: 5/5 pass.
+- Documentation link check: 167 links in 33 files pass; diff whitespace check passes.
+- No upload failure, paid storage or local original deletion occurred.
+- Application/Startup deployment: not applicable; no runtime behavior changed.
+- Environment, credentials and database provisioning remain separate; complete
+  fresh-machine application startup has not been tested.
+Commit: `Preserve the external Elaina resource library in a private HF repository`.

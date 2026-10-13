@@ -7,7 +7,7 @@ The local asset snapshot lives in **private** Hugging Face repositories:
 preserved so restoration places each file back under the Elaina resource root.
 
 [The inventory](../../../Tool/backup/assets-manifest.json) records every path,
-size and SHA-256. Its `status` must be `verified_uploaded` and both repositories
+size and SHA-256. Its `status` must be `verified_uploaded` and the repositories
 must have pinned commit revisions before it can download anything. A prepared
 inventory alone is not evidence of a completed backup.
 
@@ -31,6 +31,28 @@ wardrobe definitions, voice references and Persona/Voice/World-Canon definitions
 The exported render-cache textures are included as wardrobe assets. Editor
 backups, logs, temporary folders and generated diary artifacts are excluded.
 The full inventory combines these with the voice/data snapshot described above.
+
+## External Resource Library
+
+`Ortensia/Elaina-resource-library` is a separate private dataset repository for
+the complete external Elaina resource library: 51 EPUBs, one PDF and 1,604 text
+files (1,456,601,295 bytes). It preserves the Chinese novel, Japanese novel and
+`Parsed_Text` folders, including every original file in those trees.
+
+[The library inventory](../../../Tool/backup/resource-library-manifest.json)
+uses paths relative to the library directory, rather than the project root.
+Restore it separately with an explicit destination:
+
+```sh
+python Tool/backup/restore_hf_assets.py --manifest Tool/backup/resource-library-manifest.json --root /path/to/Resources/Elaina --dry-run
+python Tool/backup/restore_hf_assets.py --manifest Tool/backup/resource-library-manifest.json --root /path/to/Resources/Elaina
+python Tool/backup/restore_hf_assets.py --manifest Tool/backup/resource-library-manifest.json --root /path/to/Resources/Elaina --verify-only
+```
+
+Replace the example root with the intended library directory. The separate
+manifest keeps the external source library distinct from installed character
+resources. The default project inventory and `--group` selections below do not
+include this library. Existing files have the same overwrite and hash protections.
 
 ## Restore
 
