@@ -1,14 +1,16 @@
 # Models And Original Dataset Backup
 
-Status: active (2026-10-14).
+Status: complete (2026-10-14).
 
 ## Scope
 
-Preserve the local model weights, their immediate configuration/tokenizer
-companions and `Voice/Data/Raw` in two private Hugging Face repositories. Keep
+Preserve only the currently selected Elaina Style-Bert-VITS2 voice model, the
+currently configured GPT-SoVITS v2ProPlus GPT/SoVITS weight pair, their required
+configuration/style vectors and `Voice/Data/Raw` in two private repositories. Keep
 the existing repository-relative paths. GitHub `main` stores only the inventory,
 download/verification tool and restore instructions. Preprocessed datasets,
-acoustic features, caches and Python environments are outside this backup.
+acoustic features, caches, pretrained base models, ASR/embedding models, older
+training checkpoints, experiment exports and Python environments are excluded.
 
 ## Execution
 
@@ -24,8 +26,8 @@ acoustic features, caches and Python environments are outside this backup.
 ## Constraints And Remaining Work
 
 - Authentication succeeded as `Ortensia`; both private repositories exist.
-  Asset upload and final remote verification are still in progress. Keep local
-  originals until the inventory becomes `verified_uploaded`.
+  All selected voice-model and original-data assets were uploaded and remotely
+  verified. The inventory is `verified_uploaded`, with both revisions pinned.
 - Require private repositories and stop on quota or permission errors. This
   task does not authorize a subscription or other paid storage purchase.
 - Restore paths derive from the repository root or an explicit destination;
@@ -39,5 +41,12 @@ acoustic features, caches and Python environments are outside this backup.
 - `npm --prefix elaina-rs/Web run check:docs`: pass.
 - No application runtime/build changes; Startup sync: not applicable.
 - Xet upload timed out; switched to the installed requests-based HTTPS/LFS SDK.
-- Remaining: finish uploads, read back all hashes and sizes, pin remote commits.
-- Commit: `Add private asset inventory and verified restore tooling`.
+- Scope corrected to the user's two current voice models using local settings
+  and GPT-SoVITS's custom inference configuration; original datasets unchanged.
+- Remote readback: pass for all six current voice-model/companion files and all
+  51 original dataset files; both private repository revisions are pinned.
+- Out-of-scope embedding probe removed from the active model repository tree.
+- Real private-repository restore and subsequent local verification: pass.
+- Final snapshot has only the intended assets; private status confirmed.
+- Remaining: final GitHub `main` push.
+- Commit: `Preserve current Elaina voice models and original datasets`.

@@ -1,7 +1,7 @@
 # Models And Original Dataset Restore
 
 The local asset snapshot lives in two **private** Hugging Face repositories:
-`Ortensia/Elaina-models` (weights and model companions) and
+`Ortensia/Elaina-models` (the two current Elaina voice models and companions) and
 `Ortensia/Elaina-raw-data` (original dataset). Repository-relative paths are
 preserved so restoration places each file back under the Elaina resource root.
 
@@ -10,11 +10,19 @@ size and SHA-256. Its `status` must be `verified_uploaded` and both repositories
 must have pinned commit revisions before it can download anything. A prepared
 inventory alone is not evidence of a completed backup.
 
-The snapshot contains 257 model/companion files and 51 original dataset files
-(50,295,436,553 bytes total). Dataset selection is only `Voice/Data/Raw`;
-preprocessed acoustic features, processed datasets, caches, environments and
-application databases are excluded. Model collections retain multiple local
-formats and training checkpoints where present.
+The snapshot contains six model/companion files and 51 original dataset files
+(2,953,676,416 bytes total). The current model selection is:
+
+- Style-Bert-VITS2: `Elaina_RP_v3_200ep_b16_e200_s21400.safetensors`,
+  its `config.json` and `style_vectors.npy`. This is the local
+  `runtime.models.tts_primary` selection.
+- GPT-SoVITS v2ProPlus: `Elaina_v2ProPlus-e20.ckpt` and
+  `Elaina_v2ProPlus_e12_s1836.pth`, with `GPT_SoVITS/configs/tts_infer.yaml`.
+  These are the GPT/SoVITS pair in the local custom inference configuration.
+
+Dataset selection is only `Voice/Data/Raw`. Older training checkpoints,
+experimental exports, downloadable pretrained bases, ASR and embedding models,
+preprocessed datasets, caches, environments and databases are outside this snapshot.
 
 ## Restore
 
@@ -50,7 +58,8 @@ can be removed if its temporary duplicate storage is no longer needed.
 
 ## Reproduction Boundaries
 
-This snapshot preserves model/data bytes. Provision voice-engine source code,
+This snapshot preserves the current trained voice models and original data bytes.
+Provision voice-engine source code, their downloadable pretrained dependencies,
 Python environments, PostgreSQL, API credentials and application settings using
 the existing project instructions. Original dataset files still need the
 project's preprocessing steps before training. Keep the original file rights
