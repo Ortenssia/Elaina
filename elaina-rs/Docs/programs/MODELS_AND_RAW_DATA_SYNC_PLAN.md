@@ -48,5 +48,6 @@ training checkpoints, experiment exports and Python environments are excluded.
 - Out-of-scope embedding probe removed from the active model repository tree.
 - Real private-repository restore and subsequent local verification: pass.
 - Final snapshot has only the intended assets; private status confirmed.
-- Remaining: final GitHub `main` push.
+- GitHub `main` push and remote commit readback: pass.
+- Remaining work: none for this snapshot.
 - Commit: `Preserve current Elaina voice models and original datasets`.
