@@ -216,7 +216,10 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
         {skins.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
             <span className="text-xl opacity-30">◇</span>
-            <p className="text-xs text-[var(--elaina-text-muted)]">正在扫描衣柜...</p>
+            <p className="text-xs text-[var(--elaina-text-muted)]">衣柜里还没有可用的服装</p>
+            <p className="text-[11px] text-[var(--elaina-text-muted)] opacity-70">
+              请确认角色资源已还原：python Tool/backup/restore_hf_assets.py --group characters
+            </p>
           </div>
         ) : (
           <Select

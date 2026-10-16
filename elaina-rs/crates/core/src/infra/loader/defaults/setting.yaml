@@ -106,12 +106,14 @@ runtime:
       model: deepseek-v4-pro
       thinking_mode: disabled
       streaming_tools: false
+    # MultimodelAPI is any user-supplied OpenAI-compatible endpoint, so no
+    # vendor-specific model is pre-bound. Pick one from the refreshed model list.
     vision_primary:
       provider: MultimodelAPI
-      model: qwen3.7-max-2026-06-08
+      model: ""
     asr_primary:
       provider: MultimodelAPI
-      model: qwen3-asr-flash
+      model: ""
     tts_primary:
       provider: Style-Bert-VITS2-JPEXTRA
       model: Elaina/Elaina_e100_s41000

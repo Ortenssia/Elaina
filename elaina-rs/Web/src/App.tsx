@@ -480,9 +480,7 @@ function MainWindow() {
   const companionStage = useCompanionStageBinding({
     baseControlsVisible,
     cameraVideoRef,
-    // The wizard is a modal in the transparent window; without a native hit
-    // region its clicks fall through to the desktop.
-    isFullScreenOverlay: showSettings || showPlatform || loadingVisible || showWizard,
+    isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
     model: {
       isDesktop: windowShell.isDesktop,
       hasActiveAudio: companionAudio.audioActive,

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { commandBus, type CharacterCatalog, type CharacterSummary } from "../Service/commandBus";
 import { normalizeRuntimeConfig, type TtsServiceStatus } from "../Service/tts";
 import { WIZARD_STEPS, type WizardStepId } from "../Service/useFirstRunWizard";
+import InteractiveSurface from "../Renderer/InteractiveSurface";
 
 interface SetupWizardProps {
   currentStep: WizardStepId;
@@ -27,8 +28,10 @@ const SetupWizard: React.FC<SetupWizardProps> = ({
   onSkip,
 }) => {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-gray-900/95 p-8 shadow-2xl">
+    // No backdrop: the companion window is transparent and full-screen, so
+    // only the card registers a native hit region and the desktop stays usable.
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center">
+      <InteractiveSurface regionId="setup_wizard" className="w-full max-w-lg rounded-2xl border border-white/10 bg-gray-900/95 p-8 shadow-2xl">
         <div className="mb-6">
           <div className="mb-2 flex items-center justify-between text-xs text-gray-400">
             <span>
@@ -90,7 +93,7 @@ const SetupWizard: React.FC<SetupWizardProps> = ({
             </button>
           )}
         </div>
-      </div>
+      </InteractiveSurface>
     </div>
   );
 };

@@ -84,14 +84,12 @@ if (!configLoader.includes('include_str!("defaults/setting.yaml")')) {
 }
 const embeddedConfig = read("elaina-rs", "crates", "core", "src", "infra", "loader", "defaults", "setting.yaml");
 if (
-  !/vision_primary:[\s\S]*?provider:\s*MultimodelAPI[\s\S]*?model:\s*qwen3\.7-max-2026-06-08/.test(
-    embeddedConfig,
-  ) ||
-  !/asr_primary:[\s\S]*?provider:\s*MultimodelAPI[\s\S]*?model:\s*qwen3-asr-flash/.test(
-    embeddedConfig,
-  )
+  !/vision_primary:\s*\n\s*provider:\s*MultimodelAPI\s*\n\s*model:\s*""/.test(embeddedConfig) ||
+  !/asr_primary:\s*\n\s*provider:\s*MultimodelAPI\s*\n\s*model:\s*""/.test(embeddedConfig)
 ) {
-  throw new Error("embedded routes must use the unified MultimodelAPI vision/ASR configuration");
+  throw new Error(
+    "embedded vision/ASR routes must use MultimodelAPI without a pre-bound vendor model",
+  );
 }
 
 const activeConfigPath = join(workspaceRoot, "Config", "setting.yaml");
