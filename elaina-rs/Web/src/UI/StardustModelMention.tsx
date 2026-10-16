@@ -109,15 +109,15 @@ export type StardustModelMentionState = ReturnType<typeof useStardustModelMentio
 
 /** The models of the next turn as removable chips, with the `@` button. */
 export function StardustModelChips({ models, disabled, onChange, onMention }: { models: ModelRoute[]; disabled: boolean; onChange: (models: ModelRoute[]) => void; onMention: () => void }) {
-  return <div className="mb-2 flex flex-wrap items-center gap-1.5" data-stardust-turn-models>
+  return <div className="flex flex-wrap items-center gap-1.5" data-stardust-turn-models>
     {models.map((route, index) => <span key={key(route.provider, route.model) + index} data-stardust-turn-model={key(route.provider, route.model)}
-      className="inline-flex h-7 items-center gap-1 rounded-full border border-accent/30 bg-accent-soft/60 pl-2.5 pr-1 text-[11px] text-ink">
-      <span className="max-w-48 truncate">{route.model || "未选择模型"}</span><span className="text-ink-subtle">· {route.provider || "—"}</span>
+      className="inline-flex h-6 items-center gap-1 rounded-md border border-line bg-white/[0.04] pl-2 pr-1 font-sans text-[11px] text-ink">
+      <span className="max-w-40 truncate font-medium">{route.model || "未选择模型"}</span><span className="text-ink-subtle">· {route.provider || "—"}</span>
       <button type="button" aria-label={`移除本轮模型 ${route.model}`} disabled={disabled} onClick={() => onChange(models.filter((_, item) => item !== index))}
-        className="rounded-full px-1.5 text-ink-muted transition hover:bg-white/10 hover:text-ink disabled:opacity-40">×</button>
+        className="cursor-pointer rounded px-1 text-ink-subtle transition hover:bg-white/10 hover:text-ink disabled:opacity-40">×</button>
     </span>)}
-    <Button size="sm" variant="ghost" aria-label="选择本轮模型" disabled={disabled || models.length >= MAX_TURN_MODELS} onClick={onMention}>@ 模型</Button>
-    {models.length === 0 && <span className="text-[10px] text-ink-subtle">输入 @ 选择本轮回答的模型</span>}
+    <Button size="sm" variant="ghost" aria-label="选择本轮模型" disabled={disabled || models.length >= MAX_TURN_MODELS} onClick={onMention} className="h-6 px-2 text-[11px] text-ink-muted hover:text-ink">@ 模型</Button>
+    {models.length === 0 && <span className="text-[11px] text-ink-subtle">输入 @ 选择本轮回答的模型</span>}
   </div>;
 }
 

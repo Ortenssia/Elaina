@@ -716,6 +716,71 @@ release procedure bump and tag `1.0.0`.
 
 Empty until daily use begins.
 
+### Post-0.8 Plan: Figma/Linear & Claude-Inspired Workbench UI Redesign
+
+Status: in progress (2026-10-17).
+
+Scope:
+- Redesign the Stardust Workbench visual theme, layout ergonomics, and shared UI primitives (`elaina-rs/Web/src/index.css`, `elaina-rs/Web/src/UI/ui/*`, `DialoguePlatform.tsx`, `StardustRail.tsx`, `StardustChatWorkspace.tsx`, `StardustChatExchange.tsx`, `StardustMessage.tsx`, `StardustMessage.css`, `StardustModelMention.tsx`, `StardustAssistantSettings.tsx`, `StardustHubWorkspace.tsx`, `StardustHubWorkers.tsx`, `StardustResourceWorkspace.tsx`, `StardustDrawingWorkspace.tsx`, `StardustGlobalSettings.tsx`, `StardustMcpServers.tsx`, `StardustBackupSettings.tsx`, `StardustShortcutSettings.tsx`, and `StardustQuickAskSettings.tsx`) without changing any command bus contracts, state ownership, or accessibility/test hooks.
+
+Affected surfaces:
+- `elaina-rs/Web/src/index.css`
+- `elaina-rs/Web/src/UI/ui/stardust-icons.tsx` (new SVG glyph renderer)
+- `elaina-rs/Web/src/UI/ui/{button,input,select,disclosure,checkbox,switch,context-menu,tooltip,command}.tsx`
+- `elaina-rs/Web/src/UI/DialoguePlatform.tsx`
+- `elaina-rs/Web/src/UI/StardustRail.tsx`
+- `elaina-rs/Web/src/UI/StardustChatWorkspace.tsx`
+- `elaina-rs/Web/src/UI/StardustChatExchange.tsx`
+- `elaina-rs/Web/src/UI/StardustMessage.tsx` and `elaina-rs/Web/src/UI/StardustMessage.css`
+- `elaina-rs/Web/src/UI/StardustModelMention.tsx`
+- `elaina-rs/Web/src/UI/StardustAssistantSettings.tsx`
+- `elaina-rs/Web/src/UI/StardustHubWorkspace.tsx` and `elaina-rs/Web/src/UI/StardustHubWorkers.tsx`
+- `elaina-rs/Web/src/UI/StardustResourceWorkspace.tsx`
+- `elaina-rs/Web/src/UI/StardustDrawingWorkspace.tsx`
+- `elaina-rs/Web/src/UI/StardustGlobalSettings.tsx`, `StardustMcpServers.tsx`, `StardustBackupSettings.tsx`, `StardustShortcutSettings.tsx`, `StardustQuickAskSettings.tsx`
+
+Path/OS compatibility check:
+- Frontend CSS/React layout and presentation only; no filesystem path, environment variable, or OS shell changes.
+
+Implementation steps:
+1. Update `@theme` design tokens in `elaina-rs/Web/src/index.css` to a neutral dark slate/charcoal workbench palette (`#0e0e11`, `#141418`, `#1a1a20`), crisp `1px` hairline borders, clean sans-serif UI typography, and restrained violet/gold active accents, and refine shared primitives in `elaina-rs/Web/src/UI/ui/`.
+2. Add `elaina-rs/Web/src/UI/ui/stardust-icons.tsx` to render crisp 1.75px linear SVG icons for module/area/rail glyphs while keeping `moduleRegistry.tsx` and `StardustRail.tsx` static gate contracts intact.
+3. Redesign `DialoguePlatform.tsx` and `StardustRail.tsx` with a sleek desktop titlebar, active indicator rail items, and clean Figma/Linear-style area and module cards.
+4. Redesign `StardustChatWorkspace.tsx`, `StardustChatExchange.tsx`, `StardustMessage.tsx`, `StardustMessage.css`, and `StardustModelMention.tsx` with a compact sidebar, clean topic header, low-noise hoverable message/answer actions, and a Claude/Cherry Studio-inspired unified floating composer card integrating textarea, `@` model chips, per-turn tool toggles, and primary send/stop action.
+5. Apply the same clean dark surface hierarchy across `StardustHubWorkspace.tsx`, `StardustHubWorkers.tsx`, `StardustResourceWorkspace.tsx`, `StardustDrawingWorkspace.tsx`, and `StardustGlobalSettings.tsx` (+ sub-sections).
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `npm --prefix elaina-rs/Web run check:stardust-workbench`
+- `npm --prefix elaina-rs/Web run check:stardust-chat`
+- `npm --prefix elaina-rs/Web run check:stardust-resources`
+- `npm --prefix elaina-rs/Web run check:stardust-drawing`
+- `npm --prefix elaina-rs/Web run check:stardust-hub`
+
+Real-run plan:
+- Execute the automated Playwright/Chromium real-App DOM test suites against the built production CSS and bundle.
+
+Startup sync plan:
+- Sync `Startup/elaina-tauri-debug.exe` and `Startup/dist/` via `elaina-rs/scripts/deploy-debug.ps1 -SkipWeb -NoRestart`.
+
+Rollback/follow-up risks:
+- All `data-stardust-*`, `data-hub-*`, `data-drawing-*`, `data-conversation-*`, `aria-label`, and button text selectors must remain intact, and `[data-stardust-frame]` must preserve `1px` border width, `16px` border radius, `box-shadow: none`, and `overflow: hidden`.
+
+Result:
+- Changed: Updated `@theme` tokens (`index.css`), shared UI primitives (`button.tsx`, `input.tsx`, `select.tsx`, `disclosure.tsx`), added crisp 1.75px linear SVG icon system (`stardust-icons.tsx`), redesigned `DialoguePlatform.tsx`, `StardustRail.tsx`, `StardustCommandPalette.tsx`, `StardustChatWorkspace.tsx` (Claude-style unified floating composer dock, compact header, sleek sidebar), `StardustChatExchange.tsx`, `StardustMessage.css`, `StardustModelMention.tsx`, `StardustHubWorkspace.tsx`, `StardustHubWorkers.tsx`, `StardustResourceWorkspace.tsx`, `StardustDrawingWorkspace.tsx`, and `StardustGlobalSettings.tsx` (+ `StardustMcpServers.tsx`, `StardustBackupSettings.tsx`, `StardustShortcutSettings.tsx`, `StardustQuickAskSettings.tsx`).
+- Verified:
+  - `npm --prefix elaina-rs/Web run build` (passed, including `check-stardust-platform.mjs`)
+  - `npm --prefix elaina-rs/Web run check:stardust-workbench` (passed, 52 checks)
+  - `npm --prefix elaina-rs/Web run check:stardust-chat` (passed, 11 checks)
+  - `npm --prefix elaina-rs/Web run check:stardust-resources` (passed)
+  - `npm --prefix elaina-rs/Web run check:stardust-drawing` (passed)
+  - `npm --prefix elaina-rs/Web run check:stardust-hub` (passed, 15 checks)
+- Real-run result: All 5 Playwright Chromium DOM test suites passed against production CSS (`index-CQ-PawSu.css`, `StardustChatTimeline-BO81xm4t.css`) and real App state.
+- Startup sync: Synced `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1` (SHA-256 `8AF80CDEC54CE983989BE875D26B43E3CB5B79FA588A8219F87F2B4BE837EDFE`).
+- Problems: None.
+- Remaining risks: Visual details can be further tuned based on live user feedback.
+- Commit: `feat(stardust-ui): redesign workbench with Figma/Linear dark theme and Claude-style composer`
+
 ## Result Record
 
 Changed: Workbench milestones 0.3-0.8 complete on main; releases deferred.

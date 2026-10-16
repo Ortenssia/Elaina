@@ -89,54 +89,57 @@ export default function StardustChatExchange({ chat, exchange, display, busy }: 
   const answers = chosen ? [chosen] : exchange.responses;
   const remove = (id: string) => void chat.deleteMessage(id).then((ok) => { if (ok) setConfirming(null); });
 
-  return <article data-stardust-exchange-id={exchange.id} className="space-y-4">
-    <div className="flex flex-col items-end gap-1.5">
-      {editing ? <form className="w-full max-w-[90%] space-y-2" onSubmit={(event) => { event.preventDefault(); void chat.edit(exchange.id, draft).then((ok) => { if (ok) setEditing(false); }); }}>
+  return <article data-stardust-exchange-id={exchange.id} className="space-y-3.5">
+    <div className="group/input flex flex-col items-end gap-1">
+      {editing ? <form className="w-full max-w-[88%] space-y-2 rounded-xl border border-line bg-surface-raised p-3" onSubmit={(event) => { event.preventDefault(); void chat.edit(exchange.id, draft).then((ok) => { if (ok) setEditing(false); }); }}>
         <Textarea aria-label="修改输入" rows={3} className="resize-y" value={draft} onChange={(event) => setDraft(event.target.value)} />
         <div className="flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>取消</Button>
           <Button size="sm" type="submit" variant="primary" disabled={locked || !draft.trim()}>发送修改</Button>
         </div>
-      </form> : <div className="max-w-[90%] rounded-2xl rounded-tr-sm border border-violet-300/15 bg-gradient-to-br from-violet-950/40 to-[#180f2b]/70 px-4.5 py-3.5 text-sm leading-7 text-zinc-100 shadow-md">
-        {exchange.languages && <div className="mb-2 text-[10px] font-semibold text-amber-200/70">{StardustLanguageLabel(exchange.languages.sourceLanguage)} → {StardustLanguageLabel(exchange.languages.targetLanguage)}</div>}
+      </form> : <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-white/10 bg-[#1c1c24] px-4 py-3 text-sm leading-7 text-ink">
+        {exchange.languages && <div className="mb-1.5 inline-flex items-center rounded bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-gold">{StardustLanguageLabel(exchange.languages.sourceLanguage)} → {StardustLanguageLabel(exchange.languages.targetLanguage)}</div>}
         <StardustMessage text={exchange.input} display={display} />
       </div>}
-      {!editing && <div className="flex items-center gap-1">
+      {!editing && <div className="flex items-center gap-1 opacity-75 transition-opacity duration-150 group-hover/input:opacity-100 focus-within:opacity-100">
         <Versions label="输入版本" index={version} count={siblings.length} disabled={busy} onMove={(offset) => void chat.selectBranch(siblings[version + offset].id)} />
-        <Button size="sm" variant="ghost" disabled={locked} onClick={() => { setDraft(exchange.input); setEditing(true); }}>编辑</Button>
-        <Button size="sm" variant="ghost" disabled={locked} onClick={() => setConfirming(exchange.id)}>删除</Button>
+        <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={locked} onClick={() => { setDraft(exchange.input); setEditing(true); }}>编辑</Button>
+        <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={locked} onClick={() => setConfirming(exchange.id)}>删除</Button>
       </div>}
       {confirming === exchange.id && <ConfirmDelete text="删除这条输入和它之后的全部回答？" disabled={locked} onConfirm={() => remove(exchange.id)} onCancel={() => setConfirming(null)} />}
     </div>
     <StardustContextCitations snapshot={exchange.contextSnapshot} />
-    <div className={`grid gap-4 ${answers.length > 1 ? "lg:grid-cols-2" : ""}`}>
+    <div className={`grid gap-3.5 ${answers.length > 1 ? "lg:grid-cols-2" : ""}`}>
       {answers.map((response) => {
         const active = isStardustChatResponseActive(response);
         const stopping = chat.cancelling.some((key) => key === `${topic.id}/${exchange.id}/all` || key === `${topic.id}/${exchange.id}/${response.id}`);
         const index = exchange.responses.indexOf(response);
         return <section key={response.id} data-stardust-response-id={response.id} data-response-status={response.status}
-          className={`min-w-0 rounded-2xl border p-4.5 shadow-sm transition-all ${chosen ? "border-violet-400/40 bg-gradient-to-br from-violet-950/35 to-violet-900/20 shadow-[0_0_16px_rgba(168,85,247,0.15)]" : "border-violet-300/15 bg-white/[0.02] hover:border-violet-300/25"}`}>
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-            <span className="break-all font-medium text-violet-200">{response.route.model} <span className="text-zinc-500">· {response.route.provider}</span></span>
+          className={`group/answer min-w-0 rounded-xl border p-4 transition-colors duration-150 ${chosen ? "border-line bg-surface-raised/85" : "border-line bg-surface-raised/55 hover:border-line-strong"}`}>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.05] pb-2.5 text-[11px]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 break-all">
+              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink">{response.route.model}</span>
+              <span className="text-ink-subtle">· {response.route.provider}</span>
+            </span>
             <span className="flex items-center gap-2">
               {chosen && <Versions label="回答版本" index={index} count={exchange.responses.length} disabled={busy}
                 onMove={(offset) => void chat.selectResponse(exchange.id, exchange.responses[index + offset].id)} />}
-              {response.usage && <span data-stardust-usage className="tabular-nums text-ink-subtle"
+              {response.usage && <span data-stardust-usage className="font-mono text-[10px] tabular-nums text-ink-subtle"
                 title={`输入 ${response.usage.inputTokens.toLocaleString()} tokens · 输出 ${response.usage.outputTokens.toLocaleString()} tokens · 共 ${response.usage.totalTokens.toLocaleString()}`}>
                 ↑{tokens(response.usage.inputTokens)} ↓{tokens(response.usage.outputTokens)}
               </span>}
-              <span className={active ? "animate-pulse font-semibold text-violet-300" : response.status === "failed" ? "text-rose-300" : "text-zinc-400"}>{statusLabels[response.status]}</span>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${active ? "animate-pulse bg-accent-soft text-violet-200" : response.status === "failed" ? "bg-danger/15 text-rose-300" : "bg-white/[0.04] text-ink-subtle"}`}>{statusLabels[response.status]}</span>
             </span>
           </div>
           {response.toolCalls?.length ? <ToolCalls calls={response.toolCalls} deciding={chat.deciding} name={toolName} onDecide={(toolId, decision) => void chat.decideTool(response.id, toolId, decision)} /> : null}
           <StardustMessage text={response.text || (active ? "…" : "暂无文本")} display={display} citations={citations} />
-          {response.error && <p role="alert" className="mt-3 whitespace-pre-wrap break-words text-xs leading-6 text-rose-300">{response.error}</p>}
-          {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-zinc-500">上次运行已中断，已保留生成的文本。可以重新生成这个回答。</p>}
-          <div className="mt-4 flex flex-wrap gap-2">
+          {response.error && <p role="alert" className="mt-3 rounded-lg border border-danger/25 bg-danger/10 px-3 py-2 whitespace-pre-wrap break-words text-xs leading-6 text-rose-200">{response.error}</p>}
+          {response.status === "interrupted" && <p className="mt-3 text-xs leading-6 text-ink-subtle">上次运行已中断，已保留生成的文本。可以重新生成这个回答。</p>}
+          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-white/[0.05] pt-2.5">
             {active && <Button size="sm" disabled={stopping} onClick={() => void chat.cancel(exchange.id, response.id)}>{stopping ? "正在停止…" : "停止此回答"}</Button>}
             {!chosen && response.status === "completed" && <Button size="sm" variant="accent" disabled={locked} onClick={() => void chat.selectResponse(exchange.id, response.id)}>选择此回答</Button>}
-            {!active && <Button size="sm" variant="ghost" disabled={locked} onClick={() => void chat.regenerate(exchange.id, response.route)}>重新生成</Button>}
-            {!active && <Button size="sm" variant="ghost" disabled={locked} onClick={() => setConfirming(response.id)}>删除回答</Button>}
+            {!active && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={locked} onClick={() => void chat.regenerate(exchange.id, response.route)}>重新生成</Button>}
+            {!active && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={locked} onClick={() => setConfirming(response.id)}>删除回答</Button>}
           </div>
           {confirming === response.id && <div className="mt-3"><ConfirmDelete text="删除这个回答和它之后的全部内容？" disabled={locked} onConfirm={() => remove(response.id)} onCancel={() => setConfirming(null)} /></div>}
         </section>;

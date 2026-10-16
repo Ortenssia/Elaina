@@ -5,6 +5,7 @@ import { STARDUST_CHAT_SHORTCUTS } from "../../Service/useStardustChatShortcuts"
 import type { StardustChatPurpose, StardustChatSearchHit, StardustChatTopicSummary } from "../../Service/stardustChatTypes";
 import { STARDUST_MODULES } from "./moduleRegistry";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../ui/command";
+import { StardustIcon } from "../ui/stardust-icons";
 
 /** Characters a query needs before messages are searched. */
 const SEARCH_FROM = 2;
@@ -55,7 +56,7 @@ export default function StardustCommandPalette({ open, onOpenChange, onNavigate 
       {hits.length === 0 && <CommandEmpty>{query.trim().length < SEARCH_FROM ? "没有匹配的模块或话题。" : "没有找到匹配的内容。"}</CommandEmpty>}
       <CommandGroup heading="前往">
         {STARDUST_MODULES.map((module) => <CommandItem key={module.id} value={`module:${module.id}`} keywords={[module.name, module.description]} onSelect={() => go(module.id)} data-stardust-palette-module={module.id}>
-          <span className="w-5 text-center text-sm text-violet-200">{module.icon}</span><span>{module.name}</span><span className="truncate text-[10px] text-ink-subtle">{module.description}</span>
+          <span className="flex w-5 items-center justify-center text-violet-300"><StardustIcon glyph={module.icon} className="h-3.5 w-3.5" /></span><span className="font-medium text-ink">{module.name}</span><span className="truncate text-[11px] text-ink-subtle">{module.description}</span>
         </CommandItem>)}
       </CommandGroup>
       <CommandGroup heading="话题">

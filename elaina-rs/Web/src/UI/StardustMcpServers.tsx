@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 import { Input, Textarea } from "./ui/input";
 import { Select } from "./ui/select";
 import { Switch } from "./ui/switch";
+import { StardustIcon } from "./ui/stardust-icons";
 
 interface Form {
   id: string; name: string; enabled: boolean; timeout: string; kind: "stdio" | "http";
@@ -46,18 +47,18 @@ export default function StardustMcpServers() {
     const ok = editing ? await mcp.save(editing, draftOf(form)) : await mcp.create(form.id.trim(), draftOf(form));
     if (ok) close();
   };
-  return <section data-stardust-mcp-servers className="rounded-3xl border border-violet-300/15 bg-gradient-to-br from-violet-950/25 via-[#160c2b]/50 to-[#0e071c]/80 p-6 shadow-sm">
+  return <section data-stardust-mcp-servers className="rounded-xl border border-line bg-surface-raised/85 p-5">
     <div className="flex items-center gap-2">
-      <span className="text-violet-300 font-bold">✦</span>
-      <h3 className="font-serif text-base font-semibold text-zinc-100">MCP 服务器</h3>
+      <StardustIcon glyph="✦" className="h-4 w-4 text-accent" />
+      <h3 className="text-sm font-semibold text-zinc-100">MCP 服务器</h3>
     </div>
-    <p className="mt-1.5 text-xs leading-6 text-zinc-400">MCP 服务器为聊天回答提供更多工具，在助手设置中选择。每次调用都要先经你批准，或在助手设置中设为总是允许。本地命令只能看到系统路径和你引用的环境变量；命令参数原样保存，密钥请写进 .env，再在这里引用变量名。</p>
-    <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-violet-200">{mcp.message || (mcp.loading ? "正在读取 MCP 服务器…" : "")}</p>
-    <div className="mt-3 space-y-3">
-      {mcp.servers.map((server) => <div key={server.id} data-stardust-mcp-server={server.id} data-mcp-health={server.status.health} className="rounded-2xl border border-violet-300/10 bg-black/25 p-4">
+    <p className="mt-1 text-xs leading-5 text-zinc-400">MCP 服务器为聊天回答提供更多工具，在助手设置中选择。每次调用都要先经你批准，或在助手设置中设为总是允许。本地命令只能看到系统路径和你引用的环境变量；命令参数原样保存，密钥请写进 .env，再在这里引用变量名。</p>
+    <p role="status" aria-live="polite" className="mt-2 min-h-5 text-xs text-violet-300">{mcp.message || (mcp.loading ? "正在读取 MCP 服务器…" : "")}</p>
+    <div className="mt-3 space-y-2.5">
+      {mcp.servers.map((server) => <div key={server.id} data-stardust-mcp-server={server.id} data-mcp-health={server.status.health} className="rounded-lg border border-line bg-black/25 p-3.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm text-zinc-100">{server.name} <span className="font-mono text-[11px] text-zinc-500">{server.id}</span></p>
+            <p className="text-sm font-medium text-zinc-100">{server.name} <span className="font-mono text-[11px] text-zinc-500">{server.id}</span></p>
             <p className="mt-1 break-all font-mono text-[11px] text-zinc-500">{target(server)}</p>
           </div>
           <span className={`text-xs ${healthColors[server.status.health]}`}>{stardustMcpHealthLabels[server.status.health]}{server.status.tools.length ? ` · ${server.status.tools.length} 个工具` : ""}</span>
@@ -78,7 +79,7 @@ export default function StardustMcpServers() {
       </div>)}
       {!mcp.loading && mcp.servers.length === 0 && !form && <p className="text-xs text-zinc-500">还没有 MCP 服务器。</p>}
     </div>
-    {form ? <fieldset data-stardust-mcp-form disabled={mcp.busy} className="mt-4 grid min-w-0 gap-3 rounded-2xl border border-violet-300/10 bg-black/20 p-4 text-xs md:grid-cols-2">
+    {form ? <fieldset data-stardust-mcp-form disabled={mcp.busy} className="mt-4 grid min-w-0 gap-3 rounded-lg border border-line bg-black/20 p-4 text-xs md:grid-cols-2">
       {editing
         ? <p className="md:col-span-2 text-zinc-400">编辑 <span className="font-mono">{editing.id}</span></p>
         : <label className="space-y-1">标识<Input aria-label="MCP 服务器标识" value={form.id} onChange={(event) => update({ id: event.target.value })} placeholder="files" /><span className="block text-[11px] text-zinc-500">小写字母、数字、下划线或连字符；工具名以它开头，之后不能修改。</span></label>}
