@@ -475,10 +475,14 @@ function MainWindow() {
     void commandBus.interruptDialogue(request);
   };
 
+  const showWizard = !wizard.loading && !wizard.completed;
+
   const companionStage = useCompanionStageBinding({
     baseControlsVisible,
     cameraVideoRef,
-    isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
+    // The wizard is a modal in the transparent window; without a native hit
+    // region its clicks fall through to the desktop.
+    isFullScreenOverlay: showSettings || showPlatform || loadingVisible || showWizard,
     model: {
       isDesktop: windowShell.isDesktop,
       hasActiveAudio: companionAudio.audioActive,
@@ -562,8 +566,6 @@ function MainWindow() {
     },
     onNotice: showSystemNotice,
   });
-
-  const showWizard = !wizard.loading && !wizard.completed;
 
   return (
     <div
