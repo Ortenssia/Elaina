@@ -116,3 +116,34 @@ Remaining risks/follow-up: TTS reports `Not found: style-bert-vits2-jpextra`
 because the Style-Bert-VITS2 engine runtime is not provisioned; only its model
 assets are restored.
 Commit: `Keep the setup wizard compact and stop pre-binding vendor media models`.
+
+## Follow-Up: Align Companion Layout Editor Overlays With Rendered UI Bounds (2026-10-16)
+
+Status: complete; foreground visual acceptance pending the user.
+
+Problem:
+- In layout edit mode (`CompanionStage.tsx`), `DraggableWrapper` applies fixed `DEFAULT_LAYOUT_RECTS` heights (`150px` for `bubble`, `120px` for `userBubble` and `chatPanel`, `64px` for `controlBar`, and `420x48px` for `badges`) and stretches the `.border-dashed` overlay across `inset-0` of that outer wrapper.
+- Dynamic or compact child components (`SpeechBubble`, `UserSpeechBubble`, `ChatPanel`, `ControlBar`, and `.lumos-bar` inside `HeaderBadges`) either overflow the fixed-height purple box (when dialogue + subtitles are long) or leave empty purple dashed regions around/below the actual UI widget.
+
+Plan:
+- Scope: make `DraggableWrapper` and its `.border-dashed` edit overlay match the actual rendered bounds and border-radius of each companion widget while preserving wrapper anchor coordinates (`left`/`top`) and existing layout persistence contracts.
+- Affected surfaces: `elaina-rs/Web/src/UI/CompanionStage.tsx`, `elaina-rs/Web/src/UI/ChatPanel.tsx`. No protocol, Rust, or persistence format changes.
+- Path/OS compatibility check: pure frontend DOM/CSS layout calculation; no file paths or OS-specific APIs.
+- Implementation steps:
+  1. In `CompanionStage.tsx`, apply fixed wrapper `height` only to `mascot` (`id === "mascot"`), allowing `bubble`, `userBubble`, `chatPanel`, and `controlBar` wrappers to size their height to their rendered child component.
+  2. When `interactionQuery` is provided on a `DraggableWrapper` (`badges` -> `.pointer-events-auto`), track the matched child element's local box inside `wrapperRef` so the `.border-dashed` overlay and interactive hit region wrap `.lumos-bar` tightly with a compact single-row label layout.
+  3. Match the `.border-dashed` border-radius to each widget (`rounded-full` for `badges`/`controlBar`, `rounded-2xl` for `userBubble`, `rounded-3xl` for `bubble`/`chatPanel`) and remove the stray `mb-2` margin on `ChatPanel.tsx`.
+- Verification: `npm --prefix elaina-rs/Web run build`, `node elaina-rs/Web/scripts/check-companion-window.mjs`, and `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`.
+- Real-run plan: user enters layout edit mode in the running companion window and verifies that all 5 draggable overlays match their visible UI widgets.
+- Startup sync plan: deploy `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1`.
+- Rollback/follow-up risks: low; `baseRect` anchor coordinates and persisted `elaina_layout_offsets` remain unchanged.
+
+### Layout Overlay Alignment Result Record
+
+Changed: `CompanionStage.tsx` now sizes non-mascot `DraggableWrapper` heights to their rendered child components, tracks the `interactionQuery` child bounds (`.lumos-bar` for `badges`) via `ResizeObserver` for the `.border-dashed` edit overlay and hit region, matches overlay border radii (`rounded-full`/`rounded-2xl`/`rounded-3xl`), and uses a single-row label layout for compact bars; `ChatPanel.tsx` drops the redundant `mb-2` bottom margin.
+Verified: `npm --prefix elaina-rs/Web run build` (all gates including `check:docs`), `node elaina-rs/Web/scripts/check-companion-window.mjs` (`passed: true`), and `deploy-debug.ps1 -SkipWeb -NoRestart` passed.
+Real-run result: pending foreground visual confirmation by the user in layout edit mode.
+Startup sync result: deployed (`Startup/elaina-tauri-debug.exe`).
+Problems encountered: none.
+Remaining risks/follow-up: none.
+Commit: `Align companion layout edit overlays with rendered widget bounds`.

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene, layoutVisibleAreas } from "../Service/desktopLayout";
 import MascotCanvas from "../components/MascotCanvas";
 import CameraPreview from "./CameraPreview";
@@ -273,18 +273,58 @@ function DraggableWrapper({
   };
 
   const currentScale = normalizeLayoutScale(offset.scale);
+  const [targetRect, setTargetRect] = useState<LayoutRect | null>(null);
+
+  useLayoutEffect(() => {
+    if (!isEditable || !interactionQuery) {
+      setTargetRect(null);
+      return;
+    }
+    const wrapper = wrapperRef.current;
+    const target = wrapper?.querySelector<HTMLElement>(interactionQuery);
+    if (!wrapper || !target) {
+      setTargetRect(null);
+      return;
+    }
+    const updateTargetRect = () => {
+      const wRect = wrapper.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      const scaleX = wrapper.offsetWidth > 0 && wRect.width > 0 ? wRect.width / wrapper.offsetWidth : coordinateScale || 1;
+      const scaleY = wrapper.offsetHeight > 0 && wRect.height > 0 ? wRect.height / wrapper.offsetHeight : coordinateScale || 1;
+      setTargetRect({
+        left: (tRect.left - wRect.left) / scaleX,
+        top: (tRect.top - wRect.top) / scaleY,
+        width: tRect.width / scaleX,
+        height: tRect.height / scaleY,
+      });
+    };
+    updateTargetRect();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateTargetRect);
+    observer.observe(wrapper);
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isEditable, interactionQuery, coordinateScale]);
+
+  const overlayShape =
+    id === "badges" || id === "controlBar"
+      ? "rounded-full"
+      : id === "userBubble"
+        ? "rounded-2xl"
+        : "rounded-3xl";
+  const isCompactOverlay = id === "badges" || (targetRect !== null && targetRect.height < 44);
 
   return (
     <InteractiveSurface
       regionId={`draggable_wrapper_${id}`}
       elementRef={wrapperRef}
       active={isEditable || activeInteraction}
-      regionSelector={isEditable ? undefined : interactionQuery}
+      regionSelector={isEditable ? (interactionQuery ? ":scope > .border-dashed" : undefined) : interactionQuery}
       style={{
         left: `${baseRect.left + offset.x}px`,
         top: `${baseRect.top + offset.y}px`,
         width: `${baseRect.width * currentScale}px`,
-        height: `${baseRect.height * currentScale}px`,
+        ...(id === "mascot" ? { height: `${baseRect.height * currentScale}px` } : {}),
       }}
       className={`absolute ${className}`}
     >
@@ -296,12 +336,18 @@ function DraggableWrapper({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onLostPointerCapture={() => { dragRef.current = null; }}
-          className="absolute inset-0 bg-purple-950/30 backdrop-blur-[1px] border-2 border-dashed border-purple-400/80 rounded-3xl flex flex-col items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_15px_rgba(168,85,247,0.3)] animate-pulse"
+          style={targetRect ? {
+            left: `${targetRect.left}px`,
+            top: `${targetRect.top}px`,
+            width: `${targetRect.width}px`,
+            height: `${targetRect.height}px`,
+          } : undefined}
+          className={`absolute ${targetRect ? "" : "inset-0 "}bg-purple-950/30 backdrop-blur-[1px] border-2 border-dashed border-purple-400/80 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_15px_rgba(168,85,247,0.3)] animate-pulse`}
         >
           <span className="text-[10px] font-bold text-white bg-purple-700/90 px-2 py-0.5 rounded-lg shadow-md font-serif tracking-wider select-none">
             {label}
           </span>
-          <span className="text-[8px] text-purple-200 mt-1 select-none font-sans font-semibold">
+          <span className={`text-[8px] text-purple-200 ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
             拖动以移动位置
           </span>
         </div>

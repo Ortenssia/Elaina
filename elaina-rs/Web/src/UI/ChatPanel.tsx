@@ -28,7 +28,7 @@ export default function ChatPanel(props: ChatPanelProps) {
     <div
       ref={panelRef}
       className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-xl border border-[var(--elaina-border-glass)] p-3 rounded-[24px] shadow-[0_8px_32px_rgba(0,0,0,0.5)] transition-all duration-500 transform ${
-        keyboardOpen ? "opacity-100 translate-y-0 scale-100 mb-2 pointer-events-auto" : "opacity-0 translate-y-6 scale-95 pointer-events-none"
+        keyboardOpen ? "opacity-100 translate-y-0 scale-100 pointer-events-auto" : "opacity-0 translate-y-6 scale-95 pointer-events-none"
       }`}
     >
       <div className="flex gap-2 items-center">
