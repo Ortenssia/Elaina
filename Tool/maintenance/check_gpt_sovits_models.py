@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Check or download GPT-SoVITS v2ProPlus base model files."""
+"""Check or download GPT-SoVITS V5 base model files."""
 from __future__ import annotations
 
 import argparse
@@ -11,25 +11,19 @@ PROJ = Path(__file__).resolve().parents[2]
 ENGINE = PROJ / "Voice" / "Engines" / "GPT-SoVITS"
 PRETRAINED = ENGINE / "GPT_SoVITS" / "pretrained_models"
 REPO_ID = "lj1995/GPT-SoVITS"
-REMOTE_SHARED_S1 = "".join(["s1", "v", "3", ".ckpt"])
-REMOTE_NAME = {
-    "s1_shared_v2pro_v4.ckpt": REMOTE_SHARED_S1,
-}
-
 MODEL_FILES = {
     "shared": [
-        "s1_shared_v2pro_v4.ckpt",
+        "s1v3.ckpt",
         "chinese-hubert-base/config.json",
         "chinese-roberta-wwm-ext-large/config.json",
+        "gsv-v5-pretrained/vocoder.pth",
     ],
-    "v2ProPlus": [
-        "v2Pro/s2Gv2ProPlus.pth",
-        "v2Pro/s2Dv2ProPlus.pth",
-        "v2Pro/s2Gv2Pro.pth",
-        "v2Pro/s2Dv2Pro.pth",
-        "sv/pretrained_eres2netv2w24s4ep4.ckpt",
+    "v5dev": [
+        "gsv-v5-pretrained/s2Gv5dev.pth",
     ],
-
+    "v5turbo": [
+        "gsv-v5-pretrained/s2Gv5turbo.pth",
+    ],
 }
 
 
@@ -51,29 +45,24 @@ def _download(rel: str) -> None:
             "Install it or download the listed files manually from Hugging Face."
         ) from exc
 
-    remote_rel = REMOTE_NAME.get(rel, rel)
-    print(f"[DOWNLOAD] {remote_rel} -> {rel}")
+    print(f"[DOWNLOAD] {rel}")
     hf_hub_download(
         repo_id=REPO_ID,
-        filename=remote_rel,
+        filename=rel,
         local_dir=str(PRETRAINED),
         local_dir_use_symlinks=False,
         resume_download=True,
     )
-    if remote_rel != rel:
-        remote_path = _target_path(remote_rel)
-        target_path = _target_path(rel)
-        if remote_path.exists() and not target_path.exists():
-            remote_path.rename(target_path)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check/download GPT-SoVITS v2ProPlus weights.")
-    parser.add_argument("--version", choices=("v2ProPlus",), default="v2ProPlus")
+    parser = argparse.ArgumentParser(description="Check/download GPT-SoVITS V5 weights.")
+    parser.add_argument("--version", choices=("v5dev", "v5turbo", "all"), default="all")
     parser.add_argument("--download", action="store_true", help="Download missing files from Hugging Face.")
     args = parser.parse_args()
 
-    versions = [args.version]
+    versions = list(MODEL_FILES) if args.version == "all" else [args.version]
+    versions = [version for version in versions if version != "shared"]
     PRETRAINED.mkdir(parents=True, exist_ok=True)
 
     any_missing = False

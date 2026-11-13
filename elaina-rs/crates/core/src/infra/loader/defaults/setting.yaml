@@ -120,7 +120,7 @@ runtime:
     # tts_backup (optional): model used when cross-engine fallback engages.
     # Leave unset or model empty to use engine defaults.
     # tts_backup:
-    #   provider: GPT-SoVITS-V2ProPlus
+    #   provider: GPT-SoVITS-V5Dev
     #   model: Elaina_GPT.ckpt | Elaina_SoVITS.pth
 
   providers:

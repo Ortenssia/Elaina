@@ -185,7 +185,7 @@ mod tests {
         let root =
             std::path::PathBuf::from(std::env::var_os("ELAINA_GPT_MODE_FIXTURE_ROOT").unwrap());
         assert!(root.join("gpt-mode-fixture").is_file());
-        let service = "gpt-sovits-v2proplus";
+        let service = "gpt-sovits-v5dev";
         let read = settings(&root, service, None).await.unwrap();
         assert!(read.available);
         assert_eq!(read.service, service);
@@ -229,8 +229,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        let gpt = settings(&root, "gpt-sovits-v2proplus", None).await.unwrap();
-        assert_eq!(gpt.service, "gpt-sovits-v2proplus");
+        let gpt = settings(&root, "gpt-sovits-v5dev", None).await.unwrap();
+        assert_eq!(gpt.service, "gpt-sovits-v5dev");
         assert!(!gpt.available);
         assert!(settings(&root, "unknown", None).await.is_err());
         assert!(

@@ -1,4 +1,4 @@
-"""Bounded reuse of deterministic v2Pro speaker embeddings (no model changes)."""
+"""Bounded reuse of deterministic speaker embeddings (no model changes)."""
 from collections import OrderedDict
 from functools import wraps
 import weakref

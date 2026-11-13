@@ -681,24 +681,30 @@ assert.deepEqual(
 
 const scannedTtsModels = {
   "style-bert-vits2-jpextra": ["Elaina/Elaina_e100_s41000", "default"],
-  "gpt-sovits-v2proplus": ["v2-gpt.ckpt | v2-sovits.pth"],
+  "gpt-sovits-v5dev": ["v5dev-gpt.ckpt | v5dev-sovits.pth"],
+  "gpt-sovits-v5turbo": ["v5turbo-gpt.ckpt | v5turbo-sovits.pth"],
 };
 assert.deepEqual(LOCAL_TTS_PROVIDERS, [
-  "GPT-SoVITS-V2ProPlus",
+  "GPT-SoVITS-V5Dev",
+  "GPT-SoVITS-V5Turbo",
   "Style-Bert-VITS2-JPEXTRA",
 ]);
-assert.equal(LOCAL_TTS_PROVIDERS.some((provider) => provider.includes("V4")), false);
+assert.equal(LOCAL_TTS_PROVIDERS.some((provider) => provider.includes("V2ProPlus") || provider.includes("V4")), false);
 assert.deepEqual(
-  fetchedModelsForProvider(scannedTtsModels, "GPT-SoVITS-V2ProPlus"),
-  ["v2-gpt.ckpt | v2-sovits.pth"],
+  fetchedModelsForProvider(scannedTtsModels, "GPT-SoVITS-V5Dev"),
+  ["v5dev-gpt.ckpt | v5dev-sovits.pth"],
+);
+assert.deepEqual(
+  fetchedModelsForProvider(scannedTtsModels, "GPT-SoVITS-V5Turbo"),
+  ["v5turbo-gpt.ckpt | v5turbo-sovits.pth"],
 );
 assert.deepEqual(
   fetchedModelsForProvider(scannedTtsModels, "Style-Bert-VITS2-JPEXTRA"),
   ["Elaina/Elaina_e100_s41000", "default"],
 );
 assert.equal(
-  preferredModelForProvider("GPT-SoVITS-V2ProPlus", ["default", "v2-gpt.ckpt | v2-sovits.pth"]),
-  "v2-gpt.ckpt | v2-sovits.pth",
+  preferredModelForProvider("GPT-SoVITS-V5Dev", ["default", "v5dev-gpt.ckpt | v5dev-sovits.pth"]),
+  "v5dev-gpt.ckpt | v5dev-sovits.pth",
 );
 
 const revealSegments = splitVoiceSyncSegments("第一句。第二句！第三句？");

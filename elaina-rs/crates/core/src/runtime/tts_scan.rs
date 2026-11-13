@@ -149,10 +149,12 @@ impl super::AppRuntime {
             }
         };
 
-        // 2. GPT-SoVITS-V2ProPlus
-        let v2_gpt = root.join("Voice/Engines/GPT-SoVITS/GPT_weights_v2ProPlus");
-        let v2_sovits = root.join("Voice/Engines/GPT-SoVITS/SoVITS_weights_v2ProPlus");
-        entries.push(scan_gpt_sovits("gpt-sovits-v2proplus", v2_gpt, v2_sovits));
+        // 2. GPT-SoVITS V5 variants
+        for (provider, suffix) in [("gpt-sovits-v5dev", "v5dev"), ("gpt-sovits-v5turbo", "v5turbo")] {
+            let gpt = root.join(format!("Voice/Engines/GPT-SoVITS/GPT_weights_{suffix}"));
+            let sovits = root.join(format!("Voice/Engines/GPT-SoVITS/SoVITS_weights_{suffix}"));
+            entries.push(scan_gpt_sovits(provider, gpt, sovits));
+        }
 
         entries
     }

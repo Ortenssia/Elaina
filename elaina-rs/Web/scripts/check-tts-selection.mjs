@@ -19,9 +19,9 @@ import{SettingsTabGeneral}from ${source('UI/Settings/SettingsTabGeneral.tsx')};
 const noOp=()=>{};let activations=[];let stage='mount';const errors=[];window.addEventListener('error',e=>errors.push(e.message));
 const routeUpdates=[];let syncs=0;
 const catalog={type:'style-bert',provider:'style-bert-vits2-jpextra',runtime:'onnx',models:['Elaina/ready'],unavailable_models:['Elaina/unexported'],supported_languages:['ja'],is_ready:true};
-const gpt={type:'gpt-sovits',provider:'gpt-sovits-v2proplus',gpt_weights:['a.ckpt','b.ckpt'],sovits_weights:['a.pth','b.pth'],default_or_recommended_pair:['a.ckpt','a.pth'],supported_languages:['ja'],is_ready:true,missing_folders:[]};
-const config={providers:{},reason_primary:{provider:'',model:''},reason_backup:{provider:'',model:''},vision_primary:{provider:'',model:''},asr_primary:{provider:'',model:''},tts_primary:{provider:'style-bert-vits2-jpextra',model:'Elaina/unexported'},companion:{tts_speech_language:'ja',tts_provider_language_preferences:{'gpt-sovits-v2proplus':'en'}}};
-const groups=[{provider:'Style-Bert-VITS2-JPEXTRA',models:[{id:'Elaina/ready'}]},{provider:'GPT-SoVITS-V2ProPlus',models:[{id:'a.ckpt | a.pth'}]}];
+const gpt={type:'gpt-sovits',provider:'gpt-sovits-v5dev',gpt_weights:['a.ckpt','b.ckpt'],sovits_weights:['a.pth','b.pth'],default_or_recommended_pair:['a.ckpt','a.pth'],supported_languages:['ja'],is_ready:true,missing_folders:[]};
+const config={providers:{},reason_primary:{provider:'',model:''},reason_backup:{provider:'',model:''},vision_primary:{provider:'',model:''},asr_primary:{provider:'',model:''},tts_primary:{provider:'style-bert-vits2-jpextra',model:'Elaina/unexported'},companion:{tts_speech_language:'ja',tts_provider_language_preferences:{'gpt-sovits-v5dev':'en'}}};
+const groups=[{provider:'Style-Bert-VITS2-JPEXTRA',models:[{id:'Elaina/ready'}]},{provider:'GPT-SoVITS-V5Dev',models:[{id:'a.ckpt | a.pth'}]}];
 // An explicit empty choice also exercises the distinct legacy language fallbacks.
 const matrix=groups.map(group=>({capability:{id:group.provider,default_language:'ja',normal_ui_languages:['ja','en','']}}));
 const props={tab:'models',runtimeConfig:config,registeredProviders:[],registeredCapabilities:[],catalog:{providers:{}},catalogLoading:false,syncingState:{},syncingAll:false,ttsProviderMatrix:matrix,
@@ -68,7 +68,7 @@ const checkLanguageLayout=()=>{
  await pick('tts_primary_weight','Elaina/ready');assert(!activate().disabled,'exported weight blocked');activate().click();await pause();
  assert(activations[0][1]==='Elaina/ready','concrete weight not sent');
  assert(config.tts_primary.model==='Elaina/unexported','draft saved before activation');
- stage='switch GPT';await pick('tts_primary_model','GPT-SoVITS-V2ProPlus');await wait(()=>selectTrigger('tts_primary_gpt_weight'));
+ stage='switch GPT';await pick('tts_primary_model','GPT-SoVITS-V5Dev');await wait(()=>selectTrigger('tts_primary_gpt_weight'));
  checkLanguageLayout();
  assert(!ttsCard().querySelector('[aria-label="权重转换"]'),'Style export entry leaked into GPT');
  assert(valueOf('tts_primary_voice_language')==='en','provider language preference ignored');
@@ -89,7 +89,7 @@ const checkLanguageLayout=()=>{
  assert(valueOf('tts_primary_voice_language')==='en','Style display did not fall back to configured language');
  activate().click();await pause();
  assert(activations.at(-1)[2]==='ja','Style activation did not retain its ja fallback');
- await pick('tts_primary_model','GPT-SoVITS-V2ProPlus');
+ await pick('tts_primary_model','GPT-SoVITS-V5Dev');
  await wait(()=>selectTrigger('tts_primary_gpt_weight'));
  await pick('tts_primary_voice_language','');
  assert(valueOf('tts_primary_voice_language')==='','GPT empty language was replaced for display');
@@ -98,7 +98,7 @@ const checkLanguageLayout=()=>{
 
  stage='missing GPT weights';
  gpt.missing_folders=['fixture/GPT_weights','fixture/SoVITS_weights'];
- configureTts('gpt-sovits-v2proplus','default');
+ configureTts('gpt-sovits-v5dev','default');
  await wait(()=>valueOf('tts_primary_gpt_weight')==='default');
  assert(activate().disabled,'default GPT pair can activate');
  assert(ttsCard().textContent.includes('未找到以下权重目录：')&&gpt.missing_folders.every(folder=>ttsCard().textContent.includes(folder)),'missing folders not shown');
@@ -108,21 +108,21 @@ const checkLanguageLayout=()=>{
  assert(ttsCard().textContent.includes('没有在这个目录中找到任何支持格式的模型文件 (.ckpt, .pth)。'),'empty GPT directory hint missing');
  assert(activate().disabled,'empty GPT directory can activate');
  gpt.gpt_weights=['a.ckpt','b.ckpt'];gpt.sovits_weights=['a.pth','b.pth'];
- configureTts('gpt-sovits-v2proplus','default | a.pth');
+ configureTts('gpt-sovits-v5dev','default | a.pth');
  await wait(()=>valueOf('tts_primary_sovits_weight')==='a.pth');
  assert(activate().disabled,'missing GPT weight can activate');
  await pick('tts_primary_gpt_weight','b.ckpt');
  assert(!activate().disabled&&valueOf('tts_primary_sovits_weight')==='a.pth','GPT choice lost the selected SoVITS weight');
- configureTts('gpt-sovits-v2proplus','a.ckpt | default');
+ configureTts('gpt-sovits-v5dev','a.ckpt | default');
  await wait(()=>valueOf('tts_primary_sovits_weight')==='default');
  assert(activate().disabled,'missing SoVITS weight can activate');
  await pick('tts_primary_sovits_weight','b.pth');
  assert(!activate().disabled&&valueOf('tts_primary_gpt_weight')==='a.ckpt','SoVITS choice lost the selected GPT weight');
- configureTts('gpt-sovits-v2proplus','default');
+ configureTts('gpt-sovits-v5dev','default');
  await wait(()=>valueOf('tts_primary_gpt_weight')==='default');
  await pick('tts_primary_gpt_weight','b.ckpt');
  assert(valueOf('tts_primary_sovits_weight')==='a.pth'&&!activate().disabled,'GPT selection did not fill the default counterpart');
- configureTts('gpt-sovits-v2proplus','default | default');
+ configureTts('gpt-sovits-v5dev','default | default');
  await wait(()=>valueOf('tts_primary_sovits_weight')==='default');
  await pick('tts_primary_sovits_weight','b.pth');
  assert(valueOf('tts_primary_gpt_weight')==='a.ckpt'&&!activate().disabled,'SoVITS selection did not fill the default counterpart');
@@ -130,7 +130,7 @@ const checkLanguageLayout=()=>{
  stage='activation states and ordinary routes';
  for(const [provider,model,weightNames] of [
   ['style-bert-vits2-jpextra','Elaina/ready',['tts_primary_weight']],
-  ['gpt-sovits-v2proplus','a.ckpt | a.pth',['tts_primary_gpt_weight','tts_primary_sovits_weight']],
+  ['gpt-sovits-v5dev','a.ckpt | a.pth',['tts_primary_gpt_weight','tts_primary_sovits_weight']],
  ]){
   configureTts(provider,model);
   await wait(()=>weightNames.every(name=>selectTrigger(name))&&!activate().disabled);

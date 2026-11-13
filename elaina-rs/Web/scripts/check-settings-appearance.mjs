@@ -77,18 +77,18 @@ const expected = [
   change({ voice: { speed: 1, style_weight: 0, rhythm_variation: 0, voice_variation: 0.1, pause_variation: 0.1 } });
   await pause();
   assert(labels()[1] === '情绪风格强度：0.00' && labels()[2] === '节奏灵动度：0.00', 'Zero values replaced by defaults');
-  for (const provider of ['style-bert-vits2-jpextra', 'gpt-sovits-v2proplus', 'fixture-other']) {
+  for (const provider of ['style-bert-vits2-jpextra', 'gpt-sovits-v5dev', 'fixture-other']) {
     for (const status of ['idle', 'dirty', 'saved', 'error', 'loading', 'saving']) {
       change({ provider, status });
       await pause();
       assert(ranges().length === (provider === 'style-bert-vits2-jpextra' ? 5 : 2), provider + ' visibility changed');
       assert(ranges().every(input => input.disabled === ['loading', 'saving'].includes(status)), provider + '/' + status + ' disabled state changed');
-      const isGpt = provider === 'gpt-sovits-v2proplus';
+      const isGpt = provider === 'gpt-sovits-v5dev';
       assert(document.body.textContent.includes('（仅 Style-Bert）') === isGpt, provider + ' style annotation changed');
       assert(document.body.textContent.includes('当前 GPT-SoVITS 提供者不支持此参数') === isGpt, provider + ' unsupported hint changed');
     }
   }
-  change({ provider: 'gpt-sovits-v2proplus', status: 'idle' });
+  change({ provider: 'gpt-sovits-v5dev', status: 'idle' });
   await pause();
   await setRange(1, 1.45);
   assert(JSON.stringify(patches.at(-1)) === '{"style_weight":1.45}', 'GPT style weight must remain editable');

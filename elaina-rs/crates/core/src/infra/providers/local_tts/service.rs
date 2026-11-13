@@ -84,8 +84,8 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
         python_path_vars: &[],
     },
     TtsServiceSpec {
-        id: "gpt-sovits-v2proplus",
-        label: "GPT-SoVITS-V2ProPlus",
+        id: "gpt-sovits-v5dev",
+        label: "GPT-SoVITS-V5Dev",
         port: 9880,
         request_timeout_secs: 180,
         port_argument: Some("-p"),
@@ -94,7 +94,25 @@ pub const TTS_SERVICES: &[TtsServiceSpec] = &[
             env_name: "GPTSoVITS",
         },
         script: "api_v2.py",
-        args: &["-c", "GPT_SoVITS/configs/tts_infer.yaml"],
+        args: &["-c", "GPT_SoVITS/configs/tts_infer_v5dev.yaml"],
+        env_vars: &[],
+        python_path_vars: &[
+            "Voice/Engines/GPT-SoVITS",
+            "Voice/Engines/GPT-SoVITS/GPT_SoVITS",
+        ],
+    },
+    TtsServiceSpec {
+        id: "gpt-sovits-v5turbo",
+        label: "GPT-SoVITS-V5Turbo",
+        port: 9881,
+        request_timeout_secs: 180,
+        port_argument: Some("-p"),
+        working_dir_rel: "Voice/Engines/GPT-SoVITS",
+        env_type: PythonEnv::SharedConda {
+            env_name: "GPTSoVITS",
+        },
+        script: "api_v2.py",
+        args: &["-c", "GPT_SoVITS/configs/tts_infer_v5turbo.yaml"],
         env_vars: &[],
         python_path_vars: &[
             "Voice/Engines/GPT-SoVITS",
@@ -370,9 +388,8 @@ pub fn get_manifest(
             }
             tracing::info!("Using validated ONNX CUDA voice runtime (FP32)");
         }
-    } else if spec.id == "gpt-sovits-v2proplus" {
-        let mode = std::env::var("ELAINA_GPT_SOVITS_RUNTIME").unwrap_or_else(|_| "auto".into());
-        args = gpt_sovits_command(&project_root, &engine_dir, &mode, args)?;
+    } else if spec.id.starts_with("gpt-sovits-v5") {
+        args = gpt_sovits_command(&project_root, &engine_dir, "original", args)?;
     }
 
     if !python_path.is_file() {

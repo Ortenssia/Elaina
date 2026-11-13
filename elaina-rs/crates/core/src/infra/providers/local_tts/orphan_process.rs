@@ -66,8 +66,9 @@ fn verified_service_command_line(
             && args.iter().any(|arg| arg.eq_ignore_ascii_case(spec.script));
         return onnx_command || torch_command;
     }
-    if spec.id == "gpt-sovits-v2proplus" {
+    if spec.id.starts_with("gpt-sovits-v5") {
         let adapter = project_root.join("elaina-rs/scripts/tts_gpt_sovits/server.py");
+        let config = spec.args.iter().skip_while(|arg| **arg != "-c").nth(1).copied().unwrap_or("");
         let adapter_command = args
             .iter()
             .any(|arg| same_windows_argument(arg, &adapter.to_string_lossy()))
@@ -78,7 +79,7 @@ fn verified_service_command_line(
             .first()
             .is_some_and(|arg| same_windows_argument(arg, &original_python.to_string_lossy()))
             && args.iter().any(|arg| arg.eq_ignore_ascii_case("api_v2.py"))
-            && has_pair("-c", "GPT_SoVITS/configs/tts_infer.yaml")
+            && has_pair("-c", config)
             && has_pair("-p", &spec.port.to_string());
         return adapter_command || original_command;
     }
@@ -212,8 +213,8 @@ mod tests {
     fn recognizes_project_gpt_adapter_and_original_server() {
         let root = std::path::Path::new("E:/Voice Workspace");
         let spec = &TTS_SERVICES[1];
-        let adapter = r#""E:\Voice Workspace\.conda\envs\GPTSoVITS\python.exe" -B "E:\Voice Workspace\elaina-rs\scripts\tts_gpt_sovits\server.py" --engine-root "E:\Voice Workspace\Voice\Engines\GPT-SoVITS" -c GPT_SoVITS/configs/tts_infer.yaml -p 9880"#;
-        let original = r#""E:\Voice Workspace\.conda\envs\GPTSoVITS\python.exe" api_v2.py -c GPT_SoVITS/configs/tts_infer.yaml -p 9880"#;
+        let adapter = r#""E:\Voice Workspace\.conda\envs\GPTSoVITS\python.exe" -B "E:\Voice Workspace\elaina-rs\scripts\tts_gpt_sovits\server.py" --engine-root "E:\Voice Workspace\Voice\Engines\GPT-SoVITS" -c GPT_SoVITS/configs/tts_infer_v5dev.yaml -p 9880"#;
+        let original = r#""E:\Voice Workspace\.conda\envs\GPTSoVITS\python.exe" api_v2.py -c GPT_SoVITS/configs/tts_infer_v5dev.yaml -p 9880"#;
         assert!(verified_service_command_line(adapter, spec, root));
         assert!(verified_service_command_line(original, spec, root));
         assert!(!verified_service_command_line(

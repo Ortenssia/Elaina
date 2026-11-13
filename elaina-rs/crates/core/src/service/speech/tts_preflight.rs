@@ -77,11 +77,12 @@ fn check_single_engine(spec: &TtsServiceSpec) -> Result<(), String> {
                 return Err("model_assets folder missing".into());
             }
         }
-        "gpt-sovits-v2proplus" => {
-            let v2_gpt = engine_dir.join("GPT_weights_v2ProPlus");
-            let v2_sovits = engine_dir.join("SoVITS_weights_v2ProPlus");
-            if !v2_gpt.is_dir() || !v2_sovits.is_dir() {
-                return Err("Weights folder(s) for GPT-SoVITS V2 Pro Plus missing".into());
+        "gpt-sovits-v5dev" | "gpt-sovits-v5turbo" => {
+            let suffix = spec.id.strip_prefix("gpt-sovits-").unwrap();
+            let gpt = engine_dir.join(format!("GPT_weights_{suffix}"));
+            let sovits = engine_dir.join(format!("SoVITS_weights_{suffix}"));
+            if !gpt.is_dir() || !sovits.is_dir() {
+                return Err(format!("Weights folder(s) for {suffix} missing"));
             }
         }
         _ => {}

@@ -63,7 +63,8 @@ export default function ControlBar(props: ControlBarProps) {
 
   const getProviderNameForService = (serviceId: string) => {
     if (serviceId === "style-bert-vits2-jpextra") return "Style-Bert-VITS2-JPEXTRA";
-    if (serviceId === "gpt-sovits-v2proplus") return "GPT-SoVITS-V2ProPlus";
+    if (serviceId === "gpt-sovits-v5dev") return "GPT-SoVITS-V5Dev";
+    if (serviceId === "gpt-sovits-v5turbo") return "GPT-SoVITS-V5Turbo";
     return serviceId;
   };
 

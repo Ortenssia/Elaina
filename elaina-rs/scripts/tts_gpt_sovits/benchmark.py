@@ -53,7 +53,7 @@ def main():
     start = time.perf_counter()
     pipeline = TTS(str(config))
     if "cuda" not in str(pipeline.configs.device) or pipeline.sv_model is None:
-        parser.error("This probe requires a CUDA v2Pro/v2ProPlus pipeline")
+        parser.error("This probe requires a CUDA V5 pipeline")
     load_seconds = time.perf_counter() - start
     from mode import identity
     runtime_identity = identity(root)

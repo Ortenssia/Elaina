@@ -218,7 +218,7 @@ export function useTtsServiceSettings({
     // falling back through the Rust cross-engine path without the user
     // understanding why the voice sounds different.
     const otherServiceId = serviceId === "style-bert-vits2-jpextra"
-      ? "gpt-sovits-v2proplus"
+      ? "gpt-sovits-v5dev"
       : "style-bert-vits2-jpextra";
     const otherService = services.find((item) => item.service === otherServiceId);
     if (otherService?.online) {

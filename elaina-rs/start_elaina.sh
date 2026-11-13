@@ -61,10 +61,10 @@ if [ -n "$SELECTED_TTS" ]; then
     LOWER_TTS=$(echo "$SELECTED_TTS" | tr '[:upper:]' '[:lower:]')
     if [[ "$LOWER_TTS" == *"style-bert"* ]]; then
         TTS_ID="style-bert-vits2-jpextra"
-    elif [[ "$LOWER_TTS" == *"v2proplus"* ]]; then
-        TTS_ID="gpt-sovits-v2proplus"
-    elif [[ "$LOWER_TTS" == *"v4"* ]]; then
-        TTS_ID="gpt-sovits-v4"
+    elif [[ "$LOWER_TTS" == *"v5turbo"* ]]; then
+        TTS_ID="gpt-sovits-v5turbo"
+    elif [[ "$LOWER_TTS" == *"v5dev"* || "$LOWER_TTS" == *"v5"* ]]; then
+        TTS_ID="gpt-sovits-v5dev"
     fi
 fi
 
@@ -73,7 +73,7 @@ if [ -z "$TTS_ID" ]; then
     if [ -d "Voice/Engines/Style-Bert-VITS2" ]; then
         TTS_ID="style-bert-vits2-jpextra"
     elif [ -d "Voice/Engines/GPT-SoVITS" ]; then
-        TTS_ID="gpt-sovits-v2proplus"
+        TTS_ID="gpt-sovits-v5dev"
     fi
 fi
 
@@ -93,13 +93,13 @@ if [ "$TTS_ID" = "style-bert-vits2-jpextra" ]; then
     else
         echo "[Warn] Style-Bert-VITS2 engine directory not found at $SB_DIR"
     fi
-elif [ "$TTS_ID" = "gpt-sovits-v2proplus" ]; then
+elif [ "$TTS_ID" = "gpt-sovits-v5dev" ]; then
     GS_DIR="Voice/Engines/GPT-SoVITS"
     if [ -d "$GS_DIR" ]; then
-        echo "[Start] Starting GPT-SoVITS V2ProPlus Voice Server in background..."
+        echo "[Start] Starting GPT-SoVITS V5Dev Voice Server in background..."
         PYTHON_PATH="$ELAINA_ROOT/.conda/envs/GPTSoVITS/bin/python"
         if [ -f "$PYTHON_PATH" ]; then
-            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9880 -c GPT_SoVITS/configs/tts_infer.yaml) > /dev/null 2>&1 &
+            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9880 -c GPT_SoVITS/configs/tts_infer_v5dev.yaml) > /dev/null 2>&1 &
         else
             echo "[Error] Conda Python env 'GPTSoVITS' not found at $PYTHON_PATH"
         fi
@@ -107,13 +107,13 @@ elif [ "$TTS_ID" = "gpt-sovits-v2proplus" ]; then
     else
         echo "[Warn] GPT-SoVITS engine directory not found at $GS_DIR"
     fi
-elif [ "$TTS_ID" = "gpt-sovits-v4" ]; then
+elif [ "$TTS_ID" = "gpt-sovits-v5turbo" ]; then
     GS_DIR="Voice/Engines/GPT-SoVITS"
     if [ -d "$GS_DIR" ]; then
-        echo "[Start] Starting GPT-SoVITS V4 Voice Server in background..."
+        echo "[Start] Starting GPT-SoVITS V5Turbo Voice Server in background..."
         PYTHON_PATH="$ELAINA_ROOT/.conda/envs/GPTSoVITS/bin/python"
         if [ -f "$PYTHON_PATH" ]; then
-            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9881 -c GPT_SoVITS/configs/tts_infer_v4.yaml) > /dev/null 2>&1 &
+            (cd "$GS_DIR" && PYTHONPATH=".:GPT_SoVITS:$PYTHONPATH" "$PYTHON_PATH" api_v2.py -p 9881 -c GPT_SoVITS/configs/tts_infer_v5turbo.yaml) > /dev/null 2>&1 &
         else
             echo "[Error] Conda Python env 'GPTSoVITS' not found at $PYTHON_PATH"
         fi

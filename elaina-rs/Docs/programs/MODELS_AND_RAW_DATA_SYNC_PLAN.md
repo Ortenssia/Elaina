@@ -5,7 +5,7 @@ Status: complete (2026-10-14).
 ## Scope
 
 Preserve only the currently selected Elaina Style-Bert-VITS2 voice model, the
-currently configured GPT-SoVITS v2ProPlus GPT/SoVITS weight pair, their required
+GPT-SoVITS v2ProPlus snapshot that was configured at backup time, their required
 configuration/style vectors and `Voice/Data/Raw` in two private repositories. Keep
 the existing repository-relative paths. GitHub `main` stores only the inventory,
 download/verification tool and restore instructions. Preprocessed datasets,

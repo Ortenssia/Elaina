@@ -17,9 +17,11 @@ The snapshot contains six model/companion files and 51 original dataset files
 - Style-Bert-VITS2: `Elaina_RP_v3_200ep_b16_e200_s21400.safetensors`,
   its `config.json` and `style_vectors.npy`. This is the local
   `runtime.models.tts_primary` selection.
-- GPT-SoVITS v2ProPlus: `Elaina_v2ProPlus-e20.ckpt` and
+- Historical GPT-SoVITS v2ProPlus snapshot: `Elaina_v2ProPlus-e20.ckpt` and
   `Elaina_v2ProPlus_e12_s1836.pth`, with `GPT_SoVITS/configs/tts_infer.yaml`.
-  These are the GPT/SoVITS pair in the local custom inference configuration.
+  These are retained as backup evidence only. Active application routing uses
+  the V5Dev/V5Turbo series; V5 fine-tuned weights and external engine assets
+  must be provisioned separately before activation.
 
 Dataset selection is only `Voice/Data/Raw`. Older training checkpoints,
 experimental exports, downloadable pretrained bases, ASR and embedding models,

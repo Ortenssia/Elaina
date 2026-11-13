@@ -72,13 +72,14 @@ class ShellLauncherTests(unittest.TestCase):
         interpreter.parent.mkdir(parents=True)
         interpreter.write_text('#!/bin/bash\nprintf "VOICE_PWD=%s\\nVOICE_ARG=<%s>\\n" "$PWD" "$*" > "$ELAINA_ROOT/voice-fixture.txt"\n')
         interpreter.chmod(0o755)
-        result = self.run_launcher("--tts", "gpt-sovits-v4", "--debug-log")
+        result = self.run_launcher("--tts", "gpt-sovits-v5turbo", "--debug-log")
         self.assertEqual(result.returncode, 0, result.stderr)
         # The fixture interpreter exits without creating a server or loading weights.
         self.assertIn("ARG=<--debug-log>", result.stdout)
         invocation = (self.root / "voice-fixture.txt").read_text()
         self.assertIn(f"VOICE_PWD={engine}", invocation)
         self.assertIn("api_v2.py -p 9881", invocation)
+        self.assertIn("tts_infer_v5turbo.yaml", invocation)
         self.assertNotIn("Conda Python env", result.stdout)
         self.assertNotIn("No such file", result.stderr)
 

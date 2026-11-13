@@ -211,14 +211,14 @@ assert.deepEqual(render().routeModelGroups("vision_primary").find((group) => gro
 let voiceSelection;
 const voiceProps = { name: "tts_primary_model", route: { provider: "style-bert-vits2-jpextra", model: "Elaina/stale" },
   groups: [{ provider: "Style-Bert-VITS2-JPEXTRA", models: [{ id: "Elaina/ready" }, { id: "Elaina/other" }] },
-    { provider: "GPT-SoVITS-V2ProPlus", models: [{ id: "voice.ckpt | voice.pth" }] }],
+    { provider: "GPT-SoVITS-V5Dev", models: [{ id: "voice.ckpt | voice.pth" }] }],
   localWeights: true, onChange: (route) => { voiceSelection = route; } };
 const voiceHtml = renderToStaticMarkup(React.createElement(ModelRouteSelect, voiceProps));
 assert.match(voiceHtml, /模型大类/);
 assert(!voiceHtml.includes("Elaina/ready") && !voiceHtml.includes("voice.ckpt"));
 assert.equal(selectFor(voiceProps).props.value, "Style-Bert-VITS2-JPEXTRA");
-selectFor(voiceProps).props.onChange("GPT-SoVITS-V2ProPlus");
-assert.deepEqual(voiceSelection, { provider: "GPT-SoVITS-V2ProPlus", model: "voice.ckpt | voice.pth" });
+selectFor(voiceProps).props.onChange("GPT-SoVITS-V5Dev");
+assert.deepEqual(voiceSelection, { provider: "GPT-SoVITS-V5Dev", model: "voice.ckpt | voice.pth" });
 selectFor(voiceProps).props.onChange("Style-Bert-VITS2-JPEXTRA");
 assert.equal(voiceSelection.model, "Elaina/stale", "rendering/reselecting must not silently replace saved weights");
 
@@ -285,12 +285,12 @@ assert.deepEqual(runtimeConfig.memory_primary, { provider: "", model: "" }, "a r
 // Local speech synthesis keeps both real Style-Bert models and explicit GPT pairs.
 render().mergeTtsCatalog([
   { type: "style-bert", provider: "Style-Bert-VITS2-JPEXTRA", models: ["voice-a", "voice-b"], supported_languages: ["ja"], is_ready: true },
-  { type: "gpt-sovits", provider: "GPT-SoVITS-V2ProPlus", gpt_weights: ["voice.ckpt"], sovits_weights: ["voice.pth"],
+  { type: "gpt-sovits", provider: "GPT-SoVITS-V5Dev", gpt_weights: ["voice.ckpt"], sovits_weights: ["voice.pth"],
     default_or_recommended_pair: ["voice.ckpt", "voice.pth"], supported_languages: ["ja"], is_ready: true, missing_folders: [] },
 ]);
 const speechGroups = render().routeModelGroups("tts_primary");
 assert.deepEqual(speechGroups.find((group) => group.provider === "Style-Bert-VITS2-JPEXTRA").models.map((model) => model.id), ["voice-a", "voice-b"]);
-assert.equal(speechGroups.find((group) => group.provider === "GPT-SoVITS-V2ProPlus").models[0].id, "voice.ckpt | voice.pth");
+assert.equal(speechGroups.find((group) => group.provider === "GPT-SoVITS-V5Dev").models[0].id, "voice.ckpt | voice.pth");
 render().updateRoute("tts_primary", { provider: "Style-Bert-VITS2-JPEXTRA", model: "voice-b" });
 assert.equal(runtimeConfig.tts_primary.model, "voice-b", "an explicit selection must not be replaced with the recommended model");
 
@@ -449,7 +449,7 @@ console.log("provider rebinding and shared capability policy checks passed");
 // Voice runtime settings must follow the selected engine, including A/B/A races.
 const modeHarness = hookHarness();
 const styleService = "style-bert-vits2-jpextra";
-const gptService = "gpt-sovits-v2proplus";
+const gptService = "gpt-sovits-v5dev";
 const modeReads = { [styleService]: deferred(), [gptService]: deferred() };
 const modeCalls = [];
 const modeStatus = (service, mode = "balanced") => ({

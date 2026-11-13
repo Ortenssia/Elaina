@@ -30,7 +30,7 @@ fn outfit_semantic_moods_reach_provider_specific_styles_and_audio() {
 #[tokio::test]
 async fn ambiguous_gpt_sovits_default_is_rejected_before_dispatch() {
     let error = ensure_gpt_sovits_weights(
-        "gpt-sovits-v2proplus",
+        "gpt-sovits-v5dev",
         "default",
         &connection("http://127.0.0.1:1"),
     )
@@ -70,11 +70,11 @@ async fn concurrent_weight_pairs_are_serialized_per_endpoint() {
         }
     });
 
-    let provider = format!("test-serialized-{}", address.port());
+    let provider = "gpt-sovits-v5dev";
     let connection = connection(&format!("http://{address}"));
     let first = ensure_gpt_sovits_weights(&provider, "a_gpt.ckpt|a_sovits.pth", &connection);
     let second = ensure_gpt_sovits_weights(
-        "another-provider-alias",
+        "gpt-sovits-v5turbo",
         "b_gpt.ckpt|b_sovits.pth",
         &connection,
     );
@@ -593,15 +593,15 @@ async fn partial_weight_transition_invalidates_previous_pair() {
         (200, String::new()),
     ])
     .await;
-    ensure_gpt_sovits_weights("gpt-sovits-v2proplus", "a.ckpt|a.pth", &connection)
+    ensure_gpt_sovits_weights("gpt-sovits-v5dev", "a.ckpt|a.pth", &connection)
         .await
         .unwrap();
     assert!(
-        ensure_gpt_sovits_weights("gpt-sovits-v2proplus", "b.ckpt|b.pth", &connection)
+        ensure_gpt_sovits_weights("gpt-sovits-v5dev", "b.ckpt|b.pth", &connection)
             .await
             .is_err()
     );
-    ensure_gpt_sovits_weights("gpt-sovits-v2proplus", "a.ckpt|a.pth", &connection)
+    ensure_gpt_sovits_weights("gpt-sovits-v5dev", "a.ckpt|a.pth", &connection)
         .await
         .unwrap();
     let requests = server.await.unwrap();

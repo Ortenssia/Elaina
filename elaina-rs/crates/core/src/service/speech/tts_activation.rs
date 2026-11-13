@@ -329,7 +329,7 @@ async fn validate_route(
     model: &str,
     voice_language: &str,
 ) -> Result<()> {
-    if model.trim().is_empty() || (provider == "gpt-sovits-v2proplus" && !model.contains('|')) {
+    if model.trim().is_empty() || (provider.starts_with("gpt-sovits-v5") && !model.contains('|')) {
         return Err(crate::AppError::Config(format!(
             "Provider '{provider}' requires an explicit installed model selection"
         )));
@@ -536,7 +536,7 @@ async fn wait_for_service_ready(
 ) -> Result<()> {
     // GPT-SoVITS loads several large weights before binding its HTTP port.
     // A short fixed port deadline rejects an otherwise healthy cold start.
-    let startup_timeout = if spec.id == "gpt-sovits-v2proplus" {
+    let startup_timeout = if spec.id.starts_with("gpt-sovits-v5") {
         Duration::from_secs(180)
     } else {
         Duration::from_secs(90)

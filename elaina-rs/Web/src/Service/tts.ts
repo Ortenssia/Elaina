@@ -1,6 +1,7 @@
 
 export const LOCAL_TTS_PROVIDERS = [
-  "GPT-SoVITS-V2ProPlus",
+  "GPT-SoVITS-V5Dev",
+  "GPT-SoVITS-V5Turbo",
   "Style-Bert-VITS2-JPEXTRA",
 ];
 
@@ -26,7 +27,8 @@ export interface VoiceRuntimeModeStatus {
 }
 
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
-  "GPT-SoVITS-V2ProPlus": [],
+  "GPT-SoVITS-V5Dev": [],
+  "GPT-SoVITS-V5Turbo": [],
   "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
 };
 
@@ -324,8 +326,11 @@ export interface TtsActivationResult {
 
 export function normalizeTtsProvider(provider: string) {
   const normalized = provider.trim().toLowerCase().replace(/_/g, "-");
-  if (normalized === "gpt-sovits-v2proplus" || normalized === "gpt-sovits-v2-pro-plus") {
-    return "GPT-SoVITS-V2ProPlus";
+  if (normalized === "gpt-sovits-v5dev" || normalized === "gpt-sovits-v5-dev") {
+    return "GPT-SoVITS-V5Dev";
+  }
+  if (normalized === "gpt-sovits-v5turbo" || normalized === "gpt-sovits-v5-turbo") {
+    return "GPT-SoVITS-V5Turbo";
   }
   if (
     normalized === "style-bert-vits2-jpextra" ||
@@ -547,7 +552,8 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
 export function ttsServiceIdForProvider(provider: string) {
   const normalized = normalizeTtsProvider(provider).toLowerCase();
   if (normalized === "style-bert-vits2-jpextra") return "style-bert-vits2-jpextra";
-  if (normalized === "gpt-sovits-v2proplus") return "gpt-sovits-v2proplus";
+  if (normalized === "gpt-sovits-v5dev") return "gpt-sovits-v5dev";
+  if (normalized === "gpt-sovits-v5turbo") return "gpt-sovits-v5turbo";
   return "style-bert-vits2-jpextra";
 }
 

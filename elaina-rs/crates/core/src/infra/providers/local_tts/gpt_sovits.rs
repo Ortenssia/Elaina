@@ -214,15 +214,17 @@ pub(super) async fn ensure_gpt_sovits_weights(
         )));
     }
 
-    let (gpt_folder, sovits_folder) = ("GPT_weights_v2ProPlus", "SoVITS_weights_v2ProPlus");
+    let suffix = provider.strip_prefix("gpt-sovits-").unwrap_or(provider);
+    let gpt_folder = format!("GPT_weights_{suffix}");
+    let sovits_folder = format!("SoVITS_weights_{suffix}");
     let gpt_rel_path = format!("{}/{}", gpt_folder, parts[0]);
     let sovits_rel_path = format!("{}/{}", sovits_folder, parts[1]);
 
     // Log whether weight files exist on disk for diagnostics.
-    // Path must match TTS_SERVICES working_dir_rel for gpt-sovits-v2proplus.
+    // Path must match TTS_SERVICES working_dir_rel for the selected V5 service.
     let root = crate::infra::loader::paths::get_project_root();
     let engine_dir =
-        root.join(super::service::service_spec("gpt-sovits-v2proplus")?.working_dir_rel);
+        root.join(super::service::service_spec(provider)?.working_dir_rel);
     let gpt_disk = engine_dir.join(&gpt_rel_path);
     let sovits_disk = engine_dir.join(&sovits_rel_path);
     let previous_loaded = cache_map

@@ -32,6 +32,10 @@ use crate::interface::ObjectRegistry;
 const TTS_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
 const TTS_READY_TIMEOUT: Duration = Duration::from_secs(90);
 
+fn is_gpt_sovits_v5_provider(provider: &str) -> bool {
+    matches!(provider, "gpt-sovits-v5dev" | "gpt-sovits-v5turbo")
+}
+
 /// Resolve the idle-unload window from configuration. `0` disables the idle
 /// reaper so engines stay resident until they are stopped explicitly.
 fn idle_unload_window(minutes: u64) -> Option<Duration> {
@@ -462,7 +466,7 @@ impl TtsService {
 
         let supported_langs = match provider {
             "style-bert-vits2-jpextra" => vec!["ja"],
-            "gpt-sovits-v2proplus" => vec!["zh", "en", "ja"],
+            "gpt-sovits-v5dev" | "gpt-sovits-v5turbo" => vec!["zh", "en", "ja"],
             _ => vec![],
         };
 
@@ -558,7 +562,7 @@ impl TtsService {
                 ref_audio.display()
             )));
         }
-        if provider == "gpt-sovits-v2proplus" {
+        if is_gpt_sovits_v5_provider(provider) {
             if config.tts_primary.model.is_empty() {
                 return Err(crate::AppError::Api(format!(
                     "Model weights not configured for provider '{provider}'"
@@ -694,10 +698,10 @@ impl TtsService {
                         return Err(primary_err);
                     }
 
-                    let fallback_provider = if provider == "gpt-sovits-v2proplus" {
+                    let fallback_provider = if is_gpt_sovits_v5_provider(provider) {
                         "style-bert-vits2-jpextra"
                     } else {
-                        "gpt-sovits-v2proplus"
+                        "gpt-sovits-v5dev"
                     };
 
                     // Style-Bert only supports Japanese
@@ -903,7 +907,7 @@ impl TtsService {
                     load_policy: "eager".to_string(),
                     supports_cancellation: false,
                 },
-                "gpt-sovits-v2proplus" => TtsProviderCapability {
+                "gpt-sovits-v5dev" | "gpt-sovits-v5turbo" => TtsProviderCapability {
                     id: spec.id.to_string(),
                     label: spec.label.to_string(),
                     supported_languages: vec!["zh".to_string(), "en".to_string(), "ja".to_string()],
