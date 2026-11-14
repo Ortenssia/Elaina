@@ -11,19 +11,19 @@ PROJ = Path(__file__).resolve().parents[2]
 ENGINE = PROJ / "Voice" / "Engines" / "GPT-SoVITS"
 PRETRAINED = ENGINE / "GPT_SoVITS" / "pretrained_models"
 REPO_ID = "lj1995/GPT-SoVITS"
+MODEL_REVISION = "8f8857563c040d542de108a2c18b0425abd6c9c5"
 MODEL_FILES = {
     "shared": [
         "s1v3.ckpt",
         "chinese-hubert-base/config.json",
+        "chinese-hubert-base/preprocessor_config.json",
+        "chinese-hubert-base/pytorch_model.bin",
         "chinese-roberta-wwm-ext-large/config.json",
+        "chinese-roberta-wwm-ext-large/pytorch_model.bin",
+        "chinese-roberta-wwm-ext-large/tokenizer.json",
         "gsv-v5-pretrained/vocoder.pth",
     ],
-    "v5dev": [
-        "gsv-v5-pretrained/s2Gv5dev.pth",
-    ],
-    "v5turbo": [
-        "gsv-v5-pretrained/s2Gv5turbo.pth",
-    ],
+    **{version: [f"gsv-v5-pretrained/s2G{version}.pth"] for version in ("v5dev", "v5turbo")},
 }
 
 
@@ -33,7 +33,7 @@ def _target_path(rel: str) -> Path:
 
 def _missing(version: str) -> list[str]:
     rels = MODEL_FILES["shared"] + MODEL_FILES[version]
-    return [rel for rel in rels if not _target_path(rel).exists()]
+    return [rel for rel in rels if not _target_path(rel).is_file() or _target_path(rel).stat().st_size == 0]
 
 
 def _download(rel: str) -> None:
@@ -48,10 +48,9 @@ def _download(rel: str) -> None:
     print(f"[DOWNLOAD] {rel}")
     hf_hub_download(
         repo_id=REPO_ID,
+        revision=MODEL_REVISION,
         filename=rel,
         local_dir=str(PRETRAINED),
-        local_dir_use_symlinks=False,
-        resume_download=True,
     )
 
 
@@ -61,9 +60,9 @@ def main() -> int:
     parser.add_argument("--download", action="store_true", help="Download missing files from Hugging Face.")
     args = parser.parse_args()
 
-    versions = list(MODEL_FILES) if args.version == "all" else [args.version]
-    versions = [version for version in versions if version != "shared"]
-    PRETRAINED.mkdir(parents=True, exist_ok=True)
+    versions = ["v5dev", "v5turbo"] if args.version == "all" else [args.version]
+    if args.download:
+        PRETRAINED.mkdir(parents=True, exist_ok=True)
 
     any_missing = False
     for version in versions:
