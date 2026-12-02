@@ -1,0 +1,88 @@
+//! Hybrid keyword + local E5 semantic Lorebook retriever for RP Theater cards.
+//!
+//! Falls back cleanly to pure keyword matching when the local E5 worker is cold
+//! or unavailable, so RP turns never stall waiting on embeddings.
+
+use std::collections::HashMap;
+
+use crate::domain::memory::semantic::cosine_similarity;
+use crate::domain::stage::{
+    match_lorebook_entries, LorebookBudget, LorebookEntry, LorebookMatch,
+};
+use crate::infra::embedding::local_e5::LocalE5Embedder;
+
+pub struct HybridLorebookRetriever {
+    local_e5: Option<LocalE5Embedder>,
+}
+
+impl HybridLorebookRetriever {
+    pub fn keyword_only() -> Self {
+        Self { local_e5: None }
+    }
+
+    pub fn with_local_e5(local_e5: LocalE5Embedder) -> Self {
+        Self {
+            local_e5: Some(local_e5),
+        }
+    }
+
+    pub async fn retrieve(
+        &self,
+        entries: &[LorebookEntry],
+        context_text: &str,
+        budget: LorebookBudget,
+    ) -> Vec<LorebookMatch> {
+        let mut semantic_scores = HashMap::new();
+        if let Some(embedder) = &self.local_e5 {
+            if embedder.is_ready() && !context_text.trim().is_empty() && !entries.is_empty() {
+                let active: Vec<&LorebookEntry> = entries
+                    .iter()
+                    .filter(|e| e.enabled && !e.content.trim().is_empty())
+                    .collect();
+                if !active.is_empty() {
+                    let mut texts = Vec::with_capacity(active.len() + 1);
+                    texts.push(format!("query: {}", context_text.trim()));
+                    for entry in &active {
+                        texts.push(format!("passage: {}", entry.content.trim()));
+                    }
+                    if let Ok(vectors) = embedder.embed_batch(&texts).await {
+                        if vectors.len() == texts.len() {
+                            let query_vec = &vectors[0];
+                            for (entry, vec) in active.iter().zip(vectors[1..].iter()) {
+                                let score = cosine_similarity(query_vec, vec);
+                                semantic_scores.insert(entry.id.clone(), score);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match_lorebook_entries(entries, context_text, &semantic_scores, budget)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn falls_back_to_keyword_matching_without_e5_worker() {
+        let retriever = HybridLorebookRetriever::keyword_only();
+        let entries = vec![LorebookEntry {
+            id: "brooch".into(),
+            keys: vec!["星尘胸针".into(), "brooch".into()],
+            secondary_keys: Vec::new(),
+            content: "魔女徽章象征正式魔女的身份。".into(),
+            priority: 20,
+            enabled: true,
+            constant: false,
+            selective: false,
+        }];
+        let matched = retriever
+            .retrieve(&entries, "她低头整理了一下星尘胸针。", LorebookBudget::default())
+            .await;
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "brooch");
+        assert!(matched[0].matched_by_keyword);
+    }
+}

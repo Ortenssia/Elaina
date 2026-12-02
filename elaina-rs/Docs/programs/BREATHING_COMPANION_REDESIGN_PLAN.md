@@ -207,3 +207,73 @@ Remaining risks/follow-up:
 - Proceed to Phase 2 (Unified StageBeat, Voice Prefetch, Visual/Scene Cache, and Memory Firewall Core).
 
 Commit: `refactor(phase-1bc): strip Stardust Workbench, Hub, MCP, and Activities from Rust Core`
+
+---
+
+## Phase 2 Record: Unified StageBeat, Voice Prefetch, Visual/Scene Cache, And Memory Firewall Core
+
+Scope:
+- Introduce pure domain contracts under `crates/core/src/domain/stage/` shared by Surface A (Desktop Companion) and Surface B (Multimodal Visual Novel RP Theater):
+  - `StageBeat`, `StageSurface` (`Companion | Theater`), `PresenceLevel` (`L0Silent | L1MicroThought | L2LightRemark | L3Dialogue`), `CameraCue`, and `SceneDirective`.
+  - `CharacterCard`, `CharacterVisualKind` (`LayeredRig | PortraitSprites | CardAvatar`), `VoiceBinding`, `LorebookEntry`, and `MemoryScope` (`Isolated | CompanionShared`).
+  - Memory Firewall policy (`resolve_memory_write_target`, `can_read_companion_memory`, `can_flow_back_to_companion`) ensuring imported RP sessions stay isolated from main companion Memora state by default.
+  - Pure hybrid keyword + semantic vector Lorebook matcher (`match_lorebook_entries`) using `domain::memory::semantic::cosine_similarity` with strict entry and character budgets.
+  - Deterministic `SceneCacheKey`, `SceneCacheEntry`, and `SceneCacheManifest` using `stable_text_hash`.
+- Introduce orchestration services under `crates/core/src/service/performance/`:
+  - `StageBeatStreamParser` (`elaina.stage-beat.v1` strict streaming NDJSON parser supporting Companion and Theater surfaces, multi-speaker `speakerId`, optional `camera`/`sceneDirective`, plus lossless adapter from `CompanionBeat`).
+  - SillyTavern Chara Card v2 parser (`chara_card.rs`) supporting JSON v1/v2 and PNG `tEXt`/`iTXt` (`chara` / `ccv3`) chunk extraction plus embedded `character_book` Lorebook parsing with `MemoryScope::Isolated` default.
+  - Generalized `AudioSurfaceLease` (`companion | theater`) and `BeatVoicePrefetchQueue` (multi-speaker lookahead voice prefetch planner with epoch cancellation on skip/rewind).
+  - `SceneVisualService` wrapping `infra/providers/image_generation.rs` with local `Data/Theater/SceneCache/` persistence, manifest caching, in-flight deduplication, and non-blocking degraded fallback when no image route is configured.
+  - `HybridLorebookRetriever` combining keyword matching with optional `LocalE5Embedder` vector scoring when E5 is ready.
+- Keep `check:core-boundaries` at 0 known debt and 0 new violations (strict `domain/` -> `service/` -> `infra/` layering).
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/domain/mod.rs` and `elaina-rs/crates/core/src/domain/stage/*`.
+- `elaina-rs/crates/core/src/service/mod.rs` and `elaina-rs/crates/core/src/service/performance/*`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- All cache directories are passed relative to runtime root (`Path`/`PathBuf`); no hard-coded paths or OS-specific assumptions.
+
+Implementation steps:
+1. Create `domain/stage/` (`mod.rs`, `beat.rs`, `character.rs`, `memory_firewall.rs`, `lorebook.rs`, `scene_cache.rs`) with unit tests.
+2. Create `service/performance/` (`mod.rs`, `beat_stream.rs`, `chara_card.rs`, `voice_prefetch.rs`, `scene_visual.rs`, `lorebook_retriever.rs`) with unit tests covering NDJSON streaming, PNG/JSON Chara Card v2 import, Memory Firewall boundaries, audio lease/prefetch lookahead & cancellation, scene cache hit/miss/degraded behavior, and hybrid Lorebook matching.
+3. Run `cargo check --workspace --all-targets`, targeted `cargo test -p elaina-core --lib`, and `npm --prefix elaina-rs/Web run build` (including `check:core-boundaries`).
+4. Update Phase 2 Results and commit cleanly.
+
+Verification:
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib domain::stage`
+- `cargo test -p elaina-core --lib service::performance`
+- `npm --prefix elaina-rs/Web run build`
+
+Real-run plan:
+- Verify all unit tests (including mock HTTP image server for `SceneVisualService` cache miss -> hit round-trip and PNG binary chunk extraction for Chara Card v2) in background-silent automated tests.
+
+Startup sync plan:
+- Not applicable until Phase 3/4/5 wires new runtime/Tauri entry points; core library changes are verified via `cargo check --workspace --all-targets` and unit tests.
+
+Rollback/follow-up risks:
+- Phase 2 adds additive, well-isolated core modules without altering live Companion dialogue behavior yet; reverting the single Phase 2 commit is zero-risk.
+
+### Phase 2 Results
+
+Changed:
+- Added pure domain contracts in `crates/core/src/domain/stage/` (`mod.rs`, `beat.rs`, `character.rs`, `memory_firewall.rs`, `lorebook.rs`, `scene_cache.rs`) and exported `domain::stage`.
+- Added multimodal performance services in `crates/core/src/service/performance/` (`mod.rs`, `beat_stream.rs`, `chara_card.rs`, `voice_prefetch.rs`, `scene_visual.rs`, `lorebook_retriever.rs`) and exported `service::performance`.
+
+Verified:
+- `cargo check --workspace --all-targets`: passed with 0 errors and 0 warnings in new Phase 2 modules.
+- `cargo test -p elaina-core --lib domain::stage`: 9 passed, 0 failed.
+- `cargo test -p elaina-core --lib service::performance`: 9 passed, 0 failed (covers multi-speaker `StageBeat` streaming, Companion surface directive rejection, PNG `tEXt` SillyTavern Chara Card v2 + Lorebook import with `MemoryScope::Isolated`, `AudioSurfaceLease` mutual exclusion, multi-speaker lookahead voice prefetch + epoch cancellation, `SceneVisualService` degraded unconfigured fallback and mock-HTTP generate -> disk cache hit, and keyword fallback Lorebook retrieval).
+- `npm --prefix elaina-rs/Web run check:core-boundaries`: passed with 0 known debt and 0 new violations.
+
+Real-run result:
+- Automated background unit tests executed against in-memory PNG fixtures and a local TCP mock OpenAI Images server; live external LLM/TTS/Image/E5 provider calls were not executed in this step.
+
+Startup sync result:
+- Not applicable (core library foundation only; runtime/UI wiring begins in Phases 3–5).
+
+Problems encountered: none.
+Remaining risks/follow-up: proceed to Phase 3 (Surface A Part 1: Tier 0-1 Perception Bus, Privacy Blacklist, MomentDetector, and SharedContextStream).
+Commit: `feat(phase-2): add unified StageBeat, voice prefetch, scene cache, and memory firewall core`
