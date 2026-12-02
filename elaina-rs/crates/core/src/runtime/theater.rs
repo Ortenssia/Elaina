@@ -140,8 +140,8 @@ impl TheaterManager {
                 first_mes: "外面的雨一时半会儿看来是停不了了呢。正好，旅店的红茶还热着——今晚你想听哪一段旅途故事，还是说……我们现在就去写一段新的？".into(),
                 mes_example: String::new(),
                 system_prompt: String::new(),
-                creator_notes: "内置伴侣剧场预设。可按需开启与主伴侣共享记忆。".into(),
-                tags: vec!["伴侣预设".into(), "奇幻旅途".into(), "视觉小说".into()],
+                creator_notes: "《妮可冒险谭》内置伴侣篇章。可按需开启与主伴侣共享记忆。".into(),
+                tags: vec!["伴侣预设".into(), "魔女之旅".into(), "妮可冒险谭".into()],
                 visual_kind: CharacterVisualKind::LayeredRig,
                 avatar_path: None,
                 expression_sprites: Default::default(),
@@ -252,7 +252,7 @@ impl TheaterManager {
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("{} · 剧场故事", card.name));
+            .unwrap_or_else(|| format!("{} · 冒险谭新篇", card.name));
 
         let mut turns = Vec::new();
         if !card.first_mes.trim().is_empty() {

@@ -32,11 +32,11 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
     catch (reason) { if (alive.current) setError(`${label}失败：${String(reason)}`); }
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
-  const buttonClass = "flex h-8 w-8 items-center justify-center rounded-full text-violet-100/90 transition-colors hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300 disabled:cursor-not-allowed disabled:opacity-35";
+  const buttonClass = "flex h-7 w-7 items-center justify-center rounded-full text-[#6F685F] transition-colors hover:bg-[#23201D]/8 hover:text-[#23201D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96442] disabled:cursor-not-allowed disabled:opacity-35";
 
   return (
     <div
-      className="relative flex shrink-0 items-center gap-1"
+      className="relative flex shrink-0 items-center gap-0.5"
       data-no-drag
       role="group"
       aria-label="窗口控制"
@@ -65,7 +65,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
       </button>
       <button
         type="button"
-        className={`${buttonClass} hover:bg-red-500/70`}
+        className={`${buttonClass} hover:bg-[#D94C4C]/15 hover:text-[#B83232]`}
         title={closeTitle}
         aria-label={closeLabel}
         data-conversation-navigation={closeNavigation}

@@ -12,38 +12,39 @@ import {
 } from "../../Service/theaterApi";
 
 const EMOTION_BADGE: Record<string, { label: string; color: string }> = {
-  gentle: { label: "温柔", color: "text-amber-200 border-amber-300/40 bg-amber-500/15" },
-  happy: { label: "开心", color: "text-yellow-200 border-yellow-300/40 bg-yellow-500/15" },
-  surprised: { label: "惊讶", color: "text-sky-200 border-sky-300/40 bg-sky-500/15" },
-  shy: { label: "害羞", color: "text-rose-200 border-rose-300/40 bg-rose-500/15" },
-  sad: { label: "低落", color: "text-indigo-200 border-indigo-300/40 bg-indigo-500/15" },
-  angry: { label: "生气", color: "text-red-200 border-red-300/40 bg-red-500/15" },
-  teasing: { label: "打趣", color: "text-fuchsia-200 border-fuchsia-300/40 bg-fuchsia-500/15" },
-  calm: { label: "平静", color: "text-slate-200 border-slate-300/35 bg-slate-500/15" },
+  gentle: { label: "温柔", color: "text-[#9A5B25] border-[#D99B52]/35 bg-[#FBF2E4]" },
+  happy: { label: "开心", color: "text-[#8A611C] border-[#D9B152]/35 bg-[#FBF6E2]" },
+  surprised: { label: "惊讶", color: "text-[#2A6482] border-[#6FA8C4]/35 bg-[#EBF5FA]" },
+  shy: { label: "害羞", color: "text-[#A84452] border-[#DA8692]/35 bg-[#FBEFF1]" },
+  sad: { label: "低落", color: "text-[#4D5A82] border-[#8E9BC0]/35 bg-[#EEF1F8]" },
+  angry: { label: "生气", color: "text-[#A63A3A] border-[#D97878]/35 bg-[#FBECEC]" },
+  teasing: { label: "打趣", color: "text-[#8C456B] border-[#C985A8]/35 bg-[#F9EDF4]" },
+  calm: { label: "平静", color: "text-[#635D55] border-[#23201D]/12 bg-[#F2EDE4]" },
 };
 
-function backdropGradientForMood(lighting?: string | null, bgmMood?: string | null): string {
+/** Warm editorial illustrated-book watercolor washes instead of heavy dark purple. */
+function backdropWashForMood(lighting?: string | null, bgmMood?: string | null): string {
   const key = `${lighting ?? ""} ${bgmMood ?? ""}`.toLowerCase();
   if (key.includes("rain") || key.includes("night") || key.includes("moon")) {
-    return "radial-gradient(circle at 50% 28%, rgba(56,78,132,0.55), rgba(13,17,32,0.96) 72%)";
+    return "radial-gradient(circle at 50% 24%, #E6EBF2 0%, #ECE8DF 55%, #DFD9CE 100%)";
   }
   if (key.includes("warm") || key.includes("fire") || key.includes("sunset") || key.includes("dusk")) {
-    return "radial-gradient(circle at 50% 30%, rgba(164,96,64,0.45), rgba(20,16,28,0.96) 72%)";
+    return "radial-gradient(circle at 50% 24%, #F7E8D8 0%, #F5EFE6 56%, #E8DFD2 100%)";
   }
   if (key.includes("forest") || key.includes("morning")) {
-    return "radial-gradient(circle at 50% 28%, rgba(52,118,96,0.42), rgba(14,22,26,0.96) 72%)";
+    return "radial-gradient(circle at 50% 24%, #E6EFE9 0%, #F2EFE8 58%, #E3DFD4 100%)";
   }
-  return "radial-gradient(circle at 50% 28%, rgba(92,74,148,0.42), rgba(13,13,24,0.96) 74%)";
+  return "radial-gradient(circle at 50% 24%, #FAF6EE 0%, #F3EEE5 58%, #E7E0D3 100%)";
 }
 
 function cameraTransformClass(camera?: string | null): string {
   switch (camera) {
     case "close_up":
-      return "scale-[1.09] translate-y-2";
+      return "scale-[1.07] translate-y-2";
     case "wide":
-      return "scale-[0.94] -translate-y-1";
+      return "scale-[0.95] -translate-y-1";
     case "shake":
-      return "scale-[1.03] animate-pulse";
+      return "scale-[1.02]";
     case "focus_speaker":
     default:
       return "scale-100 translate-y-0";
@@ -58,13 +59,11 @@ export default function TheaterWindow() {
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [cgOverlayPath, setCgOverlayPath] = useState<string | null>(null);
 
-  // Beat playback & typewriter state
   const [beatIndex, setBeatIndex] = useState(0);
   const [typedLen, setTypedLen] = useState(0);
   const [autoPlay, setAutoPlay] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
 
-  // Input & async status
   const [inputText, setInputText] = useState("");
   const [sending, setSending] = useState(false);
   const [cgGenerating, setCgGenerating] = useState(false);
@@ -100,7 +99,7 @@ export default function TheaterWindow() {
         setSessions(refreshed.sessions);
       }
     } catch (err) {
-      showNotice(`剧场初始化失败：${String(err)}`);
+      showNotice(`冒险谭载入失败：${String(err)}`);
     }
   }, [showNotice]);
 
@@ -127,7 +126,6 @@ export default function TheaterWindow() {
   const currentBeat: TheaterStageBeat | null =
     currentBeats[Math.min(beatIndex, Math.max(0, currentBeats.length - 1))] ?? null;
 
-  // Typewriter reveal for current beat
   useEffect(() => {
     if (!currentBeat) {
       setTypedLen(0);
@@ -148,7 +146,6 @@ export default function TheaterWindow() {
     return () => window.clearInterval(timer);
   }, [currentBeat?.sequence, currentBeat?.displayText, latestStageTurn?.id]);
 
-  // Beat N playback + Beat N+1 voice prefetch
   const synthesizeBeat = useCallback((beat: TheaterStageBeat): Promise<string | null> => {
     const text = beat.speechText?.trim();
     if (!text) return Promise.resolve(null);
@@ -169,7 +166,6 @@ export default function TheaterWindow() {
       return;
     }
     let cancelled = false;
-    // Prefetch Beat N+1 while Beat N starts synthesizing/playing
     const nextBeat = currentBeats[beatIndex + 1];
     if (nextBeat && nextBeat.speechText?.trim()) {
       void synthesizeBeat(nextBeat);
@@ -184,7 +180,7 @@ export default function TheaterWindow() {
         audioRef.current = audio;
         void audio.play().catch(() => {});
       } catch {
-        // Ignore audio autoplay / device issues silently
+        // Ignore audio device errors silently
       }
     });
     return () => {
@@ -203,7 +199,6 @@ export default function TheaterWindow() {
     }
   }, [currentBeat, typedLen, beatIndex, currentBeats.length]);
 
-  // Auto-play timer
   useEffect(() => {
     if (!autoPlay || !currentBeat) return;
     if (typedLen < currentBeat.displayText.length) return;
@@ -213,7 +208,6 @@ export default function TheaterWindow() {
     return () => window.clearTimeout(timer);
   }, [autoPlay, currentBeat, typedLen, beatIndex, currentBeats.length]);
 
-  // Keyboard shortcuts (Space advances when not typing in input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -247,7 +241,7 @@ export default function TheaterWindow() {
         showNotice(`世界书命中 ${res.loreMatched} 条设定`);
       }
     } catch (err) {
-      showNotice(`推进剧情失败：${String(err)}`);
+      showNotice(`推进篇章失败：${String(err)}`);
     } finally {
       setSending(false);
     }
@@ -299,7 +293,7 @@ export default function TheaterWindow() {
       });
       setActiveSession(updated);
       showNotice(
-        updated.flowbackOptIn ? "已开启剧情记忆回流至主伴侣" : "已关闭剧情记忆回流",
+        updated.flowbackOptIn ? "已开启篇章记忆回流至主伴侣" : "已关闭篇章记忆回流",
       );
     } catch (err) {
       showNotice(String(err));
@@ -328,12 +322,12 @@ export default function TheaterWindow() {
         setCgOverlayPath(res.imagePath);
         const reloaded = await theaterApi.getSession(activeSession.id);
         setActiveSession(reloaded);
-        showNotice(res.status === "cache_hit" ? "已加载缓存事件 CG" : "已绘制这一刻的事件 CG");
+        showNotice(res.status === "cache_hit" ? "已加载缓存插画" : "已绘就这一刻的插画");
       } else {
-        showNotice(res.detail ?? "请先在魔力回路中配置生图模型以绘制 CG");
+        showNotice(res.detail ?? "请先在设置中配置生图模型以绘制插画");
       }
     } catch (err) {
-      showNotice(`CG 绘制失败：${String(err)}`);
+      showNotice(`插画绘制失败：${String(err)}`);
     } finally {
       setCgGenerating(false);
     }
@@ -353,7 +347,7 @@ export default function TheaterWindow() {
 
   return (
     <div
-      className="relative w-full h-full overflow-hidden select-none bg-[#0d0d18] text-slate-100 flex flex-col font-sans"
+      className="relative w-full h-full overflow-hidden select-none bg-[#F5F1EA] text-[#23201D] flex flex-col font-sans"
       onDragOver={(e) => {
         e.preventDefault();
         setDragOver(true);
@@ -365,74 +359,77 @@ export default function TheaterWindow() {
         void handleImportFiles(e.dataTransfer.files);
       }}
     >
-      {/* Layer 1: Scene Background & Atmosphere */}
+      {/* Layer 1: Warm Illustrated Book Wash or Cached Scene Backdrop */}
       <div
         className="absolute inset-0 transition-all duration-1000"
         style={{
-          background: backdropGradientForMood(
+          background: backdropWashForMood(
             activeSession?.currentLighting,
             activeSession?.currentBgmMood,
           ),
         }}
       />
       {backgroundSrc && (
-        <img
-          src={backgroundSrc}
-          alt="Scene Backdrop"
-          className="absolute inset-0 w-full h-full object-cover opacity-75 transition-opacity duration-1000"
-        />
+        <>
+          <img
+            src={backgroundSrc}
+            alt="Scene Backdrop"
+            className="absolute inset-0 w-full h-full object-cover transition-opacity duration-1000"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#FAF8F4]/92 via-[#FAF8F4]/18 to-[#FAF8F4]/55 pointer-events-none" />
+        </>
       )}
-      <div className="absolute inset-0 bg-gradient-to-t from-[#090912]/95 via-[#090912]/35 to-[#090912]/65 pointer-events-none" />
 
-      {/* Top Compact Theater Bar (Draggable) */}
+      {/* Top Claude-Style Editorial Header */}
       <header
         data-tauri-drag-region
-        className="relative z-30 flex items-center justify-between px-5 py-3 border-b border-white/10 bg-[#0c0c18]/70 backdrop-blur-xl"
+        className="relative z-30 flex items-center justify-between px-5 py-2.5 border-b border-[#23201D]/10 bg-[#FAF8F4]/90 backdrop-blur-xl"
       >
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setDrawerOpen((v) => !v)}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-[#F2EDE4] hover:bg-[#EAE3D7] border border-[#23201D]/10 text-xs font-medium text-[#23201D] transition-colors"
           >
-            🎭 角色与剧本 ({sessions.length})
+            篇章目录 ({sessions.length})
           </button>
-          <div className="flex flex-col">
-            <span className="text-sm font-semibold tracking-wide text-amber-100/95">
-              {activeSession?.title ?? "视觉小说剧场"}
-            </span>
-            <span className="text-[11px] text-slate-400">
-              {activeCard?.name ?? "未选择角色"}
-              {activeSession?.currentSceneTag ? ` · 场景 ${activeSession.currentSceneTag}` : ""}
+          <div className="flex items-baseline gap-2.5">
+            <h1 className="font-serif text-[15px] font-semibold tracking-wide text-[#23201D]">
+              妮可冒险谭
+            </h1>
+            <span className="text-xs text-[#7A7268]">
+              {activeSession?.title ?? "旅途新篇"}
             </span>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Explicit Memory Firewall Pill */}
           {activeSession && (
             <div className="flex items-center gap-1.5">
               <button
+                type="button"
                 onClick={handleToggleMemoryScope}
-                className={`px-2.5 py-1 rounded-full text-[11px] border transition-colors ${
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                   activeSession.memoryScope === "companion_shared"
-                    ? "bg-amber-400/15 border-amber-300/40 text-amber-200"
-                    : "bg-emerald-400/12 border-emerald-300/35 text-emerald-200"
+                    ? "bg-[#C96442]/10 border-[#C96442]/30 text-[#A8492A]"
+                    : "bg-[#2F7D57]/10 border-[#2F7D57]/25 text-[#246344]"
                 }`}
                 title="点击切换记忆防火墙策略（外部角色卡强制隔离）"
               >
                 {activeSession.memoryScope === "companion_shared"
-                  ? "✨ 与伴侣共享记忆"
-                  : "🔒 记忆隔离中"}
+                  ? "与伴侣共享记忆"
+                  : "记忆隔离中"}
               </button>
               {activeSession.memoryScope === "companion_shared" && (
                 <button
+                  type="button"
                   onClick={handleToggleFlowback}
-                  className={`px-2 py-1 rounded-full text-[11px] border transition-colors ${
+                  className={`px-2 py-1 rounded-full text-[11px] font-medium border transition-colors ${
                     activeSession.flowbackOptIn
-                      ? "bg-violet-400/20 border-violet-300/45 text-violet-100"
-                      : "bg-white/5 border-white/15 text-slate-400"
+                      ? "bg-[#23201D] border-[#23201D] text-[#FAF8F4]"
+                      : "bg-[#F2EDE4] border-[#23201D]/10 text-[#6F685F]"
                   }`}
-                  title="是否允许本剧场剧情写入主伴侣长期记忆"
+                  title="是否允许本篇章剧情回流到主伴侣长期记忆"
                 >
                   {activeSession.flowbackOptIn ? "回流已开" : "回流关闭"}
                 </button>
@@ -441,37 +438,38 @@ export default function TheaterWindow() {
           )}
 
           <button
+            type="button"
             onClick={() => setBacklogOpen((v) => !v)}
-            className="px-2.5 py-1 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs text-slate-200"
+            className="px-2.5 py-1 rounded-lg bg-[#F2EDE4] hover:bg-[#EAE3D7] border border-[#23201D]/10 text-xs font-medium text-[#4A443E]"
           >
             回溯
           </button>
           <button
+            type="button"
             onClick={handleCloseWindow}
-            className="w-7 h-7 rounded-full bg-white/8 hover:bg-rose-500/70 flex items-center justify-center text-xs transition-colors"
-            title="关闭剧场"
+            className="w-7 h-7 rounded-full hover:bg-[#23201D]/8 text-[#6F685F] hover:text-[#23201D] flex items-center justify-center text-xs transition-colors"
+            title="关闭妮可冒险谭"
           >
             ✕
           </button>
         </div>
       </header>
 
-      {/* Toast Notice */}
+      {/* Editorial Toast Notice */}
       {notice && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-[#16162a]/90 border border-amber-300/35 text-xs text-amber-100 shadow-2xl">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-[#23201D] text-xs font-medium text-[#FAF8F4] shadow-lg">
           {notice}
         </div>
       )}
 
       {/* Drag-and-Drop Overlay for SillyTavern Chara Card v2 */}
       {dragOver && (
-        <div className="absolute inset-0 z-50 bg-[#0d0d1c]/85 backdrop-blur-md border-2 border-dashed border-amber-300/70 m-4 rounded-3xl flex flex-col items-center justify-center gap-2">
-          <div className="text-2xl">🃏</div>
-          <div className="text-base font-semibold text-amber-100">
+        <div className="absolute inset-0 z-50 bg-[#FAF8F4]/92 backdrop-blur-md border-2 border-dashed border-[#C96442] m-4 rounded-3xl flex flex-col items-center justify-center gap-2">
+          <div className="font-serif text-lg font-semibold text-[#23201D]">
             松开即可导入 SillyTavern 角色卡 (PNG / JSON)
           </div>
-          <div className="text-xs text-slate-400">
-            自动提取立绘与内置 Lorebook 世界书，默认开启严格记忆隔离
+          <div className="text-xs text-[#6F685F]">
+            自动提取角色立绘与内置 Lorebook 世界书，默认开启严格记忆隔离
           </div>
         </div>
       )}
@@ -487,17 +485,17 @@ export default function TheaterWindow() {
             <img
               src={avatarSrc}
               alt={activeCard?.name ?? "Character"}
-              className="max-h-[54vh] max-w-[380px] object-contain rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.65)] border border-white/10"
+              className="max-h-[52vh] max-w-[380px] object-contain rounded-2xl shadow-[0_20px_50px_rgba(28,24,20,0.18)] border border-[#23201D]/10 bg-[#FAF8F4]"
             />
           ) : (
-            <div className="w-[260px] h-[340px] rounded-3xl bg-gradient-to-b from-white/10 to-white/5 border border-white/15 backdrop-blur-md shadow-[0_24px_64px_rgba(0,0,0,0.5)] flex flex-col items-center justify-center gap-3 p-6 text-center">
-              <div className="w-20 h-20 rounded-full bg-amber-300/15 border border-amber-200/35 flex items-center justify-center text-3xl">
+            <div className="w-[290px] rounded-2xl bg-[#FAF8F4]/92 border border-[#23201D]/10 backdrop-blur-md shadow-[0_16px_42px_rgba(28,24,20,0.10)] flex flex-col items-center justify-center gap-2.5 p-6 text-center">
+              <div className="w-12 h-12 rounded-full bg-[#C96442]/12 border border-[#C96442]/25 flex items-center justify-center font-serif text-xl text-[#C96442]">
                 ✦
               </div>
-              <div className="text-base font-semibold text-amber-100">
+              <div className="font-serif text-base font-semibold text-[#23201D]">
                 {activeCard?.name ?? "伊蕾娜"}
               </div>
-              <div className="text-xs text-slate-300/80 leading-relaxed line-clamp-4">
+              <div className="font-serif text-xs text-[#6F685F] leading-relaxed line-clamp-4">
                 {activeCard?.description}
               </div>
             </div>
@@ -505,23 +503,22 @@ export default function TheaterWindow() {
         </div>
       </main>
 
-      {/* Layer 4: Galgame Dialogue Box & Free Input */}
-      <section className="relative z-20 px-6 pb-5 pt-2 max-w-5xl w-full mx-auto flex flex-col gap-2.5">
-        {/* Main Translucent Dialogue Box */}
+      {/* Layer 4: Warm Editorial Dialogue Card & Composer */}
+      <section className="relative z-20 px-6 pb-5 pt-1 max-w-4xl w-full mx-auto flex flex-col gap-2.5">
         <div
           onClick={advanceBeat}
-          className="relative rounded-2xl bg-[#101122]/84 backdrop-blur-xl border border-white/15 px-6 py-4 shadow-[0_12px_40px_rgba(0,0,0,0.6)] cursor-pointer min-h-[126px] flex flex-col justify-between"
+          className="relative rounded-2xl bg-[#FAF8F4]/95 backdrop-blur-xl border border-[#23201D]/12 px-6 py-4 shadow-[0_12px_36px_rgba(28,24,20,0.12)] cursor-pointer min-h-[132px] flex flex-col justify-between"
         >
-          <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center justify-between gap-2 mb-2.5 pb-2 border-b border-[#23201D]/8">
             <div className="flex items-center gap-2">
-              <span className="px-3 py-0.5 rounded-full bg-amber-300/15 border border-amber-300/35 text-amber-100 text-xs font-semibold tracking-wide">
+              <span className="font-serif text-sm font-semibold text-[#23201D]">
                 {currentBeat?.speakerId ?? activeCard?.name ?? "旁白"}
               </span>
-              <span className={`px-2 py-0.5 rounded-full text-[10px] border ${emotionMeta.color}`}>
+              <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${emotionMeta.color}`}>
                 {emotionMeta.label}
               </span>
               {currentBeats.length > 1 && (
-                <span className="text-[11px] text-slate-400">
+                <span className="font-mono text-[11px] text-[#8C847A]">
                   {beatIndex + 1} / {currentBeats.length}
                 </span>
               )}
@@ -532,53 +529,57 @@ export default function TheaterWindow() {
               onClick={(e) => e.stopPropagation()}
             >
               <button
+                type="button"
                 onClick={() => setVoiceOn((v) => !v)}
-                className={`px-2 py-1 rounded-lg text-[11px] border ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
                   voiceOn
-                    ? "bg-amber-300/15 border-amber-300/35 text-amber-100"
-                    : "bg-white/5 border-white/10 text-slate-400"
+                    ? "bg-[#C96442]/12 border-[#C96442]/30 text-[#A8492A]"
+                    : "bg-[#F2EDE4] border-[#23201D]/10 text-[#7A7268]"
                 }`}
               >
-                {voiceOn ? "🔊 语音开" : "🔇 静音"}
+                {voiceOn ? "语音开" : "静音"}
               </button>
               <button
+                type="button"
                 onClick={() => setAutoPlay((v) => !v)}
-                className={`px-2 py-1 rounded-lg text-[11px] border ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
                   autoPlay
-                    ? "bg-sky-400/20 border-sky-300/40 text-sky-100"
-                    : "bg-white/5 border-white/10 text-slate-400"
+                    ? "bg-[#23201D] border-[#23201D] text-[#FAF8F4]"
+                    : "bg-[#F2EDE4] border-[#23201D]/10 text-[#6F685F]"
                 }`}
               >
-                {autoPlay ? "▶ 自动中" : "自动"}
+                {autoPlay ? "自动中" : "自动"}
               </button>
               <button
+                type="button"
                 onClick={handleGenerateCg}
                 disabled={cgGenerating || !latestStageTurn}
-                className="px-2.5 py-1 rounded-lg text-[11px] bg-violet-500/20 hover:bg-violet-500/30 border border-violet-300/35 text-violet-100 disabled:opacity-45"
+                className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#F2EDE4] hover:bg-[#EAE3D7] border border-[#23201D]/12 text-[#23201D] disabled:opacity-45 transition-colors"
               >
-                {cgGenerating ? "绘制中…" : "🎨 绘制这一刻"}
+                {cgGenerating ? "绘制中…" : "绘制插画"}
               </button>
               {latestStageTurn?.cgPath && (
                 <button
+                  type="button"
                   onClick={() => setCgOverlayPath(latestStageTurn.cgPath ?? null)}
-                  className="px-2 py-1 rounded-lg text-[11px] bg-amber-500/20 border border-amber-300/40 text-amber-100"
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[#C96442] text-[#FAF8F4]"
                 >
-                  查看 CG
+                  查看插画
                 </button>
               )}
             </div>
           </div>
 
-          <p className="text-[15px] leading-relaxed text-slate-100/95 min-h-[48px] whitespace-pre-wrap">
+          <p className="font-serif text-[16px] leading-[1.9] text-[#23201D] min-h-[52px] whitespace-pre-wrap tracking-[0.01em]">
             {sending
-              ? "正在编织下一幕演出……"
+              ? "正在续写这一页旅途……"
               : currentBeat
                 ? currentBeat.displayText.slice(0, typedLen)
-                : "输入任意台词或行动，开始这一幕故事。"}
+                : "写下一句话或一个行动，翻开《妮可冒险谭》的新一页。"}
           </p>
 
           {currentBeat && beatIndex < currentBeats.length - 1 && (
-            <div className="text-right text-[11px] text-amber-200/80 mt-1">
+            <div className="text-right text-[11px] font-medium text-[#C96442] mt-1">
               点击或按 Space 继续 ▾
             </div>
           )}
@@ -589,48 +590,49 @@ export default function TheaterWindow() {
           <div className="flex flex-wrap gap-2">
             {latestStageTurn.suggestedActions.map((spark, idx) => (
               <button
+                type="button"
                 key={`${idx}-${spark}`}
                 onClick={() => void handleSend(spark)}
-                className="px-3 py-1.5 rounded-full bg-white/8 hover:bg-amber-300/20 border border-white/15 hover:border-amber-300/40 text-xs text-slate-200 transition-all"
+                className="px-3.5 py-1.5 rounded-full bg-[#FAF8F4]/92 hover:bg-[#FFFFFF] border border-[#23201D]/12 hover:border-[#C96442]/45 text-xs font-medium text-[#4A443E] hover:text-[#B85432] shadow-[0_2px_8px_rgba(28,24,20,0.06)] transition-all"
               >
-                ✦ {spark}
+                {spark}
               </button>
             ))}
           </div>
         )}
 
-        {/* Free Dialogue / Action Input */}
+        {/* Free Dialogue / Action Composer */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             void handleSend();
           }}
-          className="flex items-center gap-2"
+          className="flex items-center gap-2 rounded-2xl bg-[#FAF8F4]/96 border border-[#23201D]/12 p-1.5 shadow-[0_6px_22px_rgba(28,24,20,0.08)]"
         >
           <input
             type="text"
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             disabled={sending || !activeSession}
-            placeholder="输入对话或行动描写（如：*推开旅店木门* 这场雨下得真大啊……）"
-            className="flex-1 px-4 py-2.5 rounded-xl bg-[#111326]/90 border border-white/15 focus:border-amber-300/50 focus:outline-none text-sm text-slate-100 placeholder:text-slate-500"
+            placeholder="写下你的台词或行动（例如：*推开旅店的木门* 这场雨下得真久啊……）"
+            className="flex-1 px-3.5 py-2 bg-transparent focus:outline-none text-sm text-[#23201D] placeholder:text-[#9A9288]"
           />
           <button
             type="submit"
             disabled={sending || !inputText.trim() || !activeSession}
-            className="px-5 py-2.5 rounded-xl bg-amber-300/90 hover:bg-amber-200 text-[#131220] text-sm font-semibold disabled:opacity-45 transition-colors"
+            className="px-5 py-2 rounded-xl bg-[#C96442] hover:bg-[#B55434] text-[#FAF8F4] text-sm font-medium disabled:opacity-45 transition-colors"
           >
-            {sending ? "演出中…" : "演出"}
+            {sending ? "续写中…" : "续写"}
           </button>
         </form>
       </section>
 
-      {/* Card & Session Drawer */}
+      {/* Characters & Chapters Drawer */}
       {drawerOpen && (
-        <aside className="absolute inset-y-0 left-0 z-40 w-[340px] bg-[#0e0f1e]/95 backdrop-blur-2xl border-r border-white/15 p-4 flex flex-col gap-4 shadow-2xl">
+        <aside className="absolute inset-y-0 left-0 z-40 w-[340px] bg-[#FAF8F4]/98 backdrop-blur-2xl border-r border-[#23201D]/10 p-5 flex flex-col gap-4 shadow-[12px_0_40px_rgba(28,24,20,0.14)]">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-amber-100">角色卡与剧场存档</h2>
-            <button onClick={() => setDrawerOpen(false)} className="text-slate-400 hover:text-white text-xs">
+            <h2 className="font-serif text-base font-semibold text-[#23201D]">冒险谭 · 人物与篇章</h2>
+            <button type="button" onClick={() => setDrawerOpen(false)} className="text-[#6F685F] hover:text-[#23201D] text-xs font-medium">
               收起
             </button>
           </div>
@@ -644,27 +646,29 @@ export default function TheaterWindow() {
               onChange={(e) => void handleImportFiles(e.target.files)}
             />
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="w-full py-2 px-3 rounded-xl border border-dashed border-amber-300/45 bg-amber-400/10 hover:bg-amber-400/15 text-xs text-amber-100 transition-colors"
+              className="w-full py-2.5 px-3 rounded-xl border border-dashed border-[#C96442]/45 bg-[#C96442]/6 hover:bg-[#C96442]/12 text-xs font-medium text-[#A8492A] transition-colors"
             >
               + 导入 SillyTavern 角色卡 (PNG / JSON)
             </button>
           </div>
 
           <div className="flex flex-col gap-1.5 overflow-y-auto max-h-[38%]">
-            <div className="text-[11px] text-slate-400 font-medium">角色库</div>
+            <div className="text-[11px] text-[#7A7268] font-medium">同行人物</div>
             {cards.map((card) => (
               <div
                 key={card.id}
-                className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/5 border border-white/10"
+                className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F2EDE4]/80 border border-[#23201D]/8"
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-100 truncate">{card.name}</div>
-                  <div className="text-[10px] text-slate-400">
-                    {card.memoryScope === "companion_shared" ? "主伴侣预设" : "外部角色卡 · 隔离"} · Lorebook {card.lorebook.length}
+                <div className="min-w-0 pr-2">
+                  <div className="font-serif text-xs font-semibold text-[#23201D] truncate">{card.name}</div>
+                  <div className="text-[10.5px] text-[#7A7268] mt-0.5">
+                    {card.memoryScope === "companion_shared" ? "主伴侣预设" : "外部角色卡 · 隔离"} · 世界书 {card.lorebook.length}
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={async () => {
                     const created = await theaterApi.createSession(card.id);
                     setActiveSession(created);
@@ -673,18 +677,19 @@ export default function TheaterWindow() {
                     setSessions(state.sessions);
                     setDrawerOpen(false);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-amber-300/20 hover:bg-amber-300/30 text-[11px] text-amber-100 shrink-0"
+                  className="px-2.5 py-1 rounded-lg bg-[#C96442] hover:bg-[#B55434] text-[11px] font-medium text-[#FAF8F4] shrink-0"
                 >
-                  新开一幕
+                  新开一篇
                 </button>
               </div>
             ))}
           </div>
 
           <div className="flex flex-col gap-1.5 flex-1 overflow-y-auto">
-            <div className="text-[11px] text-slate-400 font-medium">剧本存档</div>
+            <div className="text-[11px] text-[#7A7268] font-medium">篇章存档</div>
             {sessions.map((s) => (
               <button
+                type="button"
                 key={s.id}
                 onClick={async () => {
                   const loaded = await theaterApi.getSession(s.id);
@@ -692,15 +697,15 @@ export default function TheaterWindow() {
                   setBeatIndex(0);
                   setDrawerOpen(false);
                 }}
-                className={`text-left px-3 py-2 rounded-xl border transition-colors ${
+                className={`text-left px-3 py-2.5 rounded-xl border transition-colors ${
                   activeSession?.id === s.id
-                    ? "bg-amber-300/15 border-amber-300/40"
-                    : "bg-white/5 border-white/10 hover:bg-white/10"
+                    ? "bg-[#C96442]/10 border-[#C96442]/35"
+                    : "bg-[#F2EDE4]/60 border-[#23201D]/8 hover:bg-[#EFE9DE]"
                 }`}
               >
-                <div className="text-xs font-medium text-slate-100 truncate">{s.title}</div>
-                <div className="text-[10px] text-slate-400">
-                  共 {s.turnCount} 幕 · {s.memoryScope === "companion_shared" ? "共享" : "隔离"}
+                <div className="font-serif text-xs font-semibold text-[#23201D] truncate">{s.title}</div>
+                <div className="text-[10.5px] text-[#7A7268] mt-0.5">
+                  共 {s.turnCount} 幕 · {s.memoryScope === "companion_shared" ? "共享记忆" : "记忆隔离"}
                 </div>
               </button>
             ))}
@@ -710,10 +715,10 @@ export default function TheaterWindow() {
 
       {/* Backlog & Branch Rewind Drawer */}
       {backlogOpen && activeSession && (
-        <aside className="absolute inset-y-0 right-0 z-40 w-[380px] bg-[#0e0f1e]/95 backdrop-blur-2xl border-l border-white/15 p-4 flex flex-col gap-3 shadow-2xl">
+        <aside className="absolute inset-y-0 right-0 z-40 w-[380px] bg-[#FAF8F4]/98 backdrop-blur-2xl border-l border-[#23201D]/10 p-5 flex flex-col gap-3 shadow-[-12px_0_40px_rgba(28,24,20,0.14)]">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-amber-100">剧情回溯与分支重开</h2>
-            <button onClick={() => setBacklogOpen(false)} className="text-slate-400 hover:text-white text-xs">
+            <h2 className="font-serif text-base font-semibold text-[#23201D]">篇章回溯与分支</h2>
+            <button type="button" onClick={() => setBacklogOpen(false)} className="text-[#6F685F] hover:text-[#23201D] text-xs font-medium">
               关闭
             </button>
           </div>
@@ -721,23 +726,24 @@ export default function TheaterWindow() {
             {activeSession.turns.map((turn, index) => (
               <div
                 key={turn.id}
-                className="p-3 rounded-xl bg-white/5 border border-white/10 flex flex-col gap-1.5"
+                className="p-3.5 rounded-xl bg-[#F2EDE4]/80 border border-[#23201D]/8 flex flex-col gap-1.5"
               >
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>第 {index + 1} 幕 · {turn.role === "user" ? "玩家" : "舞台"}</span>
+                <div className="flex items-center justify-between text-[11px] text-[#7A7268]">
+                  <span>第 {index + 1} 幕 · {turn.role === "user" ? "你的行动" : "旅途叙事"}</span>
                   <button
+                    type="button"
                     onClick={() => void handleRewind(index + 1)}
-                    className="text-amber-300 hover:underline"
+                    className="text-[#C96442] font-medium hover:underline"
                   >
                     回溯到此
                   </button>
                 </div>
                 {turn.userInput ? (
-                  <p className="text-xs text-sky-200">{turn.userInput}</p>
+                  <p className="text-xs text-[#4A443E]">{turn.userInput}</p>
                 ) : (
                   turn.beats.map((b) => (
-                    <p key={b.sequence} className="text-xs text-slate-200 leading-relaxed">
-                      <span className="text-amber-200 font-medium">{b.speakerId}：</span>
+                    <p key={b.sequence} className="font-serif text-xs text-[#23201D] leading-relaxed">
+                      <span className="font-sans font-semibold text-[#A8492A]">{b.speakerId}：</span>
                       {b.displayText}
                     </p>
                   ))
@@ -752,14 +758,14 @@ export default function TheaterWindow() {
       {cgOverlayPath && (
         <div
           onClick={() => setCgOverlayPath(null)}
-          className="absolute inset-0 z-50 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center p-8 cursor-pointer"
+          className="absolute inset-0 z-50 bg-[#1B1815]/85 backdrop-blur-md flex flex-col items-center justify-center p-8 cursor-pointer"
         >
           <img
             src={convertFileSrc(cgOverlayPath)}
             alt="Event CG"
             className="max-w-full max-h-[82vh] rounded-2xl shadow-2xl border border-white/20"
           />
-          <span className="mt-3 text-xs text-slate-300">点击任意处返回剧场</span>
+          <span className="mt-3 text-xs text-[#E8E2D8]">点击任意处返回《妮可冒险谭》</span>
         </div>
       )}
     </div>

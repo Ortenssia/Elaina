@@ -49,7 +49,7 @@ export const MANAGED_WINDOWS: Record<ManagedWindowId, ManagedWindowDescriptor> =
   },
   theater: {
     id: "theater",
-    title: "Elaina · 视觉小说剧场",
+    title: "Elaina · 妮可冒险谭",
     url: "index.html?window=theater",
     width: 1280,
     height: 760,

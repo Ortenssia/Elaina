@@ -8,13 +8,12 @@ export default function UserSpeechBubble(props: UserSpeechBubbleProps) {
 
   return (
     <div
-      className={`w-full bg-[#211932]/95 backdrop-blur-md border border-indigo-300/40 p-4 rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.6)] hover:scale-[1.02] hover:shadow-[0_12px_40px_rgba(99,102,241,0.2)] transition-all duration-500 transform ${
-        bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-95 -translate-y-4 pointer-events-none"
+      className={`relative w-full rounded-2xl bg-[#EFEBE3]/95 backdrop-blur-xl border border-[#23201D]/10 px-4 py-3 shadow-[0_6px_22px_rgba(28,24,20,0.10)] transition-all duration-300 ${
+        bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-[0.97] -translate-y-2 pointer-events-none"
       }`}
     >
-      <p className="text-[#f8fafc] text-[13px] font-medium leading-loose font-serif tracking-wide">{bubbleText}</p>
-      {/* Small tail pointing down/right towards the chat panel */}
-      <div className="absolute bottom-[20px] -right-[6px] w-3 h-3 bg-[#211932]/95 border-t border-r border-indigo-300/40 transform rotate-45 backdrop-blur-md"></div>
+      <p className="font-sans text-[13px] font-normal leading-relaxed text-[#2D2925]">{bubbleText}</p>
+      <div className="pointer-events-none absolute bottom-[16px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-[#23201D]/10 bg-[#EFEBE3]/95" />
     </div>
   );
 }

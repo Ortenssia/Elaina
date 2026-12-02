@@ -7,46 +7,48 @@
    Primitives in UI/ui/ are built only from these; a new radius, shadow or
    easing name must also be added to `cn` in UI/ui/cn.ts. */
 @theme {
-  --color-surface: #111115;
-  --color-surface-raised: #17171d;
-  --color-field: rgb(10 10 14 / 0.78);
-  --color-line: rgb(255 255 255 / 0.08);
-  --color-line-strong: rgb(167 139 250 / 0.34);
-  --color-accent: #7c3aed;
-  --color-accent-soft: rgb(124 58 237 / 0.16);
-  --color-accent-deep: #6d28d9;
-  --color-gold: #f3c969;
-  --color-ink: #f4f4f6;
-  --color-ink-muted: #a1a1aa;
-  --color-ink-subtle: #71717a;
-  --font-serif: "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
-  --color-danger: #f43f5e;
-  --color-warning: #f59e0b;
+  --color-surface: #1d1b18;
+  --color-surface-raised: #262420;
+  --color-field: rgb(24 22 19 / 0.82);
+  --color-line: rgb(245 242 235 / 0.10);
+  --color-line-strong: rgb(201 100 66 / 0.42);
+  --color-accent: #c96442;
+  --color-accent-soft: rgb(201 100 66 / 0.15);
+  --color-accent-deep: #ae5132;
+  --color-gold: #df9e69;
+  --color-ink: #f5f2eb;
+  --color-ink-muted: #aba49a;
+  --color-ink-subtle: #7c756c;
+  --font-sans: "Inter", "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  --color-danger: #d94c4c;
+  --color-warning: #d9822b;
   --radius-control: 0.5rem;
   --radius-panel: 0.75rem;
-  --shadow-glow: 0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(139 92 246 / 0.28);
-  --shadow-popover: 0 14px 36px rgb(0 0 0 / 0.72), 0 0 0 1px rgb(255 255 255 / 0.07);
+  --shadow-glow: 0 1px 2px rgb(28 24 20 / 0.2), 0 0 0 1px rgb(201 100 66 / 0.28);
+  --shadow-popover: 0 14px 36px rgb(28 24 20 / 0.22), 0 0 0 1px rgb(35 32 29 / 0.08);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root {
-  /* Elaina Theme Colors - Mystical Deep Space */
-  --elaina-bg-deep: #0c0617;
-  --elaina-bg-surface: #180f2b;
-  --elaina-bg-glass: rgba(20, 12, 36, 0.68);
-  --elaina-border-glass: rgba(196, 168, 245, 0.18);
-  
-  --elaina-primary: #7c5cbf;
-  --elaina-primary-light: #c4a8f5;
-  --elaina-gold: #f8d87a;
-  --elaina-gold-glow: rgba(248, 216, 122, 0.6);
-  --elaina-purple-glow: rgba(168, 85, 247, 0.4);
-  --elaina-indigo-glow: rgba(99, 102, 241, 0.35);
-  --elaina-rose-glow: rgba(244, 63, 94, 0.35);
-  --elaina-star-bright: #fff6d6;
-  
-  --elaina-text-main: #f4f4f5;
-  --elaina-text-muted: #a78bda;
+  /* Claude-inspired Warm Editorial Alabaster Paper Theme (Wandering Witch Journal) */
+  --elaina-bg-deep: #f2ede4;
+  --elaina-bg-surface: #faf8f4;
+  --elaina-bg-glass: rgba(250, 248, 244, 0.93);
+  --elaina-border-glass: rgba(35, 32, 29, 0.11);
+
+  --elaina-primary: #c96442;
+  --elaina-primary-light: #d97757;
+  --elaina-gold: #b85c3a;
+  --elaina-gold-glow: rgba(201, 100, 66, 0.22);
+  --elaina-purple-glow: rgba(201, 100, 66, 0.16);
+  --elaina-indigo-glow: rgba(35, 32, 29, 0.09);
+  --elaina-rose-glow: rgba(217, 76, 76, 0.22);
+  --elaina-star-bright: #c96442;
+
+  --elaina-text-main: #23201d;
+  --elaina-text-muted: #6f685f;
 }
 
 html, body, #root {
@@ -57,32 +59,30 @@ html, body, #root {
   width: 100vw;
   height: 100vh;
   overflow: hidden;
-  /* Use an elegant serif font for the fantasy travel vibe, with safe CJK fallbacks */
-  font-family: var(--font-serif);
+  /* Crisp geometric sans for UI chrome; literary serif applied explicitly to prose/dialogue. */
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
-/* Custom Scrollbar across all elements */
+/* Custom Scrollbar */
 ::-webkit-scrollbar, *::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track, *::-webkit-scrollbar-track {
-  background: rgba(0, 0, 0, 0.15);
-  border-radius: 4px;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
-  background: linear-gradient(to bottom, var(--elaina-primary), var(--elaina-primary-light));
-  border-radius: 4px;
-  box-shadow: inset 0 0 4px rgba(255, 255, 255, 0.3);
+  background: rgba(111, 104, 95, 0.28);
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover {
-  background: linear-gradient(to bottom, var(--elaina-primary-light), var(--elaina-gold));
-  box-shadow: inset 0 0 6px rgba(255, 255, 255, 0.5), 0 0 8px rgba(245, 158, 11, 0.3);
+  background: rgba(201, 100, 66, 0.55);
 }
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--elaina-primary) rgba(0, 0, 0, 0.15);
+  scrollbar-color: rgba(111, 104, 95, 0.28) transparent;
 }
 
 @keyframes scaleUp {
@@ -147,8 +147,20 @@ html, body, #root {
   animation: fadeInUp 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
-/* Settings controls share the purple/gold surface instead of OS white chrome. */
-.elaina-settings { color-scheme: dark; }
+/* Warm Charcoal Editorial Dark scope for SettingsPanel so all dark-surface controls remain crisp. */
+.elaina-settings {
+  color-scheme: dark;
+  --elaina-bg-deep: #181715;
+  --elaina-bg-surface: #22201d;
+  --elaina-bg-glass: rgba(34, 32, 29, 0.96);
+  --elaina-border-glass: rgba(245, 242, 235, 0.11);
+  --elaina-primary: #c96442;
+  --elaina-primary-light: #e28b6b;
+  --elaina-gold: #e4a874;
+  --elaina-star-bright: #faf6ef;
+  --elaina-text-main: #f5f2eb;
+  --elaina-text-muted: #a9a298;
+}
 .elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .elaina-settings input[type="number"]::-webkit-inner-spin-button,
 .elaina-settings input[type="number"]::-webkit-outer-spin-button {

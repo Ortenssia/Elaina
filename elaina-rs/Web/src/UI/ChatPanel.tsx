@@ -26,8 +26,8 @@ export default function ChatPanel(props: ChatPanelProps) {
   return (
     <div
       ref={panelRef}
-      className={`w-full bg-[var(--elaina-bg-glass)] backdrop-blur-xl border border-[var(--elaina-border-glass)] p-3 rounded-[24px] shadow-[0_8px_32px_rgba(0,0,0,0.5)] transition-all duration-500 transform ${
-        keyboardOpen ? "opacity-100 translate-y-0 scale-100 pointer-events-auto" : "opacity-0 translate-y-6 scale-95 pointer-events-none"
+      className={`w-full rounded-2xl bg-[#FAF8F4]/95 backdrop-blur-xl border border-[#23201D]/12 p-3 shadow-[0_10px_30px_rgba(28,24,20,0.13)] transition-all duration-300 font-sans ${
+        keyboardOpen ? "opacity-100 translate-y-0 scale-100 pointer-events-auto" : "opacity-0 translate-y-4 scale-[0.97] pointer-events-none"
       }`}
     >
       <div className="flex gap-2 items-center">
@@ -37,8 +37,8 @@ export default function ChatPanel(props: ChatPanelProps) {
           id="companion-chat-input"
           name="companion_chat_input"
           type="text"
-          className="flex-1 px-4 py-2 text-[13px] text-[var(--elaina-text-main)] font-serif bg-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] rounded-2xl focus:outline-none focus:ring-2 focus:ring-[var(--elaina-primary)] focus:border-[var(--elaina-primary)] focus:shadow-[0_0_15px_var(--elaina-purple-glow)] placeholder-[var(--elaina-text-muted)] shadow-inner transition-all duration-300"
-          placeholder="和灰之魔女搭话吧..."
+          className="flex-1 px-3.5 py-2 text-[13px] text-[#23201D] font-sans bg-[#F2EDE4]/90 border border-[#23201D]/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#C96442]/30 focus:border-[#C96442]/60 placeholder-[#8C847A] transition-all"
+          placeholder="和伊蕾娜聊聊..."
           value={inputText}
           disabled={!submissionPolicy.inputEditable}
           onChange={(e) => onInputChange(e.target.value)}
@@ -56,27 +56,30 @@ export default function ChatPanel(props: ChatPanelProps) {
           }}
         />
         <button
-          className="px-4 py-2 text-[13px] font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 active:scale-95 disabled:opacity-50 disabled:scale-100 rounded-2xl shadow-[0_4px_12px_rgba(124,92,191,0.4)] hover:shadow-[0_4px_16px_var(--elaina-purple-glow)] transition-all font-serif tracking-widest hover:scale-105"
+          type="button"
+          className="px-4 py-2 text-[13px] font-medium text-[#FAF8F4] bg-[#C96442] hover:bg-[#B85432] active:scale-[0.98] disabled:opacity-45 rounded-xl shadow-[0_2px_8px_rgba(201,100,66,0.28)] transition-all"
           disabled={!submissionPolicy.submitEnabled}
           onClick={onSend}
         >
-          诉说
+          发送
         </button>
       </div>
-      <div className="grid grid-cols-2 gap-2 mt-3">
+      <div className="grid grid-cols-2 gap-2 mt-2.5">
         <button
-          className="px-2 py-1.5 text-[11px] font-semibold text-[var(--elaina-text-muted)] hover:text-white bg-[var(--elaina-bg-deep)] hover:bg-gradient-to-b hover:from-[var(--elaina-bg-surface)] hover:to-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] hover:border-indigo-400/50 disabled:opacity-50 rounded-xl transition-all font-serif hover:shadow-[0_0_8px_var(--elaina-indigo-glow)]"
+          type="button"
+          className="px-2.5 py-1.5 text-[11.5px] font-medium text-[#5C554D] hover:text-[#23201D] bg-[#F2EDE4]/70 hover:bg-[#EAE3D7] border border-[#23201D]/8 disabled:opacity-45 rounded-lg transition-colors"
           disabled={mediaBusy}
           onClick={() => onDesktopVision(false)}
         >
-          探知视野
+          看看桌面
         </button>
         <button
-          className="px-2 py-1.5 text-[11px] font-semibold text-[var(--elaina-gold)] hover:text-[#fffdeb] bg-[var(--elaina-bg-deep)] hover:bg-gradient-to-b hover:from-[var(--elaina-bg-surface)] hover:to-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] hover:border-[var(--elaina-gold)] hover:shadow-[0_0_12px_var(--elaina-gold-glow)] disabled:opacity-50 rounded-xl transition-all font-serif"
+          type="button"
+          className="px-2.5 py-1.5 text-[11.5px] font-medium text-[#B85432] hover:text-[#963E21] bg-[#C96442]/8 hover:bg-[#C96442]/14 border border-[#C96442]/20 disabled:opacity-45 rounded-lg transition-colors"
           disabled={mediaBusy}
           onClick={() => onDesktopVision(true)}
         >
-          魔女视野
+          合影视野
         </button>
       </div>
     </div>

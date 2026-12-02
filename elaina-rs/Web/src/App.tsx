@@ -652,7 +652,7 @@ function MainWindow() {
         refs={companionStage.refs}
         renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && (
           generatedImages.visible && generatedImages.drawings.length > 0 ?
-          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : journeyInbox.latest && (
+          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : !companionStage.model.bubbleVisible && journeyInbox.latest && (
           <OfflineJourneyCard
             key={journeyInbox.latest.id}
             page={journeyInbox.latest}

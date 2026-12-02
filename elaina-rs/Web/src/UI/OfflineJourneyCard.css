@@ -5,13 +5,13 @@
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
-  color: #eee4f7;
-  font-family: inherit;
+  color: #23201d;
+  font-family: var(--font-sans);
 }
 .offline-journey button { cursor: pointer; font-family: inherit; }
 .offline-journey button:disabled { cursor: default; opacity: .4; }
 .offline-journey button:focus-visible, .journey-reader:focus-visible {
-  outline: 2px solid #e1c48b;
+  outline: 2px solid #c96442;
   outline-offset: 2px;
 }
 .journey-reminder, .journey-reader { pointer-events: auto; box-sizing: border-box; }
@@ -21,49 +21,53 @@
   gap: 10px;
   flex-shrink: 0;
   width: 100%;
-  height: 60px;
-  padding: 10px 14px;
-  border: 1px solid #b59a665e;
-  border-radius: 17px;
-  background: linear-gradient(115deg, #30253cf5, #211c30f5);
-  color: #f0d9a6;
+  height: 56px;
+  padding: 9px 14px;
+  border: 1px solid rgba(35, 32, 29, 0.12);
+  border-radius: 16px;
+  background: rgba(250, 248, 244, 0.94);
+  backdrop-filter: blur(16px);
+  color: #23201d;
   text-align: left;
-  box-shadow: 0 6px 20px #09061040;
+  box-shadow: 0 8px 24px rgba(28, 24, 20, 0.12);
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
-.journey-reminder:hover { border-color: #d6b678; background: #34283f; }
-.journey-seal { font-size: 24px; }
+.journey-reminder:hover { border-color: rgba(201, 100, 66, 0.45); background: #ffffff; }
+.journey-seal { font-size: 18px; color: #c96442; }
 .journey-reminder-copy { flex: 1; min-width: 0; }
-.journey-reminder-copy strong { display: block; font-size: 13px; font-weight: 600; }
-.journey-reminder-copy > span { display: block; margin-top: 4px; font-size: 11px; color: #bfaeca; }
+.journey-reminder-copy strong { display: block; font-family: var(--font-serif); font-size: 13px; font-weight: 600; color: #23201d; }
+.journey-reminder-copy > span { display: block; margin-top: 3px; font-size: 11px; color: #7a7268; }
 .journey-reader {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  padding: 16px;
-  border: 1px solid #cbb3dd55;
+  padding: 18px;
+  border: 1px solid rgba(35, 32, 29, 0.12);
   border-radius: 18px;
-  background: linear-gradient(145deg, #292137fa, #1b1828fa);
-  box-shadow: 0 12px 30px #09061055;
+  background: rgba(250, 248, 244, 0.97);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 14px 36px rgba(28, 24, 20, 0.16);
   user-select: text;
 }
 .journey-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.journey-heading span { font-size: 11px; color: #d6b678; letter-spacing: .12em; }
-.journey-heading h2 { font-family: serif; font-size: 20px; margin: 4px 0 6px; }
-.journey-close { border: 0; border-radius: 50%; background: #ffffff0d; color: #d9c8e8; width: 28px; height: 28px; flex-shrink: 0; }
-.journey-close:hover { background: #ffffff20; }
-.journey-hint { font-size: 11px; line-height: 1.6; color: #bcaacb; margin: 0 0 12px; }
+.journey-heading span { font-size: 11px; color: #c96442; font-weight: 500; letter-spacing: .06em; }
+.journey-heading h2 { font-family: var(--font-serif); font-size: 19px; font-weight: 600; margin: 4px 0 6px; color: #23201d; }
+.journey-close { border: 0; border-radius: 50%; background: rgba(35, 32, 29, 0.06); color: #6f685f; width: 28px; height: 28px; flex-shrink: 0; }
+.journey-close:hover { background: rgba(35, 32, 29, 0.12); color: #23201d; }
+.journey-hint { font-size: 11.5px; line-height: 1.6; color: #7a7268; margin: 0 0 12px; }
 .journey-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.journey-tabs button { border: 1px solid #cab0e044; border-radius: 8px; padding: 5px 9px; color: #d3c5df; background: #ffffff05; font-size: 12px; }
-.journey-tabs button[aria-current] { border-color: #d8b878; background: #d8b87820; color: #f6dfa9; }
-.journey-scene { border-radius: 12px; padding: 12px 14px; background: #d9c0f40c; }
-.journey-scene > span { color: #d8b878; font-size: 11px; }
-.journey-scene p { margin: 8px 0 0; line-height: 1.85; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.journey-tabs button { border: 1px solid rgba(35, 32, 29, 0.12); border-radius: 8px; padding: 5px 10px; color: #5c554d; background: #f2ede4; font-size: 12px; }
+.journey-tabs button[aria-current] { border-color: #c96442; background: rgba(201, 100, 66, 0.12); color: #a8492a; font-weight: 500; }
+.journey-scene { border-radius: 12px; padding: 14px 15px; background: #f2ede4; border: 1px solid rgba(35, 32, 29, 0.06); }
+.journey-scene > span { color: #c96442; font-size: 11px; font-weight: 500; }
+.journey-scene p { margin: 8px 0 0; font-family: var(--font-serif); line-height: 1.85; font-size: 14px; color: #23201d; white-space: pre-wrap; overflow-wrap: anywhere; }
 .journey-paging { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 10px 0; }
-.journey-paging button { background: transparent; color: #ddcbea; border: 0; padding: 6px 0; font-size: 12px; }
-.journey-paging span { font-size: 11px; color: #b4a2c2; white-space: nowrap; }
-.journey-ask { width: 100%; border: 1px solid #b698cf55; border-radius: 10px; background: #725099; color: #fff1ff; padding: 9px 12px; font-size: 13px; }
-.journey-ask:hover:not(:disabled) { background: #8560b1; }
+.journey-paging button { background: transparent; color: #5c554d; border: 0; padding: 6px 0; font-size: 12px; }
+.journey-paging button:hover:not(:disabled) { color: #23201d; }
+.journey-paging span { font-size: 11px; color: #8c847a; font-family: var(--font-mono); white-space: nowrap; }
+.journey-ask { width: 100%; border: 0; border-radius: 10px; background: #c96442; color: #faf8f4; padding: 9px 12px; font-size: 13px; font-weight: 500; }
+.journey-ask:hover:not(:disabled) { background: #b55434; }
 .journey-actions { display: grid; gap: 6px; }
-.journey-archive { width: 100%; border: 1px solid #d6b67844; border-radius: 10px; background: transparent; color: #e9d3a0; padding: 8px 12px; font-size: 12px; }
-.journey-archive:hover { background: #d6b67814; border-color: #d6b67899; }
+.journey-archive { width: 100%; border: 1px solid rgba(35, 32, 29, 0.14); border-radius: 10px; background: transparent; color: #4a443e; padding: 8px 12px; font-size: 12px; }
+.journey-archive:hover { background: rgba(35, 32, 29, 0.05); border-color: rgba(35, 32, 29, 0.25); }

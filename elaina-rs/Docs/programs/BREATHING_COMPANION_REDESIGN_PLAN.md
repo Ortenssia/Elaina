@@ -573,3 +573,85 @@ Remaining risks/follow-up:
 - Re-run PostgreSQL-backed `elaina-core` tests once local PostgreSQL is started on this machine.
 - `elaina-rs/social-connector/` and `elaina-rs/agent-tool-sdk/` remain untouched until user confirms whether to keep or retire them.
 Commit: `feat(phase-6): add ambient presence and privacy blacklist controls in companion settings`
+
+---
+
+## Phase 6.5 Record: Warm Editorial UI Overhaul, Hierarchical Spring Mascot Animation, Dock Overflow Fix, And Canon Naming
+
+Scope:
+- **Mascot Animation Overhaul** (`Web/src/components/MascotCanvas/MotionController.ts`, `Web/src/components/MascotCanvas.tsx`):
+  - Replace raw pixel head translation (`dx += headX`) with neck-pivoted hierarchical rotation + subtle arc motion so the head never detaches from the collar/neck.
+  - Anchor torso breathing to the lower body/feet pivot with an organic asymmetric breath curve (inhale ~38%, gentle hold, exhale ~62%) so shoes stay grounded.
+  - Add second-order spring-damper physics for front/back hair follow-through driven by head angular velocity + gentle multi-harmonic ambient drift.
+  - Fix smeared flat eye squashing on blink / `eyes_closed`: smoothly fade iris and eyewhite opacity as eyelids close (`close > 0.55`), compress eyelash naturally, and draw crisp closed-eyelash arcs matching the illustration linework.
+  - Replace mechanical sine eye drift with natural fixation + micro-saccade gaze behavior and frame-rate-independent exponential smoothing.
+- **Claude-Style Warm Editorial Paper UI** (`Web/src/index.css`, `SpeechBubble.tsx`, `UserSpeechBubble.tsx`, `HeaderBadges.css`, `ControlBar.tsx`, `WindowControls.tsx`, `ChatPanel.tsx`, `OfflineJourneyCard.css`, `MicroThoughtBubble.tsx`, `TheaterWindow.tsx`):
+  - Establish clear typography contrast: geometric sans (`--font-sans`) for all UI chrome/buttons/badges/controls, literary serif (`--font-serif`) strictly for Elaina's spoken lines, story narration, and editorial headings, monospace (`--font-mono`) for tabular telemetry.
+  - Replace heavy dark-purple/black-gold gaming surfaces with warm alabaster/parchment glass (`#FAF8F4` / `#F3EFE8`), warm charcoal ink (`#23201D`), muted stone secondary ink (`#6E675F`), refined terracotta accent (`#C96442`), hairline borders (`rgba(35,32,29,0.11)`), and diffused paper shadows readable over both light and dark desktop windows.
+- **Layout & Overflow Fixes** (`CompanionStage.tsx`, `ControlBar.tsx`, `SpeechBubble.tsx`, `App.tsx`):
+  - Expand and rebalance `controlBar` (`width: 432`, `height: 50`, compact `34px` controls, no bloated `scale-[1.15]` / `animate-goldPulse`, hairline divider before `WindowControls`) so zero buttons ever overflow the dock.
+  - Prevent `OfflineJourneyCard` collapsed reminder from overlapping an active `SpeechBubble`, and move `SpeechBubble` hide/stop actions cleanly inside the bubble header so text never clips or collides with floating badges.
+- **Wandering Witch Canon Naming** (`managedWindows.ts`, `ControlBar.tsx`, `TheaterWindow.tsx`, `runtime/theater.rs`):
+  - Rename the RP surface from generic `"视觉小说剧场"` to **「妮可冒险谭」** (`Niké's Chronicles`, canon storybook from *Wandering Witch: The Journey of Elaina*).
+
+Affected surfaces:
+- `elaina-rs/Web/src/components/MascotCanvas/{MotionController.ts}` and `MascotCanvas.tsx`.
+- `elaina-rs/Web/src/index.css`.
+- `elaina-rs/Web/src/UI/{SpeechBubble.tsx,UserSpeechBubble.tsx,HeaderBadges.css,ControlBar.tsx,WindowControls.tsx,ChatPanel.tsx,CompanionStage.tsx,OfflineJourneyCard.css,MicroThoughtBubble.tsx,LoadingScreen.tsx,Theater/TheaterWindow.tsx}`.
+- `elaina-rs/Web/src/Service/managedWindows.ts` and `Web/src/App.tsx`.
+- `elaina-rs/crates/core/src/runtime/theater.rs`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- Pure CSS/Canvas/React + string updates; no OS-specific or hard-coded paths.
+
+Implementation steps:
+1. Overhaul `MotionController.ts` and `MascotCanvas.tsx` with neck-pivoted head kinematics, feet-anchored organic breathing, hair spring physics, gaze micro-saccades, and clean closed-eyelid rendering.
+2. Overhaul `index.css` and all Surface A companion overlays (`SpeechBubble`, `UserSpeechBubble`, `HeaderBadges.css`, `ControlBar`, `WindowControls`, `ChatPanel`, `OfflineJourneyCard.css`, `MicroThoughtBubble`, `LoadingScreen`, `CompanionStage`, `App.tsx`) to the warm Claude-style editorial paper aesthetic with zero dock overflow and zero bubble overlap.
+3. Overhaul Surface B (`TheaterWindow.tsx`, `managedWindows.ts`, `runtime/theater.rs`) to the warm editorial paper aesthetic and canon name **「妮可冒险谭」**.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib runtime::theater`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.5 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib runtime::theater`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for immediate live visual verification by the user.
+
+Startup sync plan:
+- Sync verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Existing Settings window (`SettingsPanel.tsx`) retains its scoped warm-charcoal editorial dark theme (`.elaina-settings`) until separately unified to light paper if requested, while all main desktop companion overlays, splash screen, and 「妮可冒险谭」 adopt the warm alabaster editorial paper theme.
+
+### Phase 6.5 Results
+
+Changed:
+- Overhauled mascot animation kinematics in `Web/src/components/MascotCanvas/MotionController.ts` and `Web/src/components/MascotCanvas.tsx`: frame-rate-independent exponential smoothing, asymmetric human breath wave anchored to the feet pivot, neck-pivoted unified head rotation (eliminating head/neck detachment), crown-anchored second-order spring-damper hair sway, natural fixation + micro-saccade gaze, and clean closed-eyelid rendering (fading iris/eyewhite alpha to zero while drawing crisp curved closed-eyelash arcs instead of squashing bitmaps).
+- Overhauled Surface A desktop companion styling and typography (`Web/src/index.css`, `SpeechBubble.tsx`, `UserSpeechBubble.tsx`, `HeaderBadges.css`, `ControlBar.tsx`, `WindowControls.tsx`, `ChatPanel.tsx`, `OfflineJourneyCard.css`, `MicroThoughtBubble.tsx`, `LoadingScreen.tsx`, `CompanionStage.tsx`, `App.tsx`) to a Claude-style warm alabaster paper palette (`#FAF8F4` / `#F2EDE4` / `#23201D` ink / `#C96442` terracotta) with distinct sans UI chrome (`--font-sans`), serif dialogue/story prose (`--font-serif`), and monospace telemetry (`--font-mono`).
+- Fixed bottom `ControlBar` overflow (`controlBar` rect widened to `448x52`, `w-max` pill, compact `32px` action buttons + `28px` window controls separated by a vertical hairline, removed `scale-[1.15]` / `animate-goldPulse`) and prevented `OfflineJourneyCard` from overlapping an active `SpeechBubble` (plus moved hide/stop actions cleanly inside the bubble header).
+- Renamed Surface B RP theater to the *Wandering Witch* canon title **「妮可冒险谭」** (*Niké's Chronicles*) across `managedWindows.ts`, `ControlBar.tsx`, `TheaterWindow.tsx`, and `crates/core/src/runtime/theater.rs`, and restyled `TheaterWindow.tsx` into the warm illustrated-book paper aesthetic.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib runtime::theater`: 2 passed, 0 failed.
+- `cargo test -p elaina-tauri`: 23 passed (21 lib + 2 bin), 0 failed.
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live desktop visual feel of the warm editorial UI, bottom dock fit, and spring mascot animation awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`8AEEE07964C241406970B6564472450893DC1F91AB87FD5C9F696B07D9DE4DA4`).
+
+Problems encountered:
+- Removed an unused `now` local variable flagged by `tsc` in `MascotCanvas.tsx` before re-running full verification.
+
+Remaining risks/follow-up:
+- `SettingsPanel` currently uses a scoped warm-charcoal editorial dark theme (`.elaina-settings`) to preserve contrast on legacy settings tabs; can be unified to warm alabaster paper in a follow-up if desired.
+- Separate pre-existing `style-bert-vits2-jpextra` exit code 103 observed in the user's screenshot belongs to `Tool/voice/` (user-owned dirty working tree) and was left untouched.
+Commit: `style(phase-6.5): warm editorial UI overhaul, hierarchical mascot spring animation, and Nike's Chronicles naming`

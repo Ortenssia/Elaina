@@ -118,11 +118,11 @@ const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeigh
   // Keep the initial top placement, then share the scene's bottom origin so
   // display-height changes and desktop rebasing preserve character separation.
   badges: (vw, vh, anchorHeight) => ({ left: vw - 40 - 420, top: vh - anchorHeight + 15, width: 420, height: 48 }),
-  bubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 285 - 150, width: 330, height: 150 }),
-  userBubble: (vw, vh) => ({ left: vw - 370 - 330, top: vh - 125 - 120, width: 330, height: 120 }),
-  mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 65 - 500, width: 330, height: 500 }),
-  chatPanel: (vw, vh) => ({ left: vw - 370 - 340, top: vh - 5 - 120, width: 340, height: 120 }),
-  controlBar: (vw, vh) => ({ left: vw - 15 - 340, top: vh - 5 - 64, width: 340, height: 64 }),
+  bubble: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 295 - 160, width: 350, height: 160 }),
+  userBubble: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 125 - 120, width: 350, height: 120 }),
+  mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 68 - 500, width: 330, height: 500 }),
+  chatPanel: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 8 - 120, width: 350, height: 120 }),
+  controlBar: (vw, vh) => ({ left: vw - 20 - 448, top: vh - 10 - 52, width: 448, height: 52 }),
 };
 
 const MIN_LAYOUT_SCALE = 0.25;

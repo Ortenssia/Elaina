@@ -1,36 +1,34 @@
-/* Lumos status bar: one glass capsule, segments separated by hairlines. */
+/* Lumos status bar: warm alabaster editorial capsule, crisp sans UI chrome + tabular-nums. */
 .lumos-bar {
-  --lb-accent: var(--elaina-text-muted);
+  --lb-accent: #6f685f;
   --lb-accent-glow: transparent;
   display: inline-flex;
   align-items: stretch;
-  height: 30px;
-  padding: 0 3px;
+  height: 32px;
+  padding: 0 4px;
   border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 246, 214, 0.07), rgba(255, 246, 214, 0) 55%),
-    var(--elaina-bg-glass);
-  border: 1px solid var(--elaina-border-glass);
+  background: rgba(250, 248, 244, 0.93);
+  border: 1px solid rgba(35, 32, 29, 0.11);
   box-shadow:
-    0 6px 18px rgba(6, 2, 14, 0.38),
-    inset 0 1px 0 rgba(248, 216, 122, 0.16);
-  backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  color: var(--elaina-text-main);
-  font-family: var(--font-serif);
-  font-size: 11px;
+    0 6px 20px rgba(28, 24, 20, 0.10),
+    0 1px 2px rgba(28, 24, 20, 0.05);
+  backdrop-filter: blur(16px) saturate(1.1);
+  -webkit-backdrop-filter: blur(16px) saturate(1.1);
+  color: #23201d;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
   line-height: 1;
   white-space: nowrap;
   position: relative;
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .lumos-bar { background: rgba(20, 12, 36, 0.92); }
+  .lumos-bar { background: #faf8f4; }
 }
 
 .lumos-bar__seg {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 0 10px;
   position: relative;
 }
@@ -41,114 +39,110 @@
   top: 8px;
   bottom: 8px;
   width: 1px;
-  background: linear-gradient(180deg, transparent, rgba(196, 168, 245, 0.28), transparent);
+  background: rgba(35, 32, 29, 0.10);
 }
 
-/* Bond meter: 0–100 intimacy as a thin ring around a star. */
-.lumos-bar__bond { padding-left: 5px; }
-.lumos-bar__ring { width: 22px; height: 22px; flex: none; display: block; }
-.lumos-bar__ring-track { stroke: rgba(196, 168, 245, 0.18); }
+/* Bond meter */
+.lumos-bar__bond { padding-left: 6px; }
+.lumos-bar__ring { width: 20px; height: 20px; flex: none; display: block; }
+.lumos-bar__ring-track { stroke: rgba(35, 32, 29, 0.12); }
 .lumos-bar__ring-fill {
-  stroke: var(--elaina-gold);
-  filter: drop-shadow(0 0 2px var(--elaina-gold-glow));
+  stroke: #c96442;
   transition: stroke-dashoffset 0.8s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.lumos-bar__ring-star { fill: var(--elaina-star-bright); }
+.lumos-bar__ring-star { fill: #c96442; }
 .lumos-bar__label {
-  color: var(--elaina-text-muted);
-  letter-spacing: 0.18em;
-  font-size: 10px;
+  color: #7c756c;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+  font-weight: 500;
 }
 .lumos-bar__value {
-  color: var(--elaina-gold);
-  font-weight: 700;
-  font-size: 12px;
+  color: #23201d;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
 }
 
-/* Status: accent-coloured dot with halo; active states ripple. */
-.lumos-bar__status { min-width: 84px; font-weight: 600; letter-spacing: 0.08em; }
-.lumos-bar__status-text { color: var(--lb-accent); transition: color 0.3s ease; }
+/* Status indicator */
+.lumos-bar__status { min-width: 78px; font-weight: 500; }
+.lumos-bar__status-text { color: var(--lb-accent); transition: color 0.25s ease; }
 .lumos-bar__dot {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: var(--lb-accent);
-  box-shadow: 0 0 0 2px rgba(12, 6, 23, 0.6), 0 0 8px 1px var(--lb-accent-glow);
   position: relative;
   flex: none;
-  transition: background 0.3s ease, box-shadow 0.3s ease;
+  transition: background 0.25s ease;
 }
 .lumos-bar__status.is-active .lumos-bar__dot::after {
   content: "";
   position: absolute;
-  inset: -1px;
+  inset: -2px;
   border-radius: 50%;
   border: 1px solid var(--lb-accent);
   animation: lumosRipple 1.6s ease-out infinite;
 }
 .lumos-bar__progress {
   position: absolute;
-  left: 12px;
+  left: 10px;
   right: 10px;
-  bottom: 5px;
+  bottom: 4px;
   height: 2px;
   border-radius: 2px;
-  background: rgba(196, 168, 245, 0.16);
+  background: rgba(35, 32, 29, 0.08);
   overflow: hidden;
 }
 .lumos-bar__progress > span {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--elaina-primary-light), var(--elaina-gold));
+  background: #c96442;
   transition: width 0.5s ease;
 }
 
-.lumos-bar[data-state="recording"]    { --lb-accent: #f9a8d4; --lb-accent-glow: rgba(244, 114, 182, 0.7); }
-.lumos-bar[data-state="transcribing"] { --lb-accent: #a5f3fc; --lb-accent-glow: rgba(103, 232, 249, 0.6); }
-.lumos-bar[data-state="ready"]        { --lb-accent: var(--elaina-gold); --lb-accent-glow: var(--elaina-gold-glow); }
-.lumos-bar[data-state="thinking"]     { --lb-accent: var(--elaina-primary-light); --lb-accent-glow: var(--elaina-purple-glow); }
-.lumos-bar[data-state="responding"]   { --lb-accent: #93c5fd; --lb-accent-glow: rgba(147, 197, 253, 0.55); }
-.lumos-bar[data-state="synthesizing"] { --lb-accent: #fbcfe8; --lb-accent-glow: rgba(251, 207, 232, 0.55); }
-.lumos-bar[data-state="speaking"]     { --lb-accent: var(--elaina-primary-light); --lb-accent-glow: var(--elaina-purple-glow); }
-.lumos-bar[data-state="error"]        { --lb-accent: #fca5a5; --lb-accent-glow: rgba(248, 113, 113, 0.65); }
-.lumos-bar[data-state="error"] { border-color: rgba(248, 113, 113, 0.45); }
+.lumos-bar[data-state="recording"]    { --lb-accent: #c94a5a; }
+.lumos-bar[data-state="transcribing"] { --lb-accent: #2c7a8c; }
+.lumos-bar[data-state="ready"]        { --lb-accent: #2f7d57; }
+.lumos-bar[data-state="thinking"]     { --lb-accent: #c96442; }
+.lumos-bar[data-state="responding"]   { --lb-accent: #3d6cb9; }
+.lumos-bar[data-state="synthesizing"] { --lb-accent: #a65c82; }
+.lumos-bar[data-state="speaking"]     { --lb-accent: #c96442; }
+.lumos-bar[data-state="error"]        { --lb-accent: #c43e3e; border-color: rgba(196, 62, 62, 0.28); }
 
-/* Controls share one quiet style. */
-.lumos-bar__controls { gap: 2px; padding-right: 2px; }
+/* Controls */
+.lumos-bar__controls { gap: 2px; padding-right: 4px; }
 .lumos-bar__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 24px;
   min-width: 24px;
-  padding: 0 7px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
-  color: var(--elaina-text-muted);
+  color: #6f685f;
   font: inherit;
   cursor: pointer;
-  transition: color 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease;
 }
-.lumos-bar__btn:hover { color: var(--elaina-star-bright); background: rgba(196, 168, 245, 0.12); }
-.lumos-bar__btn:focus-visible { outline: 1.5px solid var(--elaina-gold); outline-offset: 1px; }
+.lumos-bar__btn:hover { color: #23201d; background: rgba(35, 32, 29, 0.06); }
+.lumos-bar__btn:focus-visible { outline: 1.5px solid #c96442; outline-offset: 1px; }
 .lumos-bar__btn--icon { padding: 0; width: 24px; }
-.lumos-bar__btn--lumos { color: var(--elaina-gold); letter-spacing: 0.12em; font-weight: 600; }
-.lumos-bar__btn--lumos:hover { color: var(--elaina-star-bright); background: rgba(248, 216, 122, 0.12); }
+.lumos-bar__btn--lumos { color: #b85c3a; font-family: var(--font-serif); font-weight: 600; letter-spacing: 0.04em; }
+.lumos-bar__btn--lumos:hover { color: #9c4729; background: rgba(201, 100, 66, 0.10); }
 .lumos-bar__btn[aria-pressed="true"] {
-  color: var(--elaina-gold);
-  border-color: rgba(248, 216, 122, 0.45);
-  background: rgba(248, 216, 122, 0.1);
-  box-shadow: 0 0 8px rgba(248, 216, 122, 0.25);
+  color: #b85c3a;
+  border-color: rgba(201, 100, 66, 0.35);
+  background: rgba(201, 100, 66, 0.10);
 }
 .lumos-bar__btn.is-editing {
-  color: #d8b4fe;
-  border-color: rgba(192, 132, 252, 0.6);
-  background: rgba(168, 85, 247, 0.16);
-  box-shadow: 0 0 8px rgba(168, 85, 247, 0.45);
+  color: #b85c3a;
+  border-color: rgba(201, 100, 66, 0.45);
+  background: rgba(201, 100, 66, 0.12);
 }
 
 /* Telemetry card */
@@ -156,16 +150,16 @@
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 172px;
+  width: 180px;
   padding: 10px 12px 11px;
   border-radius: 14px;
-  background: rgba(18, 10, 32, 0.96);
-  border: 1px solid var(--elaina-border-glass);
-  box-shadow: 0 16px 40px rgba(6, 2, 14, 0.55), inset 0 1px 0 rgba(248, 216, 122, 0.12);
+  background: rgba(250, 248, 244, 0.97);
+  border: 1px solid rgba(35, 32, 29, 0.11);
+  box-shadow: 0 14px 32px rgba(28, 24, 20, 0.15);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  color: var(--elaina-text-muted);
-  font: 10px/1.2 ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
+  color: #6f685f;
+  font: 10.5px/1.2 var(--font-mono);
   z-index: 50;
   text-align: left;
 }
@@ -175,58 +169,41 @@
   justify-content: space-between;
   padding-bottom: 8px;
   margin-bottom: 8px;
-  border-bottom: 1px solid rgba(196, 168, 245, 0.14);
-  font-family: var(--font-serif);
+  border-bottom: 1px solid rgba(35, 32, 29, 0.09);
+  font-family: var(--font-sans);
 }
-.lumos-telemetry__title { color: var(--elaina-gold); letter-spacing: 0.16em; font-weight: 600; }
-.lumos-telemetry__pin {
-  font-size: 9px;
-  color: var(--elaina-gold);
-  background: rgba(248, 216, 122, 0.14);
-  border-radius: 6px;
-  padding: 2px 5px;
+.lumos-telemetry__head strong { color: #23201d; font-size: 11px; font-weight: 600; }
+.lumos-telemetry__head span { color: #c96442; font-family: var(--font-mono); font-size: 10px; font-weight: 600; }
+.lumos-telemetry__row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 7px;
 }
-.lumos-telemetry__fps { display: flex; align-items: baseline; gap: 4px; margin-bottom: 8px; }
-.lumos-telemetry__fps strong {
-  font-size: 20px;
-  color: var(--elaina-star-bright);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-.lumos-telemetry__rows { display: grid; gap: 7px; }
-.lumos-telemetry__row { display: grid; grid-template-columns: 1fr auto; row-gap: 3px; align-items: baseline; }
-.lumos-telemetry__row > b {
-  color: var(--elaina-text-main);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.lumos-telemetry__row > b small { color: var(--elaina-text-muted); font-weight: 400; margin-left: 3px; }
+.lumos-telemetry__row:last-of-type { margin-bottom: 0; }
+.lumos-telemetry__row b { color: #23201d; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lumos-telemetry__row small { color: #8c847a; margin-left: 4px; font-weight: 400; }
 .lumos-telemetry__meter {
   grid-column: 1 / -1;
   height: 3px;
-  border-radius: 3px;
-  background: rgba(196, 168, 245, 0.14);
+  border-radius: 999px;
+  background: rgba(35, 32, 29, 0.09);
   overflow: hidden;
 }
-.lumos-telemetry__meter > span { display: block; height: 100%; border-radius: inherit; transition: width 0.6s ease; }
-.lumos-telemetry__meter[data-load="calm"] > span { background: linear-gradient(90deg, #7c5cbf, #c4a8f5); }
-.lumos-telemetry__meter[data-load="warm"] > span { background: linear-gradient(90deg, #c4a8f5, #f8d87a); }
-.lumos-telemetry__meter[data-load="hot"] > span  { background: linear-gradient(90deg, #f8d87a, #f87171); }
+.lumos-telemetry__meter > span { display: block; height: 100%; border-radius: inherit; transition: width 0.4s ease; }
+.lumos-telemetry__meter[data-load="calm"] > span { background: #3b8c66; }
+.lumos-telemetry__meter[data-load="warm"] > span { background: #d48a34; }
+.lumos-telemetry__meter[data-load="hot"]  > span { background: #c94a4a; }
 .lumos-telemetry__foot {
   display: flex;
   justify-content: space-between;
-  margin-top: 9px;
+  margin-top: 8px;
   padding-top: 7px;
-  border-top: 1px solid rgba(196, 168, 245, 0.1);
-  font-size: 9px;
+  border-top: 1px solid rgba(35, 32, 29, 0.09);
+  color: #8c847a;
 }
-.lumos-telemetry__foot b { color: var(--elaina-text-main); font-weight: 600; font-variant-numeric: tabular-nums; }
-
 @keyframes lumosRipple {
-  0% { transform: scale(1); opacity: 0.9; }
-  100% { transform: scale(2.8); opacity: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lumos-bar *, .lumos-telemetry * { transition: none !important; animation: none !important; }
+  0%   { transform: scale(1); opacity: 0.75; }
+  100% { transform: scale(2.4); opacity: 0; }
 }
