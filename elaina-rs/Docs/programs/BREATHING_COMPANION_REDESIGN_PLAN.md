@@ -277,3 +277,82 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: proceed to Phase 3 (Surface A Part 1: Tier 0-1 Perception Bus, Privacy Blacklist, MomentDetector, and SharedContextStream).
 Commit: `feat(phase-2): add unified StageBeat, voice prefetch, scene cache, and memory firewall core`
+
+---
+
+## Phase 3 Record: Surface A Part 1 — Tier 0–1 Ambient Perception, Privacy Guard, MomentDetector, And SharedContextStream
+
+Scope:
+- Add pure Tier 0–1 perception domain modules under `crates/core/src/domain/perception/`:
+  - `signal.rs`: `SensorSupport` (`supported | degraded | unsupported | unknown`), `ActivityKind`, `MediaTrackInfo`, `RawEnvironmentSample`, and `AmbientSignal`.
+  - `privacy.rs`: `PrivacyGuard` with built-in sensitive app/window blacklist (password managers, banking/payments, incognito/private browsers, crypto wallets/authenticators), custom user blacklist, one-key `close_eyes` toggle, URL/email/secret stripping, and backwards-compatible legacy category mapping (`Editor | Game | Browser | Other`).
+  - `moment.rs`: zero-token local `MomentDetector` detecting `FocusStretch`, `FocusBreak`, `SceneShift`, `MusicChanged`, `LateNightDrift`, and `ReturnAfterAway` with per-key cooldowns and switch-burst gating.
+  - `shared_context.rs`: rolling 25-minute bounded `SharedContextStream` plus cross-day `OpenThread` tracking and compact prompt JSON serialization (`elaina.shared-context.v1`).
+- Add cross-OS `infra/environment_sensor.rs`:
+  - Windows Tier-0 sensor extracting idle duration, foreground process executable name (`QueryFullProcessImageNameW`), window title, and meeting/call heuristics without blocking the UI thread.
+  - Non-Windows honest `degraded` / `unsupported` reporting.
+- Wire `PerceptionHub` into `AppRuntime` (`tick_lumos_impl`), `AgentRuntimePort::shared_context_snapshot`, `DialoguePrompt::with_shared_context`, and `DialogueService` live dialogue assembly.
+- Expose `settings_read` scope `ambient_perception` and `settings_write` actions `set_close_eyes`, `update_privacy_blacklist`, `upsert_open_thread`, and `resolve_open_thread`.
+- Refine `Config/prompts/dialogue.yaml` relationship tone from overly defensive phrasing toward natural, grounded companion warmth while keeping consent and boundary respect intact.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/domain/mod.rs` and `elaina-rs/crates/core/src/domain/perception/*`.
+- `elaina-rs/crates/core/src/infra/mod.rs` and `elaina-rs/crates/core/src/infra/environment_sensor.rs`.
+- `elaina-rs/crates/core/src/interface/agent_runtime.rs`.
+- `elaina-rs/crates/core/src/service/dialogue/{prompt_builder,service}.rs`.
+- `elaina-rs/crates/core/src/runtime/{mod,settings/read,settings/write}.rs`.
+- `Config/prompts/dialogue.yaml`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- `EnvironmentSensor` uses `#[cfg(target_os = "windows")]` and `#[cfg(not(target_os = "windows"))]` with explicit `SensorSupport::{Supported, Degraded, Unsupported, Unknown}`; no hard-coded paths.
+
+Implementation steps:
+1. Create `domain/perception/` (`mod.rs`, `signal.rs`, `privacy.rs`, `moment.rs`, `shared_context.rs`) with thorough unit tests.
+2. Create `infra/environment_sensor.rs` and wire `PerceptionHub` into `AppRuntime` + `tick_lumos_impl` + settings read/write endpoints.
+3. Add `AgentRuntimePort::shared_context_snapshot` and `DialoguePrompt::with_shared_context`, wire into `DialogueService`, and refine `Config/prompts/dialogue.yaml`.
+4. Verify with `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib domain::perception`, `cargo test -p elaina-core --lib service::dialogue::prompt_builder`, `cargo test -p elaina-tauri`, and `npm --prefix elaina-rs/Web run build`.
+5. Update Phase 3 Results and commit cleanly.
+
+Verification:
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib domain::perception`
+- `cargo test -p elaina-core --lib service::dialogue::prompt_builder`
+- `cargo test -p elaina-tauri`
+- `npm --prefix elaina-rs/Web run build`
+
+Real-run plan:
+- Verify all unit tests (privacy blacklist redaction, close-eyes isolation, moment detection cooldowns, shared context prompt injection & marker escaping, Windows sensor sampling) in background-silent tests.
+
+Startup sync plan:
+- Defer `deploy-debug.ps1` sync to end of Phase 4 (when Surface A L0–L3 Presence + MascotCanvas + Close-Eyes UI are wired together).
+
+Rollback/follow-up risks:
+- Existing Lumos `EnvironmentState` (`Editor | Game | Browser | Other`) continues to be populated so existing focus-mode suppression rules keep working seamlessly.
+- Windows SMTC media track reading can be upgraded via WinRT `GlobalSystemMediaTransportControlsSessionManager` in Phase 4 alongside the L0 music-sway posture.
+
+### Phase 3 Results
+
+Changed:
+- Added pure Tier 0–1 perception modules in `crates/core/src/domain/perception/` (`mod.rs`, `signal.rs`, `privacy.rs`, `moment.rs`, `shared_context.rs`) covering `SensorSupport`, `ActivityKind`, `PrivacyGuard` (built-in sensitive blacklist + custom blacklist + `close_eyes` mode + path/URL/secret stripping), zero-token `MomentDetector`, and rolling 25-minute `SharedContextStream` with `OpenThread` tracking.
+- Added cross-OS `crates/core/src/infra/environment_sensor.rs` (Windows Win32 `GetLastInputInfo` + `GetForegroundWindow` + `QueryFullProcessImageNameW` + meeting heuristics; non-Windows honest `degraded`/`unsupported`).
+- Added `crates/core/src/runtime/perception.rs` (`PerceptionHub`) and wired it into `AppRuntime::tick_lumos_impl`, `AgentRuntimePort::shared_context_snapshot`, `runtime/settings/{read,write}.rs` (`ambient_perception`, `set_close_eyes`, `update_privacy_blacklist`, `upsert_open_thread`, `resolve_open_thread`), `DialoguePrompt::with_shared_context`, and `DialogueService`.
+- Refined `Config/prompts/dialogue.yaml` relationship tone from overly defensive phrasing toward grounded companion warmth.
+
+Verified:
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib domain::perception`: passed.
+- `cargo test -p elaina-core --lib infra::environment_sensor`: passed (Windows `SensorSupport::Supported` verified live).
+- `cargo test -p elaina-core --lib service::dialogue::prompt_builder`: passed (including `shared_context_is_escaped_and_precedes_fixed_response_contract`).
+- `cargo test -p elaina-tauri`: 23 passed, 0 failed.
+- `npm --prefix elaina-rs/Web run check:core-boundaries`: passed with 0 known debt and 0 new violations.
+
+Real-run result:
+- Automated background unit tests and live Windows Win32 sensor probe passed; live LLM dialogue feel with injected `SharedContextStream` was not executed in this step.
+
+Startup sync result:
+- Deferred to end of Phase 4 (after Surface A L0–L3 Presence Engine + MascotCanvas posture/micro-thought UI + Close-Eyes control are integrated).
+
+Problems encountered: none.
+Remaining risks/follow-up: proceed to Phase 4 (Surface A Part 2: L0–L3 Presence Engine, MascotCanvas L0 posture/micro-thought UI, Close-Eyes UI control, and Tier 2 Gated Glance).
+Commit: `feat(phase-3): add Tier 0-1 perception bus, privacy guard, MomentDetector, and SharedContextStream`

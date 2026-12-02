@@ -2,6 +2,7 @@ pub mod agent_profile_store;
 pub mod audio;
 pub mod database;
 pub mod embedding;
+pub mod environment_sensor;
 pub mod life_persistence;
 pub mod loader;
 pub mod providers;

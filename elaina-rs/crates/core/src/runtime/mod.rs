@@ -6,6 +6,7 @@ mod approvals;
 pub(crate) mod diary;
 mod executor;
 pub mod helpers;
+pub(crate) mod perception;
 mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
@@ -72,8 +73,10 @@ pub struct AppRuntime {
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
     approvals: approvals::SingleUseApprovals,
-    /// The one local E5 worker, shared by Lumos memory and the Workbench.
+    /// The one local E5 worker, shared by Lumos memory and the Theater Lorebook.
     pub(crate) local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder,
+    /// Tier 0-1 ambient perception bus (PrivacyGuard + MomentDetector + SharedContextStream).
+    pub(crate) perception: Mutex<perception::PerceptionHub>,
 }
 
 struct LumosCueClaim<'a> {
@@ -219,6 +222,7 @@ impl AppRuntime {
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
             approvals: Default::default(),
             local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder::new(),
+            perception: Mutex::new(perception::PerceptionHub::new()),
         };
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.
@@ -340,8 +344,9 @@ impl AppRuntime {
         let clock = life_clock(&self.current_runtime_config());
         let (pending, diary_due, today_str, expired) = if let Ok(mut engine) = self.lumos.write() {
             engine.config.clock = clock;
-            // Update environment state
-            let idle_ms = win_sensing::get_system_idle_ms();
+            // Sample cross-OS Tier 0 environment signals once per tick.
+            let raw_sample = crate::infra::environment_sensor::sample_system_environment();
+            let idle_ms = raw_sample.idle_ms;
             let prev_presence = engine.state.environment.presence;
 
             let current_presence = if idle_ms >= 300_000 {
@@ -379,40 +384,20 @@ impl AppRuntime {
                 &local_now.format("%Y-%m-%d").to_string(),
             );
 
-            // Screen context mapping
-            if engine.state.environment.permission_granted && cfg!(target_os = "windows") {
-                if let Some(title) = win_sensing::get_focused_window_title() {
-                    let title_lower = title.to_lowercase();
-                    let classification = if title_lower.contains("visual studio")
-                        || title_lower.contains("code")
-                        || title_lower.contains("rustrover")
-                        || title_lower.contains("clion")
-                        || title_lower.contains("rider")
-                        || title_lower.contains("eclipse")
-                        || title_lower.contains("idea")
-                    {
-                        "Editor".to_string()
-                    } else if title_lower.contains("steam")
-                        || title_lower.contains("game")
-                        || title_lower.contains("genshin")
-                        || title_lower.contains("minecraft")
-                        || title_lower.contains("cyberpunk")
-                    {
-                        "Game".to_string()
-                    } else if title_lower.contains("chrome")
-                        || title_lower.contains("edge")
-                        || title_lower.contains("firefox")
-                        || title_lower.contains("opera")
-                        || title_lower.contains("browser")
-                    {
-                        "Browser".to_string()
+            // Feed Tier 0 sample through PrivacyGuard -> MomentDetector -> SharedContextStream,
+            // while maintaining backwards-compatible coarse screen_context for Lumos focus policy.
+            if engine.state.environment.permission_granted {
+                let signal = self.perception.lock().ok().map(|mut hub| {
+                    let (sig, _moments) = hub.observe(&raw_sample, now_utc, local_hour_u8);
+                    sig
+                });
+                engine.state.environment.screen_context = signal.map(|sig| {
+                    if sig.privacy_redacted || sig.close_eyes_active {
+                        "Unknown".to_string()
                     } else {
-                        "Other".to_string()
-                    };
-                    engine.state.environment.screen_context = Some(classification);
-                } else {
-                    engine.state.environment.screen_context = Some("Unknown".to_string());
-                }
+                        sig.activity.legacy_bucket().to_string()
+                    }
+                });
             } else {
                 engine.state.environment.screen_context = None;
             }
@@ -1034,6 +1019,13 @@ impl AgentRuntimePort for AppRuntime {
         })
     }
 
+    fn shared_context_snapshot(&self) -> Result<serde_json::Value> {
+        self.perception
+            .lock()
+            .map(|hub| hub.prompt_snapshot(chrono::Utc::now()))
+            .map_err(|_| crate::AppError::Other("PerceptionHub is unavailable".into()))
+    }
+
     fn record_companion_turn(&self, turn_id: &str, text: &str) -> Result<()> {
         self.record_life_dialogue_turn(turn_id, text);
         Ok(())
@@ -1099,97 +1091,6 @@ impl CommandHandler for AppRuntime {
             };
             Ok(CommandResult::finished(&command, payload))
         })
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod win_sensing {
-    use std::ffi::c_void;
-
-    #[repr(C)]
-    struct LASTINPUTINFO {
-        cb_size: u32,
-        dw_time: u32,
-    }
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetLastInputInfo(plii: *mut LASTINPUTINFO) -> i32;
-        fn GetForegroundWindow() -> *mut c_void;
-        fn GetWindowTextW(hwnd: *mut c_void, lp_string: *mut u16, n_max_count: i32) -> i32;
-        fn GetTickCount() -> u32;
-    }
-
-    pub fn get_system_idle_ms() -> u64 {
-        let mut lii = LASTINPUTINFO {
-            cb_size: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dw_time: 0,
-        };
-        unsafe {
-            if GetLastInputInfo(&mut lii) != 0 {
-                let tick = GetTickCount();
-                if tick >= lii.dw_time {
-                    (tick - lii.dw_time) as u64
-                } else {
-                    ((u32::MAX - lii.dw_time) + tick) as u64
-                }
-            } else {
-                0
-            }
-        }
-    }
-
-    pub fn get_focused_window_title() -> Option<String> {
-        unsafe {
-            let hwnd = GetForegroundWindow();
-            if hwnd.is_null() {
-                return None;
-            }
-            let mut buf = vec![0u16; 256];
-            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), 256);
-            if len > 0 {
-                Some(String::from_utf16_lossy(&buf[..len as usize]))
-            } else {
-                None
-            }
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod win_sensing {
-    use crate::infra::tool_discovery::find_command;
-    use std::process::Command;
-
-    pub fn get_system_idle_ms() -> u64 {
-        if find_command("xprintidle").is_some() {
-            if let Ok(output) = Command::new("xprintidle").output() {
-                if output.status.success() {
-                    let out_str = String::from_utf8_lossy(&output.stdout);
-                    if let Ok(ms) = out_str.trim().parse::<u64>() {
-                        return ms;
-                    }
-                }
-            }
-        }
-        0
-    }
-
-    pub fn get_focused_window_title() -> Option<String> {
-        if find_command("xdotool").is_some() {
-            if let Ok(output) = Command::new("xdotool")
-                .args(["getwindowfocus", "getwindowname"])
-                .output()
-            {
-                if output.status.success() {
-                    let title = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !title.is_empty() {
-                        return Some(title);
-                    }
-                }
-            }
-        }
-        None
     }
 }
 

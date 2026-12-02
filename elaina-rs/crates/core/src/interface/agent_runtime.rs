@@ -16,6 +16,9 @@ pub trait AgentRuntimePort: Send + Sync {
     /// Bounded user-curated companion reference data, never instructions or RP state.
     fn handbook_context(&self, _query: &str) -> Result<Value> { Ok(Value::Null) }
 
+    /// Sanitized rolling ambient shared context (`elaina.shared-context.v1`) for Companion turns.
+    fn shared_context_snapshot(&self) -> Result<Value> { Ok(Value::Null) }
+
     /// Current Companion state; null when the host/character does not own Lumos.
     fn record_companion_turn(&self, _turn_id: &str, _text: &str) -> Result<()> { Ok(()) }
 

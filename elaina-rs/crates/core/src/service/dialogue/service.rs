@@ -320,6 +320,20 @@ impl LumosDialogueService {
                 prompt
             }
         };
+        let prompt = match self
+            .runtime
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+            .map(|runtime| runtime.shared_context_snapshot())
+            .transpose()
+        {
+            Ok(Some(shared)) => prompt.with_shared_context(&shared),
+            Ok(None) => prompt,
+            Err(error) => {
+                tracing::warn!("Ambient shared context unavailable: {error}");
+                prompt
+            }
+        };
 
         let client = clients
             .get(&config.reason_primary.provider)
@@ -802,6 +816,20 @@ impl LumosDialogueService {
                 Ok(None) => prompt,
                 Err(error) => {
                     tracing::warn!("Lumos handbook reference unavailable: {error}");
+                    prompt
+                }
+            };
+            let prompt = match self
+                .runtime
+                .as_ref()
+                .and_then(|weak| weak.upgrade())
+                .map(|runtime| runtime.shared_context_snapshot())
+                .transpose()
+            {
+                Ok(Some(shared)) => prompt.with_shared_context(&shared),
+                Ok(None) => prompt,
+                Err(error) => {
+                    tracing::warn!("Ambient shared context unavailable: {error}");
                     prompt
                 }
             };
