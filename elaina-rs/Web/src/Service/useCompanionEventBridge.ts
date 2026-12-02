@@ -30,10 +30,6 @@ import {
   TIMED_ROAST_TURN_CONTEXT,
   visionFollowUpPrompt,
 } from "./proactiveVisionRouting";
-import {
-  readAudioSurfaceOwner,
-  subscribeAudioSurfaceOwner,
-} from "./audioSurfaceLease";
 
 interface CompanionDialogueStreamController {
   appendBeat: (beat: CompanionBeat) => void;
@@ -199,7 +195,6 @@ export const useCompanionEventBridge = ({
   reserveSubmissionLockRef.current = reserveSubmissionLock;
   releaseSubmissionLockRef.current = releaseSubmissionLock;
   submitUserPromptRef.current = submitUserPrompt;
-  const companionOwnsAudioRef = useRef(readAudioSurfaceOwner() === "companion");
   // Incremental TTS segment tracking — segments arrive asynchronously via
   // tts_segment_synthesized events and are played sequentially through the
   // existing audio.playWav() queue.
@@ -211,26 +206,6 @@ export const useCompanionEventBridge = ({
   useEffect(() => {
     statusTextRef.current = statusText;
   }, [statusText]);
-
-  useEffect(() => subscribeAudioSurfaceOwner((owner) => {
-    const ownsAudio = owner === "companion";
-    if (companionOwnsAudioRef.current === ownsAudio) return;
-    companionOwnsAudioRef.current = ownsAudio;
-    if (ownsAudio) return;
-    const activeSpeechId = activeSpeechOperationIdRef.current;
-    if (activeSpeechId) {
-      void commandBus.cancelSpeech(
-        activeSpeechId,
-        dialogueStream.getCurrentTurnId() ?? undefined,
-      );
-    }
-    activeSpeechOperationIdRef.current = null;
-    activeSpeechIntentEpochRef.current = null;
-    incrementalRef.current = null;
-    audio.stopAudio("window_change");
-    dialogueStream.revealFullText();
-    setStatusText("ready");
-  }), [audio, dialogueStream, setStatusText]);
 
   const clearPendingVoiceFinish = () => {
     if (pendingVoiceFinishTimerRef.current) {
@@ -484,12 +459,6 @@ export const useCompanionEventBridge = ({
       sessionIdRef.current,
     );
     if (effect.phase === "ignored") return;
-    if (effect.role === "speech" && !companionOwnsAudioRef.current) {
-      if (effect.phase === "started") {
-        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
-      }
-      return;
-    }
     const currentSpeechFailure = effect.role === "speech"
       && (effect.phase === "failed" || effect.phase === "cancelled")
       && activeSpeechOperationIdRef.current === effect.operationId;

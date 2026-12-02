@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { commandBus, dispatchProtocolPayload } from "./commandBus";
-import { readAudioSurfaceOwner, subscribeAudioSurfaceOwner } from "./audioSurfaceLease";
 import { createWaitingSpeech, type WaitingSpeechLanguage } from "./waitingSpeech";
 import { isJapaneseOnlyTtsProvider, ttsServiceIdForProvider, type RuntimeConfig } from "./tts";
 import type { useCompanionAudio } from "./useCompanionAudio";
@@ -26,8 +25,7 @@ export function useCompanionWaitingSpeech(options: Options) {
     options.config.tts_primary, language, options.wardrobeIdentity,
     options.config.companion.session_id,
   ]) : "";
-  const available = () => Boolean(current.current.config && current.current.voiceEnabled
-    && readAudioSurfaceOwner() === "companion");
+  const available = () => Boolean(current.current.config && current.current.voiceEnabled);
   const canPrepare = () => available() && current.current.statusText === "ready"
     && !current.current.audio.hasActiveAudio();
 
@@ -70,11 +68,8 @@ export function useCompanionWaitingSpeech(options: Options) {
       clear: () => setBubble(null),
     });
     controller.current = speech;
-    const unsubscribe = subscribeAudioSurfaceOwner(() => {
-      if (readAudioSurfaceOwner() !== "companion") speech.cancel();
-      speech.refresh();
-    });
-    return () => { unsubscribe(); speech.dispose(); controller.current = null; };
+    speech.refresh();
+    return () => { speech.dispose(); controller.current = null; };
   }, []);
 
   useEffect(() => { controller.current?.configure(identity, language); }, [identity, language]);

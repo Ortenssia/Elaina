@@ -85,24 +85,6 @@ html, body, #root {
   scrollbar-color: var(--elaina-primary) rgba(0, 0, 0, 0.15);
 }
 
-/* Minimalist Figma/Linear scrollbar inside Stardust Workbench */
-[data-stardust-frame], [data-stardust-frame] * {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
-}
-[data-stardust-frame] ::-webkit-scrollbar-track {
-  background: transparent;
-}
-[data-stardust-frame] ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-  border-radius: 9999px;
-  box-shadow: none;
-}
-[data-stardust-frame] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
-  box-shadow: none;
-}
-
 @keyframes scaleUp {
   0% { transform: scale(0.92); opacity: 0; filter: blur(4px); }
   100% { transform: scale(1); opacity: 1; filter: blur(0); }

@@ -378,12 +378,11 @@ async function checkPreparedOpeningAudio() {
   clock.advance(1000);
   await deadline;
 
-  for (const scenario of ["cached", "superseded", "different_surface", "muted"]) {
+  for (const scenario of ["cached", "superseded", "muted"]) {
     let played = 0, synthesized = 0, finish, status;
     const hides = [];
     const { useCompanionInteractions } = loadSource({
       react: { useRef: value => ({ current: value }), useEffect() {} },
-      "./audioSurfaceLease": { readAudioSurfaceOwner: () => scenario === "different_surface" ? "stardust" : "companion" },
       "./openingAudio": { lookupOpeningAudio: async () => [{ index: 0, wav_path: "prepared.wav" }], openingVoiceText: item => item.ja },
       "../dialogues": {},
     })("src/Service/useCompanionInteractions.ts");

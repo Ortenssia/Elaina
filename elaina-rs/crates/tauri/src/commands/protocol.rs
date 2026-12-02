@@ -1,15 +1,14 @@
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
 
 use crate::ManagedAppState;
 use elaina_core::interface::{
-    AppCommand, CommandKind, CommandResult, MobileCommandEnvelope, OperationStatus, ProtocolError,
-    ProtocolErrorKind,
+    AppCommand, CommandKind, CommandResult, MobileCommandEnvelope, ProtocolError,
 };
 
 #[tauri::command]
 pub async fn dispatch_app_command(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    _window: tauri::WebviewWindow,
     state: State<'_, ManagedAppState>,
     command: AppCommand,
 ) -> Result<CommandResult, String> {
@@ -79,29 +78,7 @@ pub async fn dispatch_app_command(
     }
 
     if let Some(result) =
-        crate::quick_ask::dispatch_command(&app, &runtime, window.label(), &command).await
-    {
-        return Ok(result);
-    }
-    if let Err(error) = crate::quick_ask::preflight_save(&app, &command) {
-        return Ok(CommandResult::failed(
-            &command,
-            ProtocolError::new(
-                ProtocolErrorKind::BadRequest,
-                "stardust.quick_ask_shortcut_invalid",
-                error,
-            ),
-        ));
-    }
-
-    if let Some(result) =
         crate::commands::window::dispatch_window_command(&app, command.clone()).await
-    {
-        return Ok(result);
-    }
-
-    if let Some(result) =
-        crate::commands::stardust_files::dispatch_directory_command(&app, &command).await
     {
         return Ok(result);
     }
@@ -111,24 +88,9 @@ pub async fn dispatch_app_command(
         .dispatch_authorized(command.clone(), security_decision)
         .await
     {
-        Ok(result) => {
-            Ok(crate::commands::stardust_files::complete_export(&app, &command, result).await)
-        }
+        Ok(result) => Ok(result),
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
-
-    if crate::quick_ask::is_config_save(&command)
-        && result
-            .as_ref()
-            .is_ok_and(|result| result.ok && matches!(result.status, OperationStatus::Finished))
-    {
-        // Save is authoritative. OS failure retains the previous active chord
-        // and reports the new desired setting through the shortcut snapshot.
-        if let Err(error) = crate::quick_ask::reconcile(&app).await {
-            tracing::warn!("Quick Ask shortcut reconciliation failed: {error}");
-        }
-        let _ = app.emit("quick-ask-config-changed", ());
-    }
 
     if restore_main_window {
         if let Some(window) = app.get_webview_window("main") {

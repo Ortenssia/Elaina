@@ -103,19 +103,8 @@ fn rotate_log_if_needed(path: &std::path::Path) {
 
 #[cfg(debug_assertions)]
 mod reliability_smoke;
-mod workbench_restore;
 
 fn main() {
-    // Parse before any smoke/fixture entry point can bypass restore validation.
-    // This does not load configuration or touch the database.
-    let restore = match workbench_restore::parse(std::env::args_os().skip(1)) {
-        Ok(request) => request,
-        Err(error) => {
-            eprintln!("Workbench restore refused: {error}");
-            std::process::exit(2);
-        }
-    };
-
     #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--e5-memory-smoke") {
         std::process::exit(elaina_tauri::run_e5_memory_smoke());
@@ -132,10 +121,6 @@ fn main() {
     #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--shortcut-smoke") {
         std::process::exit(elaina_tauri::run_shortcut_smoke());
-    }
-    #[cfg(all(debug_assertions, target_os = "windows"))]
-    if std::env::args().any(|arg| arg == "--quick-ask-smoke") {
-        std::process::exit(elaina_tauri::run_quick_ask_smoke());
     }
     #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--settings-window-smoke") {
@@ -171,16 +156,8 @@ fn main() {
     }
 
     let Some(_single_instance) = single_instance::acquire() else {
-        if restore.is_some() {
-            eprintln!("Workbench restore refused: Elaina is still running or its single-instance guard could not be acquired. Close Elaina before restoring.");
-            std::process::exit(1);
-        }
         return;
     };
-
-    if let Some(request) = restore {
-        std::process::exit(workbench_restore::run(request));
-    }
 
     #[cfg(debug_assertions)]
     {

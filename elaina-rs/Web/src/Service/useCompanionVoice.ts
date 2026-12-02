@@ -1,6 +1,5 @@
 import { commandBus } from "./commandBus";
 import type { SpeechPlaybackEvent } from "./speechPlaybackLifecycle";
-import { readAudioSurfaceOwner } from "./audioSurfaceLease";
 
 interface CompanionVoiceAudio {
   beginPlaybackIntent: () => number;
@@ -26,7 +25,7 @@ export const useCompanionVoice = ({
   sessionId,
 }: UseCompanionVoiceParams) => {
   const speakText = async (text: string, moodName: string, turnId?: string, voiceLanguage?: string) => {
-    if (!voiceEnabled || readAudioSurfaceOwner() !== "companion") return false;
+    if (!voiceEnabled) return false;
 
     const intentEpoch = audio.beginPlaybackIntent();
     let speechId: string | null = null;
@@ -37,11 +36,7 @@ export const useCompanionVoice = ({
       // Rust resolves cached audio before acquiring a live model. A frontend
       // readiness barrier would force cached greetings through cold startup.
       const intentCurrent = audio.isPlaybackIntentCurrent(intentEpoch);
-      if (readAudioSurfaceOwner() !== "companion" || !intentCurrent) {
-        if (intentCurrent) {
-          audio.transitionSpeechPlayback("playback_stopped");
-          setStatusText("ready");
-        }
+      if (!intentCurrent) {
         return false;
       }
       const route = turnId

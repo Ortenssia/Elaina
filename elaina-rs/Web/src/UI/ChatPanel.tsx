@@ -12,11 +12,10 @@ interface ChatPanelProps {
   onRecallInput?: (direction: -1 | 1) => void;
   onSend: () => void;
   onDesktopVision: (withMascot: boolean) => void;
-  onOpenHistory: () => void;
 }
 
 export default function ChatPanel(props: ChatPanelProps) {
-  const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onRecallInput, onSend, onDesktopVision, onOpenHistory } = props;
+  const { panelRef, keyboardOpen, inputText, submissionLocked, mediaBusy, onInputChange, onRecallInput, onSend, onDesktopVision } = props;
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (keyboardOpen) inputRef.current?.focus({ preventScroll: true });
@@ -64,7 +63,7 @@ export default function ChatPanel(props: ChatPanelProps) {
           诉说
         </button>
       </div>
-      <div className="grid grid-cols-3 gap-2 mt-3">
+      <div className="grid grid-cols-2 gap-2 mt-3">
         <button
           className="px-2 py-1.5 text-[11px] font-semibold text-[var(--elaina-text-muted)] hover:text-white bg-[var(--elaina-bg-deep)] hover:bg-gradient-to-b hover:from-[var(--elaina-bg-surface)] hover:to-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] hover:border-indigo-400/50 disabled:opacity-50 rounded-xl transition-all font-serif hover:shadow-[0_0_8px_var(--elaina-indigo-glow)]"
           disabled={mediaBusy}
@@ -78,12 +77,6 @@ export default function ChatPanel(props: ChatPanelProps) {
           onClick={() => onDesktopVision(true)}
         >
           魔女视野
-        </button>
-        <button
-          className="px-2 py-1.5 text-[11px] font-semibold text-[#c4a8f5] hover:text-white bg-[var(--elaina-bg-deep)] hover:bg-gradient-to-b hover:from-[var(--elaina-bg-surface)] hover:to-[var(--elaina-bg-deep)] border border-[var(--elaina-border-glass)] hover:border-[#c4a8f5] hover:shadow-[0_0_12px_rgba(196,168,245,0.6)] rounded-xl transition-all font-serif"
-          onClick={onOpenHistory}
-        >
-          星屑之忆
         </button>
       </div>
     </div>

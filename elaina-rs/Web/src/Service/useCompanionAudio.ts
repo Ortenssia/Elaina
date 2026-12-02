@@ -13,20 +13,13 @@ import type {
   DialogueInterruptionKind,
   DialogueInterruptionRequest,
 } from "./commandBus";
-import {
-  readAudioSurfaceOwner,
-  readStardustAudioGrant,
-  subscribeAudioSurfaceOwner,
-  subscribeStardustAudioGrant,
-  type AudioSurfaceOwner,
-} from "./audioSurfaceLease";
 
+export type AudioSurfaceOwner = "companion";
 export type AudioPlaybackSurfaceScope = AudioSurfaceOwner | "all";
 
 export interface CompanionAudioPlaybackCallbacks {
   surface?: AudioSurfaceOwner;
   sessionId?: string;
-  stardustGrantToken?: string;
   intentEpoch?: number;
   turnId?: string;
   speechId?: string;
@@ -52,7 +45,6 @@ export const useCompanionAudio = () => {
   type PlaybackOwner = {
     surface: AudioSurfaceOwner;
     sessionId?: string;
-    stardustGrantToken?: string;
     intentEpoch: number;
     turnId?: string;
     speechId?: string;
@@ -75,29 +67,15 @@ export const useCompanionAudio = () => {
     transitionSpeechPlaybackPhase,
     "idle",
   );
-  const surfaceOwnerRef = useRef(readAudioSurfaceOwner());
   const intentEpochRef = useRef<Record<AudioSurfaceOwner, number>>({
     companion: 0,
-    stardust: 0,
   });
   const expectedSpeechRef = useRef<{ speechId: string; intentEpoch: number } | null>(null);
 
   const ownsPlaybackEntry = useCallback(
     (callbacks: CompanionAudioPlaybackCallbacks) => {
       const surface = callbacks.surface ?? "companion";
-      if (
-        surfaceOwnerRef.current !== surface
-        || readAudioSurfaceOwner() !== surface
-        || callbacks.intentEpoch !== intentEpochRef.current[surface]
-      ) {
-        return false;
-      }
-      if (surface !== "stardust") return true;
-      const grant = readStardustAudioGrant();
-      return grant !== null
-        && grant.token === callbacks.stardustGrantToken
-        && grant.sessionId === callbacks.sessionId
-        && grant.turnId === callbacks.turnId;
+      return callbacks.intentEpoch === intentEpochRef.current[surface];
     },
     [],
   );
@@ -127,7 +105,6 @@ export const useCompanionAudio = () => {
     const playbackOwner = {
       surface: playbackSurface,
       sessionId: next.callbacks.sessionId,
-      stardustGrantToken: next.callbacks.stardustGrantToken,
       intentEpoch: next.callbacks.intentEpoch!,
       turnId: next.callbacks.turnId,
       speechId: next.callbacks.speechId,
@@ -209,7 +186,6 @@ export const useCompanionAudio = () => {
   ) => {
     if (scope === "all") {
       intentEpochRef.current.companion += 1;
-      intentEpochRef.current.stardust += 1;
     } else {
       intentEpochRef.current[scope] += 1;
     }
@@ -257,9 +233,7 @@ export const useCompanionAudio = () => {
       speechOwnerRef.current = null;
     }
     if (activeAudioRef.current === null) processQueue();
-    return scope === "all"
-      ? Math.max(intentEpochRef.current.companion, intentEpochRef.current.stardust)
-      : intentEpochRef.current[scope];
+    return intentEpochRef.current.companion;
   }, [mouthSignal, processQueue, transitionSpeechPlayback]);
 
   const beginPlaybackIntent = useCallback(
@@ -283,7 +257,6 @@ export const useCompanionAudio = () => {
     if (
       !/^[A-Za-z0-9._:-]{1,128}$/.test(speechId)
       || intentEpochRef.current.companion !== intentEpoch
-      || readAudioSurfaceOwner() !== "companion"
     ) {
       return false;
     }
@@ -339,7 +312,7 @@ export const useCompanionAudio = () => {
   ): boolean => {
     // Never let an acknowledgement join the queue behind a real reply.
     if (activeAudioRef.current || queueAdvanceTimerRef.current !== null
-      || queueRef.current.length || readAudioSurfaceOwner() !== "companion") return false;
+      || queueRef.current.length) return false;
     playWav(wavPath, { ...callbacks, surface: "companion", waitingCue: true, pauseAfterMs: 0 });
     return activePlaybackRef.current?.waitingCue === true;
   }, [playWav]);
@@ -370,35 +343,6 @@ export const useCompanionAudio = () => {
     },
     [],
   );
-
-  useEffect(() => subscribeAudioSurfaceOwner((owner) => {
-    const previousOwner = surfaceOwnerRef.current;
-    surfaceOwnerRef.current = owner;
-    if (previousOwner !== owner) stopAudio("window_change", previousOwner);
-  }), [processQueue, stopAudio]);
-
-  useEffect(() => subscribeStardustAudioGrant(() => {
-    const active = activePlaybackRef.current ?? speechOwnerRef.current;
-    if (active?.surface === "stardust") {
-      const callbacks: CompanionAudioPlaybackCallbacks = {
-        surface: active.surface,
-        sessionId: active.sessionId,
-        stardustGrantToken: active.stardustGrantToken,
-        turnId: active.turnId,
-        intentEpoch: active.intentEpoch,
-      };
-      if (!ownsPlaybackEntry(callbacks)) {
-        stopAudio("window_change", "stardust");
-        return;
-      }
-    }
-    if (queueRef.current.some((entry) => (
-      (entry.callbacks.surface ?? "companion") === "stardust"
-      && !ownsPlaybackEntry(entry.callbacks)
-    ))) {
-      stopAudio("window_change", "stardust");
-    }
-  }), [ownsPlaybackEntry, stopAudio]);
 
   useEffect(() => () => { stopAudio("unmount", "all"); }, [stopAudio]);
 

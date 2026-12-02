@@ -15,15 +15,8 @@ export interface MemoryJobsSnapshot {
 
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { ProviderConfig, StardustConfig, ConversationDirectorSettings, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
-import type { StardustMcpServer, StardustMcpServerDraft } from "./stardustMcpTypes";
-import type { StardustBackupReport, StardustBackupStatus } from "./stardustBackupTypes";
+import type { ProviderConfig, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
 import type { GlobalShortcutSnapshot } from "./globalShortcutTypes";
-import type { StardustAssistantPreset, StardustAssistantToolGrant, StardustChatAccepted, StardustChatModelRoute, StardustChatPurpose, StardustChatSearchHit, StardustChatSendRequest, StardustChatSettings, StardustChatToolDecision, StardustChatToolInfo, StardustChatTopic, StardustChatTopicSummary } from "./stardustChatTypes";
-import type { StardustKnowledgeRecord, StardustKnowledgeSearch, StardustKnowledgeSummary, StardustResourceContent, StardustResourceRecord, StardustResourceRef, StardustResourceSummary } from "./stardustResourceTypes";
-import type { StardustDrawingImage, StardustDrawingJob, StardustDrawingRequest } from "./stardustDrawingTypes";
-import type { StardustAssistantCatalog, StardustDrawingWorkspaceCatalog, StardustChatExportFormat, StardustExportData, StardustSaveResult } from "./stardustWorkspaceTypes";
-import type { HubInboxItem, HubMergeReport, HubRun, HubRunEvent, HubTaskDetail, HubTaskDraft, HubTaskOverview, HubWorker, HubWorkerChoice, HubWorkerManifest } from "./stardustHubTypes";
 import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
@@ -179,10 +172,6 @@ export interface DialogueTurnContext {
   origin: "direct" | "timed_roast" | "idle_greeting" | "life_intent" | "vision";
   proactive_kind?: string;
   tool_policy?: DialogueTurnToolPolicy;
-  conversation?: {
-    sessionId: string;
-    alternativeOfTurnId?: string;
-  };
 }
 
 export interface DialogueTextOptions {
@@ -195,78 +184,6 @@ export interface DialogueTextOptions {
 export type DialogueTextDraftOptions = Omit<DialogueTextOptions, "sessionId"> & {
   sessionId?: string;
 };
-
-export interface ConversationBeat {
-  schemaId: string;
-  sequence: number;
-  narrationZh: string;
-  speechZh: string;
-  speech: string;
-  speechLanguage: string;
-  emotion: string;
-  motion: string;
-  pauseAfterMs: number;
-  finalBeat: boolean;
-}
-
-export interface ConversationAlternativeState {
-  id: string;
-  turnId: string;
-  userInput: string;
-  beats: ConversationBeat[];
-  selected: boolean;
-  createdAt: string;
-}
-
-export interface ConversationBranchState {
-  id: string;
-  parentBranchId?: string | null;
-  forkTurnId?: string | null;
-  selectedAlternativeIds: string[];
-  createdAt: string;
-}
-
-export interface ConversationImportedCharacterCardState {
-  id: string;
-  name: string;
-  description: string;
-  personality: string;
-  scenario: string;
-  firstMessage: string;
-  alternateGreetings: string[];
-  styleExamples: Array<{
-    id: string;
-    tags: string[];
-    user: string;
-    character: string;
-    reviewed: boolean;
-  }>;
-  worldBook: Array<{
-    key: string;
-    secondaryKeys: string[];
-    content: string;
-    priority: number;
-    enabled: boolean;
-  }>;
-  systemPrompt: string;
-  postHistoryInstructions: string;
-  promptInstructionsReviewed: boolean;
-  quarantinedFields: string[];
-  reviewed: boolean;
-}
-
-export interface ConversationSessionState {
-  id: string;
-  director: ConversationDirectorSettings;
-  scene: Record<string, unknown>;
-  activeCharacterId: string;
-  activeBranchId: string;
-  branches: ConversationBranchState[];
-  alternatives: ConversationAlternativeState[];
-  importedCards: ConversationImportedCharacterCardState[];
-  lastPromptTrace?: Record<string, unknown> | null;
-  updatedAt?: string;
-}
 
 export interface DialogueCommandHandle {
   correlationId: string;
@@ -1141,10 +1058,6 @@ const dialogueTextPayload = (text: string, options: DialogueTextOptions) => {
   if (audioContext) payload.audio_context = audioContext;
   payload.session_id = sessionId;
   if (options.turnContext) payload.turn_context = options.turnContext;
-  if (options.turnContext?.conversation) {
-    payload.owner = "stardust";
-    payload.subsystem = "conversation";
-  }
   if (visionContext) payload.vision_context = visionContext;
   return payload;
 };
@@ -1159,7 +1072,7 @@ const startDialogueTextDispatch = (
     protocol_version: "elaina.backend.v1.0",
     id: newClientProtocolId("cmd"),
     source: "ui.frontend",
-    target: options.turnContext?.conversation ? "engine.stardust.conversation" : "engine.dialogue",
+    target: "engine.dialogue",
     kind: "dialogue_send_text",
     correlation_id: correlationId,
     payload: dialogueTextPayload(text, options),
@@ -1211,21 +1124,6 @@ const startSpeechSynthesisDispatch = (
 
 const dispatchDialogueText = (text: string, options: DialogueTextOptions) =>
   startDialogueTextDispatch(text, options).completion;
-
-const completeStardustSave = (result: StardustSaveResult | { status: "unsupported"; data: StardustExportData }, sourceId: string, expectedRevision?: number): StardustSaveResult => {
-  if ((result.status === "saved" && result.path) || result.status === "cancelled" || result.status === "downloaded") return result as StardustSaveResult;
-  if (result.status !== "unsupported" || !result.data) throw new Error("导出适配器未返回有效的保存结果。");
-  const data = result.data;
-  if (data.sourceId !== sourceId || (expectedRevision !== undefined && data.sourceRevision !== expectedRevision)) throw new Error("导出来源或版本不匹配，请重新读取记录。");
-  if (!data.filename || /[\\/\u0000-\u001f]/.test(data.filename) || data.base64.length > 48 * 1024 * 1024) throw new Error("导出文件数据无效或超过大小限制。");
-  const raw = atob(data.base64), bytes = Uint8Array.from(raw, (value) => value.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: data.mimeType }));
-  const link = document.createElement("a");
-  link.href = url; link.download = data.filename;
-  document.body.appendChild(link); link.click(); link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return { status: "downloaded", filename: data.filename };
-};
 
 export const commandBus = {
   quitApp: () =>
@@ -1297,28 +1195,8 @@ export const commandBus = {
       config,
     }).then(() => undefined),
 
-  saveStardustConfig: (stardust: StardustConfig, expectedStardust?: StardustConfig) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "save_stardust_config",
-      stardust,
-      ...(expectedStardust === undefined ? {} : { expected_stardust: expectedStardust }),
-    }).then(() => undefined),
-
-  getStardustBackupStatus: () =>
-    dispatchProtocolPayload<StardustBackupStatus>("runtime.elaina", "settings_read", { scope: "stardust_backup_status" }),
-
   getGlobalShortcuts: () =>
     dispatchProtocolPayload<GlobalShortcutSnapshot>("runtime.elaina", "settings_read", { scope: "global_shortcuts" }),
-
-  handoffStardustQuickAsk: (topicId: string, assistantId: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_quick_ask_handoff", topic_id: topicId, assistant_id: assistantId }).then(() => undefined),
-  readyStardustChatHandoff: () =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_chat_handoff_ready" }).then(() => undefined),
-  acknowledgeStardustChatHandoff: (requestId: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", { action: "stardust_chat_handoff_ack", request_id: requestId }).then(() => undefined),
-
-  createStardustBackup: (directory: string) =>
-    dispatchProtocolPayload<StardustBackupReport>("runtime.elaina", "settings_write", { action: "stardust_backup_create", directory }),
 
   upsertProviderConfig: (providerId: string, provider: ProviderConfig, expectedProvider: ProviderConfig | null) =>
     dispatchProtocolPayload<{ success: boolean; providers: Record<string, ProviderConfig> }>(
@@ -1329,244 +1207,6 @@ export const commandBus = {
         expected_provider: expectedProvider,
       },
     ),
-
-  getStardustChatTopics: (purpose?: StardustChatPurpose) =>
-    dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_read", {
-      scope: "stardust_chat_topics", ...(purpose === undefined ? {} : { purpose }),
-    }),
-
-  /** Messages of every topic containing each whitespace-separated term, newest first. */
-  searchStardustChat: (query: string) =>
-    dispatchProtocolPayload<StardustChatSearchHit[]>("runtime.elaina", "settings_read", {
-      scope: "stardust_chat_search", query,
-    }),
-
-  getStardustChatTopic: (topicId: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_read", {
-      scope: "stardust_chat_topic", topic_id: topicId,
-    }),
-
-  getStardustAssistants: () => dispatchProtocolPayload<StardustAssistantCatalog>("runtime.elaina", "settings_read", { scope: "stardust_assistants" }),
-  saveStardustAssistants: (catalog: StardustAssistantCatalog, expectedRevision: number) => dispatchProtocolPayload<StardustAssistantCatalog>("runtime.elaina", "settings_write", { action: "stardust_assistants_save", catalog, expected_revision: expectedRevision }),
-  getStardustDrawingWorkspaces: () => dispatchProtocolPayload<StardustDrawingWorkspaceCatalog>("runtime.elaina", "settings_read", { scope: "stardust_drawing_workspaces" }),
-  saveStardustDrawingWorkspaces: (catalog: StardustDrawingWorkspaceCatalog, expectedRevision: number) => dispatchProtocolPayload<StardustDrawingWorkspaceCatalog>("runtime.elaina", "settings_write", { action: "stardust_drawing_workspaces_save", catalog, expected_revision: expectedRevision }),
-  pickStardustOutputDirectory: async (initialDirectory?: string) => {
-    const result = await dispatchProtocolPayload<{ status: "selected" | "cancelled" | "unsupported"; path?: string }>("runtime.elaina", "settings_write", { action: "stardust_choose_output_directory", ...(initialDirectory ? { initial_directory: initialDirectory } : {}) });
-    if (result.status === "cancelled") return null;
-    if (result.status !== "selected" || !result.path) throw new Error("当前环境无法选择文件夹；请手动输入保存目录，或使用浏览器下载位置。");
-    return result.path;
-  },
-  exportStardustChatTopic: (topicId: string, format: StardustChatExportFormat, expectedRevision?: number) => dispatchProtocolPayload<StardustSaveResult | { status: "unsupported"; data: StardustExportData }>("runtime.elaina", "settings_write", { action: "stardust_chat_export", topic_id: topicId, format, save_as: true, ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }).then((result) => completeStardustSave(result, topicId, expectedRevision)),
-  exportStardustDrawingImage: (jobId: string, workspaceId?: string, expectedRevision?: number) => dispatchProtocolPayload<StardustSaveResult | { status: "unsupported"; data: StardustExportData }>("runtime.elaina", "settings_write", { action: "stardust_drawing_export_original", job_id: jobId, save_as: true, ...(workspaceId === undefined ? {} : { workspace_id: workspaceId }), ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }).then((result) => completeStardustSave(result, jobId, expectedRevision)),
-
-  createStardustChatTopic: (purpose: StardustChatPurpose, title: string, settings?: StardustChatSettings, assistantId?: string, assistantRevision?: number) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_create", purpose, title,
-      ...(settings === undefined ? {} : { settings }),
-      ...(assistantId === undefined ? {} : { assistant_id: assistantId }),
-      ...(assistantRevision === undefined ? {} : { assistant_revision: assistantRevision }),
-    }),
-
-  renameStardustChatTopic: (topicId: string, title: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_rename", topic_id: topicId, title,
-    }),
-
-  deleteStardustChatTopic: (topicId: string) =>
-    dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_delete", topic_id: topicId,
-    }),
-
-  // Topic list state: none of these changes the topic revision.
-  pinStardustChatTopic: (topicId: string, pinned: boolean) =>
-    dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_pin", topic_id: topicId, pinned,
-    }),
-
-  /** `topicIds` must be exactly the assistant's pinned topics, in their new order. */
-  reorderStardustChatTopics: (assistantId: string, purpose: StardustChatPurpose, topicIds: string[]) =>
-    dispatchProtocolPayload<StardustChatTopicSummary[]>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_reorder", assistant_id: assistantId, purpose, topic_ids: topicIds,
-    }),
-
-  openStardustChatTopic: (topicId: string) =>
-    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_open", topic_id: topicId,
-    }),
-
-  saveStardustChatDraft: (topicId: string, draft: string) =>
-    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_draft", topic_id: topicId, draft,
-    }),
-
-  sendStardustChat: (request: StardustChatSendRequest) =>
-    dispatchProtocolPayload<StardustChatAccepted>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_send", topic_id: request.topicId,
-      input: request.input, models: request.models,
-      ...(request.parentResponseId === undefined ? {} : { parent_response_id: request.parentResponseId }),
-      ...(request.editExchangeId === undefined ? {} : { edit_exchange_id: request.editExchangeId }),
-      ...(request.languages === undefined ? {} : { languages: request.languages }),
-      ...(request.attachmentRefs === undefined ? {} : { attachment_refs: request.attachmentRefs }),
-      ...(request.noteRefs === undefined ? {} : { note_refs: request.noteRefs }),
-      ...(request.knowledgeBaseRefs === undefined ? {} : { knowledge_base_refs: request.knowledgeBaseRefs }),
-      ...(request.tools === undefined ? {} : { tools: request.tools }),
-    }),
-
-  selectStardustChatResponse: (topicId: string, exchangeId: string, responseId: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_select_response", topic_id: topicId,
-      exchange_id: exchangeId, response_id: responseId,
-    }),
-
-  // Message tree: each makes the touched node part of the active path.
-  regenerateStardustChat: (topicId: string, exchangeId: string, route: StardustChatModelRoute) =>
-    dispatchProtocolPayload<StardustChatAccepted>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_regenerate", topic_id: topicId, exchange_id: exchangeId, route,
-    }),
-
-  selectStardustChatBranch: (topicId: string, exchangeId: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_select_branch", topic_id: topicId, exchange_id: exchangeId,
-    }),
-
-  /** Deletes an exchange or a response with everything that continues it. */
-  deleteStardustChatMessage: (topicId: string, messageId: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_delete_message", topic_id: topicId, message_id: messageId,
-    }),
-
-  /** The tools chat answers may call: built-in, Coding Hub, plugin and MCP tools. */
-  getStardustChatToolCatalog: () =>
-    dispatchProtocolPayload<StardustChatToolInfo[]>("runtime.elaina", "settings_read", { scope: "stardust_chat_tool_catalog" }),
-
-  /** Assistant presets whose tools are all available. */
-  getStardustAssistantPresets: () =>
-    dispatchProtocolPayload<StardustAssistantPreset[]>("runtime.elaina", "settings_read", { scope: "stardust_assistant_presets" }),
-
-  /** Answers a tool call that waits for approval. */
-  decideStardustChatTool: (topicId: string, responseId: string, toolId: string, decision: StardustChatToolDecision) =>
-    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_tool_decision", topic_id: topicId, response_id: responseId, tool_id: toolId, decision,
-    }),
-
-  /** The tools an assistant's answers may always call. */
-  getStardustAssistantToolGrants: (assistantId: string) =>
-    dispatchProtocolPayload<StardustAssistantToolGrant[]>("runtime.elaina", "settings_read", {
-      scope: "stardust_assistant_tool_grants", assistant_id: assistantId,
-    }),
-
-  /** MCP servers with their live status. */
-  getStardustMcpServers: () =>
-    dispatchProtocolPayload<StardustMcpServer[]>("runtime.elaina", "settings_read", { scope: "stardust_mcp_servers" }),
-
-  createStardustMcpServer: (id: string, server: StardustMcpServerDraft) =>
-    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", { action: "stardust_mcp_server_create", id, server }),
-
-  saveStardustMcpServer: (id: string, expectedRevision: number, server: StardustMcpServerDraft) =>
-    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", {
-      action: "stardust_mcp_server_save", id, expected_revision: expectedRevision, server,
-    }),
-
-  deleteStardustMcpServer: (id: string, expectedRevision: number) =>
-    dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", {
-      action: "stardust_mcp_server_delete", id, expected_revision: expectedRevision,
-    }),
-
-  /** Reconnects a server and lists its tools again. */
-  refreshStardustMcpServer: (id: string) =>
-    dispatchProtocolPayload<StardustMcpServer>("runtime.elaina", "settings_write", { action: "stardust_mcp_server_refresh", id }),
-
-  /** Withdraws a grant; the tool's next call asks again. Returns the remaining grants. */
-  revokeStardustAssistantTool: (assistantId: string, tool: string) =>
-    dispatchProtocolPayload<StardustAssistantToolGrant[]>("runtime.elaina", "settings_write", {
-      action: "stardust_assistant_tool_revoke", assistant_id: assistantId, tool,
-    }),
-
-  cancelStardustChat: (topicId: string, exchangeId: string, responseId?: string) =>
-    dispatchProtocolPayload<StardustChatTopic>("runtime.elaina", "settings_write", {
-      action: "stardust_chat_cancel", topic_id: topicId, exchange_id: exchangeId,
-      ...(responseId === undefined ? {} : { response_id: responseId }),
-    }),
-
-  getStardustResources: () =>
-    dispatchProtocolPayload<StardustResourceSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_resources" }),
-  getStardustResource: (resourceId: string) =>
-    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_read", { scope: "stardust_resource", resource_id: resourceId }),
-  getStardustResourceContent: (resourceId: string, revision?: number, includeOriginal = false) =>
-    dispatchProtocolPayload<StardustResourceContent>("runtime.elaina", "settings_read", {
-      scope: "stardust_resource_content", resource_id: resourceId,
-      ...(revision === undefined ? {} : { revision }), ...(includeOriginal ? { include_original: true } : {}),
-    }),
-  importStardustResource: (displayName: string, fileBase64: string, mimeType?: string) =>
-    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
-      action: "stardust_resource_import", display_name: displayName, file_base64: fileBase64,
-      ...(mimeType === undefined ? {} : { mime_type: mimeType }),
-    }),
-  createStardustNote: (title: string, text: string) =>
-    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", { action: "stardust_resource_note_create", title, text }),
-  saveStardustNote: (resourceId: string, expectedRevision: number, title: string, text: string) =>
-    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
-      action: "stardust_resource_note_save", resource_id: resourceId, expected_revision: expectedRevision, title, text,
-    }),
-  deleteStardustResource: (resourceId: string, expectedRevision: number) =>
-    dispatchProtocolPayload<StardustResourceRecord>("runtime.elaina", "settings_write", {
-      action: "stardust_resource_delete", resource_id: resourceId, expected_revision: expectedRevision,
-    }),
-  getStardustKnowledgeBases: () =>
-    dispatchProtocolPayload<StardustKnowledgeSummary[]>("runtime.elaina", "settings_read", { scope: "stardust_knowledgebases" }),
-  getStardustKnowledgeBase: (knowledgeBaseId: string) =>
-    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_read", { scope: "stardust_knowledgebase", knowledge_base_id: knowledgeBaseId }),
-  createStardustKnowledgeBase: (name: string, members: StardustResourceRef[]) =>
-    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", { action: "stardust_knowledge_create", name, members }),
-  updateStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number, name: string, members: StardustResourceRef[]) =>
-    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", {
-      action: "stardust_knowledge_update", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, name, members,
-    }),
-  deleteStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number) =>
-    dispatchProtocolPayload<StardustKnowledgeRecord>("runtime.elaina", "settings_write", {
-      action: "stardust_knowledge_delete", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision,
-    }),
-  searchStardustKnowledgeBase: (knowledgeBaseId: string, expectedRevision: number, query: string, limit = 6) =>
-    dispatchProtocolPayload<StardustKnowledgeSearch>("runtime.elaina", "settings_read", {
-      scope: "stardust_knowledge_search", knowledge_base_id: knowledgeBaseId, expected_revision: expectedRevision, query, limit,
-    }),
-  /** The semantic index status; unchecked here, parsed by its reader. */
-  getStardustKnowledgeIndex: () =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_read", { scope: "stardust_knowledge_index" }),
-  retryStardustKnowledgeIndex: () =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", { action: "stardust_knowledge_index_retry" }),
-
-  getStardustDrawingJobs: () => dispatchProtocolPayload<StardustDrawingJob[]>("runtime.elaina", "settings_read", { scope: "stardust_drawing_jobs" }),
-  getStardustHubTasks: () => dispatchProtocolPayload<HubTaskOverview[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_tasks" }),
-  getStardustHubTask: (taskId: string) => dispatchProtocolPayload<HubTaskDetail>("runtime.elaina", "settings_read", { scope: "stardust_hub_task", task_id: taskId }),
-  getStardustHubRunEvents: (runId: string, afterSeq = 0, limit = 500) => dispatchProtocolPayload<HubRunEvent[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_run_events", run_id: runId, after_seq: afterSeq, limit }),
-  getStardustHubInbox: () => dispatchProtocolPayload<HubInboxItem[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_inbox" }),
-  getStardustHubWorkers: () => dispatchProtocolPayload<HubWorker[]>("runtime.elaina", "settings_read", { scope: "stardust_hub_workers" }),
-  createStardustHubTask: (task: HubTaskDraft) => dispatchProtocolPayload<HubTaskOverview>("runtime.elaina", "settings_write", { action: "stardust_hub_task_create", task }),
-  startStardustHubRun: (taskId: string, pluginId: string, resumeOf: string | null) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_start", task_id: taskId, plugin_id: pluginId, resume_of: resumeOf }),
-  cancelStardustHubRun: (runId: string, expectedRevision: number) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_cancel", run_id: runId, expected_revision: expectedRevision }),
-  promptStardustHubRun: (runId: string, expectedRevision: number, text: string) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_prompt", run_id: runId, expected_revision: expectedRevision, text }),
-  checkStardustHubRun: (runId: string) => dispatchProtocolPayload<HubRun>("runtime.elaina", "settings_write", { action: "stardust_hub_run_check", run_id: runId }),
-  answerStardustHubInbox: (itemId: string, expectedRevision: number, optionId: string) => dispatchProtocolPayload<HubInboxItem>("runtime.elaina", "settings_write", { action: "stardust_hub_inbox_answer", item_id: itemId, expected_revision: expectedRevision, answer: { optionId, text: null } }),
-  mergeStardustHubTask: (taskId: string, expectedRevision: number, runId: string) => dispatchProtocolPayload<HubMergeReport>("runtime.elaina", "settings_write", { action: "stardust_hub_task_merge", task_id: taskId, expected_revision: expectedRevision, run_id: runId }),
-  discardStardustHubTask: (taskId: string, expectedRevision: number) => dispatchProtocolPayload<HubTaskOverview>("runtime.elaina", "settings_write", { action: "stardust_hub_task_discard", task_id: taskId, expected_revision: expectedRevision }),
-  deleteStardustHubTask: (taskId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "stardust_hub_task_delete", task_id: taskId, expected_revision: expectedRevision }),
-  saveStardustHubWorker: (pluginId: string, expectedRevision: number | null, choice: HubWorkerChoice) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_save", plugin_id: pluginId, expected_revision: expectedRevision, choice }),
-  saveStardustHubCustomWorker: (pluginId: string, expectedRevision: number | null, custom: { name: string; manifest: HubWorkerManifest }, choice: HubWorkerChoice) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_custom_save", plugin_id: pluginId, expected_revision: expectedRevision, custom, choice }),
-  deleteStardustHubWorker: (pluginId: string, expectedRevision: number) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_delete", plugin_id: pluginId, expected_revision: expectedRevision }),
-  installStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_install", plugin_id: pluginId }),
-  uninstallStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_uninstall", plugin_id: pluginId }),
-  probeStardustHubWorker: (pluginId: string) => dispatchProtocolPayload<HubWorker>("runtime.elaina", "settings_write", { action: "stardust_hub_worker_probe", plugin_id: pluginId }),
-
-  getStardustDrawingJob: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_read", { scope: "stardust_drawing_job", job_id: jobId }),
-  getStardustDrawingImage: (jobId: string) => dispatchProtocolPayload<StardustDrawingImage>("runtime.elaina", "settings_read", { scope: "stardust_drawing_image", job_id: jobId }),
-  startStardustDrawing: (request: StardustDrawingRequest) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", {
-    action: "stardust_drawing_start", prompt: request.prompt, route: request.route, options: request.options,
-    ...(request.workspaceId === undefined ? {} : { workspace_id: request.workspaceId }),
-    ...(request.workspaceRevision === undefined ? {} : { workspace_revision: request.workspaceRevision }),
-  }),
-  cancelStardustDrawing: (jobId: string) => dispatchProtocolPayload<StardustDrawingJob>("runtime.elaina", "settings_write", { action: "stardust_drawing_cancel", job_id: jobId }),
-  deleteStardustDrawing: (jobId: string) => dispatchProtocolPayload<{ success: boolean; deleted: boolean }>("runtime.elaina", "settings_write", { action: "stardust_drawing_delete", job_id: jobId }),
 
   // ── Model catalog (shared by Providers and Models surfaces) ────
 
@@ -1836,14 +1476,6 @@ export const commandBus = {
       "turn",
     ),
 
-  interruptConversation: (sessionId: string, request: DialogueInterruptionRequest) =>
-    dispatchProtocolPayload<DialogueInterruptionResult>(
-      "engine.stardust.conversation",
-      "dialogue_interrupt",
-      { ...request, session_id: sessionId, owner: "stardust", subsystem: "conversation" },
-      "turn",
-    ),
-
   transcribeSpeech: (audio: number[]) =>
     dispatchProtocolCommand("engine.multimodal", "speech_transcribe", { audio }, "task").then(
       () => undefined,
@@ -1853,61 +1485,6 @@ export const commandBus = {
     dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
       scope: "dialogue_history",
       limit,
-    }),
-
-  getConversationSession: (sessionId: string) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_read", {
-      scope: "conversation_session",
-      session_id: sessionId,
-    }),
-
-  importConversationCharacterCard: (sessionId: string, card: unknown) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
-      action: "conversation_import_character_card",
-      session_id: sessionId,
-      card,
-    }),
-
-  importConversationCharacterCardFile: (sessionId: string, fileBase64: string) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
-      action: "conversation_import_character_card",
-      session_id: sessionId,
-      file_base64: fileBase64,
-    }),
-
-  reviewConversationCharacterCard: (
-    sessionId: string,
-    cardId: string,
-    approved: boolean,
-    promptInstructionsReviewed?: boolean,
-    expectedPrompts?: { systemPrompt: string; postHistoryInstructions: string },
-  ) => {
-    if (promptInstructionsReviewed === true && (
-      typeof expectedPrompts?.systemPrompt !== "string"
-      || typeof expectedPrompts?.postHistoryInstructions !== "string"
-    )) {
-      throw new Error("Card prompt approval requires the previewed prompt snapshot");
-    }
-    return dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
-      action: "conversation_review_character_card",
-      session_id: sessionId,
-      card_id: cardId,
-      approved,
-      ...(promptInstructionsReviewed === undefined ? {} : {
-        prompt_instructions_reviewed: promptInstructionsReviewed,
-      }),
-      ...(promptInstructionsReviewed === true ? {
-        expected_system_prompt: expectedPrompts!.systemPrompt,
-        expected_post_history_instructions: expectedPrompts!.postHistoryInstructions,
-      } : {}),
-    });
-  },
-
-  selectConversationAlternative: (sessionId: string, alternativeId: string) =>
-    dispatchProtocolPayload<ConversationSessionState>("runtime.elaina", "settings_write", {
-      action: "conversation_select_alternative",
-      session_id: sessionId,
-      alternative_id: alternativeId,
     }),
 
   listTasks: () =>
@@ -2072,35 +1649,10 @@ export const commandBus = {
       target,
     }).then(() => undefined),
 
-  sendCustomAgentMessage: (request: CustomAgentRequest) => {
-    const hasConversation = request.conversation_id !== undefined;
-    const hasParticipant = request.participant_id !== undefined;
-    if (hasConversation !== hasParticipant) {
-      throw new Error("Custom agent room scope requires both conversation_id and participant_id");
-    }
-    if (!hasConversation) {
-      return dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
-        ...request,
-      });
-    }
-    const sessionId = request.conversation_id;
-    const participantId = request.participant_id;
-    if (
-      typeof sessionId !== "string"
-      || !/^[A-Za-z0-9._:-]{1,128}$/.test(sessionId)
-      || typeof participantId !== "string"
-      || !/^[A-Za-z0-9._:-]{1,128}$/.test(participantId)
-    ) {
-      throw new Error("Custom agent room scope requires canonical conversation_id and participant_id");
-    }
-    return dispatchProtocolPayload<string>("engine.stardust.conversation", "dialogue_custom_agent", {
+  sendCustomAgentMessage: (request: CustomAgentRequest) =>
+    dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
       ...request,
-      session_id: sessionId,
-      owner: "stardust",
-      subsystem: "conversation",
-      turn_context: { origin: "direct", conversation: { sessionId } },
-    }, "turn");
-  },
+    }),
 
   startSpeechSynthesisTracked: (
     text: string,

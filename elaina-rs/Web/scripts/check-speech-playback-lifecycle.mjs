@@ -58,27 +58,9 @@ import { patchProviderScopedModelRoute } from "../src/Service/settings/modelRout
 import { applyObjectRuntimeEvent, createObjectRuntimeState } from "../src/Service/objectRuntimeState.ts";
 import { parseCompanionBeatEvent } from "../src/Service/companionBeatEvents.ts";
 import { lifeMoodLabel, lifeEnergyLabel } from "../src/Service/lifeState.ts";
-import { matchStardustBeatEvent, parseConversationBeatEvent } from "../src/Service/conversationBeatEvents.ts";
-import { takeStardustAudioSegment } from "../src/Service/stardustAudioEvents.ts";
-import {
-  canonicalStardustAlternatives,
-  DEFAULT_STARDUST_SESSION_ID,
-} from "../src/Service/conversationSession.ts";
-import { parseAudioSurfaceLeaseValue } from "../src/Service/audioSurfaceLease.ts";
 
 const run = (...events) =>
   events.reduce(transitionSpeechPlaybackPhase, "idle");
-
-assert.equal(parseAudioSurfaceLeaseValue(null), "companion");
-assert.equal(parseAudioSurfaceLeaseValue("companion:1000", 1000), "companion");
-assert.equal(parseAudioSurfaceLeaseValue("stardust:invalid"), "companion");
-assert.equal(parseAudioSurfaceLeaseValue("stardust:0123456789abcdef:1000:16000", 1000), "stardust");
-assert.equal(parseAudioSurfaceLeaseValue("stardust:0123456789abcdef:0:15000", 15000), "companion");
-assert.equal(
-  parseAudioSurfaceLeaseValue("stardust:0123456789abcdef:999999:1014999", 1000),
-  "companion",
-  "an implausibly far-future lease must fail closed after wall-clock rollback",
-);
 
 assert.equal(
   run(
@@ -154,94 +136,6 @@ assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 1, "first"), ["fir
 assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 2, "duplicate"), []);
 assert.deepEqual(enqueueOrderedSpeechSegment(orderedSegments, 3, "third"), ["third"]);
 
-const conversationSpeechRoute = {
-  sessionId: "stardust.default",
-  turnId: "turn-conversation-audio",
-  speechId: "speech-conversation-audio",
-};
-const conversationSegmentEvent = (sequence, id = `evt-conversation-audio-${sequence}`) => ({
-  id,
-  source: "engine.multimodal",
-  status: "delta",
-  correlation_id: conversationSpeechRoute.speechId,
-  payload: {
-    event: "tts_segment_synthesized",
-    session_id: conversationSpeechRoute.sessionId,
-    surface_mode: "stardust", owner: "stardust", subsystem: "conversation",
-    turn_id: conversationSpeechRoute.turnId,
-    speech_id: conversationSpeechRoute.speechId,
-    sequence,
-    pause_after_ms: 120,
-    wav_path: `segment-${sequence}.wav`,
-  },
-});
-const conversationPlayedEventIds = new Set();
-const conversationOrderedSegments = createOrderedSpeechSegmentState();
-const secondConversationSegment = takeStardustAudioSegment(
-  conversationSegmentEvent(2),
-  conversationSpeechRoute,
-  conversationPlayedEventIds,
-);
-assert.ok(secondConversationSegment);
-assert.deepEqual(
-  enqueueOrderedSpeechSegment(conversationOrderedSegments, secondConversationSegment.sequence, secondConversationSegment),
-  [],
-);
-const firstConversationSegment = takeStardustAudioSegment(
-  conversationSegmentEvent(1),
-  conversationSpeechRoute,
-  conversationPlayedEventIds,
-);
-assert.ok(firstConversationSegment);
-assert.deepEqual(
-  enqueueOrderedSpeechSegment(conversationOrderedSegments, firstConversationSegment.sequence, firstConversationSegment)
-    .map((segment) => segment.wavPath),
-  ["segment-1.wav", "segment-2.wav"],
-);
-assert.equal(takeStardustAudioSegment(conversationSegmentEvent(1), conversationSpeechRoute, conversationPlayedEventIds), null);
-assert.equal(takeStardustAudioSegment(conversationSegmentEvent(0), conversationSpeechRoute, new Set()), null);
-assert.equal(
-  takeStardustAudioSegment(
-    { ...conversationSegmentEvent(3), correlation_id: "speech-other" },
-    conversationSpeechRoute,
-    new Set(),
-  ),
-  null,
-);
-
-const routedConversationBeatEvent = (beat = {}, envelope = {}) => {
-  const routedBeat = {
-      schemaId: "elaina.stardust.conversation-beat.v1",
-      sequence: 1,
-      sessionId: "stardust.default",
-      turnId: "turn-conversation-1",
-      narrationZh: "她抬起眼。",
-      speechZh: "你终于来了。",
-      speech: "やっと来ましたね。",
-      speechLanguage: "ja",
-      emotion: "Teasing",
-      motion: "smile_proud",
-      pauseAfterMs: 180,
-      finalBeat: false,
-      ...beat,
-  };
-  return {
-    id: "evt-conversation-1",
-    source: "engine.stardust.conversation",
-    kind: "output_delta",
-    status: "delta",
-    correlation_id: "turn-conversation-1",
-    payload: {
-      domain: "dialogue",
-      event: "conversation_beat",
-      session_id: routedBeat.sessionId,
-      surface_mode: "stardust", owner: "stardust", subsystem: "conversation",
-      beat: routedBeat,
-    },
-    ...envelope,
-  };
-};
-
 const companionBeatEvent = (beat = {}, envelope = {}) => ({
   id: "evt-companion-1",
   source: "engine.dialogue",
@@ -293,8 +187,6 @@ assert.deepEqual(companionBeatEffect.companionBeat?.route, {
   sessionId: "default",
   turnId: "turn-companion-1",
 });
-assert.equal(parseCompanionBeatEvent(routedConversationBeatEvent()), null);
-assert.equal(parseConversationBeatEvent(companionBeatEvent()), null);
 assert.equal(
   applyObjectRuntimeEvent(
     createObjectRuntimeState(),
@@ -303,178 +195,6 @@ assert.equal(
   ).phase,
   "ignored",
   "another companion session must not claim this dialogue beat",
-);
-
-const stardustConversationBeatEvent = routedConversationBeatEvent();
-const stardustConversationBeatEffect = applyObjectRuntimeEvent(
-  createObjectRuntimeState(),
-  stardustConversationBeatEvent,
-  "stardust.default",
-);
-assert.equal(stardustConversationBeatEffect.phase, "ignored");
-assert.equal(stardustConversationBeatEffect.zhText, undefined);
-assert.equal(stardustConversationBeatEffect.companionBeat, undefined);
-
-const narrationOnlyConversationBeatEvent = routedConversationBeatEvent({
-  narrationZh: "夜风吹过空旷的街道。",
-  speechZh: "",
-  speech: "",
-  motion: "look_away",
-});
-const narrationOnlyConversationBeat = parseConversationBeatEvent(narrationOnlyConversationBeatEvent);
-assert.equal(narrationOnlyConversationBeat?.beat.narrationZh, "夜风吹过空旷的街道。");
-assert.equal(narrationOnlyConversationBeat?.beat.speechZh, "");
-assert.equal(narrationOnlyConversationBeat?.beat.speech, "");
-assert.equal(
-  applyObjectRuntimeEvent(
-    createObjectRuntimeState(),
-    narrationOnlyConversationBeatEvent,
-    "stardust.default",
-  ).phase,
-  "ignored",
-);
-
-const withoutBeatField = (field) => {
-  const event = routedConversationBeatEvent();
-  delete event.payload.beat[field];
-  return event;
-};
-for (const requiredBeatField of [
-  "schemaId",
-  "sequence",
-  "sessionId",
-  "turnId",
-  "narrationZh",
-  "speechZh",
-  "speech",
-  "speechLanguage",
-  "emotion",
-  "motion",
-  "pauseAfterMs",
-  "finalBeat",
-]) {
-  assert.equal(parseConversationBeatEvent(withoutBeatField(requiredBeatField)), null);
-}
-
-for (const malformedEnvelope of [
-  routedConversationBeatEvent({}, { source: "engine.other" }),
-  routedConversationBeatEvent({}, { source: "engine.dialogue" }),
-  routedConversationBeatEvent({}, { payload: { ...routedConversationBeatEvent().payload, owner: "lumos" } }),
-  routedConversationBeatEvent({}, { payload: { ...routedConversationBeatEvent().payload, subsystem: "activity" } }),
-  routedConversationBeatEvent({}, { kind: "output_completed" }),
-  routedConversationBeatEvent({}, { kind: { output_delta: {} } }),
-  routedConversationBeatEvent({}, { status: "completed" }),
-  routedConversationBeatEvent({}, { correlation_id: undefined }),
-  routedConversationBeatEvent({}, { correlation_id: null }),
-  routedConversationBeatEvent({}, { correlation_id: "" }),
-  routedConversationBeatEvent({}, { correlation_id: "   " }),
-  routedConversationBeatEvent({}, { correlation_id: "turn-other" }),
-  routedConversationBeatEvent({}, { payload: { ...routedConversationBeatEvent().payload, domain: "other" } }),
-  routedConversationBeatEvent({}, { payload: { ...routedConversationBeatEvent().payload, session_id: "stardust.other" } }),
-  routedConversationBeatEvent({}, { payload: { ...routedConversationBeatEvent().payload, surface_mode: "companion" } }),
-]) {
-  assert.equal(parseConversationBeatEvent(malformedEnvelope), null);
-}
-
-for (const malformedBeat of [
-  { schemaId: "elaina.stardust.conversation-beat.v2" },
-  { sequence: 0 },
-  { sequence: -1 },
-  { sequence: 1.5 },
-  { sequence: Number.MAX_SAFE_INTEGER + 1 },
-  { sequence: Number.NaN },
-  { sequence: 9 },
-  { sessionId: 1 },
-  { sessionId: "" },
-  { sessionId: " stardust.default " },
-  { turnId: 1 },
-  { turnId: "" },
-  { turnId: "turn-other" },
-  { turnId: " turn-conversation-1 " },
-  { mode: "director" },
-  { narrationZh: null },
-  { narrationZh: "叙".repeat(601) },
-  { speechZh: null },
-  { speechZh: "说".repeat(601), speech: "話".repeat(601) },
-  { speech: null },
-  { speech: "話".repeat(601) },
-  { speechLanguage: null },
-  { speechLanguage: "" },
-  { speechLanguage: "jp" },
-  { emotion: null },
-  { emotion: "Excited" },
-  { motion: null },
-  { motion: "" },
-  { motion: "Tilt-Head" },
-  { motion: "a".repeat(65) },
-  { pauseAfterMs: "180" },
-  { pauseAfterMs: -1 },
-  { pauseAfterMs: 1.5 },
-  { pauseAfterMs: Number.POSITIVE_INFINITY },
-  { pauseAfterMs: 1501 },
-  { finalBeat: 0 },
-  { speechZh: "", speech: "やっと来ましたね。" },
-  { narrationZh: "", speechZh: "", speech: "" },
-  { mode: "companion", narrationZh: "她抬起眼。" },
-  { mode: "companion", narrationZh: "", speechZh: "", speech: "" },
-  { unexpectedField: "must fail closed" },
-]) {
-  assert.equal(parseConversationBeatEvent(routedConversationBeatEvent(malformedBeat)), null);
-}
-
-for (const invalidRoute of [
-  { sessionId: undefined },
-  { sessionId: "   " },
-  { turnId: undefined },
-  { turnId: "" },
-  { mode: undefined },
-  { mode: "director" },
-]) {
-  const event = routedConversationBeatEvent(invalidRoute);
-  assert.equal(parseConversationBeatEvent(event), null);
-  const effect = applyObjectRuntimeEvent(
-    createObjectRuntimeState(),
-    event,
-    "stardust.default",
-  );
-  assert.equal(effect.phase, "ignored");
-  assert.equal(effect.zhText, undefined);
-}
-
-assert.equal(
-  matchStardustBeatEvent(stardustConversationBeatEvent, {
-    sessionId: "stardust.default",
-    turnId: "turn-conversation-1",
-  })?.speechZh,
-  "你终于来了。",
-);
-for (const event of [
-  routedConversationBeatEvent({}, { correlation_id: "turn-other" }),
-  routedConversationBeatEvent({ sessionId: "stardust.other" }),
-  routedConversationBeatEvent({ turnId: "turn-other" }),
-  routedConversationBeatEvent({ mode: "companion" }),
-]) {
-  assert.equal(
-    matchStardustBeatEvent(event, {
-      sessionId: "stardust.default",
-      turnId: "turn-conversation-1",
-    }),
-    null,
-  );
-}
-
-assert.equal(DEFAULT_STARDUST_SESSION_ID, "stardust.default");
-assert.deepEqual(
-  canonicalStardustAlternatives({
-    activeBranchId: "branch-main",
-    branches: [{ id: "branch-main", selectedAlternativeIds: ["alt-b", "alt-a"] }],
-    alternatives: [
-      { id: "alt-a", selected: true },
-      { id: "alt-unselected-legacy", selected: true },
-      { id: "alt-b", selected: false },
-    ],
-  }).map((alternative) => alternative.id),
-  ["alt-b", "alt-a"],
 );
 
 assert.deepEqual(resolveChatSubmissionPolicy(true), {
@@ -529,10 +249,9 @@ assert.equal(
   acceptsSpeechPlaybackCompletion("speech-old", undefined, "speech-new", null),
   false,
 );
-assert.equal(shouldArmLongHoverGreeting(true, false, false), true);
-assert.equal(shouldArmLongHoverGreeting(true, false, true), false);
-assert.equal(shouldArmLongHoverGreeting(false, false, false), false);
-assert.equal(shouldArmLongHoverGreeting(true, true, false), false);
+assert.equal(shouldArmLongHoverGreeting(true, false), true);
+assert.equal(shouldArmLongHoverGreeting(true, true), false);
+assert.equal(shouldArmLongHoverGreeting(false, false), false);
 
 const visibleIntimacyUpdates = [];
 const applyVisibleIntimacy = (value) => visibleIntimacyUpdates.push(value);

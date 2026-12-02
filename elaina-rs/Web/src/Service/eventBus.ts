@@ -3,8 +3,6 @@ import { commandBus } from "./commandBus";
 import type { ObjectEventEnvelope } from "./objectEvents";
 import type { TtsActivationState } from "./tts";
 
-export { matchStardustBeatEvent, parseConversationBeatEvent } from "./conversationBeatEvents";
-export type { ParsedConversationBeatEvent } from "./conversationBeatEvents";
 export type { ObjectEventEnvelope } from "./objectEvents";
 
 const waitForEventRegistrationTurn = () =>

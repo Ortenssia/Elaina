@@ -3,7 +3,6 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
 import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
-import { useHubNotices } from "./Service/useHubNotices";
 import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
@@ -19,7 +18,6 @@ import { useCompanionWaitingSpeech } from "./Service/useCompanionWaitingSpeech";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
-import { useStardustAudioBridge } from "./Service/useStardustAudioBridge";
 import {
   listenForSkinChanges,
   listenForWardrobeConflict,
@@ -49,9 +47,7 @@ import {
 } from "./Service/capabilityBubbleLifecycle";
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
 
-const DialoguePlatform = React.lazy(() => import("./UI/DialoguePlatform"));
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
-const StardustQuickAsk = React.lazy(() => import("./UI/StardustQuickAsk"));
 const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
@@ -109,7 +105,6 @@ function MainWindow() {
     voiceEnabled,
     windowHovered,
   } = presentation;
-  useHubNotices(showSystemNotice);
 
   // ── Capability bubbles (agent能力气泡) ────────────────────────────
   const [activeCapabilityBubbles, setActiveCapabilityBubbles] = useState<Map<string, CapabilityBubbleData>>(new Map());
@@ -239,7 +234,6 @@ function MainWindow() {
     startupVisible: loadingVisible,
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
   });
-  const { platformWindowResolved, showPlatform } = windowShell;
 
   const mouthSignal = companionAudio.mouthSignal;
 
@@ -379,12 +373,6 @@ function MainWindow() {
     statusText,
     wardrobeIdentity: `${runtime.snapshot.currentSkinPath}:${skinRenderRevision}`,
   });
-  useStardustAudioBridge({
-    audio: companionAudio,
-    stardustSurfaceOpen: showPlatform,
-    stardustSurfaceResolved: platformWindowResolved,
-    showSystemNotice,
-  });
   const companionEventBridge = useCompanionEventBridge({
     waitingSpeech,
     sessionId: runtimeConfig?.companion.session_id ?? "default",
@@ -443,7 +431,6 @@ function MainWindow() {
     submissionLocked,
     intimacy,
     runtimeConfig,
-    showPlatform,
     statusText,
     voiceEnabled,
     windowHovered,
@@ -480,7 +467,7 @@ function MainWindow() {
   const companionStage = useCompanionStageBinding({
     baseControlsVisible,
     cameraVideoRef,
-    isFullScreenOverlay: showSettings || showPlatform || loadingVisible,
+    isFullScreenOverlay: showSettings || loadingVisible,
     model: {
       isDesktop: windowShell.isDesktop,
       hasActiveAudio: companionAudio.audioActive,
@@ -525,7 +512,6 @@ function MainWindow() {
       },
       onMascotHoverChange: setWindowHovered,
       onMascotPartClick: companionInteractions.handlePartClick,
-      onOpenHistory: windowShell.openPlatform,
       onPromptChange: setInputText,
       onRecallInput: recallInput,
       onSendPrompt: sendPrompt,
@@ -592,7 +578,7 @@ function MainWindow() {
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}
-        renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && !showPlatform && (
+        renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && (
           generatedImages.visible && generatedImages.drawings.length > 0 ?
           <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : journeyInbox.latest && (
           <OfflineJourneyCard
@@ -809,21 +795,6 @@ function SettingsWindow() {
   );
 }
 
-function PlatformWindow() {
-  const handleClose = () => {
-    return import("@tauri-apps/api/webviewWindow").then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().close());
-  };
-
-  return (
-    <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">
-      <DialoguePlatform
-        actions={{ onClose: handleClose }}
-        model={{ show: true }}
-      />
-    </div>
-  );
-}
-
 function getWindowTargetFallback(): AppWindowTarget {
   try {
     const injectedId = (window as any).__ELAINA_WINDOW_ID__;
@@ -894,12 +865,6 @@ export default function App() {
       break;
     case "provider_setup":
       content = <AppErrorBoundary><ProviderSetupWindow /></AppErrorBoundary>;
-      break;
-    case "platform":
-      content = <AppErrorBoundary><PlatformWindow /></AppErrorBoundary>;
-      break;
-    case "quick_ask":
-      content = <AppErrorBoundary><StardustQuickAsk /></AppErrorBoundary>;
       break;
     case "main":
       content = <MainWindow />;

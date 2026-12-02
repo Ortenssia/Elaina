@@ -84,3 +84,53 @@ Startup sync result: not applicable.
 Problems encountered: initial link check flagged three additional references in root `README.md` and `CHANGELOG.md`; updated and re-verified cleanly.
 Remaining risks/follow-up: begin Phase 1A (strip Stardust Workbench, Quick Ask, and Activities from `Web/` and `crates/tauri/`).
 Commit: docs(redesign): switch main route to Breathing Companion and VN Theater.
+
+---
+
+## Phase 1A Record: Strip Stardust Workbench, Quick Ask, And Activities From Web And Tauri
+
+Scope:
+- Remove Stardust Workbench, Coding Hub, Quick Ask, and Stardust Activities UI components, hooks, types, and `check-stardust-*.mjs` scripts from `elaina-rs/Web/`.
+- Remove Tauri shell Stardust/Quick Ask/Workbench-restore modules (`stardust_files.rs`, `quick_ask.rs`, `quick_ask/smoke.rs`, `workbench_restore.rs`, `capabilities/platform-window-controls.json`) and window/protocol hooks in `crates/tauri/`.
+- Keep `RuntimeConfig.stardust` as an optional opaque passthrough on the frontend until Phase 1B removes it from `crates/core/`.
+- Update frontend build gates (`package.json`, `check-window-shell.mjs`, `check-companion-speech-ownership.mjs`, `check-speech-playback-lifecycle.mjs`, `check-settings-lumos-boundary.mjs`) to verify the pure companion shell.
+
+Affected surfaces:
+- `elaina-rs/Web/src/` (remove `*Stardust*`, `DialoguePlatform`, `Werewolf/ThornRuins`, `activityProtocol`, `hubNotices`, `knowledgeIndex`, `quickAskTypes`, `audioSurfaceLease`, `conversationBeatEvents`, `conversationSession`; simplify `App.tsx`, `managedWindows.ts`, `useWindowShell.ts`, `ChatPanel.tsx`, `CompanionStage.tsx`, `commandBus.ts`, `useCompanionAudio.ts`, `useCompanionInteractions.ts`, `hoverGreetingPolicy.ts`, `useCompanionEventBridge.ts`, `eventBus.ts`, `index.css`).
+- `elaina-rs/Web/scripts/` and `elaina-rs/Web/package.json`.
+- `elaina-rs/crates/tauri/src/` and `elaina-rs/crates/tauri/capabilities/`.
+
+Path/OS compatibility check:
+- Portable path discovery and OS compatibility boundaries (`global_shortcuts`, `window_manager`, `linux-compat`) remain intact; no hard-coded paths introduced.
+
+Implementation steps:
+1. Delete retired Web UI/Service files and `check-stardust-*.mjs` scripts.
+2. Clean up imports/wiring across retained Web Companion files and update Web build/gate scripts.
+3. Delete retired Tauri modules/capabilities and clean up `lib.rs`, `main.rs`, `commands/`, `window_manager.rs`, `global_shortcuts.rs`, `reliability_smoke.rs`.
+4. Run `npm --prefix elaina-rs/Web run build`, `cargo check --workspace`, and `cargo test -p elaina-tauri`.
+5. Run `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` to build and sync the verified debug executable to `Startup/`.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace`
+- `cargo test -p elaina-tauri`
+
+Real-run plan:
+- Build exact Windows debug binary via `deploy-debug.ps1 -NoRestart` and verify Tauri unit/shell tests plus embedded frontend bundle freshness.
+
+Startup sync plan:
+- Deploy verified debug executable to repository `Startup/` via `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`.
+
+Rollback/follow-up risks:
+- Legacy PostgreSQL tables and `Characters/` assets are untouched.
+- Rust Core still carries retired Stardust/Activity modules until Phase 1B and 1C remove them.
+
+### Phase 1A Results
+
+Changed: removed 95 retired Stardust Workbench, Quick Ask, Coding Hub, and Activities files across `elaina-rs/Web/` and `elaina-rs/crates/tauri/`; cleaned up retained Web Companion shell/services/gates and Tauri capabilities/window/shortcut/protocol wiring.
+Verified: `npm --prefix elaina-rs/Web run build` passed (`tsc`, 14 active gates, `vite build`); `cargo check --workspace` passed; `cargo test -p elaina-tauri` passed (23/23 tests).
+Real-run result: built exact Windows debug executable (`elaina-tauri.exe`, embedded fresh `Web/dist`) and verified Tauri unit/shell suites. Perceived UI/audio behavior remains unverified by background tests.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb`, SHA-256 verified, no running copy stopped).
+Problems encountered: local Windows environment lacked Rustup and MSVC Build Tools; user installed MSVC Build Tools and Rust 1.100.1 stable toolchain was configured.
+Remaining risks/follow-up: Rust Core still holds retired Stardust Workbench, Hub, and V6 Activity modules until Phase 1B and 1C remove them.
+Commit: refactor(phase-1a): strip Stardust Workbench, Quick Ask, and Activities from Web and Tauri.

@@ -177,22 +177,9 @@ pub(crate) fn bind(
     requested: &str,
     handler: Handler,
 ) -> ShortcutStatus {
-    // Protect the Companion reservation on startup as well as during settings
-    // preflight, including a manually edited config and a failed Companion
-    // registration whose external blocker has since disappeared.
-    let companion_reserved = id == "quick_ask" && is_companion_chord(app, requested);
     let runtime = app.state::<ShortcutRuntime>();
     let mut registry = runtime.registry.lock().unwrap();
-    let status = if companion_reserved {
-        registry.reject(
-            id,
-            requested,
-            "conflict",
-            "Ctrl＋Space 已保留给 Companion 呼唤，请为快速提问选择其他快捷键。".into(),
-        )
-    } else {
-        registry.bind(id, requested, handler)
-    };
+    let status = registry.bind(id, requested, handler);
     replace_routes(
         &mut runtime.routes.lock().unwrap(),
         registry.routes(),
@@ -256,31 +243,6 @@ pub(crate) fn snapshot(app: &tauri::AppHandle) -> Vec<ShortcutStatus> {
     app.try_state::<ShortcutRuntime>()
         .map(|runtime| runtime.registry.lock().unwrap().snapshot())
         .unwrap_or_default()
-}
-
-/// Validate a desired setting before persistence, without changing OS ownership.
-/// Companion keeps its reserved chord even if its native registration failed.
-pub(crate) fn validate_quick_ask(app: &tauri::AppHandle, requested: &str) -> Result<(), String> {
-    let runtime = app.state::<ShortcutRuntime>();
-    runtime
-        .registry
-        .lock()
-        .unwrap()
-        .validate("quick_ask", requested)
-        .map_err(|(_, error)| error)?;
-    if is_companion_chord(app, requested) {
-        return Err("Ctrl＋Space 已保留给 Companion 呼唤，请为快速提问选择其他快捷键。".into());
-    }
-    Ok(())
-}
-
-fn is_companion_chord(app: &tauri::AppHandle, requested: &str) -> bool {
-    let backend = NativeBackend { app: app.clone() };
-    backend.parse(requested.trim()).is_ok_and(|binding| {
-        backend
-            .parse("Ctrl+Space")
-            .is_ok_and(|companion| binding.id == companion.id)
-    })
 }
 
 #[cfg(test)]

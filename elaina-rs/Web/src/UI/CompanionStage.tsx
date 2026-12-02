@@ -71,7 +71,6 @@ export interface CompanionStageActions {
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
   onHideBubble: () => void;
-  onOpenHistory: () => void;
   onPromptChange: (value: string) => void;
   onRecallInput: (direction: -1 | 1) => void;
   onSendPrompt: () => void;
@@ -426,7 +425,6 @@ export default function CompanionStage(props: CompanionStageProps) {
     onMascotDialogue,
     onMascotHoverChange,
     onMascotPartClick,
-    onOpenHistory,
     onPromptChange,
     onRecallInput,
     onSendPrompt,
@@ -880,7 +878,6 @@ export default function CompanionStage(props: CompanionStageProps) {
           onRecallInput={onRecallInput}
           onSend={onSendPrompt}
           onDesktopVision={onDesktopVision}
-          onOpenHistory={onOpenHistory}
         />
       </DraggableWrapper>
       )}

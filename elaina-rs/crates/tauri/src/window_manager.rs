@@ -42,11 +42,7 @@ impl WindowDescriptor {
     }
 
     fn uses_native_shadow(&self) -> bool {
-        // Windows gives an undecorated shadowed window a native border and
-        // corner shape. Stardust already clips its own single CSS frame.
-        !(matches!(self.id.as_str(), "platform" | "quick_ask")
-            && self.transparent
-            && !self.decorations)
+        true
     }
 }
 
@@ -154,15 +150,6 @@ impl WindowManager {
         let app_handle = self.app_handle.clone();
         let window_id = descriptor.id.clone();
         window.on_window_event(move |event| {
-            if window_id == "quick_ask" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if let Some(window) = app_handle.get_webview_window(&window_id) {
-                        let _ = window.hide();
-                    }
-                    return;
-                }
-            }
             if matches!(event, WindowEvent::Destroyed) {
                 if window_id == "settings" {
                     if let Some(child) = app_handle.get_webview_window("provider_setup") {
@@ -188,9 +175,6 @@ impl WindowManager {
 
     pub fn close_window(&self, id: &str) -> Result<()> {
         if let Some(window) = self.app_handle.get_webview_window(id) {
-            if id == "quick_ask" {
-                return window.hide().map_err(|error| error.to_string());
-            }
             let _ = window.close();
         }
         let mut managed = self.managed_windows.lock().unwrap();
@@ -205,17 +189,6 @@ impl WindowManager {
             .map(|managed| managed.keys().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
         for id in ids {
-            // An explicit lifecycle shutdown must free the retained Quick Ask
-            // webview; only its ordinary close control keeps the draft alive.
-            if id == "quick_ask" {
-                if let Some(window) = self.app_handle.get_webview_window(&id) {
-                    let _ = window.destroy();
-                }
-                if let Ok(mut managed) = self.managed_windows.lock() {
-                    managed.remove(&id);
-                }
-                continue;
-            }
             let _ = self.close_window(&id);
         }
     }
@@ -246,59 +219,6 @@ fn present_existing(window: &impl ExistingWindow, visible: bool) -> Result<()> {
     Ok(())
 }
 
-/// Background acceptance of the real native manager, independently of the
-/// rendered frontend fixture. A missing local fixture page runs no app code.
-#[cfg(debug_assertions)]
-pub fn verify_stardust_frame(app: &AppHandle) -> Result<serde_json::Value> {
-    let descriptor = WindowDescriptor {
-        id: "platform".into(),
-        title: "Stardust native frame fixture".into(),
-        url: "stardust-native-frame-fixture.html".into(),
-        width: 1000.0,
-        height: 720.0,
-        min_width: None,
-        min_height: None,
-        resizable: true,
-        transparent: true,
-        decorations: false,
-        always_on_top: false,
-    };
-    let native_shadow = descriptor.uses_native_shadow();
-    let manager = WindowManager::new(app.clone());
-    manager.open_window_visible(descriptor, false)?;
-    let window = app
-        .get_webview_window("platform")
-        .ok_or("Hidden Stardust frame window missing")?;
-    let hidden = !window.is_visible().map_err(|error| error.to_string())?;
-    let undecorated = !window.is_decorated().map_err(|error| error.to_string())?;
-    let inner = window.inner_size().map_err(|error| error.to_string())?;
-    let outer = window.outer_size().map_err(|error| error.to_string())?;
-    // Windows shadow insets otherwise enlarge the outer rectangle. On other
-    // platforms this metric is reported, without inventing Windows semantics.
-    let no_native_insets = inner == outer;
-    let ok = hidden
-        && undecorated
-        && !native_shadow
-        && (!cfg!(target_os = "windows") || no_native_insets);
-    if !ok {
-        manager.close_window("platform")?;
-        return Err(format!(
-            "Stardust native frame failed: hidden={hidden}, undecorated={undecorated}, inner={inner:?}, outer={outer:?}"
-        ));
-    }
-    // Keep the hidden window until the smoke application exits. Closing its
-    // last window here could end the event loop before core acceptance runs.
-    Ok(serde_json::json!({
-        "method":"hidden_native_window_size", "hidden":hidden,
-        "undecorated":undecorated, "native_shadow":native_shadow,
-        "no_native_insets":no_native_insets,
-        "inner_size":{"width":inner.width,"height":inner.height},
-        "outer_size":{"width":outer.width,"height":outer.height},
-        "native_shadow_control":if cfg!(any(target_os="windows",target_os="macos")) {"supported"} else {"unsupported"},
-        "frontend_pixels":"verified_separately"
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,18 +240,10 @@ mod tests {
     }
 
     #[test]
-    fn css_platform_frame_owns_only_its_native_shadow() {
-        assert!(!descriptor("platform").uses_native_shadow());
-        assert!(!descriptor("quick_ask").uses_native_shadow());
+    fn managed_companion_windows_keep_native_shadow() {
         assert!(descriptor("settings").uses_native_shadow());
         assert!(descriptor("provider_setup").uses_native_shadow());
         assert!(descriptor("main").uses_native_shadow());
-        let mut decorated = descriptor("platform");
-        decorated.decorations = true;
-        assert!(decorated.uses_native_shadow());
-        let mut opaque = descriptor("platform");
-        opaque.transparent = false;
-        assert!(opaque.uses_native_shadow());
     }
 
     #[test]

@@ -21,12 +21,6 @@ const mainControlsCapability = JSON.parse(
     "utf8",
   ),
 );
-const platformControlsCapability = JSON.parse(
-  readFileSync(
-    join(webRoot, "..", "crates", "tauri", "capabilities", "platform-window-controls.json"),
-    "utf8",
-  ),
-);
 
 const files = {
   app: src("App.tsx"),
@@ -55,8 +49,8 @@ const managedWindowIds = idsMatch
 if (managedWindowIds.length === 0) {
   violations.push("managed window ids must be declared in MANAGED_WINDOW_IDS");
 }
-if (!managedWindowIds.includes("quick_ask") || !defaultCapability.windows?.includes("quick_ask")) {
-  violations.push("Quick Ask must have a registered managed route and default window capability");
+if (managedWindowIds.includes("platform") || managedWindowIds.includes("quick_ask")) {
+  violations.push("retired Stardust windows (platform/quick_ask) must not remain in MANAGED_WINDOW_IDS");
 }
 
 for (const [name, text] of Object.entries(files)) {
@@ -100,10 +94,6 @@ if (/openWindow\(/.test(files.windowShell) || /closeWindow\(/.test(files.windowS
 
 if (!/useManagedWindowController\("settings"\)/.test(files.presentation)) {
   violations.push("settings window must use useManagedWindowController(\"settings\")");
-}
-
-if (!/useManagedWindowController\("platform"\)/.test(files.windowShell)) {
-  violations.push("platform window must use useManagedWindowController(\"platform\")");
 }
 
 if (!/(?:safe)?[Ll]isten<ManagedWindowClosedPayload>\([\s\S]*managed-window-closed/.test(files.controller)) {
@@ -210,7 +200,7 @@ if (/showSettings:\s*isFullScreenOverlay/.test(files.stageBinding)) {
   violations.push("useCompanionStageBinding must not wire settings icon active state to isFullScreenOverlay");
 }
 
-if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*showPlatform\s*\|\|\s*loadingVisible/.test(files.app)) {
+if (!/isFullScreenOverlay:\s*showSettings\s*\|\|\s*loadingVisible/.test(files.app)) {
   violations.push("Main overlay hit-region expression changed; review window state separation");
 }
 
@@ -245,12 +235,6 @@ if (JSON.stringify(mainControlsCapability.windows) !== JSON.stringify(["main"])
     .every((permission) => mainControlsCapability.permissions.includes(permission))) {
   violations.push("main window controls require scoped Tauri minimize/maximize permissions");
 }
-if (JSON.stringify(platformControlsCapability.windows) !== JSON.stringify(["platform", "quick_ask"])
-  || JSON.stringify(platformControlsCapability.permissions) !== JSON.stringify([
-    "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-is-maximized",
-  ])) {
-  violations.push("Stardust and Quick Ask native controls require exactly their scoped minimize/maximize permissions");
-}
 
 if (
   !/settings:\s*\{[\s\S]*?width:\s*1120,[\s\S]*?height:\s*780,[\s\S]*?min_width:\s*960,[\s\S]*?min_height:\s*680/.test(
@@ -269,10 +253,6 @@ if (
 
 if (!/noticeText=\{settingsNotice\}/.test(files.app) || /showSystemNotice:\s*\(\)\s*=>\s*\{\}/.test(files.app)) {
   violations.push("Settings window must expose operation success and failure notices instead of using a no-op notice channel");
-}
-
-if (!/platform:\s*\{[\s\S]*?always_on_top:\s*true/.test(files.managedWindows)) {
-  violations.push("dialogue platform topmost behavior changed unexpectedly");
 }
 
 // ── Settings close lifecycle guards (Step 1 of close lifecycle repair) ─

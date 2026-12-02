@@ -15,11 +15,9 @@ const panel = read("src/UI/SettingsPanel.tsx");
 const general = read("src/UI/Settings/SettingsTabGeneral.tsx");
 const hub = read("src/UI/Settings/SettingsTabLumosHub.tsx");
 const companion = read("src/UI/Settings/SettingsTabCompanion.tsx");
-const stardust = read("src/UI/ConversationSettings.tsx");
 const controller = read("src/Service/useSettingsController.ts");
 const autosave = read("src/Service/settings/settingsAutosave.ts");
 const runtimeTypes = read("src/Service/tts.ts");
-const commandBus = read("src/Service/commandBus.ts");
 
 if (/\|\s*"(?:companion|status)"/.test(settingsTypes)) {
   fail("retired companion/status tabs remain public SettingsTab values");
@@ -52,29 +50,11 @@ if (/runtimeConfig\.stardust|StardustConfig|director/.test(companion)) {
 if (!general.includes("Lumos 对话 · 主推理核心") || general.includes("角色扮演")) {
   fail("Lumos model-role descriptions still claim Stardust ownership");
 }
-if (!stardust.includes("config.stardust") || !stardust.includes("篇章设置")) {
-  fail("Stardust settings are not owned by the dedicated chapter surface");
-}
-if (
-  !stardust.includes("commandBus.saveStardustConfig(draft, runtimeConfig.stardust)")
-  || /commandBus\.saveRuntimeConfig\(/.test(stardust)
-  || !commandBus.includes('action: "save_stardust_config"')
-  || !commandBus.includes("expected_stardust: expectedStardust")
-) {
-  fail("Stardust settings still use an unsafe whole-runtime write");
-}
 if (
   !autosave.includes("const latest = await this.io.read()")
   || !autosave.includes("mergeMainSettingsDraft(changed, latest)")
-  || !runtimeTypes.includes("stardust: normalizeStardustConfig(latest.stardust)")
 ) {
-  fail("main Settings can overwrite a newer Stardust-owned config snapshot");
-}
-if (
-  !runtimeTypes.includes("maxBeats: boundedInteger(config.maxBeats, 1, 8, 4)")
-  || !runtimeTypes.includes("speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2)")
-) {
-  fail("Stardust numeric settings are not normalized before the draft is saved");
+  fail("main Settings autosave merge guard is missing");
 }
 // An open native <select> list is drawn by the system and ignores the theme.
 for (const name of [...readdirSync(join(root, "src/UI/Settings")).filter((file) => file.endsWith(".tsx")).map((file) => `src/UI/Settings/${file}`), "src/UI/SettingsPanel.tsx"]) {

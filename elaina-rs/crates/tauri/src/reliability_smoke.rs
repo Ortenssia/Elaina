@@ -69,14 +69,12 @@ pub fn run() -> i32 {
     let outcome = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1));
     let reported_outcome = outcome.clone();
     let application = tauri::Builder::default().setup(move |app| {
-        let native_frame = elaina_tauri::window_manager::verify_stardust_frame(app.handle())
-            .map_err(std::io::Error::other)?;
         let handle = app.handle().clone();
         let reported_outcome = reported_outcome.clone();
         tauri::async_runtime::spawn(async move {
             let result = tokio::time::timeout(std::time::Duration::from_secs(60), elaina_core::ops::reliability::run(true)).await;
             let (code, report) = match result {
-                Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"native_stardust_frame":native_frame,"core":core})),
+                Ok(Ok(core)) => (0, serde_json::json!({"ok":true,"embedded_assets":asset_count,"frontend_references":references,"governed_settings_read":true,"core":core})),
                 Ok(Err(error)) => (1, serde_json::json!({"ok":false,"error":error.to_string()})),
                 Err(_) => (1, serde_json::json!({"ok":false,"error":"Native fixture timed out"})),
             };

@@ -2,7 +2,6 @@ import { useEffect, type MouseEvent } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useFreeWindowSize } from "./useFreeWindowSize";
 import { commandBus } from "./commandBus";
-import { useManagedWindowController } from "./useManagedWindowController";
 
 const appWindow = getCurrentWebviewWindow();
 
@@ -13,7 +12,6 @@ interface UseWindowShellParams {
 
 export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: UseWindowShellParams) => {
   const { isDesktop, isWindowReady } = useFreeWindowSize(startupVisible);
-  const platformWindow = useManagedWindowController("platform");
 
   const quitApp = () => {
     void commandBus.quitApp().catch(() => appWindow.close());
@@ -37,11 +35,6 @@ export const useWindowShell = ({ alwaysOnTop = true, startupVisible = false }: U
   return {
     isDesktop,
     isWindowReady,
-    showPlatform: platformWindow.isOpen,
-    platformWindowResolved: platformWindow.isResolved,
-    openPlatform: () => {
-      void platformWindow.open();
-    },
     quitApp,
     dismissMain: (action: "minimize" | "hide" = "minimize") => {
       const operation = action === "hide" ? appWindow.hide() : appWindow.minimize();

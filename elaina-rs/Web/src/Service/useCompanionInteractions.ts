@@ -13,7 +13,6 @@ import {
   isProactiveDialogueGenerationCurrent,
   TIMED_ROAST_TURN_CONTEXT,
 } from "./proactiveVisionRouting";
-import { readAudioSurfaceOwner } from "./audioSurfaceLease";
 import type { DialogueTextDraftOptions } from "./commandBus";
 import type { DialogueSubmissionPresentation } from "./useCompanionChatController";
 
@@ -40,7 +39,6 @@ interface UseCompanionInteractionsParams {
   submissionLocked: boolean;
   intimacy: number;
   runtimeConfig: RuntimeConfig | null;
-  showPlatform: boolean;
   statusText: string;
   voiceEnabled: boolean;
   windowHovered: boolean;
@@ -76,7 +74,6 @@ export const useCompanionInteractions = ({
   submissionLocked,
   intimacy,
   runtimeConfig,
-  showPlatform,
   statusText,
   voiceEnabled,
   windowHovered,
@@ -99,7 +96,6 @@ export const useCompanionInteractions = ({
   const playVoiceFile = (wavPath: string, intentEpoch: number) => {
     if (
       !voiceEnabled
-      || readAudioSurfaceOwner() !== "companion"
       || !audio.isPlaybackIntentCurrent(intentEpoch)
     ) return;
     setStatusText("speaking");
@@ -127,10 +123,7 @@ export const useCompanionInteractions = ({
       playVoiceFile(voice.wav_path, intentEpoch);
     } catch (err) {
       console.warn("No pre-recorded interaction voice found:", err);
-      if (
-        readAudioSurfaceOwner() === "companion"
-        && audio.isPlaybackIntentCurrent(intentEpoch)
-      ) setStatusText("ready");
+      if (audio.isPlaybackIntentCurrent(intentEpoch)) setStatusText("ready");
     }
   };
 
@@ -171,7 +164,7 @@ export const useCompanionInteractions = ({
         let wavPath: string | undefined;
         try { wavPath = (await lookupOpeningAudio([chosen], voiceLang))[0]?.wav_path; }
         catch (error) { console.warn("Opening audio cache lookup failed:", error); }
-        if (!audio.isPlaybackIntentCurrent(intentEpoch) || readAudioSurfaceOwner() !== "companion") return;
+        if (!audio.isPlaybackIntentCurrent(intentEpoch)) return;
         if (wavPath) {
           playVoiceFile(wavPath, intentEpoch);
         } else {
@@ -193,7 +186,7 @@ export const useCompanionInteractions = ({
   // or more often than the configured interval.
   useEffect(() => {
     const intervalMinutes = runtimeConfig?.companion.roast.intervalMinutes ?? 0;
-    if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0 || showPlatform)
+    if (!runtimeConfig?.companion.proactive_companion || intervalMinutes <= 0)
       return;
 
     const textOnlyRoast = (generation: number) => {
@@ -262,7 +255,7 @@ export const useCompanionInteractions = ({
     const runTimedRoast = async () => {
       // Readiness + proactive-mode gates.
       if (submissionLocked || statusText !== "ready") return;
-      if (showPlatform || mediaBusy || settingsOpen) return;
+      if (mediaBusy || settingsOpen) return;
       const generation = captureProactiveDialogueGeneration();
       try {
         const proactiveOs = await commandBus.getProactiveOs();
@@ -290,7 +283,6 @@ export const useCompanionInteractions = ({
     runtimeConfig,
     submissionLocked,
     statusText,
-    showPlatform,
     mediaBusy,
     settingsOpen,
     visualRoastGrant,
@@ -300,14 +292,13 @@ export const useCompanionInteractions = ({
   ]);
 
   useEffect(() => {
-    if (!windowHovered || showPlatform) {
+    if (!windowHovered) {
       longHoverGreetingShownRef.current = false;
       return;
     }
     if (
       !shouldArmLongHoverGreeting(
         windowHovered,
-        showPlatform,
         longHoverGreetingShownRef.current,
       )
     ) {
@@ -331,7 +322,7 @@ export const useCompanionInteractions = ({
     }, 3500);
 
     return () => window.clearTimeout(timer);
-  }, [windowHovered, statusText, submissionLocked, showPlatform]);
+  }, [windowHovered, statusText, submissionLocked]);
 
   return {
     handlePartClick,
