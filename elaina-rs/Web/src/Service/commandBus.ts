@@ -1922,4 +1922,71 @@ export const commandBus = {
       "settings_write",
       { action: "dispatch_gated_glance" },
     ),
+
+  // ── Surface B: Multimodal Visual Novel RP Theater ───────────────────
+  getTheaterState: <T = unknown>() =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", { scope: "theater_state" }),
+
+  getTheaterSession: <T = unknown>(sessionId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      scope: "theater_session",
+      session_id: sessionId,
+    }),
+
+  importTheaterCard: <T = unknown>(contentBase64: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_import_card",
+      content_base64: contentBase64,
+    }),
+
+  deleteTheaterCard: (cardId: string) =>
+    dispatchProtocolPayload<{ deleted: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_delete_card",
+      card_id: cardId,
+    }),
+
+  createTheaterSession: <T = unknown>(cardId: string, title?: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_create_session",
+      card_id: cardId,
+      ...(title ? { title } : {}),
+    }),
+
+  deleteTheaterSession: (sessionId: string) =>
+    dispatchProtocolPayload<{ deleted: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_delete_session",
+      session_id: sessionId,
+    }),
+
+  updateTheaterSettings: <T = unknown>(
+    sessionId: string,
+    opts: { memoryScope?: "isolated" | "companion_shared"; flowbackOptIn?: boolean },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_settings",
+      session_id: sessionId,
+      ...(opts.memoryScope !== undefined ? { memory_scope: opts.memoryScope } : {}),
+      ...(opts.flowbackOptIn !== undefined ? { flowback_opt_in: opts.flowbackOptIn } : {}),
+    }),
+
+  rewindTheaterSession: <T = unknown>(sessionId: string, keepTurns: number) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_rewind",
+      session_id: sessionId,
+      keep_turns: keepTurns,
+    }),
+
+  sendTheaterTurn: <T = unknown>(sessionId: string, text: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_send_turn",
+      session_id: sessionId,
+      text,
+    }),
+
+  generateTheaterCg: <T = unknown>(sessionId: string, turnId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_generate_cg",
+      session_id: sessionId,
+      turn_id: turnId,
+    }),
 };

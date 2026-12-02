@@ -51,6 +51,7 @@ import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./S
 
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
 const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
+const TheaterWindow = React.lazy(() => import("./UI/Theater/TheaterWindow"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
 
@@ -95,6 +96,7 @@ function MainWindow() {
     submitInput,
     setShowSettings,
     settingsWindowOpen,
+    theaterWindowOpen,
     setStatusText,
     setWindowHovered,
     showSettings,
@@ -103,6 +105,7 @@ function MainWindow() {
     systemNotice,
     toggleKeyboard,
     toggleSettings,
+    toggleTheater,
     toggleVoice,
     voiceEnabled,
     windowHovered,
@@ -551,6 +554,7 @@ function MainWindow() {
       ambientPosture,
       microThought,
       closeEyes,
+      theaterOpen: theaterWindowOpen,
       mascotRenderScale: normalizeMascotRenderScale(runtimeConfig?.companion.mascot_render_scale),
       mascotOnlyCapture,
       companionCaptureSuppressed,
@@ -584,6 +588,7 @@ function MainWindow() {
       onStartWindowDrag: windowShell.startWindowDrag,
       onToggleCamera: toggleCamera,
       onToggleCloseEyes: toggleCloseEyes,
+      onToggleTheater: toggleTheater,
       onToggleKeyboard: toggleKeyboard,
       onToggleMic: toggleMicRecording,
       onToggleSettings: toggleSettings,
@@ -932,6 +937,9 @@ export default function App() {
       break;
     case "provider_setup":
       content = <AppErrorBoundary><ProviderSetupWindow /></AppErrorBoundary>;
+      break;
+    case "theater":
+      content = <AppErrorBoundary><TheaterWindow /></AppErrorBoundary>;
       break;
     case "main":
       content = <MainWindow />;

@@ -433,3 +433,80 @@ Problems encountered:
 
 Remaining risks/follow-up: proceed to Phase 5 (Surface B: Multimodal Visual Novel RP Theater window, 4-layer synchronized stage, SillyTavern Chara Card v2 drag-drop import, Memory Firewall toggle).
 Commit: `feat(phase-4): add L0-L3 Presence engine, MascotCanvas postures, micro-thought bubble, and Gated Glance`
+
+---
+
+## Phase 5 Record: Surface B — Multimodal Visual Novel RP Theater
+
+Scope:
+- Implement Rust Theater runtime orchestration (`crates/core/src/runtime/theater.rs`) backed by Phase 2 core modules (`domain::stage`, `service::performance::{StageBeatStreamParser, parse_chara_card_bytes, SceneVisualService, HybridLorebookRetriever, AudioSurfaceLease}`):
+  - Local persistence under `Data/Theater/` (`cards.json`, `sessions.json`, `Avatars/`, `SceneCache/`) with a built-in Elaina companion preset (`CompanionShared`, `flowbackOptIn: false`).
+  - SillyTavern Chara Card v2 PNG/JSON import (`theater_import_card`) extracting embedded Lorebook and avatar image, strictly defaulting to `MemoryScope::Isolated`.
+  - Session lifecycle (`theater_create_session`, `theater_delete_session`, `theater_update_settings`, `theater_rewind`) with explicit Memory Firewall enforcement.
+  - Multimodal turn runner (`theater_send_turn`): hybrid Lorebook retrieval, VN Director `StageBeat` NDJSON generation via `reason_primary`, graceful single-beat prose fallback, and non-blocking async scene background resolution/caching via `SceneVisualService`.
+  - On-demand Event CG generation (`theater_generate_cg`) cached under `Data/Theater/SceneCache/`.
+  - Exposed through `settings_read` (`theater_state`, `theater_session`) and `settings_write` (`theater_*` actions).
+- Register dedicated managed window `theater` (`1280x760`, `min_width: 960`, `min_height: 620`) in `MANAGED_WINDOWS`, `crates/tauri/capabilities/default.json`, `App.tsx`, and a launch button in `ControlBar.tsx` via `useManagedWindowController("theater")`.
+- Build zero-clutter 4-layer Galgame UI (`Web/src/UI/Theater/TheaterWindow.tsx` + `Web/src/Service/theaterApi.ts`):
+  - Layered scene backdrop + portrait stage with camera cues + Event CG overlay + translucent Galgame dialogue box (typewriter, click/Space advance, Auto, Beat `N+1` voice prefetch & playback, Backlog with branch rewind, "绘制这一刻" CG trigger, free text + action sparks, drag-and-drop PNG/JSON Chara Card v2 import, and explicit Memory Firewall indicator/toggle).
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/runtime/{mod.rs,theater.rs,settings/read.rs,settings/write.rs}`.
+- `elaina-rs/crates/tauri/capabilities/default.json`.
+- `elaina-rs/Web/src/Service/{managedWindows.ts,commandBus.ts,theaterApi.ts}`.
+- `elaina-rs/Web/src/UI/{Theater/TheaterWindow.tsx,ControlBar.tsx,CompanionStage.tsx}`.
+- `elaina-rs/Web/src/App.tsx`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- All Theater data (`Data/Theater/...`) is resolved relative to `project_root`; frontend image URLs use Tauri `convertFileSrc`; no hard-coded paths.
+
+Implementation steps:
+1. Create `crates/core/src/runtime/theater.rs` with unit tests for card import, Memory Firewall isolation, session creation, and branch rewind; wire into `runtime/mod.rs` and `runtime/settings/{read,write}.rs`.
+2. Register `"theater"` in `crates/tauri/capabilities/default.json`, `Web/src/Service/managedWindows.ts`, `ControlBar.tsx`, `CompanionStage.tsx`, and `App.tsx`.
+3. Create `Web/src/Service/theaterApi.ts` and `Web/src/UI/Theater/TheaterWindow.tsx` (lazy-loaded from `App.tsx` so main companion startup stays lean).
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib runtime::theater`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 5 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib runtime::theater`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Verify Rust Theater store/card/rewind/firewall unit tests, all 14 Web build gates (`check-window-shell`, `check-protocol-boundary`, `check-core-boundaries`, etc.), `vite build` code-split bundle, Tauri unit tests, and SHA-256 debug deployment to `Startup/`.
+
+Startup sync plan:
+- Sync verified debug executable to `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Rollback/follow-up risks:
+- Theater is lazy-loaded (`React.lazy`) and isolated in its own managed window, adding minimal resident memory overhead to the Desktop Companion window when closed.
+- Live LLM/TTS/Image feel inside the Theater window requires user testing with configured providers.
+
+### Phase 5 Results
+
+Changed:
+- Added `crates/core/src/runtime/theater.rs` (`TheaterManager`, `TheaterSession`, `TheaterTurn`) with local `Data/Theater/` persistence, built-in Elaina companion preset (`CompanionShared`, `flowbackOptIn: false`), SillyTavern Chara Card v2 PNG/JSON import (`MemoryScope::Isolated` enforced by default), hybrid E5/keyword Lorebook retrieval, unified `StageBeat` NDJSON turn runner with plain-prose fallback, branch rewind, async scene background cache integration, and on-demand Event CG generation (`theater_generate_cg`).
+- Wired `theater_state`, `theater_session`, and `theater_*` write actions through `runtime/mod.rs` and `runtime/settings/{read,write}.rs`.
+- Registered managed window `"theater"` (`1280x760`, `min_width: 960`, `min_height: 620`) in `crates/tauri/capabilities/default.json`, `Web/src/Service/managedWindows.ts`, `useCompanionPresentation.ts` (including companion always-on-top layer demotion while Theater is open), `ControlBar.tsx`, `CompanionStage.tsx`, and lazy-loaded route in `App.tsx`.
+- Added `Web/src/Service/theaterApi.ts` and `Web/src/UI/Theater/TheaterWindow.tsx` implementing the 4-layer Galgame theater UI (cached scene backdrop + portrait stage with camera cues + Event CG lightbox + translucent dialogue box with typewriter, click/Space advance, Auto, Beat `N+1` voice prefetch via `prepareCachedSpeech`, Backlog & branch rewind, Action Sparks + free input, drag-and-drop Chara Card v2 import, and explicit Memory Firewall indicator/toggles).
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/doc/core-boundary/settings-boundary/linux-compat gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib runtime::theater`: passed (built-in preset, Chara Card v2 import, Memory Firewall enforcement, branch rewind, NDJSON + sparks parsing and plain-prose fallback).
+- `cargo test -p elaina-tauri`: 23 passed, 0 failed.
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live LLM/TTS/Image/CG generation inside the Theater window awaits user verification with configured providers.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`B1BBBAFDD00D9DA21B288AF466BFD932B5F9A37F1286E0EA4BF91DD35E3367F4`).
+
+Problems encountered:
+- Matched `commandBus.prepareCachedSpeech` in `TheaterWindow.tsx` and `MemoryRepo::get_all_user_facts` (`UserFact::{key, value}`) in `runtime/theater.rs`.
+
+Remaining risks/follow-up: proceed to Phase 6 (Pure Companion Settings controls for Ambient Privacy Blacklist / Close-Eyes / Open Threads and final full verification).
+Commit: `feat(phase-5): add Multimodal Visual Novel RP Theater window, Chara Card v2 import, and scene/CG pipeline`

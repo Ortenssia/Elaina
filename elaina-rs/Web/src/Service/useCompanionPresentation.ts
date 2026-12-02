@@ -23,6 +23,7 @@ export const useCompanionPresentation = ({
   const [voiceEnabled, setVoiceEnabled] = useState(readVoiceEnabledPreference);
   const [showSettings, setShowSettings] = useState(false);
   const settingsWindow = useManagedWindowController("settings");
+  const theaterWindow = useManagedWindowController("theater");
   const [windowHovered, setWindowHovered] = useState(false);
   const [controlBarHovered, setControlBarHovered] = useState(false);
   const [delayedHovered, setDelayedHovered] = useState(false);
@@ -54,6 +55,10 @@ export const useCompanionPresentation = ({
     void settingsWindow.open();
   };
 
+  const toggleTheater = () => {
+    void theaterWindow.open();
+  };
+
   const toggleVoice = () => {
     setVoiceEnabled((enabled) => {
       const next = !enabled;
@@ -83,7 +88,7 @@ export const useCompanionPresentation = ({
   // Temporarily demote the companion always‑on‑top while Settings is
   // open so the Settings panel is not obscured. Restore when closed.
   useWindowLayerCoordinator({
-    settingsOpen: settingsWindow.isOpen,
+    settingsOpen: settingsWindow.isOpen || theaterWindow.isOpen,
     companionAlwaysOnTop,
   });
 
@@ -102,6 +107,8 @@ export const useCompanionPresentation = ({
     setShowSettings,
     settingsWindowOpen: settingsWindow.isOpen,
     toggleSettings,
+    theaterWindowOpen: theaterWindow.isOpen,
+    toggleTheater,
     windowHovered,
     setWindowHovered,
     controlBarHovered,

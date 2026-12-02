@@ -61,6 +61,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_perception_read(scope) {
             return result;
         }
+        if let Some(result) = self.dispatch_theater_read(scope, command) {
+            return result;
+        }
         if let Some(result) = self.dispatch_social_account_read(scope, command) {
             return result;
         }

@@ -12,6 +12,7 @@ mod scheduler_bridge;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
+pub(crate) mod theater;
 mod tts_scan;
 
 use std::path::PathBuf;
@@ -79,6 +80,8 @@ pub struct AppRuntime {
     pub(crate) perception: Mutex<perception::PerceptionHub>,
     /// L0-L3 Presence engine converting perception signals & moments into quiet posture/micro-thoughts.
     pub(crate) presence: Mutex<crate::engine::presence::PresenceEngine>,
+    /// Surface B: Multimodal Visual Novel RP Theater manager.
+    pub(crate) theater: Arc<theater::TheaterManager>,
 }
 
 struct LumosCueClaim<'a> {
@@ -226,6 +229,7 @@ impl AppRuntime {
             local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder::new(),
             perception: Mutex::new(perception::PerceptionHub::new()),
             presence: Mutex::new(crate::engine::presence::PresenceEngine::new()),
+            theater: Arc::new(theater::TheaterManager::new(project_root)),
         };
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.

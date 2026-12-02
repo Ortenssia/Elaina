@@ -68,6 +68,9 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_perception_write(action, command) {
             return result;
         }
+        if let Some(result) = self.dispatch_theater_write(action, command).await {
+            return result;
+        }
         if let Some(result) = self.dispatch_social_account_write(action, command).await {
             return result;
         }

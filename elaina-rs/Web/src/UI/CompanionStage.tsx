@@ -41,6 +41,7 @@ export interface CompanionStageModel {
   ambientPosture?: AmbientPosture;
   microThought?: string | null;
   closeEyes?: boolean;
+  theaterOpen?: boolean;
   mascotRenderScale: number;
   mascotOnlyCapture: boolean;
   companionCaptureSuppressed: boolean;
@@ -82,6 +83,7 @@ export interface CompanionStageActions {
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
   onToggleCloseEyes?: () => void;
+  onToggleTheater?: () => void;
   onToggleKeyboard: () => void;
   onToggleMic: () => void;
   onToggleSettings: () => void;
@@ -420,6 +422,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     ambientPosture = "idle_calm",
     microThought = null,
     closeEyes = false,
+    theaterOpen = false,
   } = model;
   const {
     cameraPreviewRef,
@@ -439,6 +442,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     onSendPrompt,
     onToggleCamera,
     onToggleCloseEyes,
+    onToggleTheater,
     onToggleKeyboard,
     onToggleMic,
     onToggleSettings,
@@ -913,6 +917,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           micActive={micActive}
           cameraOpen={cameraOpen}
           closeEyes={closeEyes}
+          theaterOpen={theaterOpen}
           showSettings={showSettings}
           ttsServices={ttsServices}
           activeTtsProvider={activeTtsProvider}
@@ -922,6 +927,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onToggleMic={onToggleMic}
           onToggleCamera={onToggleCamera}
           onToggleCloseEyes={onToggleCloseEyes}
+          onToggleTheater={onToggleTheater}
           onToggleSettings={onToggleSettings}
           onQuit={onQuit}
           onMouseDown={() => {}}
