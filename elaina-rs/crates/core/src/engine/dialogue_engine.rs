@@ -4,12 +4,11 @@ use crate::interface::event_types::{AppEvent, DialogueEvent, MultimodalEvent};
 use crate::interface::{
     new_protocol_id, AppCommand, AppObject, BusinessOwner, CommandHandler, CommandResult,
     CorrelationId, EventKind, ObjectEvent, ObjectMetadata, ObjectType, OperationStatus,
-    ProtocolError, StardustSubsystem,
+    ProtocolError,
 };
 use crate::service::dialogue::service::LumosDialogueService;
 use crate::service::dialogue::turn_policy::DialogueTurnContext;
 use crate::service::speech::asr::AsrService;
-use crate::service::stardust::conversation::ConversationService;
 use crate::{AppError, Result};
 use futures::future::BoxFuture;
 use std::collections::{HashMap, VecDeque};
@@ -90,54 +89,6 @@ impl DialogueExecutor for LumosDialogueService {
         })
     }
 }
-impl DialogueExecutor for ConversationService {
-    fn execute<'a>(
-        &'a self,
-        input: DialogueInput,
-        bus: EventBus,
-        cancel: Arc<AtomicBool>,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            self.reply_stream_owned(
-                &input.user_input,
-                &input.vision_context,
-                &input.audio_context,
-                &input.session_id,
-                input.origin,
-                bus,
-                input.turn_context,
-                cancel,
-            )
-            .await
-        })
-    }
-    fn custom<'a>(
-        &'a self,
-        provider: String,
-        model: String,
-        prompt: String,
-        messages: Vec<serde_json::Value>,
-        schema: Option<serde_json::Value>,
-        conversation: Option<String>,
-        participant: Option<String>,
-        cancel: Arc<AtomicBool>,
-    ) -> BoxFuture<'a, Result<String>> {
-        Box::pin(async move {
-            self.chat_custom_owned(
-                &provider,
-                &model,
-                &prompt,
-                &messages,
-                schema.as_ref(),
-                conversation.as_deref(),
-                participant.as_deref(),
-                cancel,
-            )
-            .await
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct OperationIdentity {
     owner: &'static str,
@@ -365,22 +316,6 @@ impl DialogueEngine {
             1,
         )
     }
-    pub fn spawn_stardust(
-        service: Arc<ConversationService>,
-        asr: Arc<AsrService>,
-        bus: EventBus,
-        capacity: usize,
-    ) -> Self {
-        Self::new(
-            BusinessOwner::Stardust,
-            "engine.stardust.conversation",
-            service,
-            asr,
-            bus,
-            capacity,
-            4,
-        )
-    }
     /// Inject a deterministic executor into the actual debug scheduler for exact-artifact acceptance.
     #[cfg(debug_assertions)]
     pub fn spawn_diagnostic(
@@ -392,7 +327,6 @@ impl DialogueEngine {
     ) -> Self {
         let (id, concurrency) = match owner {
             BusinessOwner::Lumos => ("engine.dialogue", 1),
-            BusinessOwner::Stardust => ("engine.stardust.conversation", 4),
         };
         Self::new(owner, id, executor, asr, bus, capacity, concurrency)
     }
@@ -428,7 +362,6 @@ impl DialogueEngine {
     fn names(&self) -> (&'static str, &'static str, &'static str) {
         match self.owner {
             BusinessOwner::Lumos => ("lumos", "dialogue", "companion"),
-            BusinessOwner::Stardust => ("stardust", "conversation", "stardust"),
         }
     }
     pub fn send_text(&self, text: &str, session: &str) {
@@ -469,24 +402,6 @@ impl DialogueEngine {
         context: DialogueTurnContext,
     ) -> Result<()> {
         crate::interface::validate_route_id("dialogue session_id", session)?;
-        match self.owner {
-            BusinessOwner::Lumos if context.conversation.is_some() => {
-                return Err(AppError::Parse(
-                    "Platform context cannot execute in Lumos".into(),
-                ))
-            }
-            BusinessOwner::Stardust
-                if context
-                    .conversation
-                    .as_ref()
-                    .is_none_or(|c| c.session_id != session) =>
-            {
-                return Err(AppError::Parse(
-                    "Stardust conversation requires matching context session".into(),
-                ))
-            }
-            _ => {}
-        }
         self.enqueue(DialogueCommand::ProcessText {
             causation_id,
             correlation_id,
@@ -526,7 +441,7 @@ impl DialogueEngine {
         audio_context: String,
         turn_context: DialogueTurnContext,
     ) -> Result<()> {
-        if self.owner != BusinessOwner::Lumos || turn_context.conversation.is_some() {
+        if self.owner != BusinessOwner::Lumos {
             return Err(AppError::Unsupported("Audio input belongs to Lumos".into()));
         }
         crate::interface::validate_route_id("audio session_id", &session_id)?;
@@ -941,11 +856,7 @@ impl CommandHandler for DialogueEngine {
                     )?;
                 }
                 crate::interface::CommandKind::DialogueInterrupt => self.interrupt_in_subsystem(
-                    if resolved.subsystem == Some(StardustSubsystem::Activity) {
-                        "activity"
-                    } else {
-                        self.names().1
-                    },
+                    self.names().1,
                     resolved.session_id,
                     command
                         .payload
@@ -1026,11 +937,7 @@ impl CommandHandler for DialogueEngine {
                         session_id: resolved.session_id.unwrap_or_else(|| {
                             conversation.clone().unwrap_or_else(|| "custom".into())
                         }),
-                        subsystem: if resolved.subsystem == Some(StardustSubsystem::Activity) {
-                            "activity"
-                        } else {
-                            self.names().1
-                        },
+                        subsystem: self.names().1,
                         conversation_id: conversation,
                         participant_id: participant,
                         response_tx: tx,

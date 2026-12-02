@@ -118,86 +118,6 @@ interface ProactiveTopicResearchConfig {
   max_tool_calls: number;
 }
 
-export interface ConversationDirectorSettings {
-  pace: "slow" | "natural" | "fast";
-  initiative: "restrained" | "natural" | "active";
-  narration: "dialogue_only" | "light" | "novel";
-  perspective: "first_person" | "second_person" | "third_person";
-  allowUserActions: boolean;
-}
-
-export interface ConversationPromptPreset {
-  id: string;
-  name: string;
-  mainPrompt: string;
-  postHistoryInstructions: string;
-}
-
-export interface ConversationPromptPresetsSettings {
-  enabled: boolean;
-  selectedPresetId: string;
-  presets: ConversationPromptPreset[];
-  preferCharacterPrompts: boolean;
-}
-
-export interface StardustChatDefaults {
-  defaultModels: ModelRoute[];
-  systemPrompt: string;
-  maxContextMessages: number;
-}
-
-export interface StardustTranslationDefaults {
-  defaultModels: ModelRoute[];
-  sourceLanguage: string;
-  targetLanguage: string;
-}
-
-export interface StardustDrawingDefaults {
-  defaultModel: { provider: string; model: string } | null;
-}
-
-/** How many Coding Hub runs work at once, and how long one turn may take. */
-export interface StardustHubDefaults {
-  maxParallelRuns: number;
-  turnTimeoutMinutes: number;
-}
-
-export interface StardustBackupConfig {
-  schedule: "off" | "daily" | "weekly";
-  directory: string;
-  keep: number;
-}
-
-export interface StardustQuickAskConfig {
-  shortcut: string;
-  assistantId: string;
-}
-
-export interface StardustWorkbenchConfig {
-  chat: StardustChatDefaults;
-  translation: StardustTranslationDefaults;
-  drawing: StardustDrawingDefaults;
-  hub: StardustHubDefaults;
-  backup: StardustBackupConfig;
-  quickAsk: StardustQuickAskConfig;
-}
-
-export interface StardustConfig {
-  modelPrimary: ModelRoute;
-  modelBackup: ModelRoute | null;
-  persona: string;
-  director: ConversationDirectorSettings;
-  voiceEnabled: boolean;
-  maxBeats: number;
-  worldBookMaxEntries: number;
-  worldBookMaxChars: number;
-  styleExampleMax: number;
-  speechLookahead: number;
-  cardImportEnabled: boolean;
-  promptPresets: ConversationPromptPresetsSettings;
-  workbench: StardustWorkbenchConfig;
-}
-
 export type CompanionExpansionBias = "concise" | "balanced" | "rich";
 
 export interface CompanionDialogueConfig {
@@ -281,7 +201,6 @@ export interface RuntimeConfig {
   narrative_primary: ModelRoute;
   providers: Record<string, ProviderConfig>;
   companion: CompanionConfig;
-  stardust: StardustConfig;
   traveler: TravelerConfig;
   memory?: MemoryConfig;
   agent_runtime?: { max_iterations: number; [key: string]: unknown };
@@ -408,75 +327,11 @@ const boundedInteger = (
   return Math.min(maximum, Math.max(minimum, Math.trunc(value)));
 };
 
-export function normalizeStardustConfig(config: StardustConfig): StardustConfig {
-  return {
-    ...config,
-    workbench: {
-      ...config.workbench,
-      chat: {
-        ...config.workbench?.chat,
-        defaultModels: (config.workbench?.chat?.defaultModels ?? []).map((route) => ({ ...route })),
-        systemPrompt: config.workbench?.chat?.systemPrompt ?? "",
-        maxContextMessages: boundedInteger(config.workbench?.chat?.maxContextMessages, 2, 200, 40),
-      },
-      translation: {
-        ...config.workbench?.translation,
-        defaultModels: (config.workbench?.translation?.defaultModels ?? []).map((route) => ({ ...route })),
-        sourceLanguage: config.workbench?.translation?.sourceLanguage ?? "auto",
-        targetLanguage: config.workbench?.translation?.targetLanguage ?? "zh",
-      },
-      drawing: {
-        ...config.workbench?.drawing,
-        defaultModel: config.workbench?.drawing?.defaultModel ? { ...config.workbench.drawing.defaultModel } : null,
-      },
-      hub: {
-        ...config.workbench?.hub,
-        maxParallelRuns: config.workbench?.hub?.maxParallelRuns ?? 2,
-        turnTimeoutMinutes: config.workbench?.hub?.turnTimeoutMinutes ?? 60,
-      },
-      backup: {
-        ...config.workbench?.backup,
-        schedule: config.workbench?.backup?.schedule ?? "off",
-        directory: config.workbench?.backup?.directory ?? "",
-        keep: config.workbench?.backup?.keep ?? 7,
-      },
-      quickAsk: {
-        ...config.workbench?.quickAsk,
-        shortcut: config.workbench?.quickAsk?.shortcut ?? "Ctrl+Shift+Space",
-        assistantId: config.workbench?.quickAsk?.assistantId ?? "",
-      },
-    },
-    promptPresets: {
-      enabled: config.promptPresets?.enabled ?? false,
-      selectedPresetId: config.promptPresets?.selectedPresetId ?? "",
-      presets: (config.promptPresets?.presets ?? []).map((preset) => ({
-        ...preset,
-        mainPrompt: preset.mainPrompt ?? "",
-        postHistoryInstructions: preset.postHistoryInstructions ?? "",
-      })),
-      preferCharacterPrompts: config.promptPresets?.preferCharacterPrompts ?? false,
-    },
-    maxBeats: boundedInteger(config.maxBeats, 1, 8, 4),
-    worldBookMaxEntries: boundedInteger(config.worldBookMaxEntries, 0, 16, 6),
-    worldBookMaxChars: boundedInteger(config.worldBookMaxChars, 0, 6000, 1800),
-    styleExampleMax: boundedInteger(config.styleExampleMax, 0, 4, 2),
-    speechLookahead: boundedInteger(config.speechLookahead, 1, 3, 2),
-  };
-}
-
-/**
- * The main Settings window does not own the Stardust domain. Always merge its
- * draft with the latest backend Stardust snapshot so an older main-Webview
- * draft cannot revert settings saved from the dedicated Stardust room.
- */
 export function mergeMainSettingsDraft(
   draft: RuntimeConfig,
-  latest: RuntimeConfig,
+  _latest: RuntimeConfig,
 ): RuntimeConfig {
-  return {
-    ...normalizeRuntimeConfig(draft),
-    stardust: normalizeStardustConfig(latest.stardust),
-  };
+  return normalizeRuntimeConfig(draft);
 }
 
 export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
@@ -534,7 +389,6 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
         model,
       },
       companion,
-      stardust: normalizeStardustConfig(config.stardust),
     };
   }
 
@@ -545,7 +399,6 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
       model: config.tts_primary.model,
     },
     companion,
-    stardust: normalizeStardustConfig(config.stardust),
   };
 }
 

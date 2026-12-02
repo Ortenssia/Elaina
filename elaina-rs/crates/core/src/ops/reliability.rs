@@ -58,22 +58,6 @@ impl Drop for FixtureServer {
 /// `quick` keeps the same behavior checks for an exact desktop artifact smoke.
 pub async fn run(quick: bool) -> Result<Value> {
     let _root = FixtureRoot::new()?;
-    #[cfg(debug_assertions)]
-    let stardust_ownership = if quick {
-        Some(crate::ops::stardust_ownership::run().await?)
-    } else {
-        None
-    };
-    #[cfg(not(debug_assertions))]
-    let stardust_ownership: Option<Value> = None;
-    #[cfg(debug_assertions)]
-    let stardust_prompts = if quick {
-        Some(crate::ops::stardust_prompts::run(&_root.path).await?)
-    } else {
-        None
-    };
-    #[cfg(not(debug_assertions))]
-    let stardust_prompts: Option<Value> = None;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let requests = Arc::new(AtomicUsize::new(0));
@@ -113,54 +97,6 @@ pub async fn run(quick: bool) -> Result<Value> {
     save_runtime_config(&config)?;
     let mut scales = Vec::new();
     let mut sustained = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_image_cards = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_image_cards = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_global_settings = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_global_settings = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_workbench = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_workbench = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_quick_ask = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_quick_ask = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_workspaces = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_workspaces = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_resources = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_resources = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_drawing = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_drawing = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_agent_import = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_agent_import = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut hub_worker = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let hub_worker = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_hub = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_hub = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut hub_conductor = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let hub_conductor = Value::Null;
-    #[cfg(debug_assertions)]
-    let mut stardust_backup = Value::Null;
-    #[cfg(not(debug_assertions))]
-    let stardust_backup = Value::Null;
     let row_counts: &[i64] = if quick {
         &[100]
     } else {
@@ -180,35 +116,13 @@ pub async fn run(quick: bool) -> Result<Value> {
                     _root.path.join("Config"),
                 )),
             );
-            #[cfg(debug_assertions)]
-            crate::ops::stardust_agent_import::write_fixture(&_root.path)?;
             let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
                 config.clone(),
                 repo.clone(),
                 bus,
                 fixture_vfs,
                 &_root.path,
-                Arc::new(
-                    crate::infra::database::postgres_activity::PostgresActivityRepository::new(
-                        database.clone(),
-                    ),
-                ),
             ));
-            runtime.attach_stardust_workbench_store(
-                Arc::new(
-                    crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::open(
-                        database.clone(),
-                        &_root.path,
-                    )?,
-                ),
-                &_root.path,
-            )?;
-            runtime.attach_stardust_tool_host()?;
-            #[cfg(debug_assertions)]
-            runtime.attach_knowledge_indexer(
-                Arc::new(crate::infra::embedding::fixture::FixtureEmbedder),
-                std::time::Duration::ZERO,
-            )?;
             let result = runtime
                 .dispatch(
                     AppCommand::new(
@@ -225,31 +139,6 @@ pub async fn run(quick: bool) -> Result<Value> {
                     "Runtime smoke command failed: {:?}",
                     result.error
                 )));
-            }
-            #[cfg(debug_assertions)]
-            {
-                // Before the other smokes, which delete every topic they find.
-                stardust_agent_import =
-                    crate::ops::stardust_agent_import::verify(&runtime, &_root.path)?;
-                stardust_image_cards =
-                    crate::ops::stardust_image_cards::run(&runtime, &_root.path, &config).await?;
-                stardust_global_settings =
-                    crate::ops::stardust_global_settings::run(&runtime, &_root.path).await?;
-                stardust_workbench =
-                    crate::ops::stardust_workbench::run(&runtime, &_root.path).await?;
-                stardust_quick_ask =
-                    crate::ops::stardust_quick_ask::run(&runtime, &_root.path).await?;
-                stardust_resources =
-                    crate::ops::stardust_resources::run(&runtime, &_root.path).await?;
-                stardust_drawing = crate::ops::stardust_drawing::run(&runtime, &_root.path).await?;
-                stardust_workspaces =
-                    crate::ops::stardust_workspaces::run(&runtime, &_root.path).await?;
-                hub_worker = crate::ops::stardust_hub_worker::run(&_root.path).await?;
-                stardust_hub = crate::ops::stardust_hub::run(&runtime, &_root.path).await?;
-                hub_conductor =
-                    crate::ops::stardust_hub_conductor::run(&runtime, &_root.path).await?;
-                // Last, so the archive holds what the other smokes wrote.
-                stardust_backup = crate::ops::stardust_backup::run(&runtime, &_root.path).await?;
             }
         }
 
@@ -324,7 +213,7 @@ pub async fn run(quick: bool) -> Result<Value> {
         drop(database);
     }
     Ok(
-        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"stardust_ownership":stardust_ownership,"stardust_prompts":stardust_prompts,"stardust_image_cards":stardust_image_cards,"stardust_global_settings":stardust_global_settings,"stardust_workbench":stardust_workbench,"stardust_quick_ask":stardust_quick_ask,"stardust_workspaces":stardust_workspaces,"stardust_resources":stardust_resources,"stardust_drawing":stardust_drawing,"stardust_agent_import":stardust_agent_import,"hub_worker":hub_worker,"stardust_hub":stardust_hub,"hub_conductor":hub_conductor,"stardust_backup":stardust_backup,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
+        json!({"platform":std::env::consts::OS,"profile":if cfg!(debug_assertions) {"debug"} else {"release"},"provider":"loopback deterministic fixture","embedding":"disabled (keyword retrieval)","http_requests":server.requests.load(Ordering::Relaxed),"scales":scales,"sustained":sustained,"scope":"local core orchestration; excludes GUI, audio, paid-provider and 24-hour acceptance"}),
     )
 }
 

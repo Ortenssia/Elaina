@@ -138,10 +138,6 @@ pub struct DialogueTurnContext {
     /// profile-driven tool behavior unchanged" (direct dialogue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_policy: Option<DialogueTurnToolPolicy>,
-    /// Optional platform conversation context. This is state/input metadata only; it never
-    /// widens the governed capability set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<crate::domain::stardust::conversation::ConversationTurnContext>,
 }
 
 impl DialogueTurnContext {
@@ -151,7 +147,6 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::Direct,
             proactive_kind: None,
             tool_policy: None,
-            conversation: None,
         }
     }
 
@@ -161,7 +156,6 @@ impl DialogueTurnContext {
             origin: DialogueTurnOrigin::TimedRoast,
             proactive_kind: None,
             tool_policy: Some(DialogueTurnToolPolicy::no_tools()),
-            conversation: None,
         }
     }
 
@@ -201,41 +195,18 @@ impl DialogueTurnContext {
             ),
             None => None,
         };
-        if ctx_object.contains_key("rp") || ctx_object.contains_key("mode") {
+        if ctx_object.contains_key("rp")
+            || ctx_object.contains_key("mode")
+            || ctx_object.contains_key("conversation")
+        {
             return Err(crate::AppError::Unsupported(
                 "Retired dialogue context is unsupported".into(),
             ));
         }
-        let conversation = match ctx_object.get("conversation") {
-            Some(value) => {
-                let object = value.as_object().ok_or_else(|| {
-                    crate::AppError::Parse("turn_context.conversation must be an object".into())
-                })?;
-                let session = object
-                    .get("sessionId")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|v| crate::interface::is_canonical_route_id(v))
-                    .ok_or_else(|| {
-                        crate::AppError::Parse(
-                            "Conversation sessionId must be explicit and canonical".into(),
-                        )
-                    })?;
-                let parsed = serde_json::from_value::<
-                    crate::domain::stardust::conversation::ConversationTurnContext,
-                >(value.clone())
-                .map_err(|error| {
-                    crate::AppError::Parse(format!("Conversation context is invalid: {error}"))
-                })?;
-                debug_assert_eq!(parsed.session_id, session);
-                Some(parsed)
-            }
-            None => None,
-        };
         Ok(Self {
             origin,
             proactive_kind,
             tool_policy,
-            conversation,
         })
     }
 }
@@ -427,27 +398,13 @@ mod tests {
     // ── Command-payload parsing (Step 5 dialogue wiring) ──────────────
 
     #[test]
-    fn conversation_context_rejects_ambiguous_authority() {
+    fn retired_turn_context_fields_are_rejected() {
         for value in [
-            serde_json::Value::Null,
-            serde_json::json!({}),
-            serde_json::json!({"sessionId":" x "}),
-            serde_json::json!({"sessionId":"x","mode":"roleplay"}),
-            serde_json::json!({"sessionId":"x","director":{"allowUserActions":true}}),
+            serde_json::json!({"turn_context":{"conversation":{"sessionId":"stardust.default"}}}),
+            serde_json::json!({"turn_context":{"rp":{}}}),
+            serde_json::json!({"turn_context":{"mode":"roleplay"}}),
         ] {
-            assert!(DialogueTurnContext::from_command_payload(
-                &serde_json::json!({"turn_context":{"conversation":value}})
-            )
-            .is_err());
+            assert!(DialogueTurnContext::from_command_payload(&value).is_err());
         }
-        assert!(DialogueTurnContext::from_command_payload(
-            &serde_json::json!({"turn_context":{"rp":{}}})
-        )
-        .is_err());
-    }
-    #[test]
-    fn conversation_context_has_one_platform_session() {
-        let context=DialogueTurnContext::from_command_payload(&serde_json::json!({"turn_context":{"owner":"stardust","subsystem":"conversation","conversation":{"sessionId":"stardust.default"}}})).unwrap();
-        assert_eq!(context.conversation.unwrap().session_id, "stardust.default");
     }
 }

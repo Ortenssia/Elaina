@@ -123,15 +123,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new(config: RuntimeConfig) -> Self {
-        use crate::infra::database::{
-            postgres_activity::PostgresActivityRepository,
-            postgres_memory::PostgresMemoryRepository,
-        };
+        use crate::infra::database::postgres_memory::PostgresMemoryRepository;
         let root =
             std::env::temp_dir().join(crate::interface::new_protocol_id("intent_acceptance"));
         std::fs::create_dir_all(&root).unwrap();
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activities = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let (bus, _) = crate::interface::bus::EventBus::new(1024);
         let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
             config,
@@ -139,7 +135,6 @@ impl Fixture {
             bus,
             Arc::new(crate::infra::vfs::VfsMount::new()),
             &root,
-            activities,
         ));
         let effects = Arc::new(Mutex::new(Vec::new()));
         let port: Arc<dyn crate::interface::AgentRuntimePort> = runtime.clone();

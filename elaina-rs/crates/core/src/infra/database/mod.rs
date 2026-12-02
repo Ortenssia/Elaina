@@ -1,11 +1,8 @@
 pub mod agent_memory;
 pub mod handbook;
-pub mod json_conversation;
 pub mod models;
 pub mod postgres;
-pub mod postgres_activity;
 pub mod postgres_memory;
-pub mod postgres_workbench;
 pub mod social_account_ledger;
 
 use crate::domain::task::{ActionPlan, TaskRecord};

@@ -20,12 +20,6 @@ impl super::super::AppRuntime {
         if command.source.starts_with("mobile.") || command.source.starts_with("social.") {
             validate_mobile_settings_write_action(action)?;
         }
-        if let Some(result) = self.dispatch_workspace_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_stardust_export_write(action, command) {
-            return result;
-        }
 
         if matches!(action, "start_tts_export" | "cancel_tts_export") {
             return self.dispatch_tts_export(action, command);
@@ -40,9 +34,6 @@ impl super::super::AppRuntime {
                 | "mark_journey_read"
         ) {
             return self.write_handbook(action, command);
-        }
-        if let Some(result) = self.dispatch_activity_write(action, command).await {
-            return result;
         }
         if let Some(result) = self.dispatch_config_write(action, command).await {
             return result;
@@ -72,27 +63,6 @@ impl super::super::AppRuntime {
             return result;
         }
         if let Some(result) = self.dispatch_life_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_conversation_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_workbench_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_mcp_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_hub_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_resources_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_backup_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_drawing_write(action, command).await {
             return result;
         }
         if let Some(result) = self.dispatch_social_account_write(action, command).await {

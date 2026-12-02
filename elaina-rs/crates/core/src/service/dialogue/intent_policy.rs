@@ -4,9 +4,7 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 pub(crate) fn direct_routes_allowed(context: &DialogueTurnContext) -> bool {
-    context.origin == DialogueTurnOrigin::Direct
-        && context.tool_policy.is_none()
-        && context.conversation.is_none()
+    context.origin == DialogueTurnOrigin::Direct && context.tool_policy.is_none()
 }
 
 pub(crate) fn normalized_command(input: &str) -> String {

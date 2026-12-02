@@ -9,8 +9,6 @@ pub mod helpers;
 mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
-pub mod stardust;
-mod stardust_tools;
 #[cfg(test)]
 mod tests;
 mod tts_scan;
@@ -29,7 +27,6 @@ use crate::domain::life::{
 use crate::domain::memory::rules::classify_intimacy_level;
 use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
-use crate::infra::database::json_conversation::JsonConversationStore;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::character::CharacterCatalog;
 use crate::infra::loader::config::RuntimeConfig;
@@ -43,9 +40,7 @@ use crate::interface::command::{AppCommand, CommandHandler, CommandKind, Command
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::security::SecurityDecision;
-use crate::interface::ActivityStore;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
-use crate::runtime::stardust::StardustPlatform;
 use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
@@ -64,7 +59,6 @@ pub struct AppRuntime {
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
     pub security_guard: SecurityGuard,
     pub agent_profile_store: Arc<JsonAgentProfileStore>,
-    pub stardust: StardustPlatform,
     pub model_catalog: Arc<ModelCatalogStore>,
     pub handbook: Arc<crate::infra::database::handbook::HandbookStore>,
     pub(crate) tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs,
@@ -117,7 +111,6 @@ impl AppRuntime {
         repo: Arc<dyn MemoryRepo>,
         event_bus: EventBus,
         vfs_mount: Arc<crate::infra::vfs::VfsMount>,
-        activity_store: Arc<dyn ActivityStore>,
     ) -> Self {
         Self::new_with_root(
             config,
@@ -125,7 +118,6 @@ impl AppRuntime {
             event_bus,
             vfs_mount,
             &get_project_root(),
-            activity_store,
         )
     }
 
@@ -135,7 +127,6 @@ impl AppRuntime {
         event_bus: EventBus,
         vfs_mount: Arc<crate::infra::vfs::VfsMount>,
         project_root: &std::path::Path,
-        activity_store: Arc<dyn ActivityStore>,
     ) -> Self {
         let characters_dir = project_root.join("Characters");
         let elaina_world_dir = characters_dir.join("Elaina").join("World");
@@ -185,20 +176,6 @@ impl AppRuntime {
         if let Err(error) = agent_profile_store.load() {
             tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
         }
-        let conversation_store_path = project_root
-            .join("Data")
-            .join("Runtime")
-            .join("Stardust")
-            .join("conversations.json");
-        let conversation_store = Arc::new(JsonConversationStore::open(&conversation_store_path).unwrap_or_else(
-            |error| {
-                tracing::error!(
-                    path = %conversation_store_path.display(),
-                    "Failed to open Stardust conversation session store; Stardust conversation is unavailable: {error}"
-                );
-                JsonConversationStore::unavailable(&conversation_store_path, error.to_string())
-            },
-        ));
         let model_catalog_path = project_root
             .join("Data")
             .join("Runtime")
@@ -222,7 +199,6 @@ impl AppRuntime {
             vfs_mount,
             security_guard: SecurityGuard::new(),
             agent_profile_store,
-            stardust: StardustPlatform::new(conversation_store, activity_store),
             model_catalog,
             handbook: Arc::new(crate::infra::database::handbook::HandbookStore::new(
                 project_root,
@@ -859,7 +835,7 @@ impl AppRuntime {
                             "turn_id": request.turn_id,
                             "reason": request.kind,
                             "session_id": route.as_ref().and_then(|route| route.session_id.clone()),
-                            "surface_mode": if is_lumos { "companion" } else { "stardust" },
+                            "surface_mode": "companion",
                         }));
 
                         let _ = handler.handle_command(cancel_cmd).await;

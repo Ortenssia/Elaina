@@ -9,17 +9,12 @@ use crate::{AppError, Result};
 
 use super::helpers::*;
 
-mod activity;
 mod agent_profiles;
-mod backup;
 mod character;
 pub(crate) mod config;
-mod conversation;
 mod diagnostics;
 mod handbook;
-mod hub;
 mod life;
-mod mcp;
 mod memory;
 mod model_catalog;
 mod platform_compatibility;
@@ -29,28 +24,16 @@ mod read;
 mod scheduler;
 mod tts_export;
 
-mod drawing;
-mod resources;
 mod social_account_read;
 mod social_account_write;
-mod stardust_export;
 mod tasks;
-mod workbench;
-mod workspaces;
 mod write;
 
 impl super::AppRuntime {
-    /// Settings reads from commands: scopes that wait on other work (a
-    /// knowledge search embeds its query) run here, every other scope
-    /// through the synchronous read.
     pub(super) async fn handle_settings_read_async(
         &self,
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
-        let scope = payload_str(command, "scope")?;
-        if let Some(result) = self.dispatch_resources_read_async(scope, command).await {
-            return result;
-        }
         self.handle_settings_read(command)
     }
 

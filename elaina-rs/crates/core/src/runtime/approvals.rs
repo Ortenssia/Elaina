@@ -98,7 +98,6 @@ impl AppRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::config::RuntimeConfig;
     use crate::infra::vfs::VfsMount;
@@ -150,14 +149,12 @@ mod tests {
         let root = std::env::temp_dir().join(crate::interface::new_protocol_id("approvals"));
         std::fs::create_dir_all(&root).unwrap();
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
             repo,
             crate::interface::bus::EventBus::new(16).0,
             Arc::new(VfsMount::new()),
             &root,
-            activity,
         );
         let runs = Arc::new(AtomicUsize::new(0));
         runtime

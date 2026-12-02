@@ -9,8 +9,9 @@ struct ConfigFile {
     runtime: RuntimeSection,
     #[serde(default)]
     companion: CompanionConfig,
-    #[serde(default)]
-    stardust: StardustConfig,
+    /// Legacy Stardust section retained as ignored input so existing setting.yaml files load cleanly.
+    #[serde(default, rename = "stardust")]
+    _legacy_stardust: Option<serde_yaml::Value>,
     #[serde(default)]
     reason_primary: Option<ModelRoute>,
     #[serde(default)]
@@ -124,7 +125,6 @@ impl ConfigFile {
                 .unwrap_or_default(),
             providers,
             companion: self.companion,
-            stardust: self.stardust,
             traveler: self.traveler,
             memory,
             lumos: self.lumos,
@@ -142,8 +142,6 @@ fn route_or_err(route: Option<ModelRoute>, name: &str) -> Result<ModelRoute> {
 }
 
 pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
-    config.stardust.prompt_presets.validate()?;
-    config.stardust.workbench.validate()?;
     let doc = serde_json::json!({
         "runtime": {
             "providers": config.providers,
@@ -163,7 +161,6 @@ pub(super) fn encode(config: &RuntimeConfig) -> Result<String> {
             "agent_runtime": config.agent_runtime,
         },
         "companion": config.companion,
-        "stardust": config.stardust,
         "traveler": config.traveler,
         "lumos": config.lumos,
     });
@@ -229,67 +226,12 @@ mod image_route_tests {
     }
 
     #[test]
-    fn stardust_routes_and_persona_do_not_follow_lumos_changes() {
-        let mut config = RuntimeConfig::default();
-        config.stardust.model_primary = ModelRoute {
-            provider: "platform".into(),
-            model: "conversation".into(),
-            ..Default::default()
-        };
-        config.stardust.persona = "Owned Stardust persona".into();
-        config.stardust.prompt_presets = StardustPromptPresets {
-            enabled: true,
-            selected_preset_id: "creative".into(),
-            prefer_character_prompts: true,
-            presets: vec![StardustPromptPreset {
-                id: "creative".into(),
-                name: "创作".into(),
-                main_prompt: "MAIN {{char}}".into(),
-                post_history_instructions: "POST {{user}}".into(),
-            }],
-        };
-        config.reason_primary = ModelRoute {
-            provider: "daily".into(),
-            model: "companion".into(),
-            ..Default::default()
-        };
-        config.reason_backup = ModelRoute {
-            provider: "daily-backup".into(),
-            model: "companion-backup".into(),
-            ..Default::default()
-        };
-        config.resolve();
-        let loaded = decode(&encode(&config).unwrap()).unwrap();
-        assert_eq!(loaded.stardust.model_primary.provider, "platform");
-        assert_eq!(loaded.stardust.model_primary.model, "conversation");
-        assert_eq!(loaded.stardust.persona, "Owned Stardust persona");
-        assert_eq!(
-            loaded.stardust.prompt_presets,
-            config.stardust.prompt_presets
-        );
-        assert_eq!(loaded.reason_primary.provider, "daily");
-    }
-
-    #[test]
-    fn stardust_prompt_presets_decode_old_settings_and_reject_invalid_saves() {
-        let mut value: serde_yaml::Value =
-            serde_yaml::from_str(&encode(&RuntimeConfig::default()).unwrap()).unwrap();
-        value["stardust"]
-            .as_mapping_mut()
-            .unwrap()
-            .remove(serde_yaml::Value::String("promptPresets".into()));
-        let loaded = decode(&serde_yaml::to_string(&value).unwrap()).unwrap();
-        assert_eq!(
-            loaded.stardust.prompt_presets,
-            StardustPromptPresets::default()
-        );
-        let mut invalid = RuntimeConfig::default();
-        invalid.stardust.prompt_presets.enabled = true;
-        assert!(encode(&invalid).is_err());
-        value["stardust"]["promptPresets"] =
-            serde_yaml::from_str("enabled: true\nselectedPresetId: unknown\npresets: []\n")
-                .unwrap();
-        assert!(decode(&serde_yaml::to_string(&value).unwrap()).is_err());
+    fn legacy_stardust_section_in_existing_settings_loads_cleanly() {
+        let original = encode(&RuntimeConfig::default()).unwrap();
+        let mut document: serde_yaml::Value = serde_yaml::from_str(&original).unwrap();
+        document["stardust"] = serde_yaml::from_str("voiceEnabled: true\nmaxBeats: 4\n").unwrap();
+        let loaded = decode(&serde_yaml::to_string(&document).unwrap()).unwrap();
+        assert_eq!(loaded.companion.session_id, RuntimeConfig::default().companion.session_id);
     }
 
     #[test]

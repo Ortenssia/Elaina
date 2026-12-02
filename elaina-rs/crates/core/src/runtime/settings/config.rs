@@ -1,7 +1,7 @@
 pub(crate) use crate::infra::loader::character::normalize_skin_path;
 use crate::infra::loader::config::{
     load_runtime_config, runtime_config_write_lock, save_runtime_config_vfs,
-    update_skin_in_settings_vfs, RuntimeConfig, StardustConfig,
+    update_skin_in_settings_vfs, RuntimeConfig,
 };
 use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
@@ -374,57 +374,6 @@ impl super::super::AppRuntime {
                     "idle_greeting_enabled": config.companion.proactive_companion,
                 })))
             }
-            "save_stardust_config" => {
-                let expected = match super::providers::parse_expected_stardust(&command.payload) {
-                    Ok(expected) => expected,
-                    Err(error) => return Some(Err(error)),
-                };
-                let stardust_value = match command.payload.get("stardust").cloned() {
-                    Some(value) => value,
-                    None => {
-                        return Some(Err(AppError::Parse(
-                            "missing stardust in save_stardust_config".into(),
-                        )))
-                    }
-                };
-                let stardust: StardustConfig = match serde_json::from_value(stardust_value) {
-                    Ok(config) => config,
-                    Err(error) => {
-                        return Some(Err(AppError::Parse(format!(
-                            "invalid stardust config: {error}"
-                        ))))
-                    }
-                };
-                if let Err(error) = stardust.workbench.validate() {
-                    return Some(Err(error));
-                }
-                let config = {
-                    let _config_write = runtime_config_write_lock().lock().await;
-                    let current = match load_runtime_config(&get_config_dir()) {
-                        Ok(config) => config,
-                        Err(error) => return Some(Err(error)),
-                    };
-                    if let Err(error) = super::providers::check_stardust_snapshot(
-                        &current.stardust,
-                        expected.as_ref(),
-                    ) {
-                        return Some(Err(error));
-                    }
-                    let config = merge_stardust_settings_for_write(current, stardust);
-                    if let Err(error) = save_runtime_config_vfs(&self.vfs_mount, &config).await {
-                        return Some(Err(error));
-                    }
-                    self.publish_runtime_config(config.clone());
-                    config
-                };
-                if let Ok(backups) = self.stardust.backup_service() {
-                    backups.wake();
-                }
-                Some(Ok(serde_json::json!({
-                    "success": true,
-                    "stardust": config.stardust,
-                })))
-            }
             "set_skin" => {
                 let skin_path = match payload_str(command, "skin_path") {
                     Ok(p) => p,
@@ -792,63 +741,10 @@ fn normalize_runtime_config_for_write(mut config: RuntimeConfig) -> RuntimeConfi
 }
 
 fn merge_main_settings_for_write(
-    mut requested: RuntimeConfig,
-    current: &RuntimeConfig,
+    requested: RuntimeConfig,
+    _current: &RuntimeConfig,
 ) -> RuntimeConfig {
-    requested.stardust = current.stardust.clone();
     normalize_runtime_config_for_write(requested)
-}
-
-fn merge_stardust_settings_for_write(
-    mut current: RuntimeConfig,
-    stardust: StardustConfig,
-) -> RuntimeConfig {
-    // Workspace catalogs live in PostgreSQL and are not part of this draft.
-    current.stardust = stardust;
-    normalize_runtime_config_for_write(current)
-}
-
-#[cfg(test)]
-mod config_write_tests {
-    use super::{
-        merge_main_settings_for_write, merge_stardust_settings_for_write,
-        normalize_runtime_config_for_write,
-    };
-    use crate::infra::loader::config::{RuntimeConfig, StardustConfig};
-
-    #[test]
-    fn global_stardust_editor_never_writes_workspace_catalogs() {
-        let changed = merge_stardust_settings_for_write(
-            RuntimeConfig::default(),
-            StardustConfig {
-                voice_enabled: false,
-                ..Default::default()
-            },
-        );
-        assert!(!changed.stardust.voice_enabled);
-        let after = serde_json::to_value(changed.stardust.workbench).unwrap();
-        assert!(after.get("chatWorkspaces").is_none());
-        assert!(after.get("drawingWorkspaces").is_none());
-    }
-
-    #[test]
-    fn stardust_settings_preserve_every_other_runtime_domain() {
-        let mut current = RuntimeConfig::default();
-        current.companion.proactive_companion = false;
-        current.traveler.name = "Traveler-owned".into();
-
-        let stardust = StardustConfig {
-            max_beats: 99,
-            voice_enabled: false,
-            ..StardustConfig::default()
-        };
-        let merged = merge_stardust_settings_for_write(current, stardust);
-
-        assert!(!merged.companion.proactive_companion);
-        assert_eq!(merged.traveler.name, "Traveler-owned");
-        assert_eq!(merged.stardust.max_beats, 8);
-        assert!(!merged.stardust.voice_enabled);
-    }
 }
 
 #[cfg(test)]

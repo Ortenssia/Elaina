@@ -8,7 +8,6 @@ use crate::domain::life::narrative::LumosTaskKind;
 use crate::domain::life::time_awareness::TimeContext;
 use crate::domain::life::LifeState;
 use crate::infra::database::postgres::PostgresDatabase;
-use crate::infra::database::postgres_activity::PostgresActivityRepository;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::vfs::VfsMount;
@@ -309,14 +308,12 @@ pub async fn write_lumos_acceptance_evidence() -> Result<LumosAcceptanceWriteRes
 
 fn new_runtime(root: &Path, repo: Arc<PostgresMemoryRepository>) -> Arc<AppRuntime> {
     let (event_bus, _rx) = EventBus::new(128);
-    let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     Arc::new(AppRuntime::new_with_root(
         RuntimeConfig::default(),
         repo,
         event_bus,
         Arc::new(VfsMount::new()),
         root,
-        activity_store,
     ))
 }
 

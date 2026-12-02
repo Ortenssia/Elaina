@@ -36,15 +36,6 @@ if (!existsSync(launchScriptPath)) {
   }
 }
 
-// 4. Verify coding workers and hub acceptance commands start in their own
-// Unix process group, so a whole tree can be stopped.
-for (const file of ["process.rs", "platform.rs"]) {
-  const content = read("crates", "core", "src", "infra", "hub_worker", file);
-  if (!content.includes("process_group(0)")) {
-    violations.push(`infra/hub_worker/${file} must configure process_group(0) on Unix targets`);
-  }
-}
-
 if (violations.length > 0) {
   console.error("Linux compatibility check failed:");
   for (const violation of violations) {

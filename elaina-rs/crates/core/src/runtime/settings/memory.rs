@@ -97,8 +97,7 @@ impl super::super::AppRuntime {
 mod tests {
     use super::*;
     use crate::infra::database::{
-        postgres::PgExecutor, postgres_activity::PostgresActivityRepository,
-        postgres_memory::PostgresMemoryRepository, MemoryRepo, SecurityLedger,
+        postgres::PgExecutor, postgres_memory::PostgresMemoryRepository, MemoryRepo, SecurityLedger,
     };
     use crate::interface::command::CommandKind;
     use std::sync::Arc;
@@ -119,14 +118,12 @@ mod tests {
             .unwrap();
         let root = std::env::temp_dir().join(crate::interface::new_protocol_id("memory-recovery"));
         let (bus, _rx) = crate::interface::bus::EventBus::new(64);
-        let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root(
             crate::infra::loader::config::RuntimeConfig::default(),
             repo.clone(),
             bus,
             Arc::new(crate::infra::vfs::VfsMount::new()),
             &root,
-            activity,
         ));
         let make = |source: &str, action: &str| {
             AppCommand::new(

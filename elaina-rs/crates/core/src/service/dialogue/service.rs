@@ -482,11 +482,6 @@ impl LumosDialogueService {
         let turn_started = std::time::Instant::now();
         let mut config = self.current_config();
         let clients = build_clients(&config);
-        if turn_context.conversation.is_some() {
-            return Err(crate::AppError::Parse(
-                "Stardust conversation cannot execute in Lumos".into(),
-            ));
-        }
 
         let turn_id = event_bus
             .correlation_id()

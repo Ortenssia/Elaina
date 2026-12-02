@@ -12,9 +12,6 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         let scope = payload_str(command, "scope")?;
-        if let Some(result) = self.dispatch_workspace_read(scope) {
-            return result;
-        }
         if scope == "lumos_handbook" {
             return self.handbook_snapshot(command);
         }
@@ -25,16 +22,9 @@ impl super::super::AppRuntime {
         if scope == "tts_export" {
             return serde_json::to_value(self.tts_exports.snapshot()).map_err(AppError::from);
         }
-        if scope == "stardust_backup_status" {
-            return serde_json::to_value(self.stardust.backup_service()?.status())
-                .map_err(AppError::from);
-        }
 
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_activity_read(scope, command) {
             return result;
         }
         if let Some(result) = self.dispatch_config_read(scope, command) {
@@ -66,24 +56,6 @@ impl super::super::AppRuntime {
             return result;
         }
         if let Some(result) = self.dispatch_life_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_conversation_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_workbench_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_mcp_read(scope) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_hub_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_resources_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_drawing_read(scope, command) {
             return result;
         }
         if let Some(result) = self.dispatch_social_account_read(scope, command) {

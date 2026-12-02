@@ -3,7 +3,6 @@ mod soak_tests {
     use std::sync::Arc;
 
     use crate::infra::audio::wav::looks_like_audio;
-    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::bootstrap::bootstrap;
     use crate::infra::loader::config::RuntimeConfig;
@@ -226,14 +225,12 @@ mod soak_tests {
             crate::interface::new_protocol_id("root")
         ));
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
             repo,
             event_bus,
             Arc::new(VfsMount::new()),
             &test_root,
-            activity_store,
         );
 
         let tasks_before = runtime.tasks.list().len();

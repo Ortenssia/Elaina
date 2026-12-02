@@ -1,12 +1,26 @@
 //! OpenAI-compatible Images API. Provider selection belongs to RuntimeConfig.
 use super::auxiliary_http::{bounded_body, client, http_url};
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
-use crate::interface::stardust_drawing::{DrawingOptions, DrawingRoute};
 use crate::{AppError, Result};
 use base64::Engine;
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{net::IpAddr, time::Duration};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawingRoute {
+    pub provider: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DrawingOptions {
+    pub size: Option<String>,
+    pub quality: Option<String>,
+}
 
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub struct GeneratedImage {

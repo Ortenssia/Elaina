@@ -14,13 +14,6 @@ pub use api_type::ProviderApiType;
 mod atomic;
 mod budgets;
 mod document;
-mod stardust_prompts;
-pub use stardust_prompts::{StardustPromptPreset, StardustPromptPresets};
-mod workbench;
-pub use workbench::{
-    BackupSchedule, StardustBackupSettings, StardustChatDefaults, StardustQuickAskSettings,
-    StardustTranslationDefaults, StardustWorkbenchConfig,
-};
 
 const SETTING_FILE_NAME: &str = "setting.yaml";
 
@@ -192,66 +185,6 @@ impl ProactiveTopicResearchConfig {
             "search_and_read" => self.max_tool_calls.clamp(1, 2),
             _ => 0,
         }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
-pub struct StardustConfig {
-    pub workbench: StardustWorkbenchConfig,
-    pub model_primary: ModelRoute,
-    pub model_backup: Option<ModelRoute>,
-    pub persona: String,
-    pub prompt_presets: StardustPromptPresets,
-    pub director: crate::domain::stardust::conversation::ConversationDirectorSettings,
-    pub voice_enabled: bool,
-    pub max_beats: usize,
-    pub world_book_max_entries: usize,
-    pub world_book_max_chars: usize,
-    pub style_example_max: usize,
-    pub speech_lookahead: usize,
-    pub card_import_enabled: bool,
-}
-
-impl Default for StardustConfig {
-    fn default() -> Self {
-        Self {
-            workbench: StardustWorkbenchConfig::default(),
-            model_primary: ModelRoute {
-                provider: "MainmodelAPI".into(),
-                model: "deepseek-v4-flash".into(),
-                thinking_mode: Some("disabled".into()),
-                streaming_tools: false,
-            },
-            model_backup: Some(ModelRoute {
-                provider: "MainmodelAPI".into(),
-                model: "deepseek-v4-pro".into(),
-                thinking_mode: Some("disabled".into()),
-                streaming_tools: false,
-            }),
-            persona: String::new(),
-            prompt_presets: StardustPromptPresets::default(),
-            director: crate::domain::stardust::conversation::ConversationDirectorSettings::default(
-            ),
-            voice_enabled: true,
-            max_beats: 4,
-            world_book_max_entries: 6,
-            world_book_max_chars: 1800,
-            style_example_max: 2,
-            speech_lookahead: 2,
-            card_import_enabled: true,
-        }
-    }
-}
-
-impl StardustConfig {
-    pub fn normalize(&mut self) {
-        self.director.normalize();
-        self.max_beats = self.max_beats.clamp(1, 8);
-        self.world_book_max_entries = self.world_book_max_entries.clamp(0, 16);
-        self.world_book_max_chars = self.world_book_max_chars.clamp(0, 6000);
-        self.style_example_max = self.style_example_max.clamp(0, 4);
-        self.speech_lookahead = self.speech_lookahead.clamp(1, 3);
     }
 }
 
@@ -557,9 +490,6 @@ pub struct RuntimeConfig {
     pub providers: HashMap<String, ProviderConfig>,
     #[serde(default)]
     pub companion: CompanionConfig,
-    /// Stardust platform conversation policy and its independently assigned model.
-    #[serde(default)]
-    pub stardust: StardustConfig,
     #[serde(default)]
     pub traveler: TravelerConfig,
     #[serde(default)]
@@ -761,7 +691,6 @@ impl RuntimeConfig {
             provider.api_key = env_expand(&provider.api_key);
         }
         self.companion.dialogue.normalize();
-        self.stardust.normalize();
     }
 
     /// The route that serves a Lumos role. Unassigned roles follow the chat

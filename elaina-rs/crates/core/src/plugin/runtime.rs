@@ -113,10 +113,6 @@ pub fn scan_plugins<P: AsRef<Path>>(plugins_dir: P) -> Result<Vec<DiscoveredPlug
             let manifest_path = path.join(candidate);
             if manifest_path.exists() {
                 match PluginManifest::load_from_file(&manifest_path) {
-                    Ok(manifest) if manifest.worker.is_some() => tracing::warn!(
-                        "Plugin '{}' is a coding worker; the Coding Hub manages it, not plugin scanning",
-                        manifest.id
-                    ),
                     Ok(manifest) => match resolve_plugin_impl(&path, &manifest) {
                         Ok(impl_path) => discovered.push(DiscoveredPlugin {
                             manifest,
@@ -184,7 +180,6 @@ fn claim_registry_id(claims: &mut HashMap<String, String>, id: &str, owner: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::loader::config::RuntimeConfig;
     use crate::infra::vfs::VfsMount;
@@ -249,7 +244,6 @@ mod tests {
             objects: Vec::new(),
             capabilities: Vec::new(),
             providers: Vec::new(),
-            worker: None,
         };
 
         let path = discover_plugin_impls(&dir, &manifest);
@@ -294,14 +288,12 @@ capabilities:
 
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(16);
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let runtime = AppRuntime::new_with_root(
             RuntimeConfig::default(),
             repo,
             event_bus,
             Arc::new(VfsMount::new()),
             &root,
-            activity_store,
         );
         let discovered = scan_plugins(&root).unwrap();
         assert_eq!(discovered.len(), 1);
@@ -373,7 +365,6 @@ capabilities:
                         extra: serde_json::Value::Null,
                     }],
                     providers: Vec::new(),
-                    worker: None,
                 },
                 impl_path: None,
             }

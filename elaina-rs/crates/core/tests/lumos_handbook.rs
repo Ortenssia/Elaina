@@ -1,7 +1,5 @@
 use elaina_core::domain::handbook::DrawingStatus;
-use elaina_core::infra::database::{
-    postgres_activity::PostgresActivityRepository, postgres_memory::PostgresMemoryRepository,
-};
+use elaina_core::infra::database::postgres_memory::PostgresMemoryRepository;
 use elaina_core::infra::loader::config::ProviderConfig;
 use elaina_core::interface::{new_protocol_id, AppCommand, CommandKind};
 use elaina_core::service::agent::image_generation::ImageGenerationCapability;
@@ -74,7 +72,6 @@ async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
     let repo = Arc::new(PostgresMemoryRepository::new(Arc::new(
         elaina_core::infra::database::postgres::PostgresDatabase::isolated_from_env().unwrap(),
     )));
-    let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     let (bus, mut events) = elaina_core::interface::bus::EventBus::new(128);
     let mut config = elaina_core::infra::loader::config::RuntimeConfig::default();
     config.image_primary.provider = "fixture".into();
@@ -97,7 +94,6 @@ async fn handbook_protocol_saves_rejects_remote_writes_and_deduplicates_jobs() {
         bus,
         Arc::new(elaina_core::infra::vfs::VfsMount::new()),
         &root,
-        activity,
     );
     runtime.set_active_character_id("elaina");
     let command = |payload: Value| {
@@ -199,7 +195,6 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
         .unwrap();
     repo.add_episodic_milestone("action_loop", "Action loop completed for task 'x': 3 steps")
         .unwrap();
-    let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
     let (bus, _events) = elaina_core::interface::bus::EventBus::new(128);
     let runtime = elaina_core::runtime::AppRuntime::new_with_root(
         elaina_core::infra::loader::config::RuntimeConfig::default(),
@@ -207,7 +202,6 @@ async fn offline_journeys_persist_until_read_and_audit_rows_are_not_memories() {
         bus,
         Arc::new(elaina_core::infra::vfs::VfsMount::new()),
         &root,
-        activity,
     );
     runtime.set_active_character_id("elaina");
     let resumed_at = chrono::Utc::now();

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::infra::database::postgres::PostgresDatabase;
-use crate::infra::database::postgres_activity::PostgresActivityRepository;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::canonical_world_book::load_canonical_world_book;
@@ -23,8 +22,6 @@ use crate::service::memory::MemoryService;
 use crate::service::speech::asr::AsrService;
 use crate::service::speech::interactive_voice::InteractiveVoiceCapability;
 use crate::service::speech::tts::TtsService;
-use crate::service::stardust::conversation::{ConversationService, ConversationSettings};
-use crate::service::stardust::room_history::RepositoryRoomHistory;
 use crate::service::vision::service::VisionService;
 use crate::Result;
 
@@ -37,7 +34,6 @@ pub struct AppContext {
     pub repo: Arc<dyn MemoryRepo>,
     pub event_bus: EventBus,
     pub dialogue_service: Arc<LumosDialogueService>,
-    pub conversation_service: Arc<ConversationService>,
     pub memory_service: Arc<MemoryService>,
     pub autonomous_discovery_service:
         Arc<crate::service::agent::autonomous_discovery::AutonomousDiscoveryService>,
@@ -50,7 +46,6 @@ pub struct AppContext {
     pub object_registry: Arc<ObjectRegistry>,
     pub system_prompt: String,
     pub dialogue_engine: Arc<DialogueEngine>,
-    pub conversation_engine: Arc<DialogueEngine>,
     pub multimodal_engine: Arc<MultimodalEngine>,
     pub runtime: Arc<AppRuntime>,
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
@@ -101,8 +96,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         "PostgreSQL persistence authority is ready"
     );
     let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
-    let activity_store: Arc<dyn crate::interface::ActivityStore> =
-        Arc::new(PostgresActivityRepository::new(database.clone()));
 
     let canonical_world_book_path = root
         .join("Characters")
@@ -130,33 +123,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
         vfs_mount.clone(),
         &root,
-        activity_store,
     ));
-    if let Err(error) =
-        crate::infra::database::postgres_workbench::PostgresWorkbenchRepository::open(
-            database.clone(),
-            &root,
-        )
-        .and_then(|store| runtime.attach_stardust_workbench_store(Arc::new(store), &root))
-    {
-        tracing::error!("Stardust workbench storage is unavailable: {error}");
-    }
-    if let Ok(backups) = runtime.stardust.backup_service() {
-        backups.start();
-    }
-    if let Err(error) = runtime.attach_stardust_tool_host() {
-        tracing::warn!("Stardust chat tools are unavailable: {error}");
-    }
-    // The shared E5 worker; a fully indexed library never loads the model.
-    if let Err(error) = runtime.attach_knowledge_indexer(
-        Arc::new(runtime.local_embedder.clone()),
-        std::time::Duration::from_secs(10),
-    ) {
-        tracing::warn!("Knowledge indexing is unavailable: {error}");
-    }
-    if let Err(error) = runtime.stardust.mcp().and_then(|mcp| mcp.start()) {
-        tracing::warn!("Stardust MCP servers did not start: {error}");
-    }
     let shared_config = runtime.config.clone();
     let offline_travel_bridge = Arc::new(std::sync::RwLock::new(
         runtime
@@ -192,28 +159,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             agent_runtime.clone(),
         ),
     );
-
-    let conversation_persona_prompt = load_persona_system_prompt("")?;
-    let conversation_config = shared_config.clone();
-    let conversation_defaults = ConversationSettings::from_runtime(&config);
-    let conversation_service = Arc::new(
-        ConversationService::new(
-            Arc::new(move || {
-                conversation_config
-                    .read()
-                    .map(|config| ConversationSettings::from_runtime(&config))
-                    .unwrap_or_else(|_| conversation_defaults.clone())
-            }),
-            conversation_persona_prompt,
-            runtime.stardust.conversations.clone(),
-        )
-        .with_room_history(Arc::new(RepositoryRoomHistory::new(
-            repo.clone() as Arc<dyn MemoryRepo>
-        ))),
-    );
-    runtime
-        .stardust
-        .attach_conversation_service(conversation_service.clone())?;
 
     let supervisor = Arc::new(crate::infra::supervisor::ExternalProcessSupervisor::new(
         event_bus.clone(),
@@ -282,7 +227,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_object(repo.clone() as Arc<dyn AppObject>)?;
     registry.register_capability(memory_service.clone())?;
     registry.register_object(dialogue_service.clone() as Arc<dyn AppObject>)?;
-    registry.register_object(conversation_service.clone() as Arc<dyn AppObject>)?;
     registry.register_capability(tts_service.clone())?;
     registry.register_capability(asr_service.clone())?;
     registry.register_capability(interactive_voice)?;
@@ -411,13 +355,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         DIALOGUE_QUEUE_CAPACITY,
     ));
     registry.register_object(dialogue_engine.clone() as Arc<dyn AppObject>)?;
-    let conversation_engine = Arc::new(DialogueEngine::spawn_stardust(
-        conversation_service.clone(),
-        asr_service.clone(),
-        event_bus.clone(),
-        DIALOGUE_QUEUE_CAPACITY,
-    ));
-    registry.register_object(conversation_engine.clone() as Arc<dyn AppObject>)?;
 
     let multimodal_engine = Arc::new(MultimodalEngine::spawn(
         tts_service.clone(),
@@ -426,7 +363,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         event_bus.clone(),
     ));
     dialogue_service.attach_speech_stream_sink(&multimodal_engine);
-    conversation_service.attach_speech_stream_sink(&multimodal_engine);
     registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
 
     // Plugins register only after every core object, capability, provider, and
@@ -463,7 +399,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         repo: repo as Arc<dyn MemoryRepo>,
         event_bus,
         dialogue_service,
-        conversation_service,
         memory_service,
         autonomous_discovery_service,
         continuity_planner,
@@ -474,7 +409,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         object_registry: registry.clone(),
         system_prompt,
         dialogue_engine,
-        conversation_engine,
         multimodal_engine,
         runtime,
         vfs_mount,

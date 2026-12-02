@@ -34,7 +34,7 @@ let saved = {
  reason_primary:{provider:'Main',model:'one'}, reason_backup:{provider:'',model:''}, vision_primary:{provider:'',model:''}, asr_primary:{provider:'',model:''}, tts_primary:{provider:'',model:''},
  providers:{Main:{base_url:'https://example.invalid/v1',api_key:'fixture',timeout_seconds:30,max_tokens:2048,temperature:0.7}},
  companion:{skin:'A',dialogue:{expansionBias:'balanced',speechLookahead:2},roast:{intervalMinutes:5}},
- traveler:{name:'initial'},stardust:{maxBeats:4,speechLookahead:2,worldBookMaxEntries:6,worldBookMaxChars:1800,styleExampleMax:2},
+ traveler:{name:'initial'},
  memory:{contextWindowTokens:8192,reservedOutputTokens:1200,systemPromptTokens:1200,minDialogueTokens:500,factsRatio:0.15,loreRatio:0.25,relevantHistoryRatio:0.3,maxLoreChars:3500,maxLoreEntries:16},
 };
 let draft=structuredClone(saved),writes=0,fail=false,hold=null,concurrent=0,maxConcurrent=0;
@@ -47,8 +47,8 @@ writer.observe(draft);await delay(25);assert.equal(writes,0,'hydration wrote con
 draft={...draft,traveler:{name:'a'}};writer.observe(draft);
 draft={...draft,traveler:{name:'ab'}};writer.observe(draft);
 draft={...draft,traveler:{name:'abc'}};writer.observe(draft);
-saved.companion.external='keep';saved.stardust.maxBeats=7;
-await delay(35);assert.equal(writes,1);assert.equal(saved.traveler.name,'abc');assert.equal(saved.companion.external,'keep');assert.equal(saved.stardust.maxBeats,7);
+saved.companion.external='keep';
+await delay(35);assert.equal(writes,1);assert.equal(saved.traveler.name,'abc');assert.equal(saved.companion.external,'keep');
 hold=deferred();draft={...draft,traveler:{name:'first'}};writer.observe(draft,false);const flight=writer.flush();await delay(1);
 draft={...draft,traveler:{name:'latest'}};writer.observe(draft,false);hold.resolve();hold=null;assert.equal(await flight,true);assert.equal(saved.traveler.name,'latest');assert.equal(maxConcurrent,1);
 fail=true;draft={...draft,traveler:{name:'retry'}};writer.observe(draft,false);assert.equal(await writer.flush(),false);assert.equal(saved.traveler.name,'latest');assert.equal(statuses.at(-1).phase,'error');
@@ -57,7 +57,7 @@ const valid=structuredClone(draft),count=writes;draft.providers.Main.max_tokens=
 draft=structuredClone(valid);draft.memory.requestContextWindowTokens=1000;writer.observe(draft);assert.equal(await writer.flush(),false);assert.equal(writes,count);
 draft=structuredClone(valid);delete draft.providers.Main;saved.providers.External={...valid.providers.Main};writer.observe(draft,false);assert.equal(await writer.flush(),true);assert(!saved.providers.Main);assert(saved.providers.External,'external provider was lost');
 draft.traveler.name='close flush';writer.observe(draft);assert.equal(await writer.flush(),true);assert.equal(saved.traveler.name,'close flush');
-writer.cancelTimer();console.log(JSON.stringify({passed:true,writes,maxConcurrent,checks:['hydration','debounce','external changes and Stardust ownership','edits during save','failure and retry','invalid and cap drafts','provider deletion','close flush']}));
+writer.cancelTimer();console.log(JSON.stringify({passed:true,writes,maxConcurrent,checks:['hydration','debounce','external changes ownership','edits during save','failure and retry','invalid and cap drafts','provider deletion','close flush']}));
 
 // The removed footer Save also owned skin commits. Selections must now persist
 // serially and expose failures to the close coordinator.

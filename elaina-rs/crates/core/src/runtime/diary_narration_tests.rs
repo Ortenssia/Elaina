@@ -1,6 +1,5 @@
 //! Silent diary integration tests: real dispatch and WAV assembly, scripted TTS.
 use super::*;
-use crate::infra::database::postgres_activity::PostgresActivityRepository;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::bus::EventBus;
@@ -69,7 +68,6 @@ impl Fixture {
         std::fs::create_dir_all(&root).unwrap();
         let (bus, _rx) = EventBus::new(32);
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activity = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let mut config = RuntimeConfig::default();
         config.companion.tts_speech_language = "zh".into();
         let runtime = AppRuntime::new_with_root(
@@ -78,7 +76,6 @@ impl Fixture {
             bus,
             Arc::new(crate::infra::vfs::VfsMount::new()),
             &root,
-            activity,
         );
         let speech = Arc::new(SpeechFixture {
             metadata: ObjectMetadata::new("service.tts", ObjectType::Service, "Diary TTS fixture"),

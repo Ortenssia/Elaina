@@ -6,7 +6,6 @@
 
 #[cfg(test)]
 mod e2e_tests {
-    use crate::infra::database::postgres_activity::PostgresActivityRepository;
     use crate::infra::database::postgres_memory::PostgresMemoryRepository;
     use crate::infra::database::MemoryRepo;
     use crate::interface::command::{
@@ -28,7 +27,6 @@ mod e2e_tests {
     /// Build a minimal AppRuntime backed by an isolated PostgreSQL schema.
     fn make_runtime() -> AppRuntime {
         let repo = Arc::new(PostgresMemoryRepository::new_for_tests().unwrap());
-        let activity_store = Arc::new(PostgresActivityRepository::new(repo.database().clone()));
         let repo: Arc<dyn MemoryRepo> = repo;
         let (event_bus, _rx) = crate::interface::bus::EventBus::new(128);
         let vfs_mount = Arc::new(crate::infra::vfs::VfsMount::new());
@@ -37,7 +35,7 @@ mod e2e_tests {
             "elaina_social_account_test_{}",
             crate::interface::new_protocol_id("root")
         ));
-        AppRuntime::new_with_root(config, repo, event_bus, vfs_mount, &root, activity_store)
+        AppRuntime::new_with_root(config, repo, event_bus, vfs_mount, &root)
     }
 
     // ── DTO round-trip tests ───────────────────────────────────────────

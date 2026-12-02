@@ -134,3 +134,76 @@ Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb`, SHA-256 v
 Problems encountered: local Windows environment lacked Rustup and MSVC Build Tools; user installed MSVC Build Tools and Rust 1.100.1 stable toolchain was configured.
 Remaining risks/follow-up: Rust Core still holds retired Stardust Workbench, Hub, and V6 Activity modules until Phase 1B and 1C remove them.
 Commit: refactor(phase-1a): strip Stardust Workbench, Quick Ask, and Activities from Web and Tauri.
+
+---
+
+## Phase 1B/1C Record: Strip Stardust Platform And V6 Activities From Rust Core
+
+Scope:
+- Combine Phase 1B and 1C because `StardustPlatform` owns Workbench, Coding Hub, MCP, legacy Stardust Conversation, and V6 Activities together and `runtime/settings/activity.rs` couples directly to `engine.stardust.conversation`.
+- Delete all retired Rust Core modules (`domain/stardust`, `domain/activity`, `engine/activity`, `service/stardust`, `service/activity`, `infra/database/postgres_workbench`, `infra/database/postgres_activity.rs`, `infra/database/json_conversation.rs`, `infra/blob_store.rs`, `infra/hub_worker`, `infra/mcp*`, `infra/loader/config/{workbench,stardust_prompts}.rs`, `interface/{stardust_*,hub_worker,activity_store}.rs`, `ops/{stardust_*,hub_worker_presets}.rs`, `runtime/{stardust,stardust_tools}.rs`, `runtime/settings/{activity,backup,conversation,drawing,hub,mcp,resources,stardust_export,workbench,workspaces}*`).
+- Preserve backwards-compatible loading of existing `Config/setting.yaml` by keeping an ignored `#[serde(default, rename = "stardust")]` field on `ConfigFile` while removing `StardustConfig` from `RuntimeConfig`.
+- Stop registering retired `0004_workbench_*`..`0019_workbench_*` migrations for fresh databases without ever executing `DROP TABLE` against existing PostgreSQL user databases.
+- Remove unused Stardust-only dependencies (`rmcp`, `process-wrap`, `lopdf`, `zip`, `quick-xml`) from `crates/core/Cargo.toml`, remove retired fixture flags from `crates/tauri/src/main.rs`, and remove remaining `StardustConfig` / retired activity allowlist entries from `Web/src/Service/tts.ts`, `Web/scripts/check-core-boundaries.mjs`, and `Web/scripts/check-settings-autosave.mjs`.
+
+Affected surfaces:
+- `elaina-rs/crates/core/Cargo.toml` and `elaina-rs/crates/core/src/**`.
+- `elaina-rs/crates/tauri/src/main.rs`.
+- `elaina-rs/Web/src/Service/tts.ts`, `elaina-rs/Web/scripts/check-core-boundaries.mjs`, `elaina-rs/Web/scripts/check-settings-autosave.mjs`.
+
+Path/OS compatibility check:
+- Portable path discovery, OS compatibility adapters, and Linux compatibility gate remain intact. No hard-coded paths introduced.
+
+Implementation steps:
+1. Delete retired Stardust and V6 Activity source files and directories in `crates/core/src/`.
+2. Clean up `Cargo.toml`, `domain/`, `engine/`, `infra/`, `interface/`, `ops/`, `plugin/`, `runtime/`, `service/`, `bin/`, `crates/tauri/src/main.rs`, and remaining Web `StardustConfig`/gate references.
+3. Run `cargo check --workspace`, `cargo test -p elaina-core --lib`, `cargo test -p elaina-tauri`, and `npm --prefix elaina-rs/Web run build`.
+4. Deploy verified Windows debug binary to `Startup/` via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update this record and commit cleanly.
+
+Verification:
+- `cargo check --workspace`
+- `cargo test -p elaina-core --lib`
+- `cargo test -p elaina-tauri`
+- `npm --prefix elaina-rs/Web run build`
+
+Real-run plan:
+- Build and execute core unit tests, Tauri unit tests, and exact Windows debug binary sync via `deploy-debug.ps1`.
+
+Startup sync plan:
+- Deploy verified debug executable to `Startup/` via `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Rollback/follow-up risks:
+- Existing PostgreSQL user databases retain historical tables untouched (`DROP TABLE` is never run).
+- `elaina-rs/social-connector/` and `elaina-rs/agent-tool-sdk/` remain untouched until confirmed separately by the user.
+
+### Phase 1B/1C Results
+
+Changed:
+- Deleted retired Rust Core modules for Stardust Workbench, Coding Hub, MCP, legacy Stardust Conversation, and V6 Activities (`domain/stardust`, `domain/activity`, `engine/activity`, `service/stardust`, `service/activity`, `service/god`, `infra/database/postgres_workbench`, `infra/database/postgres_activity.rs`, `infra/database/json_conversation.rs`, `infra/blob_store.rs`, `infra/hub_worker`, `infra/mcp*`, `infra/loader/config/{workbench,stardust_prompts}.rs`, `interface/{stardust_*,hub_worker,activity_store}.rs`, `ops/{stardust_*,hub_worker_presets,dialogue_ownership_tests}.rs`, `runtime/{stardust,stardust_tools}.rs`, `runtime/settings/{activity,backup,conversation,drawing,hub,mcp,resources,stardust_export*,workbench,workspaces*}`).
+- Removed unused Cargo dependencies (`rmcp`, `process-wrap`, `lopdf`, `zip`, `quick-xml`) from `crates/core/Cargo.toml` while retaining `windows`, `image`, `crc32fast`, and `flate2`.
+- Retained database migrations `0001`–`0003` only (no `DROP TABLE`) and kept ignored `_legacy_stardust` deserialization field on `ConfigFile` so existing `Config/setting.yaml` loads without error.
+- Removed `StardustConfig` and retired activity/hub gate entries from Web (`Web/src/Service/tts.ts`, `Web/scripts/check-core-boundaries.mjs`, `Web/scripts/check-linux-compatibility.mjs`, `Web/scripts/check-settings-autosave.mjs`, `Web/scripts/check-settings-budgets.mjs`, `Web/scripts/check-provider-setup.mjs`, `Web/scripts/check-loading-readiness.mjs`).
+- Updated `AppRuntime::new_with_root` callers across core/tauri/tests and trimmed retired Stardust/Activity-only tests from `crates/core/src/runtime/tests.rs`.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/doc/core-boundary/settings-boundary/linux-compat gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: 23 passed, 0 failed.
+- `cargo test -p elaina-core --lib`: 374 passed, 27 ignored; 68 failed exclusively due to offline local services on this environment (65 PostgreSQL connection/config failures because local Postgres server is not running; 3 `local_e5` worker readiness timeouts).
+
+Real-run result:
+- Debug binary built (`53.8 MB`), linked, and verified on Windows. Live GUI / PostgreSQL / local E5 / TTS runtime feel was not executed in this step.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`CB6557EE8308E1BAF0356744E4C6EE437A20BFFBE1C0A0BD10D5B13CFDE26722`).
+
+Problems encountered:
+- `Web/scripts/check-linux-compatibility.mjs` checked deleted `infra/hub_worker/{process,platform}.rs` and `Web/scripts/check-core-boundaries.mjs` held retired activity exceptions plus shifted line numbers; both gates were updated and passed.
+
+Remaining risks/follow-up:
+- `elaina-rs/crates/core` has 28 dead-code warnings (mostly in `service/agent/runtime/explicit.rs` and `runtime/approvals.rs`) that can be trimmed or reused as needed in later phases.
+- Re-run PostgreSQL-backed `elaina-core` tests once local PostgreSQL is started on this machine.
+- Proceed to Phase 2 (Unified StageBeat, Voice Prefetch, Visual/Scene Cache, and Memory Firewall Core).
+
+Commit: `refactor(phase-1bc): strip Stardust Workbench, Hub, MCP, and Activities from Rust Core`

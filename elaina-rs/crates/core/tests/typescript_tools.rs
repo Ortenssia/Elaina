@@ -2,8 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use elaina_core::infra::database::{
-    postgres::PostgresDatabase, postgres_activity::PostgresActivityRepository,
-    postgres_memory::PostgresMemoryRepository,
+    postgres::PostgresDatabase, postgres_memory::PostgresMemoryRepository,
 };
 use elaina_core::infra::loader::config::RuntimeConfig;
 use elaina_core::interface::{AgentProfile, AgentProfileStore, CommandKind, ObjectRegistry};
@@ -71,8 +70,7 @@ async fn compiled_typescript_tool_is_profile_filtered_grant_gated_and_audited() 
         .expect("JSON manifest must preserve the custom capability kind");
 
     let database = Arc::new(PostgresDatabase::isolated_from_env().unwrap());
-    let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
-    let activity = Arc::new(PostgresActivityRepository::new(database));
+    let repo = Arc::new(PostgresMemoryRepository::new(database));
     let (bus, _events) = elaina_core::interface::bus::EventBus::new(32);
     let runtime = elaina_core::runtime::AppRuntime::new_with_root(
         RuntimeConfig::default(),
@@ -80,7 +78,6 @@ async fn compiled_typescript_tool_is_profile_filtered_grant_gated_and_audited() 
         bus,
         Arc::new(elaina_core::infra::vfs::VfsMount::new()),
         &scratch.0,
-        activity,
     );
     let discovered = scan_plugins(&plugins).unwrap();
     assert_eq!(discovered.len(), 1);

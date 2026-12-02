@@ -1,7 +1,7 @@
 //! Scoped, snapshot-checked edits to shared provider connections.
 use crate::infra::loader::config::{
     load_runtime_config, runtime_config_write_lock, save_runtime_config_vfs, ProviderConfig,
-    RuntimeConfig, StardustConfig,
+    RuntimeConfig,
 };
 use crate::infra::loader::env::env_expand;
 use crate::infra::loader::paths::get_config_dir;
@@ -104,31 +104,6 @@ impl super::super::AppRuntime {
     }
 }
 
-pub(super) fn parse_expected_stardust(payload: &Value) -> Result<Option<StardustConfig>> {
-    payload
-        .get("expected_stardust")
-        .map(|value| {
-            serde_json::from_value(value.clone()).map_err(|error| {
-                AppError::Parse(format!("invalid expected_stardust snapshot: {error}"))
-            })
-        })
-        .transpose()
-}
-
-pub(super) fn check_stardust_snapshot(
-    current: &StardustConfig,
-    expected: Option<&StardustConfig>,
-) -> Result<()> {
-    if let Some(expected) = expected {
-        if serde_json::to_value(current)? != serde_json::to_value(expected)? {
-            return Err(AppError::Config(
-                "Stardust 设置已被其他操作修改，请重新加载后再保存。".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,7 +126,6 @@ mod tests {
             let mut config = RuntimeConfig::default();
             config.traveler.name = "provider-test-traveler".into();
             config.agent_runtime.max_iterations = 19;
-            config.stardust.persona = "provider-test-platform".into();
             save_runtime_config_vfs(&vfs, &config).await.unwrap();
             Self { root, vfs }
         }
@@ -406,22 +380,5 @@ mod tests {
         .is_err());
         assert_eq!(published.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.bytes(), before);
-    }
-
-    #[test]
-    fn stardust_snapshot_is_optional_typed_and_includes_import_and_prompt_settings() {
-        let current = StardustConfig::default();
-        assert!(parse_expected_stardust(&json!({})).unwrap().is_none());
-        assert!(parse_expected_stardust(&json!({"expected_stardust":null})).is_err());
-        assert!(parse_expected_stardust(&json!({"expected_stardust":false})).is_err());
-        let defaults = parse_expected_stardust(&json!({"expected_stardust":{}})).unwrap();
-        check_stardust_snapshot(&current, defaults.as_ref()).unwrap();
-        check_stardust_snapshot(&current, None).unwrap();
-        let mut changed = current.clone();
-        changed.card_import_enabled = !current.card_import_enabled;
-        assert!(check_stardust_snapshot(&changed, Some(&current)).is_err());
-        changed = current.clone();
-        changed.prompt_presets.prefer_character_prompts = true;
-        assert!(check_stardust_snapshot(&changed, Some(&current)).is_err());
     }
 }

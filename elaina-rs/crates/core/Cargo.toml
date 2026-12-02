@@ -11,10 +11,6 @@ semver = "1"
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.12", features = ["json", "stream"] }
-# MCP client: stdio child processes and streamable HTTP (reqwest 0.13 inside rmcp).
-rmcp = { version = "3.5.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
-# MCP stdio servers: Windows job objects, Unix process groups (the version rmcp uses).
-process-wrap = { version = "10", features = ["tokio1"] }
 anyhow = "1"
 thiserror = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -29,10 +25,7 @@ async-trait = "0.1.80"
 sha2 = "0.10"
 rand = "0.8"
 tiktoken-rs = "=0.12.0"
-lopdf = { version = "=0.45.0", default-features = false }
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2"] }
 image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
-quick-xml = "=0.39.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

@@ -1,10 +1,30 @@
 //! A deterministic embedder for tests and the debug smoke: each token of the
 //! resources tokenizer adds to one of 64 values, so texts that share words
 //! are close. No model and no process.
-use crate::domain::stardust::resources::tokens;
 use crate::interface::embedding::{EmbedRole, EmbedderState, TextEmbedder};
 use crate::Result;
 use futures::future::BoxFuture;
+
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ascii = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            ascii.push(ch.to_ascii_lowercase());
+        } else {
+            if !ascii.is_empty() {
+                out.push(std::mem::take(&mut ascii));
+            }
+            if !ch.is_whitespace() && !ch.is_ascii_punctuation() {
+                out.push(ch.to_string());
+            }
+        }
+    }
+    if !ascii.is_empty() {
+        out.push(ascii);
+    }
+    out
+}
 
 pub const FIXTURE_IDENTITY: &str = "fixture::hashed-tokens::v1";
 const DIMENSION: usize = 64;

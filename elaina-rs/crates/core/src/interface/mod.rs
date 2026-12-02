@@ -1,4 +1,3 @@
-pub mod activity_store;
 pub mod agent_profile;
 pub mod agent_runtime;
 pub mod bus;
@@ -11,7 +10,6 @@ pub mod dialogue_ownership;
 pub mod embedding;
 pub mod event;
 pub mod event_types;
-pub mod hub_worker;
 pub mod lifecycle;
 pub mod lore;
 pub mod memory_types;
@@ -26,13 +24,8 @@ pub mod security;
 pub mod semantic_events;
 pub mod social_account;
 pub mod speech_stream;
-pub mod stardust_tools;
-pub mod stardust_drawing;
-pub mod stardust_export;
-pub mod stardust_resources;
 pub mod vision;
 
-pub use activity_store::*;
 pub use agent_profile::*;
 pub use agent_runtime::*;
 pub use capability::*;
