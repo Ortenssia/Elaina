@@ -115,14 +115,14 @@ interface LayoutRect {
 }
 
 const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeight: number, badgesAnchorHeight: number) => LayoutRect> = {
-  // Keep the initial top placement, then share the scene's bottom origin so
-  // display-height changes and desktop rebasing preserve character separation.
-  badges: (vw, vh, anchorHeight) => ({ left: vw - 40 - 420, top: vh - anchorHeight + 15, width: 420, height: 48 }),
-  bubble: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 295 - 160, width: 350, height: 160 }),
-  userBubble: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 125 - 120, width: 350, height: 120 }),
+  // Disjoint bands: controlBar sits along the bottom right; chatPanel, userBubble, and
+  // speechBubble stack cleanly above controlBar and to the left of mascot with zero overlap.
+  badges: (vw, vh, anchorHeight) => ({ left: vw - 20 - 400, top: vh - anchorHeight + 15, width: 400, height: 48 }),
+  bubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(76, vh - 536), width: 344, height: 240 }),
+  userBubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(330, vh - 280), width: 344, height: 84 }),
   mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 68 - 500, width: 330, height: 500 }),
-  chatPanel: (vw, vh) => ({ left: vw - 370 - 350, top: vh - 8 - 120, width: 350, height: 120 }),
-  controlBar: (vw, vh) => ({ left: vw - 20 - 448, top: vh - 10 - 52, width: 448, height: 52 }),
+  chatPanel: (vw, vh) => ({ left: vw - 374 - 344, top: vh - 72 - 110, width: 344, height: 110 }),
+  controlBar: (vw, vh) => ({ left: vw - 20 - 396, top: vh - 12 - 48, width: 396, height: 48 }),
 };
 
 const MIN_LAYOUT_SCALE = 0.25;
@@ -349,12 +349,12 @@ function DraggableWrapper({
             width: `${targetRect.width}px`,
             height: `${targetRect.height}px`,
           } : undefined}
-          className={`absolute ${targetRect ? "" : "inset-0 "}bg-purple-950/30 backdrop-blur-[1px] border-2 border-dashed border-purple-400/80 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_15px_rgba(168,85,247,0.3)] animate-pulse`}
+          className={`absolute ${targetRect ? "" : "inset-0 "}bg-[#2B4E8F]/22 backdrop-blur-[2px] border-2 border-dashed border-[#5B8DE0]/80 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_16px_rgba(59,108,196,0.28)] animate-pulse`}
         >
-          <span className="text-[10px] font-bold text-white bg-purple-700/90 px-2 py-0.5 rounded-lg shadow-md font-serif tracking-wider select-none">
+          <span className="text-[10px] font-bold text-[#F4F7FC] bg-[#3B6CC4]/90 px-2 py-0.5 rounded-lg shadow-md font-sans tracking-wider select-none">
             {label}
           </span>
-          <span className={`text-[8px] text-purple-200 ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
+          <span className={`text-[8px] text-[#DCE7FA] ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
             拖动以移动位置
           </span>
         </div>
@@ -823,7 +823,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       {!mascotOnlyCapture && systemNotice ? (
-        <div className="absolute right-[20px] top-[74px] max-w-[420px] px-3 py-2 text-xs font-semibold text-zinc-100 bg-black/70 border border-white/15 rounded-xl shadow-lg z-50 pointer-events-none">
+        <div className="absolute right-[20px] top-[74px] max-w-[400px] px-3.5 py-2 text-xs font-medium text-[#1B2230] bg-[linear-gradient(155deg,rgba(235,240,247,0.78),rgba(218,226,238,0.72))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_10px_24px_rgba(18,28,48,0.16)] z-50 pointer-events-none font-sans">
           {systemNotice}
         </div>
       ) : null}

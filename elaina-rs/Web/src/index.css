@@ -32,23 +32,23 @@
 }
 
 :root {
-  /* Claude-inspired Warm Editorial Alabaster Paper Theme (Wandering Witch Journal) */
-  --elaina-bg-deep: #f2ede4;
-  --elaina-bg-surface: #faf8f4;
-  --elaina-bg-glass: rgba(250, 248, 244, 0.93);
-  --elaina-border-glass: rgba(35, 32, 29, 0.11);
+  /* Elaina Signature Ashen Silver-Grey & Ruri-iro (Lapis Glass) Translucent Theme */
+  --elaina-bg-deep: #dfe5ef;
+  --elaina-bg-surface: #eef2f8;
+  --elaina-bg-glass: rgba(232, 238, 246, 0.72);
+  --elaina-border-glass: rgba(255, 255, 255, 0.44);
 
-  --elaina-primary: #c96442;
-  --elaina-primary-light: #d97757;
-  --elaina-gold: #b85c3a;
-  --elaina-gold-glow: rgba(201, 100, 66, 0.22);
-  --elaina-purple-glow: rgba(201, 100, 66, 0.16);
-  --elaina-indigo-glow: rgba(35, 32, 29, 0.09);
-  --elaina-rose-glow: rgba(217, 76, 76, 0.22);
-  --elaina-star-bright: #c96442;
+  --elaina-primary: #3b6cc4;
+  --elaina-primary-light: #5c8de0;
+  --elaina-gold: #4e7fd1;
+  --elaina-gold-glow: rgba(59, 108, 196, 0.24);
+  --elaina-purple-glow: rgba(78, 127, 209, 0.20);
+  --elaina-indigo-glow: rgba(39, 53, 80, 0.14);
+  --elaina-rose-glow: rgba(201, 74, 90, 0.22);
+  --elaina-star-bright: #4e7fd1;
 
-  --elaina-text-main: #23201d;
-  --elaina-text-muted: #6f685f;
+  --elaina-text-main: #1b2230;
+  --elaina-text-muted: #556072;
 }
 
 html, body, #root {
@@ -74,15 +74,15 @@ html, body, #root {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
-  background: rgba(111, 104, 95, 0.28);
+  background: rgba(85, 96, 114, 0.30);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover {
-  background: rgba(201, 100, 66, 0.55);
+  background: rgba(59, 108, 196, 0.56);
 }
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(111, 104, 95, 0.28) transparent;
+  scrollbar-color: rgba(85, 96, 114, 0.30) transparent;
 }
 
 @keyframes scaleUp {

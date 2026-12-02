@@ -32,7 +32,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
     catch (reason) { if (alive.current) setError(`${label}失败：${String(reason)}`); }
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
-  const buttonClass = "flex h-7 w-7 items-center justify-center rounded-full text-[#6F685F] transition-colors hover:bg-[#23201D]/8 hover:text-[#23201D] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C96442] disabled:cursor-not-allowed disabled:opacity-35";
+  const buttonClass = "flex h-7 w-7 items-center justify-center rounded-full text-[#465166] transition-colors hover:bg-[#3B6CC4]/13 hover:text-[#1A2130] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3B6CC4] disabled:cursor-not-allowed disabled:opacity-35";
 
   return (
     <div
@@ -74,7 +74,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
       >
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>
-      {error && <p data-window-control-error role="status" aria-live="polite" className="absolute right-0 top-full z-40 mt-2 w-72 rounded-lg border border-rose-300/20 bg-[#120a20] p-3 text-xs leading-6 text-rose-200">{error}</p>}
+      {error && <p data-window-control-error role="status" aria-live="polite" className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-white/45 ring-1 ring-[#C94A5A]/25 bg-[rgba(236,240,247,0.88)] backdrop-blur-xl p-3 text-xs leading-6 text-[#9E2A38] shadow-lg">{error}</p>}
     </div>
   );
 }

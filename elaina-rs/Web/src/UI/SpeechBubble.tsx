@@ -75,17 +75,17 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
   return (
     <div
       ref={bubbleRef}
-      className={`relative w-full max-h-[min(66vh,34rem)] rounded-2xl bg-[#FAF8F4]/95 backdrop-blur-xl border border-[#23201D]/12 px-5 pt-3.5 pb-4 shadow-[0_10px_32px_rgba(28,24,20,0.14),0_2px_6px_rgba(28,24,20,0.06)] transition-all duration-300 ${
+      className={`relative w-full max-h-[240px] flex flex-col rounded-2xl bg-[linear-gradient(155deg,rgba(235,240,247,0.74),rgba(218,226,238,0.66))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 px-5 pt-3.5 pb-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_10px_30px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] transition-all duration-300 ${
         bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-[0.97] -translate-y-2 pointer-events-none"
       }`}
     >
-      {/* Crisp sans editorial header: speaker name + compact non-overlapping controls */}
-      <div className="mb-2 flex items-center justify-between gap-2 border-b border-[#23201D]/8 pb-1.5 font-sans">
+      {/* Crisp sans header: speaker name + compact non-overlapping controls */}
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-[#273550]/10 pb-1.5 font-sans">
         <div className="flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#C96442]" />
-          <span className="text-[11px] font-medium tracking-wide text-[#6F685F]">伊蕾娜</span>
+          <span className="h-1.5 w-1.5 rounded-full bg-[#3B6CC4]" />
+          <span className="text-[11px] font-medium tracking-wide text-[#4E5A6E]">伊蕾娜</span>
           {actionLabel && (
-            <span className="rounded-full bg-[#C96442]/10 px-2 py-0.5 text-[10px] font-medium text-[#B85432]">
+            <span className="rounded-full bg-[#3B6CC4]/13 px-2 py-0.5 text-[10px] font-medium text-[#2A539E]">
               {actionLabel}
             </span>
           )}
@@ -100,7 +100,7 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
               }}
               title="婉拒 (停止当前语音及动画)"
               aria-label="婉拒并停止当前语音"
-              className={`flex h-6 w-6 items-center justify-center rounded-md text-[#6F685F] hover:bg-[#D94C4C]/12 hover:text-[#B83232] transition-colors ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
+              className={`flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#C94A5A]/14 hover:text-[#A32E3C] transition-colors ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
             </button>
@@ -114,7 +114,7 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
               }}
               title="收起气泡 (语音继续播放)"
               aria-label="隐藏当前气泡，语音继续播放"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-[#6F685F] hover:bg-[#23201D]/8 hover:text-[#23201D] transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#3B6CC4]/13 hover:text-[#1A2130] transition-colors"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
                 <path d="M6 12h12" />
@@ -127,20 +127,20 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
       {/* Literary serif prose body + clean muted sans subtitle */}
       <div
         ref={textScrollRef}
-        className="max-h-[min(48vh,26rem)] min-h-0 overflow-y-auto overscroll-contain pr-1.5"
+        className="max-h-[176px] min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5"
       >
-        <p className="whitespace-pre-wrap break-words font-serif text-[14.5px] font-normal leading-[1.82] text-[#23201D] tracking-[0.015em]">
+        <p className="whitespace-pre-wrap break-words font-serif text-[14.5px] font-normal leading-[1.8] text-[#1A2130] tracking-[0.015em]">
           {bubbleText}
         </p>
         {subtitleText && (
-          <p className="mt-2.5 border-t border-[#23201D]/6 pt-2 whitespace-pre-wrap break-words font-sans text-[11.5px] font-normal leading-relaxed text-[#7A7268]">
+          <p className="mt-2 border-t border-[#273550]/8 pt-2 whitespace-pre-wrap break-words font-sans text-[11.5px] font-normal leading-relaxed text-[#525F74]">
             {subtitleText}
           </p>
         )}
       </div>
 
-      {/* Subtle warm paper pointer toward Elaina */}
-      <div className="pointer-events-none absolute top-[34px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-[#23201D]/12 bg-[#FAF8F4]/95" />
+      {/* Subtle frosted ash-glass pointer toward Elaina */}
+      <div className="pointer-events-none absolute top-[34px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-white/50 bg-[rgba(226,233,243,0.74)]" />
     </div>
   );
 }

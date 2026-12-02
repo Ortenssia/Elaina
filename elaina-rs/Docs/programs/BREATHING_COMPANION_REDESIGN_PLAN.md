@@ -655,3 +655,72 @@ Remaining risks/follow-up:
 - `SettingsPanel` currently uses a scoped warm-charcoal editorial dark theme (`.elaina-settings`) to preserve contrast on legacy settings tabs; can be unified to warm alabaster paper in a follow-up if desired.
 - Separate pre-existing `style-bert-vits2-jpextra` exit code 103 observed in the user's screenshot belongs to `Tool/voice/` (user-owned dirty working tree) and was left untouched.
 Commit: `style(phase-6.5): warm editorial UI overhaul, hierarchical mascot spring animation, and Nike's Chronicles naming`
+
+---
+
+## Phase 6.6 Record: Surface A Ashen-Silver & Ruri-iro Translucent Glass Theme And Zero-Overlap Overlay Layout
+
+Scope:
+- Preserve Surface B (`TheaterWindow.tsx` / 「妮可冒险谭」) in its approved warm illustrated-book paper design.
+- Restyle Surface A (main desktop companion overlays & splash screen) from opaque warm alabaster/terracotta into Elaina's signature **Ashen Silver-Grey + Ruri-iro (琉璃蓝) translucent frosted glass** (`0.64–0.76` opacity + `backdrop-filter: blur(22px) saturate(1.45)`, specular glass edge, deep slate ink `#1A2130`, translucent lapis-azure `#3B6CC4` accents) while keeping the clear sans / serif / mono typography hierarchy.
+- Eliminate the live overlap between `ChatPanel` and `ControlBar` (and bound `SpeechBubble` / `UserSpeechBubble` heights) so no desktop companion panels collide horizontally or vertically.
+
+Affected surfaces:
+- `elaina-rs/Web/src/index.css`
+- `elaina-rs/Web/src/UI/CompanionStage.tsx`
+- `elaina-rs/Web/src/UI/ControlBar.tsx`
+- `elaina-rs/Web/src/UI/WindowControls.tsx`
+- `elaina-rs/Web/src/UI/ChatPanel.tsx`
+- `elaina-rs/Web/src/UI/SpeechBubble.tsx`
+- `elaina-rs/Web/src/UI/UserSpeechBubble.tsx`
+- `elaina-rs/Web/src/UI/HeaderBadges.css`
+- `elaina-rs/Web/src/UI/OfflineJourneyCard.css`
+- `elaina-rs/Web/src/UI/MicroThoughtBubble.tsx`
+- `elaina-rs/Web/src/UI/LoadingScreen.tsx`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure CSS/React layout and styling updates; no OS-specific or hard-coded paths.
+
+Implementation steps:
+1. Update `DEFAULT_LAYOUT_RECTS` in `CompanionStage.tsx` so `controlBar`, `chatPanel`, `userBubble`, `bubble`, `mascot`, and `badges` occupy strictly disjoint vertical/horizontal bands (moving `chatPanel` above `controlBar` with `12px` clearance, capping `SpeechBubble` and `UserSpeechBubble` max heights, and replacing legacy purple layout-edit indicators with ruri-iro).
+2. Retheme all Surface A glass overlays and `LoadingScreen.tsx` to translucent Ashen Silver-Grey + Ruri-iro glass while keeping `TheaterWindow.tsx` untouched.
+3. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+4. Update Phase 6.6 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live observation.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Users who previously dragged panels in Layout Edit Mode retain their saved `elaina_layout_offsets`; default layout offsets (`{}`) immediately inherit the zero-overlap coordinates.
+
+### Phase 6.6 Results
+
+Changed:
+- Preserved Surface B (`Web/src/UI/Theater/TheaterWindow.tsx` / 「妮可冒险谭」) in its approved warm illustrated-book paper design.
+- Rethemed Surface A desktop companion overlays and splash screen (`Web/src/index.css`, `CompanionStage.tsx`, `ControlBar.tsx`, `WindowControls.tsx`, `ChatPanel.tsx`, `SpeechBubble.tsx`, `UserSpeechBubble.tsx`, `HeaderBadges.css`, `OfflineJourneyCard.css`, `MicroThoughtBubble.tsx`, `LoadingScreen.tsx`) into Elaina's signature **Ashen Silver-Grey + Ruri-iro (琉璃蓝) translucent frosted glass** (`0.64–0.74` opacity + `backdrop-filter: blur(22px) saturate(1.45)`, specular white glass rim, deep slate ink `#1A2130`, glazed ruri accent `#3B6CC4`) while keeping sans/serif/mono typography separation.
+- Eliminated the `ChatPanel` / `ControlBar` overlap in `CompanionStage.tsx` (`DEFAULT_LAYOUT_RECTS`): `controlBar` sits along the bottom-right (`width: 396, height: 48, top: vh - 60`), `chatPanel` sits cleanly above it and left of `mascot` (`top: vh - 182, bottom: vh - 72`, `12px` vertical clearance above `controlBar` and `24px` horizontal clearance left of `mascot`), and `SpeechBubble` (`max-h-[240px]`) / `UserSpeechBubble` (`max-h-[76px]`) are height-bounded in disjoint bands above `chatPanel`.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live desktop translucency and panel separation await user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`E57AA3AB3F1D3F76B72CC7387DC01E1D40F33633B2C5840563D091E5A6508ED6`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if the user previously dragged overlays in Layout Edit Mode, clicking the layout reset button clears saved `elaina_layout_offsets` so all panels snap to the new disjoint bands.
+Commit: `style(phase-6.6): switch Surface A companion overlays to translucent ash-silver and ruri-iro glass with zero-overlap layout`

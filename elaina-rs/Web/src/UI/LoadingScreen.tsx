@@ -194,8 +194,9 @@ export default function LoadingScreen({ actions, model }: Props) {
           flexDirection: "column",
           alignItems: "center",
           justifyContent: "flex-start",
-          background: "linear-gradient(160deg, #FAF8F4 0%, #F4EFE6 55%, #EDE6DA 100%)",
-          color: "#23201D",
+          background: "linear-gradient(160deg, rgba(240,243,248,0.92) 0%, rgba(226,233,243,0.90) 55%, rgba(212,223,238,0.90) 100%)",
+          backdropFilter: "blur(24px) saturate(1.3)",
+          color: "#1B2230",
           transition: "opacity 0.7s ease",
           opacity: fadingOut ? 0 : 1,
           pointerEvents: fadingOut ? "none" : "auto",
@@ -217,17 +218,17 @@ export default function LoadingScreen({ actions, model }: Props) {
         </div>
         <div data-loading-content style={{ width: "100%", flex: 1, minHeight: 0, overflow: "hidden", padding: "48px 20px 12px", cursor: "default" }}>
         <div className="loading-composition" style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
-        {/* Warm paper ambient wash */}
+        {/* Ashen mist & ruri-iro ambient wash */}
         <div style={{
           position: "absolute", width: 320, height: 320, borderRadius: "50%",
-          background: "radial-gradient(circle, rgba(201,100,66,0.09) 0%, transparent 70%)",
+          background: "radial-gradient(circle, rgba(59,108,196,0.12) 0%, transparent 70%)",
           top: "10%", left: "50%", transform: "translateX(-50%)",
           animation: "ls-pulse-ring 4s ease-in-out infinite",
           pointerEvents: "none",
         }} />
         <div style={{
           position: "absolute", width: 220, height: 220, borderRadius: "50%",
-          background: "radial-gradient(circle, rgba(184,132,82,0.08) 0%, transparent 70%)",
+          background: "radial-gradient(circle, rgba(116,154,216,0.12) 0%, transparent 70%)",
           bottom: "15%", right: "20%",
           animation: "ls-pulse-ring 5s ease-in-out infinite 1s",
           pointerEvents: "none",
@@ -236,9 +237,9 @@ export default function LoadingScreen({ actions, model }: Props) {
         {/* Mascot avatar orb */}
         <div className="loading-avatar" style={{
           width: 76, height: 76, borderRadius: "50%",
-          background: "linear-gradient(135deg, #F2EDE4 0%, #E7DFD2 100%)",
-          border: "1px solid rgba(35,32,29,0.12)",
-          boxShadow: "0 10px 28px rgba(28,24,20,0.10)",
+          background: "linear-gradient(135deg, #EEF2F8 0%, #DCE4F0 100%)",
+          border: "1px solid rgba(255,255,255,0.65)",
+          boxShadow: "0 0 0 1px rgba(39,53,80,0.14), 0 10px 28px rgba(18,28,48,0.14)",
           display: "flex", alignItems: "center", justifyContent: "center",
           marginBottom: 18,
           animation: "ls-float 3s ease-in-out infinite",
@@ -260,7 +261,7 @@ export default function LoadingScreen({ actions, model }: Props) {
         <div style={{
           fontFamily: "var(--font-serif)",
           fontSize: 24, fontWeight: 600, letterSpacing: "0.08em",
-          color: "#23201D",
+          color: "#1B2230",
           marginBottom: 4,
         }}
         data-tauri-drag-region
@@ -268,7 +269,7 @@ export default function LoadingScreen({ actions, model }: Props) {
           伊蕾娜
         </div>
         <div style={{
-          fontSize: 11, color: "#8C847A", letterSpacing: "0.22em",
+          fontSize: 11, color: "#637086", letterSpacing: "0.22em",
           textTransform: "uppercase", marginBottom: 18, fontFamily: "var(--font-sans)", fontWeight: 500,
         }}>
           ELAINA COMPANION
@@ -280,19 +281,19 @@ export default function LoadingScreen({ actions, model }: Props) {
             maxWidth: 400,
             minHeight: 64,
             padding: "18px 24px",
-            background: "rgba(255,254,251,0.85)",
-            border: "1px solid rgba(35,32,29,0.10)",
+            background: "rgba(244,247,252,0.72)",
+            border: "1px solid rgba(255,255,255,0.58)",
             borderRadius: 16,
             fontSize: 14,
             lineHeight: 1.85,
-            color: "#2E2A26",
+            color: "#1E2636",
             fontFamily: "var(--font-serif)",
             marginBottom: 28,
             textAlign: "center",
             letterSpacing: "0.02em",
             position: "relative",
-            boxShadow: "0 8px 24px rgba(28,24,20,0.07)",
-            backdropFilter: "blur(8px)",
+            boxShadow: "0 0 0 1px rgba(39,53,80,0.10), 0 8px 24px rgba(18,28,48,0.09)",
+            backdropFilter: "blur(16px)",
             flexShrink: 0,
           }}
           data-tauri-drag-region
@@ -301,7 +302,7 @@ export default function LoadingScreen({ actions, model }: Props) {
               position: "absolute",
               left: 12,
               top: 4,
-              color: "rgba(201,100,66,0.22)",
+              color: "rgba(59,108,196,0.24)",
               fontSize: 30,
               fontFamily: "Georgia, serif",
               pointerEvents: "none",
@@ -315,7 +316,7 @@ export default function LoadingScreen({ actions, model }: Props) {
                   display: "inline-block",
                   width: 2,
                   height: "1.1em",
-                  background: "#C96442",
+                  background: "#3B6CC4",
                   marginLeft: 2,
                   animation: "ls-pulse-ring 0.8s ease-in-out infinite",
                   verticalAlign: "middle",
@@ -327,7 +328,7 @@ export default function LoadingScreen({ actions, model }: Props) {
               position: "absolute",
               right: 12,
               bottom: -2,
-              color: "rgba(201,100,66,0.22)",
+              color: "rgba(59,108,196,0.24)",
               fontSize: 30,
               fontFamily: "Georgia, serif",
               pointerEvents: "none",
@@ -342,16 +343,16 @@ export default function LoadingScreen({ actions, model }: Props) {
         <div className="loading-magic" style={{ display: "flex", flexDirection: "column", alignItems: "center", marginBottom: 8, width: 300, maxWidth: "100%" }}>
             <div className="loading-star-orbit" style={{ position: "relative", width: 124, height: 124, marginBottom: 8, display: "flex", alignItems: "center", justifyContent: "center" }}>
               <svg width="124" height="124" viewBox="0 0 140 140" style={{ position: "absolute", animation: "ls-spin 10s linear infinite" }}>
-                <circle cx="70" cy="70" r="60" stroke="#C96442" strokeWidth="1.2" fill="none" strokeDasharray="4 14" strokeOpacity="0.32" />
+                <circle cx="70" cy="70" r="60" stroke="#3B6CC4" strokeWidth="1.2" fill="none" strokeDasharray="4 14" strokeOpacity="0.38" />
               </svg>
               <svg width="104" height="104" viewBox="0 0 120 120" style={{ position: "absolute", animation: "ls-spin 6s linear infinite reverse" }}>
-                <circle cx="60" cy="60" r="48" stroke="#23201D" strokeWidth="1.2" fill="none" strokeDasharray="16 12 4 12" strokeOpacity="0.18" />
+                <circle cx="60" cy="60" r="48" stroke="#48556A" strokeWidth="1.2" fill="none" strokeDasharray="16 12 4 12" strokeOpacity="0.22" />
               </svg>
               <button type="button" data-skip-engine-loading disabled={fadingOut}
                 onClick={handleSkipLoading} aria-label="点击星星，先进入" title="先进入，引擎将在后台继续加载"
-                style={{ border: "1px solid rgba(201,100,66,0.25)", padding: 0, color: "#C96442", cursor: "pointer", zIndex: 1,
+                style={{ border: "1px solid rgba(59,108,196,0.32)", padding: 0, color: "#3B6CC4", cursor: "pointer", zIndex: 1,
                 width: 54, height: 54, borderRadius: "50%",
-                background: "rgba(201,100,66,0.08)",
+                background: "rgba(59,108,196,0.10)",
                 animation: "ls-pulse-ring 2.4s ease-in-out infinite",
                 display: "flex", alignItems: "center", justifyContent: "center",
                 fontSize: 20, fontFamily: "var(--font-serif)",
@@ -361,7 +362,7 @@ export default function LoadingScreen({ actions, model }: Props) {
             </div>
             <div className="loading-poetic" style={{
               fontSize: 13,
-              color: "#4A443E",
+              color: "#3F4B5E",
               fontWeight: 500,
               letterSpacing: "0.02em",
               marginBottom: 14,
@@ -377,12 +378,12 @@ export default function LoadingScreen({ actions, model }: Props) {
         <div className="loading-progress" style={{ width: 300, maxWidth: "100%", marginBottom: 8 }}>
           <div role="progressbar" aria-label="启动阶段进度" aria-valuenow={doneCount} aria-valuemin={0} aria-valuemax={totalSteps} style={{
             height: 4, borderRadius: 99,
-            background: "rgba(35,32,29,0.08)",
+            background: "rgba(39,53,80,0.10)",
             overflow: "hidden", position: "relative",
           }}>
             <div style={{
               height: "100%", borderRadius: 99,
-              background: "#C96442",
+              background: "linear-gradient(90deg, #3B6CC4, #6394E6)",
               width: `${progress * 100}%`,
               transition: "width 0.5s cubic-bezier(.4,0,.2,1)",
               position: "relative",
@@ -390,7 +391,7 @@ export default function LoadingScreen({ actions, model }: Props) {
               {progress > 0 && progress < 1 && (
                 <div style={{
                   position: "absolute", top: 0, bottom: 0, width: "40%",
-                  background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.45), transparent)",
+                  background: "linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent)",
                   animation: "ls-bar-shine 1.4s linear infinite",
                 }} />
               )}
@@ -398,20 +399,20 @@ export default function LoadingScreen({ actions, model }: Props) {
           </div>
           <div style={{
             display: "flex", justifyContent: "space-between", marginTop: 6,
-            fontSize: 10.5, color: "#8C847A", fontFamily: "var(--font-mono)",
+            fontSize: 10.5, color: "#637086", fontFamily: "var(--font-mono)",
           }}>
             <span>{doneCount}/{totalSteps} 启动阶段完成</span>
             <span>{Math.round(progress * 100)}%</span>
           </div>
-          <div role="status" title={currentStep?.sublabel ?? failedStep?.sublabel} style={{ marginTop: 8, fontSize: 12, color: failedStep ? "#B83232" : "#6F685F", fontFamily: "var(--font-sans)" }}>
+          <div role="status" title={currentStep?.sublabel ?? failedStep?.sublabel} style={{ marginTop: 8, fontSize: 12, color: failedStep ? "#B53844" : "#536074", fontFamily: "var(--font-sans)" }}>
             {currentStep?.sublabel ?? failedStep?.sublabel ?? "模型已就绪，语音试合成通过"}
           </div>
-          {currentStep && <progress aria-label="当前阶段仍在加载" style={{ width: "100%", height: 4, accentColor: "#C96442", marginTop: 6 }} />}
+          {currentStep && <progress aria-label="当前阶段仍在加载" style={{ width: "100%", height: 4, accentColor: "#3B6CC4", marginTop: 6 }} />}
         </div>
 
         {/* Bottom hint */}
         <div style={{
-          fontSize: 11, color: "#9A9288", letterSpacing: "0.04em",
+          fontSize: 11, color: "#6E7B90", letterSpacing: "0.04em",
           fontFamily: "var(--font-sans)", marginTop: 4,
         }}>
           {progress >= 1 ? "准备就绪，即将进入..." : "点击星标先进入，语音引擎将在后台继续准备"}

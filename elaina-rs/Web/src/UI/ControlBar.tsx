@@ -77,11 +77,11 @@ export default function ControlBar(props: ControlBarProps) {
     return serviceId;
   };
 
-  // Compact 32x32 editorial buttons — zero scale-bloat, zero pill overflow.
-  const baseBtn = "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 relative";
-  const inactiveBtn = `${baseBtn} text-[#6F685F] hover:text-[#23201D] hover:bg-[#23201D]/7`;
-  const activeBtn = `${baseBtn} bg-[#C96442] text-[#FAF8F4] shadow-[0_2px_8px_rgba(201,100,66,0.32)]`;
-  const subtleActiveBtn = `${baseBtn} bg-[#23201D] text-[#FAF8F4]`;
+  // Compact 32x32 Ashen-Grey + Ruri-iro translucent glass buttons — zero scale-bloat, zero overflow.
+  const baseBtn = "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 relative";
+  const inactiveBtn = `${baseBtn} text-[#465166] hover:text-[#1A2130] hover:bg-[#3B6CC4]/13`;
+  const activeBtn = `${baseBtn} bg-[#3B6CC4]/88 text-[#F4F7FC] shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_10px_rgba(59,108,196,0.34)]`;
+  const subtleActiveBtn = `${baseBtn} bg-[#2E384B]/82 text-[#EFF3F9] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]`;
 
   return (
     <div
@@ -92,7 +92,7 @@ export default function ControlBar(props: ControlBarProps) {
       onMouseDown={onMouseDown}
       onMouseEnter={() => onHoverChange?.(true)}
       onMouseLeave={() => onHoverChange?.(false)}
-      className={`mx-auto w-max max-w-full bg-[#FAF8F4]/94 backdrop-blur-xl border border-[#23201D]/12 px-2.5 py-1.5 rounded-full shadow-[0_8px_28px_rgba(28,24,20,0.13),0_1px_3px_rgba(28,24,20,0.06)] flex items-center gap-1 z-50 transition-all duration-300 cursor-move font-sans ${
+      className={`mx-auto w-max max-w-full bg-[linear-gradient(155deg,rgba(235,240,247,0.72),rgba(218,226,238,0.64))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 px-2.5 py-1.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_10px_28px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] flex items-center gap-1 z-50 transition-all duration-300 cursor-move font-sans ${
         isControlsVisible
           ? "opacity-100 translate-y-0 scale-100 pointer-events-auto"
           : "opacity-0 translate-y-3 scale-95 pointer-events-none"
@@ -119,14 +119,14 @@ export default function ControlBar(props: ControlBarProps) {
         {showVoiceMenu && (
           <div
             ref={menuRef}
-            className="absolute bottom-[46px] left-1/2 -translate-x-1/2 w-[196px] bg-[#FAF8F4]/98 backdrop-blur-xl border border-[#23201D]/12 rounded-2xl p-2 shadow-[0_14px_36px_rgba(28,24,20,0.18)] flex flex-col gap-1 z-50 text-left font-sans"
+            className="absolute bottom-[46px] left-1/2 -translate-x-1/2 w-[196px] bg-[linear-gradient(155deg,rgba(238,242,249,0.84),rgba(222,230,242,0.78))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 rounded-2xl p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_14px_36px_rgba(18,28,48,0.22)] flex flex-col gap-1 z-50 text-left font-sans"
             data-no-drag
           >
-            <div className="text-[11px] text-[#6F685F] px-2 py-1 border-b border-[#23201D]/8 font-medium mb-0.5">
+            <div className="text-[11px] text-[#556072] px-2 py-1 border-b border-[#273550]/10 font-medium mb-0.5">
               选择语音合成引擎
             </div>
             {ttsServices.length === 0 ? (
-              <div className="text-[11px] text-[#8C847A] px-2 py-1">
+              <div className="text-[11px] text-[#6B768A] px-2 py-1">
                 无可用语音服务
               </div>
             ) : (
@@ -142,13 +142,13 @@ export default function ControlBar(props: ControlBarProps) {
                     }}
                     className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors flex items-center justify-between ${
                       isCurrent
-                        ? "bg-[#C96442]/12 text-[#A8492A]"
-                        : "text-[#23201D] hover:bg-[#23201D]/6"
+                        ? "bg-[#3B6CC4]/15 text-[#274F99]"
+                        : "text-[#1B2230] hover:bg-[#3B6CC4]/10"
                     }`}
                   >
                     <div className="flex flex-col">
                       <span>{service.label}</span>
-                      <span className="text-[10px] text-[#7A7268]">
+                      <span className="text-[10px] text-[#5F6B80]">
                         {service.online ? "● 运行中" : "○ 未监听"}
                       </span>
                     </div>
@@ -191,7 +191,7 @@ export default function ControlBar(props: ControlBarProps) {
         <SettingsIcon />
       </button>
 
-      <div className="mx-1 h-4 w-px shrink-0 bg-[#23201D]/12" aria-hidden="true" />
+      <div className="mx-1 h-4 w-px shrink-0 bg-[#273550]/14" aria-hidden="true" />
       <WindowControls onQuit={onQuit} />
     </div>
   );
