@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { MouthSignal } from "../../Service/mouthSignal";
 
+export type AmbientPosture =
+  | "idle_calm"
+  | "focused_accompany"
+  | "music_sway"
+  | "late_night_drowsy"
+  | "eyes_closed"
+  | "listening"
+  | "curiously_watching";
+
 export interface ExpressionPose {
   browLeftY: number;
   browRightY: number;
@@ -41,12 +50,19 @@ export function expressionPoseForMood(mood: string): ExpressionPose {
   return EXPRESSION_POSES[mood] ?? NORMAL_POSE;
 }
 
-export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGroup: string) {
+export function useMascotMotion(
+  mouthSignal: MouthSignal,
+  mood: string,
+  motionGroup: string,
+  ambientPosture: AmbientPosture = "idle_calm",
+) {
   const tiltRef = useRef({ x: 0, y: 0 });
   const targetTiltRef = useRef({ x: 0, y: 0 });
   const gazeRef = useRef({ x: 0, y: 0 });
   const moodRef = useRef(mood);
   moodRef.current = mood;
+  const postureRef = useRef<AmbientPosture>(ambientPosture);
+  postureRef.current = ambientPosture;
   const expressionRef = useRef<ExpressionPose>({ ...expressionPoseForMood(mood) });
   const lastFrameRef = useRef(Date.now() / 1000);
   const isMouseOverMascotRef = useRef(false);
@@ -102,7 +118,14 @@ export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGr
     const delta = Math.min(0.05, Math.max(0, now - lastFrameRef.current));
     lastFrameRef.current = now;
     const blend = 1 - Math.exp(-delta / 0.16);
-    const targetExpression = expressionPoseForMood(moodRef.current);
+    const posture = postureRef.current;
+    const baseExpression = expressionPoseForMood(moodRef.current);
+    const targetExpression: ExpressionPose =
+      posture === "eyes_closed"
+        ? { ...baseExpression, eyeLeftOpen: 0.14, eyeRightOpen: 0.14 }
+        : posture === "late_night_drowsy"
+          ? { ...baseExpression, eyeLeftOpen: Math.min(baseExpression.eyeLeftOpen, 0.72), eyeRightOpen: Math.min(baseExpression.eyeRightOpen, 0.72) }
+          : baseExpression;
     const expression = expressionRef.current;
     let expressionActive = false;
     for (const key of POSE_KEYS) {
@@ -118,31 +141,49 @@ export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGr
       || Math.abs(targetY - tiltRef.current.y) > 0.05;
     tiltRef.current.x += (targetX - tiltRef.current.x) * 0.12;
     tiltRef.current.y += (targetY - tiltRef.current.y) * 0.12;
-    const gazeTargetX = isMouseOverMascotRef.current ? targetTiltRef.current.x / 30 : 0.16 * Math.sin(now * 0.73);
-    const gazeTargetY = isMouseOverMascotRef.current ? targetTiltRef.current.y / 30 : 0.10 * Math.sin(now * 0.51 + 1.2);
+    const idleGazeX =
+      posture === "focused_accompany" ? -0.18 + 0.04 * Math.sin(now * 0.4)
+      : posture === "curiously_watching" ? -0.24 + 0.08 * Math.sin(now * 0.9)
+      : posture === "eyes_closed" ? 0
+      : 0.16 * Math.sin(now * 0.73);
+    const idleGazeY =
+      posture === "late_night_drowsy" ? 0.16 + 0.04 * Math.sin(now * 0.35)
+      : posture === "focused_accompany" ? 0.08
+      : posture === "eyes_closed" ? 0.1
+      : 0.10 * Math.sin(now * 0.51 + 1.2);
+    const gazeTargetX = isMouseOverMascotRef.current ? targetTiltRef.current.x / 30 : idleGazeX;
+    const gazeTargetY = isMouseOverMascotRef.current ? targetTiltRef.current.y / 30 : idleGazeY;
     const gazeActive = Math.abs(gazeTargetX - gazeRef.current.x) > 0.02 || Math.abs(gazeTargetY - gazeRef.current.y) > 0.02;
     gazeRef.current.x += (gazeTargetX - gazeRef.current.x) * blend;
     gazeRef.current.y += (gazeTargetY - gazeRef.current.y) * blend;
 
-    const phase = now * (Math.PI * 2 / 3.8) + breathPhaseRef.current;
+    const breathPeriod =
+      posture === "late_night_drowsy" || posture === "eyes_closed" ? 5.2
+      : posture === "focused_accompany" ? 4.4
+      : 3.8;
+    const phase = now * (Math.PI * 2 / breathPeriod) + breathPhaseRef.current;
     const smoothWave = Math.sin(phase) * 0.82 + Math.sin(phase * 2.0 + 0.8) * 0.18;
-    const breathOffset = 1.05 * smoothWave;
+    const breathAmp = posture === "focused_accompany" ? 0.82 : 1.05;
+    const breathOffset = breathAmp * smoothWave;
     const breathExpand = Math.max(0, smoothWave);
 
-    let blinkScaleY = 1.0;
-    if (blinkStartRef.current === 0 && now >= blinkNextAtRef.current) {
-      blinkStartRef.current = now;
-      blinkDurationRef.current = Math.random() * 0.06 + 0.13;
-    }
-    if (blinkStartRef.current > 0) {
-      const progress = (now - blinkStartRef.current) / Math.max(blinkDurationRef.current, 0.01);
-      if (progress < 1.0) {
-        const closed = Math.pow(Math.sin(Math.PI * progress), 0.72);
-        blinkScaleY = Math.max(0.14, 1.0 - 0.90 * closed);
-      } else {
-        blinkStartRef.current = 0;
-        const doubleBlink = Math.random() < 0.18;
-        blinkNextAtRef.current = now + (doubleBlink ? Math.random() * 0.12 + 0.16 : Math.random() * 3.4 + 2.4);
+    let blinkScaleY = posture === "eyes_closed" ? 0.14 : 1.0;
+    if (posture !== "eyes_closed") {
+      if (blinkStartRef.current === 0 && now >= blinkNextAtRef.current) {
+        blinkStartRef.current = now;
+        const baseDur = posture === "late_night_drowsy" ? 0.24 : 0.13;
+        blinkDurationRef.current = Math.random() * 0.06 + baseDur;
+      }
+      if (blinkStartRef.current > 0) {
+        const progress = (now - blinkStartRef.current) / Math.max(blinkDurationRef.current, 0.01);
+        if (progress < 1.0) {
+          const closed = Math.pow(Math.sin(Math.PI * progress), 0.72);
+          blinkScaleY = Math.max(0.14, 1.0 - 0.90 * closed);
+        } else {
+          blinkStartRef.current = 0;
+          const doubleBlink = Math.random() < 0.18;
+          blinkNextAtRef.current = now + (doubleBlink ? Math.random() * 0.12 + 0.16 : Math.random() * 3.4 + 2.4);
+        }
       }
     }
 
@@ -183,8 +224,20 @@ export function useMascotMotion(mouthSignal: MouthSignal, mood: string, motionGr
         bodyY = -0.4 * pulse;
       }
     }
-    headX += 0.45 * Math.sin(now * 0.83 + breathPhaseRef.current);
-    headY += 0.35 * Math.sin(now * 1.17 + breathPhaseRef.current);
+    if (posture === "music_sway") {
+      headX += 1.65 * Math.sin(now * 2.1 + breathPhaseRef.current);
+      headY += 0.65 * Math.cos(now * 4.2 + breathPhaseRef.current);
+      bodyY += 0.55 * Math.sin(now * 2.1 + breathPhaseRef.current);
+    } else if (posture === "late_night_drowsy") {
+      headX += 0.28 * Math.sin(now * 0.55 + breathPhaseRef.current);
+      headY += 1.1 + 0.45 * Math.sin(now * 0.72 + breathPhaseRef.current);
+    } else if (posture === "curiously_watching") {
+      headX += -0.9 + 0.4 * Math.sin(now * 0.9 + breathPhaseRef.current);
+      headY += -0.45 + 0.3 * Math.sin(now * 1.1 + breathPhaseRef.current);
+    } else {
+      headX += 0.45 * Math.sin(now * 0.83 + breathPhaseRef.current);
+      headY += 0.35 * Math.sin(now * 1.17 + breathPhaseRef.current);
+    }
 
     const targetMouth = mouthSignal.read();
     const mouthActive = targetMouth > 0.02 || Math.abs(targetMouth - mouthVisualRef.current) > 0.01;

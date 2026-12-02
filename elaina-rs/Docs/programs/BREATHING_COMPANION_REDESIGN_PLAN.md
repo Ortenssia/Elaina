@@ -356,3 +356,80 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: proceed to Phase 4 (Surface A Part 2: L0–L3 Presence Engine, MascotCanvas L0 posture/micro-thought UI, Close-Eyes UI control, and Tier 2 Gated Glance).
 Commit: `feat(phase-3): add Tier 0-1 perception bus, privacy guard, MomentDetector, and SharedContextStream`
+
+---
+
+## Phase 4 Record: Surface A Part 2 — L0–L3 Presence Engine, MascotCanvas L0 Posture/Micro-Thought UI, Close-Eyes Control, And Tier 2 Gated Glance
+
+Scope:
+- Add pure `crates/core/src/engine/presence.rs` implementing the L0–L3 Presence Engine:
+  - `CompanionPosture` (`idle_calm`, `focused_accompany`, `music_sway`, `late_night_drowsy`, `eyes_closed`, `listening`, `curiously_watching`).
+  - `AttentionBudget` enforcing the ~90% silent / ~10% natural-gap companionship rule (hourly L1/L2 caps, hard suppression during `MeetingOrCall`, `EyesClosed`, `privacy_redacted`, and within 8 minutes of active dialogue).
+  - Zero-token L1 poetic micro-thought cues and L2 natural-gap remark triggers.
+- Wire `PresenceEngine` into `AppRuntime::tick_lumos_impl` and `set_close_eyes`, emitting `ObjectEvent(EventKind::StateChanged)` from `engine.presence` whenever posture or micro-thought changes.
+- Add Tier 2 `Gated Glance` (`dispatch_gated_glance` in `runtime/settings/proactive.rs`): enforces `close_eyes` and `privacy_redacted` fail-closed blocks, reuses scoped `SecurityGrant` (`agent_usable: false`), and immediately deletes the temporary screenshot file after reading.
+- Upgrade `Web/src/components/MascotCanvas/MotionController.ts` and `MascotCanvas.tsx` with continuous L0 `ambientPosture` physics (`eyes_closed`, `late_night_drowsy`, `music_sway`, `focused_accompany`, `curiously_watching`).
+- Add non-intrusive `Web/src/UI/MicroThoughtBubble.tsx` (auto-fading 3s floating micro-thought pill, `pointer-events-none`, suppressed when main speech bubble is visible) and a one-key Close-Eyes toggle in `ControlBar.tsx` + `commandBus.ts` + `App.tsx` + `CompanionStage.tsx`.
+- Rebuild and sync the updated Windows debug executable to `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1`.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/engine/{mod.rs,presence.rs}`.
+- `elaina-rs/crates/core/src/runtime/{mod.rs,perception.rs,settings/proactive.rs}`.
+- `elaina-rs/Web/src/components/MascotCanvas/{MotionController.ts}` and `MascotCanvas.tsx`.
+- `elaina-rs/Web/src/UI/{MicroThoughtBubble.tsx,ControlBar.tsx,CompanionStage.tsx}`.
+- `elaina-rs/Web/src/Service/commandBus.ts` and `Web/src/App.tsx`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- `engine/presence.rs` has zero OS/infra/FS dependencies (passes `check:core-boundaries`).
+- `Gated Glance` cleans up the captured path reported by `capability.desktop_capture` without assuming hard-coded paths.
+
+Implementation steps:
+1. Create `crates/core/src/engine/presence.rs` with unit tests for L0 posture mapping, AttentionBudget suppression (meeting/close-eyes/recent dialogue/hourly caps), and L1/L2 decisions.
+2. Wire `PresenceEngine` into `AppRuntime` (`tick_lumos_impl` + `set_close_eyes` + `ambient_perception` read snapshot) and add `dispatch_gated_glance` in `runtime/settings/proactive.rs`.
+3. Update `MotionController.ts`, `MascotCanvas.tsx`, `MicroThoughtBubble.tsx`, `ControlBar.tsx`, `CompanionStage.tsx`, `commandBus.ts`, and `App.tsx`.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib engine::presence`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 4 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib engine::presence`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Verify Rust Presence engine unit tests, all 14 Web gates + `vite build`, Tauri unit tests, and Windows debug binary build & SHA-256 deployment to `Startup/`. Visual animation feel requires live user observation on desktop.
+
+Startup sync plan:
+- Sync verified debug executable to `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Rollback/follow-up risks:
+- All new Web props (`ambientPosture`, `microThought`, `closeEyes`, `onToggleCloseEyes`) are optional with defaults so existing companion UI tests and layouts stay unaffected.
+
+### Phase 4 Results
+
+Changed:
+- Added pure `crates/core/src/engine/presence.rs` (`CompanionPosture`, `AttentionBudget`, `PresenceDecision`, `PresenceEngine`) enforcing the ~90% silent / ~10% natural-gap companionship ratio with hard suppression during meetings, close-eyes, privacy-redacted apps, and dialogue afterglow.
+- Wired `PresenceEngine` into `AppRuntime` (`tick_lumos_impl`, `record_life_dialogue_turn`, `set_close_eyes`, `ambient_perception`) emitting `ObjectEvent(EventKind::StateChanged)` from `engine.presence`.
+- Added Tier 2 `dispatch_gated_glance` in `crates/core/src/runtime/settings/proactive.rs`, enforcing `close_eyes` and `privacy_redacted` fail-closed guards on top of the existing scoped `SecurityGrant` (`agent_usable: false`).
+- Upgraded `Web/src/components/MascotCanvas/MotionController.ts` and `MascotCanvas.tsx` with continuous L0 `ambientPosture` animations (`eyes_closed`, `late_night_drowsy`, `music_sway`, `focused_accompany`, `curiously_watching`).
+- Added `Web/src/UI/MicroThoughtBubble.tsx` (auto-fading non-intrusive L1 micro-thought & Close-Eyes status pill), one-key Close-Eyes toggle in `ControlBar.tsx`, protocol helpers in `commandBus.ts`, and `engine.presence` subscription in `App.tsx` + `CompanionStage.tsx`.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/doc/core-boundary/settings-boundary/linux-compat gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib engine::presence`: 3 passed, 0 failed.
+- `cargo test -p elaina-tauri`: 23 passed, 0 failed.
+
+Real-run result:
+- Debug binary built (`54.0 MB`), linked, and verified on Windows. Live desktop visual feel of L0 posture transitions and micro-thoughts awaits user observation.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`93AA91DA5A29D8CBEAED075A45F7B7C03457E918FA6FA7983DF6956C81B51359`).
+
+Problems encountered:
+- Fixed unused `React` import in `MicroThoughtBubble.tsx` and matched `AppError::PermissionDenied` in `proactive.rs`.
+
+Remaining risks/follow-up: proceed to Phase 5 (Surface B: Multimodal Visual Novel RP Theater window, 4-layer synchronized stage, SillyTavern Chara Card v2 drag-drop import, Memory Firewall toggle).
+Commit: `feat(phase-4): add L0-L3 Presence engine, MascotCanvas postures, micro-thought bubble, and Gated Glance`

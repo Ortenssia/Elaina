@@ -78,10 +78,19 @@ impl super::AppRuntime {
         if scope != "ambient_perception" {
             return None;
         }
+        let posture = self
+            .presence
+            .lock()
+            .map(|p| p.current_posture)
+            .unwrap_or_default();
         Some(
             self.perception
                 .lock()
-                .map(|hub| hub.status_snapshot(Utc::now()))
+                .map(|hub| {
+                    let mut snap = hub.status_snapshot(Utc::now());
+                    snap["currentPosture"] = json!(posture);
+                    snap
+                })
                 .map_err(|_| AppError::Other("PerceptionHub lock poisoned".into())),
         )
     }
@@ -104,15 +113,42 @@ impl super::AppRuntime {
                     .read()
                     .map(|e| e.state.time_context.local_hour)
                     .unwrap_or(12);
-                Some(
-                    self.perception
-                        .lock()
-                        .map(|mut hub| {
-                            hub.set_close_eyes(enabled, now, hour);
-                            hub.status_snapshot(now)
-                        })
-                        .map_err(|_| AppError::Other("PerceptionHub lock poisoned".into())),
-                )
+                let result = self
+                    .perception
+                    .lock()
+                    .map(|mut hub| {
+                        hub.set_close_eyes(enabled, now, hour);
+                        hub.status_snapshot(now)
+                    })
+                    .map_err(|_| AppError::Other("PerceptionHub lock poisoned".into()));
+                if let Ok(mut snap) = result {
+                    let posture = if enabled {
+                        crate::engine::presence::CompanionPosture::EyesClosed
+                    } else {
+                        crate::engine::presence::CompanionPosture::IdleCalm
+                    };
+                    if let Ok(mut presence) = self.presence.lock() {
+                        presence.current_posture = posture;
+                    }
+                    snap["currentPosture"] = json!(posture);
+                    self.event_bus.emit_object(
+                        crate::interface::ObjectEvent::new(
+                            crate::interface::new_protocol_id("evt"),
+                            "engine.presence",
+                            crate::interface::EventKind::StateChanged,
+                        )
+                        .with_payload(json!({
+                            "posture": posture,
+                            "presenceLevel": crate::domain::stage::PresenceLevel::L0Silent,
+                            "microThought": Value::Null,
+                            "moodHint": Value::Null,
+                            "closeEyes": enabled,
+                        })),
+                    );
+                    Some(Ok(snap))
+                } else {
+                    Some(result)
+                }
             }
             "update_privacy_blacklist" => {
                 let Some(items) = command

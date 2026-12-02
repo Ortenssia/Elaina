@@ -9,6 +9,7 @@ interface ControlBarProps {
   voiceEnabled: boolean;
   micActive: boolean;
   cameraOpen: boolean;
+  closeEyes?: boolean;
   showSettings: boolean;
   ttsServices?: TtsServiceStatus[];
   activeTtsProvider?: string;
@@ -17,6 +18,7 @@ interface ControlBarProps {
   onToggleVoice: () => void;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onToggleCloseEyes?: () => void;
   onToggleSettings: () => void;
   onQuit: () => void;
   onMouseDown: (event: React.MouseEvent<HTMLElement>) => void;
@@ -35,6 +37,9 @@ const WandIcon = () => (
 const MagicEyeIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
 );
+const CloseEyesIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+);
 const AstrolabeIcon = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
 );
@@ -43,9 +48,9 @@ const AstrolabeIcon = () => (
 export default function ControlBar(props: ControlBarProps) {
   const {
     panelRef, isControlsVisible, keyboardOpen, voiceEnabled, micActive, cameraOpen,
-    showSettings, ttsServices = [], activeTtsProvider, onSelectTtsProvider,
+    closeEyes = false, showSettings, ttsServices = [], activeTtsProvider, onSelectTtsProvider,
     onToggleKeyboard, onToggleVoice, onToggleMic,
-    onToggleCamera, onToggleSettings, onQuit, onMouseDown, onHoverChange,
+    onToggleCamera, onToggleCloseEyes, onToggleSettings, onQuit, onMouseDown, onHoverChange,
   } = props;
 
   const [showVoiceMenu, setShowVoiceMenu] = useState(false);
@@ -154,6 +159,15 @@ export default function ControlBar(props: ControlBarProps) {
       <button onClick={onToggleCamera} className={cameraOpen ? `${btnClass} bg-sky-400 text-sky-950 scale-[1.15] shadow-[0_0_16px_rgba(56,189,248,0.6)] ${isControlsVisible ? "animate-pulse" : ""}` : inactiveClass} title="探知魔眼 (摄像头)">
         <MagicEyeIcon />
       </button>
+      {onToggleCloseEyes && (
+        <button
+          onClick={onToggleCloseEyes}
+          className={closeEyes ? `${btnClass} bg-violet-400 text-violet-950 scale-[1.15] shadow-[0_0_16px_rgba(167,139,250,0.55)]` : inactiveClass}
+          title={closeEyes ? "闭眼回避中 (点击恢复桌面感知)" : "闭眼回避 (一键暂停桌面感知)"}
+        >
+          <CloseEyesIcon />
+        </button>
+      )}
       <button onClick={onToggleSettings} className={showSettings ? `${btnClass} bg-indigo-400 text-indigo-950 scale-[1.15] shadow-[0_0_16px_rgba(129,140,248,0.6)] ${isControlsVisible ? "animate-pulse" : ""}` : inactiveClass} title="星相仪 (魔女设定)">
         <AstrolabeIcon />
       </button>

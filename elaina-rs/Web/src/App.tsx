@@ -21,7 +21,9 @@ import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
 import {
   listenForSkinChanges,
   listenForWardrobeConflict,
+  listenObjectEvents,
 } from "./Service/eventBus";
+import type { AmbientPosture } from "./components/MascotCanvas/MotionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
 import { useCompanionPresentation } from "./Service/useCompanionPresentation";
@@ -207,6 +209,67 @@ function MainWindow() {
 
   const [mascotMood, setMascotMood] = useState("Normal");
   const [motionGroup, setMotionGroup] = useState("Idle");
+  const [ambientPosture, setAmbientPosture] = useState<AmbientPosture>("idle_calm");
+  const [closeEyes, setCloseEyes] = useState(false);
+  const [microThought, setMicroThought] = useState<string | null>(null);
+  const microThoughtTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void commandBus.getAmbientPerception()
+      .then((snap) => {
+        if (disposed) return;
+        setCloseEyes(Boolean(snap.closeEyes));
+        if (snap.currentPosture) {
+          setAmbientPosture(snap.currentPosture as AmbientPosture);
+        }
+      })
+      .catch(() => {});
+
+    void listenObjectEvents((event) => {
+      if (disposed || event.source !== "engine.presence" || event.kind !== "state_changed") return;
+      const payload = event.payload as {
+        posture?: AmbientPosture;
+        microThought?: string | null;
+        moodHint?: string | null;
+        closeEyes?: boolean;
+      };
+      if (payload.posture) setAmbientPosture(payload.posture);
+      if (typeof payload.closeEyes === "boolean") setCloseEyes(payload.closeEyes);
+      if (payload.moodHint && !payload.closeEyes) {
+        setMascotMood(payload.moodHint);
+      }
+      if (payload.microThought && !payload.closeEyes) {
+        setMicroThought(payload.microThought);
+        window.clearTimeout(microThoughtTimerRef.current);
+        microThoughtTimerRef.current = window.setTimeout(() => {
+          setMicroThought(null);
+        }, 3200);
+      } else if (payload.closeEyes) {
+        setMicroThought(null);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(microThoughtTimerRef.current);
+      unlisten?.();
+    };
+  }, []);
+
+  const toggleCloseEyes = useCallback(() => {
+    const next = !closeEyes;
+    setCloseEyes(next);
+    setAmbientPosture(next ? "eyes_closed" : "idle_calm");
+    if (next) setMicroThought(null);
+    void commandBus.setCloseEyes(next).catch(() => {
+      setCloseEyes(!next);
+    });
+  }, [closeEyes]);
 
   const speechBubbles = useCompanionSpeechBubbles();
   const {
@@ -485,6 +548,9 @@ function MainWindow() {
       intimacy,
       keyboardOpen,
       mascotMood,
+      ambientPosture,
+      microThought,
+      closeEyes,
       mascotRenderScale: normalizeMascotRenderScale(runtimeConfig?.companion.mascot_render_scale),
       mascotOnlyCapture,
       companionCaptureSuppressed,
@@ -517,6 +583,7 @@ function MainWindow() {
       onSendPrompt: sendPrompt,
       onStartWindowDrag: windowShell.startWindowDrag,
       onToggleCamera: toggleCamera,
+      onToggleCloseEyes: toggleCloseEyes,
       onToggleKeyboard: toggleKeyboard,
       onToggleMic: toggleMicRecording,
       onToggleSettings: toggleSettings,

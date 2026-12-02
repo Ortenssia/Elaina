@@ -143,6 +143,29 @@ impl super::super::AppRuntime {
         self.dispatch(nested).await
     }
 
+    /// Tier 2 Gated Glance: on-demand desktop capture gated by PrivacyGuard (close_eyes /
+    /// sensitive window fail-closed) AND the existing scoped `SecurityGrant` (`agent_usable: false`).
+    /// Temporary screenshots are immediately eligible for cache-scoped deletion via `cleanup_capture`.
+    pub async fn dispatch_gated_glance(&self) -> Result<CommandResult> {
+        if let Ok(hub) = self.perception.lock() {
+            if hub.privacy.close_eyes {
+                return Err(crate::AppError::PermissionDenied(
+                    "已开启闭眼回避模式，不会截取桌面画面。".into(),
+                ));
+            }
+            if hub
+                .stream
+                .latest_signal()
+                .is_some_and(|sig| sig.privacy_redacted)
+            {
+                return Err(crate::AppError::PermissionDenied(
+                    "当前前台窗口位于隐私黑名单中，已跳过画面截取。".into(),
+                ));
+            }
+        }
+        self.dispatch_proactive_visual_roast_capture().await
+    }
+
     /// Settings-read handler for proactive visual-roast state.
     pub(super) fn dispatch_proactive_read(&self, scope: &str) -> Option<Result<serde_json::Value>> {
         match scope {
@@ -191,6 +214,18 @@ impl super::super::AppRuntime {
                         "status": format!("{:?}", cr.status),
                         "payload": cr.payload,
                         "origin": PROACTIVE_VISUAL_ROAST_ORIGIN,
+                    })
+                }))
+            }
+            "dispatch_gated_glance" => {
+                let result = self.dispatch_gated_glance().await;
+                Some(result.map(|cr| {
+                    serde_json::json!({
+                        "ok": cr.ok,
+                        "status": format!("{:?}", cr.status),
+                        "payload": cr.payload,
+                        "origin": PROACTIVE_VISUAL_ROAST_ORIGIN,
+                        "gatedGlance": true,
                     })
                 }))
             }

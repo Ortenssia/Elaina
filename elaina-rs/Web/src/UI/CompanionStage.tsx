@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene, layoutVisibleAreas } from "../Service/desktopLayout";
 import MascotCanvas from "../components/MascotCanvas";
+import type { AmbientPosture } from "../components/MascotCanvas/MotionController";
+import MicroThoughtBubble from "./MicroThoughtBubble";
 import CameraPreview from "./CameraPreview";
 import WindowControls from "./WindowControls";
 import CapabilityBubbleContainer from "./CapabilityBubbleContainer";
@@ -36,6 +38,9 @@ export interface CompanionStageModel {
   isControlsVisible: boolean;
   keyboardOpen: boolean;
   mascotMood: string;
+  ambientPosture?: AmbientPosture;
+  microThought?: string | null;
+  closeEyes?: boolean;
   mascotRenderScale: number;
   mascotOnlyCapture: boolean;
   companionCaptureSuppressed: boolean;
@@ -76,6 +81,7 @@ export interface CompanionStageActions {
   onSendPrompt: () => void;
   onStartWindowDrag: (event: React.MouseEvent<HTMLElement>) => void;
   onToggleCamera: () => void;
+  onToggleCloseEyes?: () => void;
   onToggleKeyboard: () => void;
   onToggleMic: () => void;
   onToggleSettings: () => void;
@@ -411,6 +417,9 @@ export default function CompanionStage(props: CompanionStageProps) {
     ttsServices,
     activeTtsProvider,
     activeCapabilityBubbles,
+    ambientPosture = "idle_calm",
+    microThought = null,
+    closeEyes = false,
   } = model;
   const {
     cameraPreviewRef,
@@ -429,6 +438,7 @@ export default function CompanionStage(props: CompanionStageProps) {
     onRecallInput,
     onSendPrompt,
     onToggleCamera,
+    onToggleCloseEyes,
     onToggleKeyboard,
     onToggleMic,
     onToggleSettings,
@@ -821,11 +831,19 @@ export default function CompanionStage(props: CompanionStageProps) {
           activeInteraction={false}
         >
           <div className="relative w-full h-full" data-no-drag title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，进入布局模式后可缩放"}>
+            {!mascotOnlyCapture && (
+              <MicroThoughtBubble
+                text={microThought}
+                closeEyes={closeEyes}
+                suppressed={bubbleVisible}
+              />
+            )}
             <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
               mouthSignal={mouthSignal}
               mood={mascotMood}
               motionGroup={motionGroup}
+              ambientPosture={ambientPosture}
               renderScale={mascotRenderScale}
               displayScale={sceneScale}
               interactionEnabled={!mascotOnlyCapture}
@@ -894,6 +912,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           voiceEnabled={voiceEnabled}
           micActive={micActive}
           cameraOpen={cameraOpen}
+          closeEyes={closeEyes}
           showSettings={showSettings}
           ttsServices={ttsServices}
           activeTtsProvider={activeTtsProvider}
@@ -902,6 +921,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onToggleVoice={onToggleVoice}
           onToggleMic={onToggleMic}
           onToggleCamera={onToggleCamera}
+          onToggleCloseEyes={onToggleCloseEyes}
           onToggleSettings={onToggleSettings}
           onQuit={onQuit}
           onMouseDown={() => {}}

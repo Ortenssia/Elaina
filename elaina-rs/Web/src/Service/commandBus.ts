@@ -1894,4 +1894,32 @@ export const commandBus = {
       "settings_write",
       { action: "cleanup_capture", path },
     ),
+
+  getAmbientPerception: () =>
+    dispatchProtocolPayload<{
+      closeEyes: boolean;
+      currentPosture?: string;
+      customBlacklist: string[];
+      sharedContext: Record<string, unknown> | null;
+      openThreads: Array<Record<string, unknown>>;
+    }>("runtime.elaina", "settings_read", { scope: "ambient_perception" }),
+
+  setCloseEyes: (enabled: boolean) =>
+    dispatchProtocolPayload<{
+      closeEyes: boolean;
+      currentPosture?: string;
+    }>("runtime.elaina", "settings_write", { action: "set_close_eyes", enabled }),
+
+  updatePrivacyBlacklist: (blacklist: string[]) =>
+    dispatchProtocolPayload<{
+      closeEyes: boolean;
+      customBlacklist: string[];
+    }>("runtime.elaina", "settings_write", { action: "update_privacy_blacklist", blacklist }),
+
+  dispatchGatedGlance: () =>
+    dispatchProtocolPayload<ProactiveCaptureResult & { gatedGlance?: boolean }>(
+      "runtime.elaina",
+      "settings_write",
+      { action: "dispatch_gated_glance" },
+    ),
 };

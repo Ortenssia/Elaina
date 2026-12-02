@@ -77,6 +77,8 @@ pub struct AppRuntime {
     pub(crate) local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder,
     /// Tier 0-1 ambient perception bus (PrivacyGuard + MomentDetector + SharedContextStream).
     pub(crate) perception: Mutex<perception::PerceptionHub>,
+    /// L0-L3 Presence engine converting perception signals & moments into quiet posture/micro-thoughts.
+    pub(crate) presence: Mutex<crate::engine::presence::PresenceEngine>,
 }
 
 struct LumosCueClaim<'a> {
@@ -223,6 +225,7 @@ impl AppRuntime {
             approvals: Default::default(),
             local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder::new(),
             perception: Mutex::new(perception::PerceptionHub::new()),
+            presence: Mutex::new(crate::engine::presence::PresenceEngine::new()),
         };
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.
@@ -385,19 +388,39 @@ impl AppRuntime {
             );
 
             // Feed Tier 0 sample through PrivacyGuard -> MomentDetector -> SharedContextStream,
-            // while maintaining backwards-compatible coarse screen_context for Lumos focus policy.
+            // then evaluate the L0-L3 Presence engine and emit StateChanged when posture or micro-thought updates.
             if engine.state.environment.permission_granted {
-                let signal = self.perception.lock().ok().map(|mut hub| {
-                    let (sig, _moments) = hub.observe(&raw_sample, now_utc, local_hour_u8);
-                    sig
+                let observed = self.perception.lock().ok().map(|mut hub| {
+                    hub.observe(&raw_sample, now_utc, local_hour_u8)
                 });
-                engine.state.environment.screen_context = signal.map(|sig| {
-                    if sig.privacy_redacted || sig.close_eyes_active {
+                if let Some((sig, moments)) = observed {
+                    engine.state.environment.screen_context = Some(if sig.privacy_redacted || sig.close_eyes_active {
                         "Unknown".to_string()
                     } else {
                         sig.activity.legacy_bucket().to_string()
+                    });
+                    if let Ok(mut presence) = self.presence.lock() {
+                        let decision = presence.evaluate(&sig, &moments, now_utc);
+                        if decision.posture_changed || decision.micro_thought.is_some() {
+                            self.event_bus.emit_object(
+                                ObjectEvent::new(
+                                    new_protocol_id("evt"),
+                                    "engine.presence",
+                                    EventKind::StateChanged,
+                                )
+                                .with_payload(serde_json::json!({
+                                    "posture": decision.posture,
+                                    "presenceLevel": decision.presence_level,
+                                    "microThought": decision.micro_thought,
+                                    "lightRemarkHint": decision.light_remark_hint,
+                                    "moodHint": decision.mood_hint,
+                                    "closeEyes": sig.close_eyes_active,
+                                    "activity": sig.activity,
+                                })),
+                            );
+                        }
                     }
-                });
+                }
             } else {
                 engine.state.environment.screen_context = None;
             }
@@ -455,6 +478,9 @@ impl AppRuntime {
     }
 
     pub fn record_life_dialogue_turn(&self, turn_id: &str, text: &str) {
+        if let Ok(mut presence) = self.presence.lock() {
+            presence.mark_dialogue_turn(chrono::Utc::now());
+        }
         if !self
             .get_active_character_id()
             .eq_ignore_ascii_case("elaina")
