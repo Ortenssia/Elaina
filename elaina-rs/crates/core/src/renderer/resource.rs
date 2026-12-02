@@ -38,7 +38,7 @@ impl RendererResourceCapability {
                     "properties": {
                         "resource": {
                             "type": "string",
-                            "enum": ["avatar_path", "mascot_layout"]
+                            "enum": ["avatar_path", "font_path", "mascot_layout"]
                         },
                         "skin": { "type": "string" }
                     }
@@ -83,6 +83,7 @@ impl Capability for RendererResourceCapability {
                 .ok_or_else(|| crate::AppError::Parse("Missing 'resource' in payload".into()))?;
             let payload = match resource {
                 "avatar_path" => serde_json::Value::String(get_avatar_path()?),
+                "font_path" => serde_json::Value::String(get_font_path()?),
                 "mascot_layout" => {
                     let configured_skin = crate::infra::loader::config::load_runtime_config(
                         &crate::infra::loader::paths::get_config_dir(),
@@ -121,6 +122,18 @@ pub fn get_avatar_path() -> Result<String> {
         Ok(path.to_string_lossy().to_string())
     } else {
         Err(crate::AppError::NotFound("Avatar file not found".into()))
+    }
+}
+
+pub fn get_font_path() -> Result<String> {
+    let path = crate::infra::loader::paths::get_project_root()
+        .join("Data")
+        .join("Fonts")
+        .join("LXGWWenKai-Regular.ttf");
+    if path.exists() {
+        Ok(path.to_string_lossy().to_string())
+    } else {
+        Err(crate::AppError::NotFound("Font file not found".into()))
     }
 }
 

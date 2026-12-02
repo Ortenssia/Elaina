@@ -92,7 +92,7 @@ export default function ControlBar(props: ControlBarProps) {
       onMouseDown={onMouseDown}
       onMouseEnter={() => onHoverChange?.(true)}
       onMouseLeave={() => onHoverChange?.(false)}
-      className={`mx-auto w-max max-w-full bg-[linear-gradient(155deg,rgba(235,240,247,0.72),rgba(218,226,238,0.64))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 px-2.5 py-1.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_10px_28px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] flex items-center gap-1 z-50 transition-all duration-300 cursor-move font-sans ${
+      className={`mx-auto w-max max-w-full bg-[linear-gradient(155deg,rgba(240,244,250,0.88),rgba(228,235,245,0.85))] backdrop-blur-xl border border-white/60 ring-1 ring-[#3B6CC4]/18 px-2.5 py-1.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.75),0_10px_28px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] flex items-center gap-1 z-50 transition-all duration-300 cursor-move font-sans ${
         isControlsVisible
           ? "opacity-100 translate-y-0 scale-100 pointer-events-auto"
           : "opacity-0 translate-y-3 scale-95 pointer-events-none"
@@ -119,7 +119,7 @@ export default function ControlBar(props: ControlBarProps) {
         {showVoiceMenu && (
           <div
             ref={menuRef}
-            className="absolute bottom-[46px] left-1/2 -translate-x-1/2 w-[196px] bg-[linear-gradient(155deg,rgba(238,242,249,0.84),rgba(222,230,242,0.78))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 rounded-2xl p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_14px_36px_rgba(18,28,48,0.22)] flex flex-col gap-1 z-50 text-left font-sans"
+            className="absolute bottom-[46px] left-1/2 -translate-x-1/2 w-[196px] bg-[linear-gradient(160deg,rgba(244,247,252,0.97),rgba(234,240,248,0.96))] border border-[#3B6CC4]/22 rounded-2xl p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_14px_36px_rgba(18,28,48,0.22)] flex flex-col gap-1 z-50 text-left font-sans"
             data-no-drag
           >
             <div className="text-[11px] text-[#556072] px-2 py-1 border-b border-[#273550]/10 font-medium mb-0.5">

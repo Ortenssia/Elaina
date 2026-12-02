@@ -1454,6 +1454,11 @@ export const commandBus = {
       resource: "avatar_path",
     }),
 
+  getFontPath: () =>
+    dispatchProtocolPayload<string>("capability.renderer_resource", "render_resource_read", {
+      resource: "font_path",
+    }),
+
   loadMascotLayout: <TLayout>() =>
     dispatchProtocolPayload<TLayout>("capability.renderer_resource", "render_resource_read", {
       resource: "mascot_layout",

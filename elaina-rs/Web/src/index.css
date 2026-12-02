@@ -19,8 +19,8 @@
   --color-ink: #f5f2eb;
   --color-ink-muted: #aba49a;
   --color-ink-subtle: #7c756c;
-  --font-sans: "Inter", "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-serif: "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-sans: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
   --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --color-danger: #d94c4c;
   --color-warning: #d9822b;
@@ -32,11 +32,11 @@
 }
 
 :root {
-  /* Elaina Signature Ashen Silver-Grey & Ruri-iro (Lapis Glass) Translucent Theme */
+  /* Elaina Signature Ashen Silver-Grey & Ruri-iro (Lapis Glass) Theme */
   --elaina-bg-deep: #dfe5ef;
-  --elaina-bg-surface: #eef2f8;
-  --elaina-bg-glass: rgba(232, 238, 246, 0.72);
-  --elaina-border-glass: rgba(255, 255, 255, 0.44);
+  --elaina-bg-surface: #f2f5fa;
+  --elaina-bg-glass: rgba(242, 245, 250, 0.96);
+  --elaina-border-glass: rgba(59, 108, 196, 0.22);
 
   --elaina-primary: #3b6cc4;
   --elaina-primary-light: #5c8de0;

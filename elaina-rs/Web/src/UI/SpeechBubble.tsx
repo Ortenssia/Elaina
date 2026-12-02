@@ -75,17 +75,17 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
   return (
     <div
       ref={bubbleRef}
-      className={`relative w-full max-h-[240px] flex flex-col rounded-2xl bg-[linear-gradient(155deg,rgba(235,240,247,0.74),rgba(218,226,238,0.66))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 px-5 pt-3.5 pb-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.62),0_10px_30px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] transition-all duration-300 ${
+      className={`relative w-full max-h-[272px] flex flex-col rounded-2xl bg-[linear-gradient(160deg,rgba(245,247,252,0.97),rgba(234,240,248,0.96))] border border-[#3B6CC4]/24 px-5 pt-3.5 pb-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.92),0_12px_32px_rgba(18,28,48,0.20),0_2px_6px_rgba(18,28,48,0.08)] transition-all duration-300 ${
         bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-[0.97] -translate-y-2 pointer-events-none"
       }`}
     >
-      {/* Crisp sans header: speaker name + compact non-overlapping controls */}
-      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-[#273550]/10 pb-1.5 font-sans">
+      {/* Clean header: speaker name + compact non-overlapping controls */}
+      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 border-b border-[#273550]/10 pb-1.5 font-sans">
         <div className="flex items-center gap-1.5">
           <span className="h-1.5 w-1.5 rounded-full bg-[#3B6CC4]" />
-          <span className="text-[11px] font-medium tracking-wide text-[#4E5A6E]">伊蕾娜</span>
+          <span className="text-[12px] font-medium tracking-wide text-[#425068]">伊蕾娜</span>
           {actionLabel && (
-            <span className="rounded-full bg-[#3B6CC4]/13 px-2 py-0.5 text-[10px] font-medium text-[#2A539E]">
+            <span className="rounded-full bg-[#3B6CC4]/13 px-2 py-0.5 text-[10.5px] font-medium text-[#2A539E]">
               {actionLabel}
             </span>
           )}
@@ -114,7 +114,7 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
               }}
               title="收起气泡 (语音继续播放)"
               aria-label="隐藏当前气泡，语音继续播放"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#3B6CC4]/13 hover:text-[#1A2130] transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#3B6CC4]/13 hover:text-[#161E2E] transition-colors"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
                 <path d="M6 12h12" />
@@ -124,23 +124,23 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
         </div>
       </div>
 
-      {/* Literary serif prose body + clean muted sans subtitle */}
+      {/* High-legibility prose body + clear JP subtitle in LXGW WenKai */}
       <div
         ref={textScrollRef}
-        className="max-h-[176px] min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5"
+        className="max-h-[208px] min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5"
       >
-        <p className="whitespace-pre-wrap break-words font-serif text-[14.5px] font-normal leading-[1.8] text-[#1A2130] tracking-[0.015em]">
+        <p className="whitespace-pre-wrap break-words font-serif text-[15px] font-normal leading-[1.82] text-[#161E2E] tracking-[0.015em]">
           {bubbleText}
         </p>
         {subtitleText && (
-          <p className="mt-2 border-t border-[#273550]/8 pt-2 whitespace-pre-wrap break-words font-sans text-[11.5px] font-normal leading-relaxed text-[#525F74]">
+          <p className="mt-2.5 border-t border-[#273550]/10 pt-2 whitespace-pre-wrap break-words font-serif text-[12.5px] font-normal leading-[1.68] text-[#3E4E68]">
             {subtitleText}
           </p>
         )}
       </div>
 
-      {/* Subtle frosted ash-glass pointer toward Elaina */}
-      <div className="pointer-events-none absolute top-[34px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-white/50 bg-[rgba(226,233,243,0.74)]" />
+      {/* Subtle frosted ash-silver pointer toward Elaina */}
+      <div className="pointer-events-none absolute top-[34px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-[#3B6CC4]/24 bg-[rgba(239,243,250,0.97)]" />
     </div>
   );
 }

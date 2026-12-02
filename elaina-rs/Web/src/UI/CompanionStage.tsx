@@ -118,8 +118,8 @@ const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeigh
   // Disjoint bands: controlBar sits along the bottom right; chatPanel, userBubble, and
   // speechBubble stack cleanly above controlBar and to the left of mascot with zero overlap.
   badges: (vw, vh, anchorHeight) => ({ left: vw - 20 - 400, top: vh - anchorHeight + 15, width: 400, height: 48 }),
-  bubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(76, vh - 536), width: 344, height: 240 }),
-  userBubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(330, vh - 280), width: 344, height: 84 }),
+  bubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(72, vh - 568), width: 344, height: 272 }),
+  userBubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(352, vh - 280), width: 344, height: 84 }),
   mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 68 - 500, width: 330, height: 500 }),
   chatPanel: (vw, vh) => ({ left: vw - 374 - 344, top: vh - 72 - 110, width: 344, height: 110 }),
   controlBar: (vw, vh) => ({ left: vw - 20 - 396, top: vh - 12 - 48, width: 396, height: 48 }),
@@ -823,7 +823,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       {!mascotOnlyCapture && systemNotice ? (
-        <div className="absolute right-[20px] top-[74px] max-w-[400px] px-3.5 py-2 text-xs font-medium text-[#1B2230] bg-[linear-gradient(155deg,rgba(235,240,247,0.78),rgba(218,226,238,0.72))] backdrop-blur-2xl border border-white/45 ring-1 ring-[#273550]/14 rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.6),0_10px_24px_rgba(18,28,48,0.16)] z-50 pointer-events-none font-sans">
+        <div className="absolute right-[20px] top-[74px] max-w-[400px] px-3.5 py-2 text-xs font-medium text-[#161E2E] bg-[linear-gradient(160deg,rgba(244,247,251,0.97),rgba(235,240,247,0.96))] border border-[#3B6CC4]/22 rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_10px_24px_rgba(18,28,48,0.16)] z-50 pointer-events-none font-sans">
           {systemNotice}
         </div>
       ) : null}

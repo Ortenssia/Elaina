@@ -23,41 +23,35 @@
   width: 100%;
   height: 56px;
   padding: 9px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.46);
+  border: 1px solid rgba(59, 108, 196, 0.22);
   border-radius: 16px;
-  background: linear-gradient(155deg, rgba(235, 240, 247, 0.72) 0%, rgba(218, 226, 238, 0.64) 100%);
-  backdrop-filter: blur(22px) saturate(1.4);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
-  color: #1b2230;
+  background: linear-gradient(160deg, rgba(244, 247, 252, 0.96) 0%, rgba(234, 240, 248, 0.95) 100%);
+  color: #161e2e;
   text-align: left;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.62),
-    0 0 0 1px rgba(39, 53, 80, 0.14),
-    0 8px 24px rgba(18, 28, 48, 0.16);
+    inset 0 1px 0 rgba(255, 255, 255, 0.90),
+    0 10px 26px rgba(18, 28, 48, 0.16);
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 .journey-reminder:hover {
   border-color: rgba(59, 108, 196, 0.48);
-  background: linear-gradient(155deg, rgba(242, 246, 252, 0.84) 0%, rgba(226, 234, 246, 0.78) 100%);
+  background: linear-gradient(160deg, rgba(249, 251, 254, 0.99) 0%, rgba(239, 244, 251, 0.98) 100%);
 }
 .journey-seal { font-size: 18px; color: #3b6cc4; }
 .journey-reminder-copy { flex: 1; min-width: 0; }
-.journey-reminder-copy strong { display: block; font-family: var(--font-serif); font-size: 13px; font-weight: 600; color: #1b2230; }
-.journey-reminder-copy > span { display: block; margin-top: 3px; font-size: 11px; color: #536074; }
+.journey-reminder-copy strong { display: block; font-family: var(--font-serif); font-size: 13.5px; font-weight: 600; color: #161e2e; }
+.journey-reminder-copy > span { display: block; margin-top: 3px; font-size: 11.5px; color: #4a576e; }
 .journey-reader {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.48);
+  border: 1px solid rgba(59, 108, 196, 0.22);
   border-radius: 18px;
-  background: linear-gradient(155deg, rgba(238, 243, 250, 0.86) 0%, rgba(224, 232, 244, 0.80) 100%);
-  backdrop-filter: blur(24px) saturate(1.45);
-  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  background: linear-gradient(160deg, rgba(245, 248, 253, 0.98) 0%, rgba(236, 241, 249, 0.97) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.66),
-    0 0 0 1px rgba(39, 53, 80, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
     0 16px 38px rgba(18, 28, 48, 0.20);
   user-select: text;
 }

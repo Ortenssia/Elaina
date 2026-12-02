@@ -724,3 +724,66 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if the user previously dragged overlays in Layout Edit Mode, clicking the layout reset button clears saved `elaina_layout_offsets` so all panels snap to the new disjoint bands.
 Commit: `style(phase-6.6): switch Surface A companion overlays to translucent ash-silver and ruri-iro glass with zero-overlap layout`
+
+---
+
+## Phase 6.7 Record: High-Legibility Text Cards Over Transparent WebView2 And LXGW WenKai Open-Source Typography
+
+Scope:
+- Fix unreadable desktop bleed-through on text cards (`SpeechBubble`, `UserSpeechBubble`, `ChatPanel`, `OfflineJourneyCard`, `MicroThoughtBubble`, dropdown popovers): because Windows transparent WebView2 overlays do not blur external desktop windows behind them, raise text-card backing opacity to `0.96–0.98` in Elaina's Ashen-Silver + Ruri-iro palette while keeping light frosted translucency (`0.86–0.88`) on compact chrome capsules (`HeaderBadges`, `ControlBar`). Also enlarge `SpeechBubble` height budget to `272px` (`bubble.top = Math.max(72, vh - 568)`) so Chinese + Japanese opening greetings display without clipping.
+- Wire the repository's open-source **`Data/Fonts/LXGWWenKai-Regular.ttf`** (霞鹜文楷) into the app at runtime via `capability.renderer_resource` (`resource: "font_path"`) + Tauri `convertFileSrc` + browser `FontFace` API (zero binary bloat; keeps bundled `@fontsource-variable/noto-serif-sc` in `index.css` as immediate fallback and display serif).
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/renderer/resource.rs`
+- `elaina-rs/Web/src/Service/commandBus.ts`
+- `elaina-rs/Web/src/App.tsx`
+- `elaina-rs/Web/src/index.css`
+- `elaina-rs/Web/src/UI/{CompanionStage.tsx,SpeechBubble.tsx,UserSpeechBubble.tsx,ChatPanel.tsx,ControlBar.tsx,HeaderBadges.css,OfflineJourneyCard.css,MicroThoughtBubble.tsx}`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- `get_font_path()` resolves `Data/Fonts/LXGWWenKai-Regular.ttf` relative to `get_project_root()` via `PathBuf::join`; frontend converts via `convertFileSrc` and gracefully falls back to bundled `Noto Serif SC Variable` if absent.
+
+Implementation steps:
+1. Expose `"font_path"` in `RendererResourceCapability` (`crates/core/src/renderer/resource.rs`) and `commandBus.getFontPath()` (`Web/src/Service/commandBus.ts`).
+2. Load `"LXGW WenKai"` once at app startup in `Web/src/App.tsx` via `FontFace` and put `"LXGW WenKai"` + `"Noto Serif SC Variable"` first in `Web/src/index.css` typography stacks (eliminating system Microsoft YaHei fallback).
+3. Raise Surface A text-card opacity to `0.96–0.98` Ash-Silver + Ruri-iro (`SpeechBubble`, `UserSpeechBubble`, `ChatPanel`, `OfflineJourneyCard.css`, `MicroThoughtBubble`, dropdowns, `systemNotice`) while keeping `HeaderBadges` and `ControlBar` lightly translucent (`0.86–0.88`), and give `SpeechBubble` `272px` height budget with zero overlap.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib renderer::resource`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.7 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of text legibility and LXGW WenKai rendering.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- If `Data/Fonts/LXGWWenKai-Regular.ttf` is removed on a user machine, typography cleanly falls back to bundled `Noto Serif SC Variable`.
+
+### Phase 6.7 Results
+
+Changed:
+- Exposed `"font_path"` (`Data/Fonts/LXGWWenKai-Regular.ttf`) through `RendererResourceCapability` (`crates/core/src/renderer/resource.rs`) and `commandBus.getFontPath()` (`Web/src/Service/commandBus.ts`), loaded `"LXGW WenKai"` at runtime via Tauri `convertFileSrc` + `FontFace` (`weight: "100 900"`) in `Web/src/App.tsx` (zero binary bloat), and updated `Web/src/index.css` `--font-sans` / `--font-serif` stacks to prioritize `"LXGW WenKai"` followed by bundled `"Noto Serif SC Variable"`.
+- Eliminated desktop bleed-through on Surface A text-bearing surfaces (`SpeechBubble.tsx`, `UserSpeechBubble.tsx`, `ChatPanel.tsx`, `OfflineJourneyCard.css`, `MicroThoughtBubble.tsx`, `CompanionStage.tsx` notice, `ControlBar.tsx` voice menu, `HeaderBadges.css` telemetry popover) by raising their Ashen-Silver + Ruri-iro backing opacity to `0.96–0.98`, while keeping light frosted translucency (`0.85–0.88`) on compact chrome capsules (`HeaderBadges`, `ControlBar`).
+- Increased `SpeechBubble` height budget to `272px` (`bubble.top = Math.max(72, vh - 568)`) with clear dark slate ink (`#161E2E`) and readable Japanese subtitle (`#3E4E68`) so opening greetings display cleanly without clipping or overlapping `userBubble`.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`, unchanged binary size), linked, and verified on Windows. Live rendering of `LXGW WenKai` and text-card contrast over dark terminals awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`DBAF719F2215FDEDB067F88B96B30FC0AEE514DEA56D2589D553D414F0849073`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if `Data/Fonts/LXGWWenKai-Regular.ttf` is absent, typography falls back automatically to bundled `Noto Serif SC Variable`.
+Commit: `style(phase-6.7): wire LXGW WenKai runtime font and high-legibility Ash-Ruri text cards`

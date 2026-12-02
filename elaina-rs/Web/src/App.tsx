@@ -1,4 +1,5 @@
 import React, { useEffect, useCallback, useRef, useState } from "react";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
 import LoadingScreen from "./UI/LoadingScreen";
@@ -924,6 +925,36 @@ export default function App() {
     };
     determineTarget();
     return () => { isMounted = false; };
+  }, []);
+
+  // Load the repository's open-source LXGW WenKai typeface at runtime (zero binary bloat).
+  useEffect(() => {
+    let disposed = false;
+    const loadOpenSourceFont = async () => {
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          const path = await commandBus.getFontPath();
+          if (disposed || !path) return;
+          const url = convertFileSrc(path);
+          const face = new FontFace("LXGW WenKai", `url("${url}") format("truetype")`, {
+            style: "normal",
+            weight: "100 900",
+            display: "swap",
+          });
+          const loaded = await face.load();
+          if (!disposed) {
+            document.fonts.add(loaded);
+          }
+          return;
+        } catch {
+          if (attempt < 7) {
+            await new Promise((resolve) => window.setTimeout(resolve, 800));
+          }
+        }
+      }
+    };
+    void loadOpenSourceFont();
+    return () => { disposed = true; };
   }, []);
 
   if (windowTarget === null) {
