@@ -510,3 +510,66 @@ Problems encountered:
 
 Remaining risks/follow-up: proceed to Phase 6 (Pure Companion Settings controls for Ambient Privacy Blacklist / Close-Eyes / Open Threads and final full verification).
 Commit: `feat(phase-5): add Multimodal Visual Novel RP Theater window, Chara Card v2 import, and scene/CG pipeline`
+
+---
+
+## Phase 6 Record: Pure Companion Settings Polish And Final Verification
+
+Scope:
+- Add an **Ambient Presence & Privacy** control section inside `Web/src/UI/Settings/SettingsTabCompanion.tsx`:
+  - Displays live companion posture (`currentPosture`) and built-in sensitive window redaction summary.
+  - Exposes the one-key `closeEyes` toggle synced with `engine.presence`.
+  - Exposes custom privacy blacklist management (`updatePrivacyBlacklist`) for user-specified apps or window title substrings.
+- Run the complete final verification suite across Web, Rust Core, Tauri, Docs, Release Gate, Core Boundaries, and Windows debug deployment to `Startup/`.
+
+Affected surfaces:
+- `elaina-rs/Web/src/UI/Settings/SettingsTabCompanion.tsx`.
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`.
+
+Path/OS compatibility check:
+- All controls dispatch through `commandBus` protocol commands without touching OS-specific paths.
+
+Implementation steps:
+1. Add the Ambient Presence & Privacy section to `SettingsTabCompanion.tsx` (using zero native `<select>` elements and respecting `check-settings-lumos-boundary.mjs`).
+2. Run full verification: `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, targeted `elaina-core` unit tests across all redesign modules (`domain::stage`, `service::performance`, `domain::perception`, `infra::environment_sensor`, `engine::presence`, `runtime::theater`, `service::dialogue::prompt_builder`), `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+3. Update Phase 6 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib` (all redesign modules)
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Verify all automated Web gates, Rust unit tests, and Windows debug binary SHA-256 sync to `Startup/elaina-tauri-debug.exe`. Live desktop feel (posture transitions, micro-thoughts, live LLM/TTS/CG inside Theater) is ready for user testing.
+
+Startup sync plan:
+- Deploy final verified debug executable to `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Rollback/follow-up risks:
+- PostgreSQL-backed `elaina-core` tests remain to be re-run once local PostgreSQL is started on this machine.
+- `elaina-rs/social-connector/` and `elaina-rs/agent-tool-sdk/` remain untouched until user confirmation.
+
+### Phase 6 Results
+
+Changed:
+- Added the **呼吸陪伴与隐私边界 (Ambient Presence & Privacy)** control section to `Web/src/UI/Settings/SettingsTabCompanion.tsx`, exposing live companion posture display, one-key `closeEyes` toggle, and custom privacy blacklist management via `commandBus`.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib` across all redesign suites (`domain::stage`, `service::performance`, `domain::perception`, `infra::environment_sensor`, `engine::presence`, `runtime::theater`, `service::dialogue::prompt_builder`): all passed, 0 failed.
+- `cargo test -p elaina-tauri`: 23 passed, 0 failed.
+
+Real-run result:
+- Final Windows debug binary built (`54.8 MB`), linked, and verified. Live interactive visual/audio/LLM/TTS/CG feel on desktop awaits user testing.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`D307D86FD897EEFCD55C951FA4FDF10A37C513B978E857991D1D7E80EAD1AFB5`).
+
+Problems encountered: none.
+Remaining risks/follow-up:
+- Re-run PostgreSQL-backed `elaina-core` tests once local PostgreSQL is started on this machine.
+- `elaina-rs/social-connector/` and `elaina-rs/agent-tool-sdk/` remain untouched until user confirms whether to keep or retire them.
+Commit: `feat(phase-6): add ambient presence and privacy blacklist controls in companion settings`

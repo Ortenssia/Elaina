@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Select } from "../ui/select";
 import type {
   CompanionConfig,
@@ -5,7 +6,17 @@ import type {
   ProactiveTopicResearchMode,
   RuntimeConfig,
 } from "../../Service/tts";
-import type { ProactiveVisualRoastGrantState } from "../../Service/commandBus";
+import { commandBus, type ProactiveVisualRoastGrantState } from "../../Service/commandBus";
+
+const POSTURE_LABELS: Record<string, string> = {
+  idle_calm: "平静陪伴",
+  focused_accompany: "专注陪写中",
+  music_sway: "音乐轻摆",
+  late_night_drowsy: "深夜微困",
+  eyes_closed: "闭眼回避中",
+  listening: "会议静默聆听",
+  curiously_watching: "好奇旁观",
+};
 
 interface SettingsTabCompanionProps {
   runtimeConfig: RuntimeConfig | null;
@@ -27,7 +38,54 @@ export const SettingsTabCompanion = ({
   onToggleVisualRoastGrant,
   onUpdateProactiveTopicResearch,
 }: SettingsTabCompanionProps) => {
+  const [closeEyes, setCloseEyes] = useState(false);
+  const [currentPosture, setCurrentPosture] = useState("idle_calm");
+  const [blacklistText, setBlacklistText] = useState("");
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let disposed = false;
+    void commandBus
+      .getAmbientPerception()
+      .then((snap) => {
+        if (disposed) return;
+        setCloseEyes(Boolean(snap.closeEyes));
+        if (snap.currentPosture) setCurrentPosture(snap.currentPosture);
+        setBlacklistText((snap.customBlacklist ?? []).join("\n"));
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
   if (!runtimeConfig) return null;
+
+  const handleToggleCloseEyes = (enabled: boolean) => {
+    setCloseEyes(enabled);
+    setCurrentPosture(enabled ? "eyes_closed" : "idle_calm");
+    void commandBus
+      .setCloseEyes(enabled)
+      .then((res) => {
+        setCloseEyes(Boolean(res.closeEyes));
+        if (res.currentPosture) setCurrentPosture(res.currentPosture);
+      })
+      .catch(() => setCloseEyes(!enabled));
+  };
+
+  const handleSaveBlacklist = () => {
+    const entries = blacklistText
+      .split(/[\r\n,，]+/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    void commandBus
+      .updatePrivacyBlacklist(entries)
+      .then(() => {
+        setPrivacyNotice(`已保存 ${entries.length} 条自定义隐私黑名单`);
+        window.setTimeout(() => setPrivacyNotice(null), 2600);
+      })
+      .catch((err) => setPrivacyNotice(`保存失败：${String(err)}`));
+  };
 
   const proactiveEnabled = runtimeConfig.companion.proactive_companion ?? false;
   const visualRoastGranted = visualRoastGrant?.granted ?? false;
@@ -136,6 +194,52 @@ export const SettingsTabCompanion = ({
             </label>
           </div>
         ) : null}
+      </section>
+      <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-bold text-[var(--elaina-gold)]">呼吸陪伴与隐私边界</h3>
+          <span className="rounded-full border border-white/10 bg-black/30 px-2.5 py-0.5 text-[11px] text-[var(--elaina-text-muted)]">
+            当前姿态：{POSTURE_LABELS[currentPosture] ?? currentPosture}
+          </span>
+        </div>
+        <p className="mt-2 leading-relaxed text-[var(--elaina-text-muted)]">
+          默认 90% 时间保持安静共处与无声姿态响应，仅在自然停顿节点轻声提醒。密码管理器、网银支付、无痕浏览窗口已内置硬性脱敏，不会进入上下文或截图。
+        </p>
+        <label className="mt-3 flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3">
+          <input
+            type="checkbox"
+            checked={closeEyes}
+            onChange={(event) => handleToggleCloseEyes(event.target.checked)}
+          />
+          <span>
+            <span className="block font-medium text-[var(--elaina-text-main)]">闭眼回避模式（一键暂停桌面感知）</span>
+            <span className="mt-0.5 block text-[11px] text-[var(--elaina-text-muted)]">
+              开启后角色立即闭眼，清空近期桌面轨迹，并阻止任何主动观测或桌面截图。
+            </span>
+          </span>
+        </label>
+        <div className="mt-3 space-y-2">
+          <label className="block font-semibold text-[var(--elaina-text-muted)]">
+            自定义隐私黑名单（进程名或窗口标题关键词，每行一条或逗号分隔）
+          </label>
+          <textarea
+            rows={3}
+            value={blacklistText}
+            onChange={(event) => setBlacklistText(event.target.value)}
+            placeholder="例如：keepassxc&#10;公司内网&#10;私人日记"
+            className={`${inputClass} resize-y font-mono text-xs`}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-amber-200/80">{privacyNotice ?? ""}</span>
+            <button
+              type="button"
+              onClick={handleSaveBlacklist}
+              className="rounded-lg border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/15 px-3 py-1.5 text-xs font-semibold text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/25"
+            >
+              保存黑名单
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   );
