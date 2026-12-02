@@ -37,7 +37,7 @@ share the application's readiness and object-state boundaries.
 | Runtime state | Long-lived state belongs to runtime objects, domain models, repositories, or World storage, not ad hoc UI state. |
 | Capabilities | Sensitive operations are registered, described, authorized, audited, and exposed through stable capability names. |
 | Lumos | The desktop companion's life simulation (maintenance): needs, emotion, rhythm, relationship, narrative, environment, and LifeIntent surfaces evolve together. See [Docs/reference/LIFE_OS_TECHNICAL.md](Docs/reference/LIFE_OS_TECHNICAL.md). |
-| Stardust | The Workbench (main line: chat, materials, drawing, tools and the Coding Hub) and Activities (paused). See [Docs/programs/STARDUST_WORKBENCH_ROADMAP.md](Docs/programs/STARDUST_WORKBENCH_ROADMAP.md). |
+| Breathing Companion & VN Theater | Active main line: unified StageBeat/voice/visual core, Tier 0-2 ambient companion perception + L0-L3 Presence, and Multimodal VN RP Theater. See [Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md](Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md). Former Workbench route is archived at [Docs/archive/STARDUST_WORKBENCH_ROADMAP.md](Docs/archive/STARDUST_WORKBENCH_ROADMAP.md). |
 | Agent runtime | Shared agent loop, task planning, governed capability execution and agent memory (maintenance). Design record: [Docs/archive/V7_AGENT_RUNTIME_PLAN.md](Docs/archive/V7_AGENT_RUNTIME_PLAN.md). |
 | Platform support | Desktop features report `supported`, `degraded`, `unsupported`, or `unknown` instead of pretending every OS has equal semantics. The `linux_compatibility` gate records this policy. |
 | Documentation | Current engineering authority lives in [Docs/README.md](Docs/README.md); historical plans live under `Docs/archive/`. |
@@ -107,7 +107,7 @@ documents are read only when their contracts are touched.
 | [Docs/ENGINEERING_GUIDE.md](Docs/ENGINEERING_GUIDE.md) | Mandatory change protocol, daily engineering rules, and specialized-doc reading matrix. |
 | [Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md](Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | Ownership and dependency rules for `crates/core`. |
 | [Docs/reference/BACKEND_PROTOCOL.md](Docs/reference/BACKEND_PROTOCOL.md) | Backend command/settings protocol and payload shape. |
-| [Docs/programs/STARDUST_WORKBENCH_ROADMAP.md](Docs/programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route: the Stardust Workbench and the Coding Hub to 1.0. |
+| [Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md](Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Active main route: Breathing Companion & Multimodal VN Theater redesign. |
 | [Docs/archive/README.md](Docs/archive/README.md) | Archived plans and release evidence, including the former V5-V7 routes. |
 | [Docs/reference/LIFE_OS_TECHNICAL.md](Docs/reference/LIFE_OS_TECHNICAL.md) | Runtime behavior of Lumos and Life OS surfaces. |
 | [Docs/reference/LINUX_COMPATIBILITY_PLAN.md](Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux platform policy, WebKitGTK notes, and compatibility evidence. |

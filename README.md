@@ -52,10 +52,10 @@ Elaina has a **mind and life**, not just tools. The Life Simulation Runtime tick
 
 | Module / 模块 | Status / 状态 |
 |---|---|
-| **Stardust Workbench** | Main line: daily AI client (chat, materials, drawing, tools) and the Coding Hub for external coding agents / 主线：日常 AI 工作台与编码中枢；见 [roadmap](elaina-rs/Docs/programs/STARDUST_WORKBENCH_ROADMAP.md)。 |
-| **Lumos** | Desktop companion life simulation, dialogue, memory and speech; maintenance / 桌面伴侣的生命模拟、对话、记忆与语音；维护中。 |
+| **Breathing Companion & VN Theater** | Main line: unified StageBeat/voice/visual core, Tier 0-2 companion perception + L0-L3 Presence, and Multimodal VN RP Theater / 主线：一核双面纯 AI 伴侣与多模态视觉小说剧场重构；见 [roadmap](elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md)。 |
+| **Lumos** | Desktop companion life simulation, dialogue, memory and speech; upgrading under redesign / 桌面伴侣的生命模拟、对话、记忆与语音；随重构演进。 |
 | **Agent Runtime** | Shared governed tool loop; maintenance / 共享的受管控工具循环；维护中。 |
-| **Stardust Activities** | Werewolf, Thorn Ruins and roleplay chapters; paused / 狼人杀、荆棘遗迹与演绎篇章；已暂停。 |
+| **Stardust Workbench & Activities** | Retiring in Phase 1 removal; historical roadmap archived / Phase 1 剥离退场；历史路线图已归档至 [archive](elaina-rs/Docs/archive/STARDUST_WORKBENCH_ROADMAP.md)。 |
 
 The product version is defined once in `elaina-rs/Cargo.toml`. Module state,
 paused work and known risks are on the [status page](elaina-rs/Docs/STATUS.md).
@@ -272,7 +272,7 @@ Key docs / 核心文档：
 | [Status](elaina-rs/Docs/STATUS.md) | 版本来源、模块状态、活跃计划与已知风险 |
 | [Core boundaries](elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | 核心模块边界规范 |
 | [Backend protocol](elaina-rs/Docs/reference/BACKEND_PROTOCOL.md) | 后端协议格式 |
-| [Workbench roadmap](elaina-rs/Docs/programs/STARDUST_WORKBENCH_ROADMAP.md) | 工作台与编码中枢到 1.0 的路线 |
+| [Redesign roadmap](elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | 纯 AI 伴侣与多模态视觉小说剧场重构总路线 |
 | [Lumos reference](elaina-rs/Docs/reference/LIFE_OS_TECHNICAL.md) | 生命模拟运行时行为 |
 | [Archive index](elaina-rs/Docs/archive/README.md) | 历史计划与发布证据（含原 V5/V6/V7 路线） |
 | [Linux compatibility](elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux 兼容路线与验收记录 |

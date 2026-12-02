@@ -30,8 +30,8 @@ readiness and diagnostics `version` field.
 
 - `npm --prefix Web run check:docs`: a maintained Markdown link and anchor
   check, part of the frontend build.
-- The [Stardust Workbench roadmap](elaina-rs/Docs/programs/STARDUST_WORKBENCH_ROADMAP.md)
-  from 0.2.0 to 1.0.0, including the Coding Hub.
+- The [Stardust Workbench roadmap](elaina-rs/Docs/archive/STARDUST_WORKBENCH_ROADMAP.md)
+  from 0.2.0 to 1.0.0, including the Coding Hub (archived in favor of the Breathing Companion redesign).
 
 ### Paused
 

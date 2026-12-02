@@ -11,8 +11,8 @@ backlog and known risks. Keep this page short; history belongs in `archive/`.
 - Release notes: [CHANGELOG.md](../../CHANGELOG.md). Each release is tagged
   `vX.Y.Z`.
 - Until 1.0.0, a milestone bumps the minor version and a fix bumps the patch
-  version. 1.0.0 is defined in the
-  [Workbench roadmap](./programs/STARDUST_WORKBENCH_ROADMAP.md).
+  version. The active redesign route is defined in
+  [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md).
 - The former `object-architecture-vX` marker and V3-V7 route numbers are
   retired; they remain in archived records and in older reference text.
 
@@ -20,10 +20,11 @@ backlog and known risks. Keep this page short; history belongs in `archive/`.
 
 | Module | State | Owning route or reference |
 |---|---|---|
-| Stardust Workbench (魔女工坊) | Active main line | [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) |
-| Lumos (desktop companion: life simulation, dialogue, memory, speech) | Maintenance | [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md) |
+| Breathing Companion & VN Theater (Lumos v2 + unified StageBeat core + Multimodal VN RP) | Active main line | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
+| Lumos (desktop companion: life simulation, dialogue, memory, speech) | Active (upgrading under redesign) | [LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md) |
 | Agent Runtime (shared tool loop) | Maintenance | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
-| Stardust Activities (Werewolf, Thorn Ruins, roleplay chapters) | Paused | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
+| Stardust Workbench (魔女工坊) | Retiring (Phase 1 removal) | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md) |
+| Stardust Activities (Werewolf, Thorn Ruins, roleplay chapters) | Retiring (Phase 1 removal) | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 
 Platform: Windows is the verified desktop runtime. Linux compatibility rules
 remain in force ([LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md));
@@ -35,7 +36,7 @@ This table is the authoritative list. A plan not listed here is historical.
 
 | Program | Purpose |
 |---|---|
-| [STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) | Main route from 0.2.0 to 1.0.0. |
+| [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Active main route: strip Stardust productivity/activity surfaces, build unified StageBeat/voice/visual core, Tier 0-2 companion perception + L0-L3 Presence, and Multimodal VN RP Theater. |
 | [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Eight verified passes of first-party code reduction. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
@@ -63,10 +64,7 @@ This table is the authoritative list. A plan not listed here is historical.
   smaller, with existing features and critical boundaries retained.
   The two latest passes share one adapter across 22 Agent capabilities (-354 lines).
   See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
-- **Next**: 1.0 daily-use acceptance: at least 14 consecutive days as the
-  primary AI client, including real Coding Hub work, with no open P0/P1 defects.
-  No user-confirmed daily-use run has been recorded; 1.0 is not yet accepted.
-  Record actual usage in the [daily-use ledger](./programs/STARDUST_WORKBENCH_ROADMAP.md#daily-use-acceptance-ledger).
+- **Next**: Execute [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) Phase 1 (strip Stardust Workbench, Coding Hub, and V6 Activities cleanly without dropping existing database tables), then build the unified StageBeat/voice/visual core, ambient companion perception + Presence, and Multimodal VN RP Theater.
 
 ## Paused
 

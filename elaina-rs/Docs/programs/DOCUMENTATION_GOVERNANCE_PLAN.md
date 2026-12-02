@@ -18,7 +18,7 @@ Keep the engineering documentation usable as a daily work guide:
 ## Update Record: 0.2.0 Documentation Restructure And Version Unification
 
 Status: complete (2026-10-05); released as `v0.2.0`. Route context:
-[STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md).
+[STARDUST_WORKBENCH_ROADMAP.md](../archive/STARDUST_WORKBENCH_ROADMAP.md).
 
 Scope:
 

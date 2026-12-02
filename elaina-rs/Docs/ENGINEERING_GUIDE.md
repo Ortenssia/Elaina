@@ -122,13 +122,14 @@ requirement to read this guide and update the plan before implementation.
 | Backend command payloads, settings scopes, protocol shape | [reference/BACKEND_PROTOCOL.md](./reference/BACKEND_PROTOCOL.md) |
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
 | Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
-| Stardust Workbench: chat, assistants, materials, drawing, tools, Coding Hub, Workbench storage | [programs/STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md) |
+| Breathing Companion redesign, unified StageBeat core, perception, Presence, Multimodal VN Theater | [programs/BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
+| Stardust Workbench (retiring): chat, assistants, materials, drawing, tools, Coding Hub, Workbench storage | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md) |
 | Stardust Activities (paused): rooms, branching, participant identity, game cartridges | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |
 | Voice input, ASR transcript parsing, and speech-recognition UI flow (paused plan) | [archive/ASR_VOICE_INPUT_FIX_PLAN.md](./archive/ASR_VOICE_INPUT_FIX_PLAN.md) |
 | Linux, WebKitGTK, platform capability fallback, packaging | [reference/LINUX_COMPATIBILITY_PLAN.md](./reference/LINUX_COMPATIBILITY_PLAN.md) |
 | Companion settings productization and section-model architecture (paused plan) | [archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md](./archive/SETTINGS_PRODUCTIZATION_EXECUTION_PLAN.md) |
-| Coding agents, worktrees and approvals (the Coding Hub) | [programs/STARDUST_WORKBENCH_ROADMAP.md](./programs/STARDUST_WORKBENCH_ROADMAP.md#coding-hub); former design: [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
+| Coding agents, worktrees and approvals (retiring Coding Hub) | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md#coding-hub); former design: [archive/CODING_AGENT_ORCHESTRATION_PLAN.md](./archive/CODING_AGENT_ORCHESTRATION_PLAN.md) |
 | Agent runtime loop, task planning, agent memory, command/code execution capabilities (maintenance) | [archive/V7_AGENT_RUNTIME_PLAN.md](./archive/V7_AGENT_RUNTIME_PLAN.md) |
 | Mobile control plane, pairing, event transport (paused) | [archive/MOBILE_APP_CONTROL_PLANE_PLAN.md](./archive/MOBILE_APP_CONTROL_PLANE_PLAN.md) |
 | Social connector or QQ/message-channel integration (paused) | [archive/SOCIAL_ACCOUNT_AGENT_PLAN.md](./archive/SOCIAL_ACCOUNT_AGENT_PLAN.md) |

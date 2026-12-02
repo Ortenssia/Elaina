@@ -15,7 +15,7 @@ choosing at most one specialized document.
 | [archive/](./archive/) | Historical plans and release evidence, indexed by [archive/README.md](./archive/README.md). |
 | [Configuration ownership](../../Config/README.md) | Active local settings, versioned defaults, prompt templates and engine configuration. |
 
-Main route: [Stardust Workbench](./programs/STARDUST_WORKBENCH_ROADMAP.md).
+Main route: [Breathing Companion & VN Theater Redesign](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md).
 
 ## Reading Policy
 

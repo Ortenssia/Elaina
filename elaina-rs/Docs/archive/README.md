@@ -99,6 +99,7 @@ listed in the status page (Paused and Backlog).
 
 ### Superseded
 
+- [STARDUST_WORKBENCH_ROADMAP.md](./STARDUST_WORKBENCH_ROADMAP.md): superseded by the Breathing Companion & Multimodal VN Theater redesign (`programs/BREATHING_COMPANION_REDESIGN_PLAN.md`, 2026-12-03)
 - [CODING_AGENT_ORCHESTRATION_PLAN.md](./CODING_AGENT_ORCHESTRATION_PLAN.md): replaced by the Coding Hub (Workbench roadmap 0.6)
 - [STARDUST_WORKSPACE_AESTHETICS_AND_SETTINGS_OVERHAUL_PLAN.md](./STARDUST_WORKSPACE_AESTHETICS_AND_SETTINGS_OVERHAUL_PLAN.md): continued by Workbench roadmap 0.3 step 8
 
