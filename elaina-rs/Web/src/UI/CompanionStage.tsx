@@ -59,6 +59,7 @@ export interface CompanionStageModel {
   ttsServices: TtsServiceStatus[];
   activeTtsProvider?: string;
   activeCapabilityBubbles: Map<string, CapabilityBubbleData>;
+  unreadJourneyCount?: number;
 }
 
 export interface CompanionStageRefs {
@@ -74,6 +75,7 @@ export interface CompanionStageActions {
   onCaptureCameraFrame: () => void;
   onDesktopVision: (withMascot: boolean) => void;
   onMascotDialogue: (text: string) => void;
+  onAskAboutJournal?: (prompt: string) => void;
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
   onHideBubble: () => void;
@@ -789,6 +791,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onToggleLayoutEditable={() => { if (isLayoutEditable) setIsLayoutEditable(false); else void enterLayout(); }}
           onResetLayout={handleResetLayout}
           onOpenHandbook={() => setHandbookOpen(true)}
+          unreadJourneyCount={model.unreadJourneyCount}
         />
       </DraggableWrapper>
       )}
@@ -952,6 +955,8 @@ export default function CompanionStage(props: CompanionStageProps) {
 
       <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
         request={handbookRequest}
+        intimacy={intimacy}
+        onAskAbout={actions.onAskAboutJournal}
         onClose={() => setHandbookOpen(false)} anchor={{
           left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
           right: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0) + baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1)) * sceneScale,

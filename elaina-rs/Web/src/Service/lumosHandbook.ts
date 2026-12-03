@@ -34,7 +34,46 @@ export interface HandbookSnapshot {
     time: { phase_description: string; phase?: string; local_hour?: number }; last_tick_at: string } | null;
 }
 
+export interface MonologueEntry {
+  id: string;
+  kind: "reflection" | "observation" | "desire" | "worry" | "curiosity" | "memory_trigger" | string;
+  thought: string;
+  created_at: string;
+  trigger?: string;
+}
+
+export interface InternalMonologueSnapshot {
+  total_entries: number;
+  entries: MonologueEntry[];
+}
+
+export interface GrowthMarker {
+  id: string;
+  text: string;
+  created_at: string;
+}
+
+export interface DiaryArtifact {
+  id?: string;
+  title?: string;
+  summary?: string;
+  body?: string;
+  content?: string;
+  created_at?: string;
+  date?: string;
+}
+
+export interface LifeNarrativeSnapshot {
+  growth_markers: GrowthMarker[];
+  reflection_summary: string | null;
+  diaries: DiaryArtifact[];
+}
+
 export const readHandbook = () => dispatchProtocolPayload<HandbookSnapshot>("runtime.elaina", "settings_read", { scope: "lumos_handbook" });
+export const readInternalMonologue = (limit = 16) =>
+  dispatchProtocolPayload<InternalMonologueSnapshot>("runtime.elaina", "settings_read", { scope: "internal_monologue", limit });
+export const readLifeNarrative = () =>
+  dispatchProtocolPayload<LifeNarrativeSnapshot>("runtime.elaina", "settings_read", { scope: "life_narrative" });
 export const editHandbook = (character_id: string, revision: number, entry: HandbookDraft) =>
   dispatchProtocolPayload<HandbookSnapshot>("runtime.elaina", "settings_write", { action: "save_handbook_entry", character_id, revision, entry });
 export const flagHandbook = (character_id: string, revision: number, entry_id: string, flag: "locked" | "archived", value: boolean) =>
@@ -71,7 +110,7 @@ export const listenForMainHandbookRequests = async (listener: (request: Handbook
   const { safeListen } = await import("./eventBus");
   return safeListen<HandbookRequest>("lumos-handbook-request", event => {
     const request = event.payload;
-    if (!request || !["now", "journey", "item", "memory", "setting", "history"].includes(request.page ?? "")
+    if (!request || !["now", "journey", "item", "memory", "setting", "history", "collection"].includes(request.page ?? "")
       || (request.journeyId !== undefined && (typeof request.journeyId !== "string" || request.journeyId.length > 256))) return;
     listener(request);
   });

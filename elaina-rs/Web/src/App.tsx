@@ -7,9 +7,7 @@ import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
 import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
-import OfflineJourneyCard from "./UI/OfflineJourneyCard";
 import { useJourneyInbox } from "./Service/useJourneyInbox";
-import { requestHandbook } from "./Service/lumosHandbook";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
@@ -572,6 +570,7 @@ function MainWindow() {
       ttsServices: runtime.snapshot.ttsServices,
       activeTtsProvider: runtimeConfig?.tts_primary.provider,
       activeCapabilityBubbles,
+      unreadJourneyCount: journeyInbox.unreadCount,
     },
     actions: {
       onStopAudio: handleSpeechStop,
@@ -579,6 +578,9 @@ function MainWindow() {
       onDesktopVision: handleDesktopVision,
       onHideBubble: () => { waitingSpeech.cancel(); speechBubbles.hideBubble(); },
       onMascotDialogue: (text) => {
+        void submitUserPrompt(text, { turnContext: { origin: "direct" } });
+      },
+      onAskAboutJournal: (text) => {
         void submitUserPrompt(text, { turnContext: { origin: "direct" } });
       },
       onMascotHoverChange: setWindowHovered,
@@ -653,21 +655,8 @@ function MainWindow() {
         refs={companionStage.refs}
         renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && (
           generatedImages.visible && generatedImages.drawings.length > 0 ?
-          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : !companionStage.model.bubbleVisible && journeyInbox.latest && (
-          <OfflineJourneyCard
-            key={journeyInbox.latest.id}
-            page={journeyInbox.latest}
-            unreadCount={journeyInbox.unreadCount}
-            mascotRect={mascotRect}
-            viewport={viewport}
-            onRead={(id) => { void journeyInbox.markRead(id); }}
-            onOpenArchive={(id) => requestHandbook({ page: "journey", journeyId: id })}
-            onAsk={(scene) => submitUserPrompt(
-              `你愿意聊聊旅途手记里的这一幕吗：「${scene.slice(0, 100)}」`,
-              { turnContext: { origin: "direct" } },
-            )}
-          />
-        ))}
+          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : null
+        )}
       />}
     </div>
   );
@@ -927,24 +916,36 @@ export default function App() {
     return () => { isMounted = false; };
   }, []);
 
-  // Load the repository's open-source LXGW WenKai typeface at runtime (zero binary bloat).
+  // Load the repository's 4-tier open-source (SIL OFL) font stack at runtime (zero binary bloat).
   useEffect(() => {
     let disposed = false;
-    const loadOpenSourceFont = async () => {
+    const loadOpenSourceFonts = async () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         try {
-          const path = await commandBus.getFontPath();
-          if (disposed || !path) return;
-          const url = convertFileSrc(path);
-          const face = new FontFace("LXGW WenKai", `url("${url}") format("truetype")`, {
-            style: "normal",
-            weight: "100 900",
-            display: "swap",
-          });
-          const loaded = await face.load();
-          if (!disposed) {
-            document.fonts.add(loaded);
-          }
+          const basePath = await commandBus.getFontPath();
+          if (disposed || !basePath) return;
+          const normalized = basePath.replace(/\\/g, "/");
+          const fontDir = normalized.replace(/\/[^/]+$/, "");
+          const specs = [
+            { family: "LXGW WenKai", file: "LXGWWenKai-Regular.ttf" },
+            { family: "ZCOOL XiaoWei", file: "ZCOOLXiaoWei-Regular.ttf" },
+            { family: "Ma Shan Zheng", file: "MaShanZheng-Regular.ttf" },
+            { family: "Cinzel Decorative", file: "CinzelDecorative-Bold.ttf" },
+          ];
+          await Promise.allSettled(
+            specs.map(async ({ family, file }) => {
+              const url = convertFileSrc(`${fontDir}/${file}`);
+              const face = new FontFace(family, `url("${url}") format("truetype")`, {
+                style: "normal",
+                weight: "100 900",
+                display: "swap",
+              });
+              const loaded = await face.load();
+              if (!disposed) {
+                document.fonts.add(loaded);
+              }
+            }),
+          );
           return;
         } catch {
           if (attempt < 7) {
@@ -953,7 +954,7 @@ export default function App() {
         }
       }
     };
-    void loadOpenSourceFont();
+    void loadOpenSourceFonts();
     return () => { disposed = true; };
   }, []);
 

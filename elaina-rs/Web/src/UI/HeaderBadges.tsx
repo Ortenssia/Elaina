@@ -15,6 +15,7 @@ interface HeaderBadgesProps {
   onToggleLayoutEditable: () => void;
   onResetLayout: () => void;
   onOpenHandbook?: () => void;
+  unreadJourneyCount?: number;
 }
 
 const MoveIcon = () => (
@@ -227,11 +228,14 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
             <button
               type="button"
               onClick={props.onOpenHandbook}
-              aria-label="打开 Lumos 手记"
-              title="Lumos 手记"
+              aria-label="打开灰之魔女手记"
+              title={props.unreadJourneyCount ? `灰之魔女手记（${props.unreadJourneyCount} 篇未读见闻）` : "灰之魔女手记"}
               className="lumos-bar__btn lumos-bar__btn--lumos"
             >
-              ✦ Lumos
+              ✦ 手记
+              {Boolean(props.unreadJourneyCount && props.unreadJourneyCount > 0) && (
+                <span className="lumos-bar__unread-dot" aria-hidden="true" />
+              )}
             </button>
           )}
 

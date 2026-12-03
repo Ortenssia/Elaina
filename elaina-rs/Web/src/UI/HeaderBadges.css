@@ -61,9 +61,10 @@
 }
 .lumos-bar__value {
   color: #1b2230;
-  font-family: var(--font-mono);
-  font-weight: 600;
+  font-family: var(--font-grimoire);
+  font-weight: 700;
   font-size: 11.5px;
+  letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -134,8 +135,24 @@
 .lumos-bar__btn:hover { color: #1b2230; background: rgba(59, 108, 196, 0.12); }
 .lumos-bar__btn:focus-visible { outline: 1.5px solid #3b6cc4; outline-offset: 1px; }
 .lumos-bar__btn--icon { padding: 0; width: 24px; }
-.lumos-bar__btn--lumos { color: #2b56a6; font-family: var(--font-serif); font-weight: 600; letter-spacing: 0.04em; }
-.lumos-bar__btn--lumos:hover { color: #1e4287; background: rgba(59, 108, 196, 0.14); }
+.lumos-bar__btn--lumos {
+  position: relative;
+  color: #254f9e;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+.lumos-bar__btn--lumos:hover { color: #193c7e; background: rgba(59, 108, 196, 0.14); }
+.lumos-bar__unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #3b6cc4;
+  box-shadow: 0 0 0 2px rgba(59, 108, 196, 0.22);
+  margin-left: 2px;
+  flex: none;
+}
 .lumos-bar__btn[aria-pressed="true"] {
   color: #274f99;
   border-color: rgba(59, 108, 196, 0.36);

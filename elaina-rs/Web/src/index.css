@@ -21,6 +21,9 @@
   --color-ink-subtle: #6e7d96;
   --font-sans: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-display: "ZCOOL XiaoWei", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
+  --font-grimoire: "Cinzel Decorative", "ZCOOL XiaoWei", "LXGW WenKai", Georgia, serif;
+  --font-calligraphy: "Ma Shan Zheng", "ZCOOL XiaoWei", "LXGW WenKai", cursive;
   --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --color-danger: #d94c5a;
   --color-warning: #d98b34;

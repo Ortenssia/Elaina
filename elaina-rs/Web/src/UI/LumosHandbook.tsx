@@ -5,92 +5,195 @@ import InteractiveSurface from "../Renderer/InteractiveSurface";
 import { listenObjectEvents } from "../Service/eventBus";
 import { newClientProtocolId } from "../Service/commandBus";
 import { lifeActivityLabel, lifeMoodLabel, lifeEnergyLabel } from "../Service/lifeState";
-import { editHandbook, entryDraft, flagHandbook, illustrateHandbook, journeyScenes, markJourneyRead, readHandbook,
-  type HandbookDraft, type HandbookEntry, type HandbookSnapshot, type EntryKind, type DrawingJob, type JourneyPage } from "../Service/lumosHandbook";
+import {
+  editHandbook,
+  entryDraft,
+  flagHandbook,
+  illustrateHandbook,
+  journeyScenes,
+  markJourneyRead,
+  readHandbook,
+  readInternalMonologue,
+  readLifeNarrative,
+  type DiaryArtifact,
+  type DrawingJob,
+  type EntryKind,
+  type HandbookDraft,
+  type HandbookEntry,
+  type HandbookSnapshot,
+  type HandbookSource,
+  type InternalMonologueSnapshot,
+  type JourneyPage,
+  type LifeNarrativeSnapshot,
+} from "../Service/lumosHandbook";
 import "./LumosHandbook.css";
 
-type Page = "now" | "journey" | "item" | "memory" | "setting" | "history";
-const pages: { id: Page; label: string; subtitle: string }[] = [
-  { id: "now", label: "此刻", subtitle: "旅途正在继续" }, { id: "journey", label: "旅途", subtitle: "不在一起的时光" },
-  { id: "item", label: "行囊", subtitle: "随身携带的故事" }, { id: "memory", label: "记忆", subtitle: "值得留下的片段" },
-  { id: "setting", label: "世界", subtitle: "地点与固定设定" }, { id: "history", label: "足迹", subtitle: "每一次改变都有来处" },
+type Chapter = "now" | "memory" | "journey" | "collection";
+type MemoryFilter = "all" | "user" | "shared" | "promise" | "starred";
+
+const CHAPTERS: { id: Chapter; numeral: string; label: string; subtitle: string }[] = [
+  { id: "now", numeral: "I", label: "此刻", subtitle: "魔导脉动与内心独白" },
+  { id: "memory", numeral: "II", label: "记忆", subtitle: "铭记于心的关于你与共同经历" },
+  { id: "journey", numeral: "III", label: "见闻", subtitle: "魔女日记、成长印记与旅途片段" },
+  { id: "collection", numeral: "IV", label: "藏品", subtitle: "旅途画册、随身行囊与世界注记" },
 ];
-const kinds: Record<EntryKind, string> = { item: "物品", memory: "记忆", setting: "设定", place: "地点" };
-const groups: Record<string, string> = { shared: "共同经历", user: "关于你", promise: "约定" };
-const phases: Record<string, string> = { Morning: "清晨", Afternoon: "午后", Evening: "傍晚", Night: "夜晚" };
-const needs: Record<string, string> = { Curiosity: "想去看看没见过的风景。", Expression: "有些话，想说给你听。", Connection: "想和你多聊一会儿。", Rest: "想找个安静的地方歇一歇。" };
-const date = (value: string) => { const time = new Date(value); return Number.isNaN(time.valueOf()) ? value : time.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
-const away = (from: string, to: string) => {
+
+const KINDS: Record<EntryKind, string> = { item: "行囊", memory: "记忆", setting: "设定", place: "地点" };
+const GROUPS: Record<string, string> = { shared: "共同经历", user: "关于你", promise: "重要约定" };
+const PHASES: Record<string, { latin: string; zh: string }> = {
+  Morning: { latin: "DAWN", zh: "晨光初明" },
+  Afternoon: { latin: "NOON", zh: "午后微风" },
+  Evening: { latin: "DUSK", zh: "暮色流岚" },
+  Night: { latin: "STARLIT", zh: "星夜静谧" },
+};
+const NEEDS: Record<string, string> = {
+  Curiosity: "「风里藏着远方的气息，真想去看看未曾见过的风景。」",
+  Expression: "「有些只属于此刻的碎碎念，正想说给你听。」",
+  Connection: "「旅途虽长，此刻只想安静陪你多聊一会儿。」",
+  Rest: "「魔力稍显疲倦，不如寻一处安静的窗边歇息片刻。」",
+};
+const MONOLOGUE_KIND_LABEL: Record<string, string> = {
+  reflection: "自省",
+  observation: "观察",
+  desire: "念头",
+  worry: "牵挂",
+  curiosity: "好奇",
+  memory_trigger: "记忆涟漪",
+};
+
+const bondTierLabel = (intimacy: number) => {
+  if (intimacy >= 85) return "宿命同行者";
+  if (intimacy >= 65) return "心意相通";
+  if (intimacy >= 45) return "旅途挚友";
+  if (intimacy >= 25) return "初识旅伴";
+  return "擦肩旅人";
+};
+
+const formatDate = (value?: string) => {
+  if (!value) return "";
+  const time = new Date(value);
+  return Number.isNaN(time.valueOf())
+    ? value
+    : time.toLocaleString("zh-CN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
+const formatAway = (from: string, to: string) => {
   const hours = (Date.parse(to) - Date.parse(from)) / 3_600_000;
   if (!Number.isFinite(hours) || hours <= 0) return "";
-  return hours >= 48 ? `分别约 ${Math.round(hours / 24)} 天` : `分别约 ${Math.max(1, Math.round(hours))} 小时`;
+  return hours >= 48 ? `别离约 ${Math.round(hours / 24)} 日` : `别离约 ${Math.max(1, Math.round(hours))} 小时`;
 };
-const empty = (kind: EntryKind): HandbookDraft => ({ id: "", kind, title: "", body: "", group: "shared", quantity: 1, links: [], source_ref: null });
+
+const emptyDraft = (kind: EntryKind): HandbookDraft => ({
+  id: "",
+  kind,
+  title: "",
+  body: "",
+  group: "shared",
+  quantity: 1,
+  links: [],
+  source_ref: null,
+});
+
+const mapExternalPage = (page?: string): Chapter => {
+  if (page === "memory") return "memory";
+  if (page === "journey") return "journey";
+  if (page === "item" || page === "setting" || page === "collection") return "collection";
+  return "now";
+};
 
 /* ---------- panel geometry: move, resize, remember ---------- */
 type Geometry = { left: number; top: number; width: number; height: number };
 type Drag = { mode: "move" | "n" | "e" | "s" | "w" | "se" | "sw"; x: number; y: number; start: Geometry };
-const GEOMETRY_KEY = "elaina.lumosHandbook.geometry.v1";
-const MIN_W = 340, MIN_H = 420, EDGE = 8;
+const GEOMETRY_KEY = "elaina.lumosHandbook.geometry.v2";
+const MIN_W = 380;
+const MIN_H = 440;
+const EDGE = 8;
+
 const clampGeometry = (g: Geometry, vw: number, vh: number): Geometry => {
   const width = Math.round(Math.min(Math.max(g.width, Math.min(MIN_W, vw - 2 * EDGE)), vw - 2 * EDGE));
   const height = Math.round(Math.min(Math.max(g.height, Math.min(MIN_H, vh - 2 * EDGE)), vh - 2 * EDGE));
   return {
-    width, height,
+    width,
+    height,
     left: Math.round(Math.min(Math.max(g.left, EDGE), vw - width - EDGE)),
     top: Math.round(Math.min(Math.max(g.top, EDGE), vh - height - EDGE)),
   };
 };
-// Per-viewer convenience only; the handbook document holds durable state.
+
 const loadGeometry = (): Geometry | null => {
   try {
     const value = JSON.parse(window.localStorage.getItem(GEOMETRY_KEY) ?? "null");
     return value && ["left", "top", "width", "height"].every(key => Number.isFinite(value[key])) ? value : null;
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 };
-const saveGeometry = (value: Geometry | null) => {
-  try { if (value) window.localStorage.setItem(GEOMETRY_KEY, JSON.stringify(value)); else window.localStorage.removeItem(GEOMETRY_KEY); } catch { /* storage unavailable */ }
-};
-const cursors: Record<Drag["mode"], string> = { move: "grabbing", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", se: "nwse-resize", sw: "nesw-resize" };
 
-/* ---------- small inline glyphs (no emoji, no icon font) ---------- */
-const Glyph = ({ name }: { name: Page | "seal" }) => {
+const saveGeometry = (value: Geometry | null) => {
+  try {
+    if (value) window.localStorage.setItem(GEOMETRY_KEY, JSON.stringify(value));
+    else window.localStorage.removeItem(GEOMETRY_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+};
+
+const CURSORS: Record<Drag["mode"], string> = {
+  move: "grabbing",
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+  se: "nwse-resize",
+  sw: "nesw-resize",
+};
+
+const Glyph = ({ name }: { name: Chapter | "seal" }) => {
   const paths: Record<string, ReactNode> = {
-    now: <><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></>,
-    journey: <><path d="M4 19c3-1 4-4 7-4s4 3 9 1"/><path d="M8.5 9.5 12 3l3.5 6.5"/><path d="M12 3v9"/></>,
-    item: <><path d="M5 8.5h14l-1.2 11H6.2z"/><path d="M9 8.5V6.8a3 3 0 0 1 6 0v1.7"/></>,
-    memory: <><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></>,
-    setting: <><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 2.6 14.6 0 17M12 3.5c-2.6 2.4-2.6 14.6 0 17"/></>,
-    history: <><path d="M8 20c-1.6 0-2.6-1.5-2.2-3.5.4-2 1.6-3 2.8-2.6 1.2.4 1.2 2 .8 3.4-.4 1.5-.6 2.7-1.4 2.7z"/><path d="M15.6 12.5c-1.2 0-2-1.3-1.7-3 .3-1.8 1.3-2.7 2.3-2.4 1 .4 1 1.8.7 3-.3 1.4-.6 2.4-1.3 2.4z"/></>,
-    seal: <path d="M12 3.2l2.1 5 5.4.4-4.1 3.5 1.3 5.3L12 14.6l-4.7 2.8 1.3-5.3-4.1-3.5 5.4-.4z"/>,
+    now: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.4 5.4l1.7 1.7M16.9 16.9l1.7 1.7M5.4 18.6l1.7-1.7M16.9 7.1l1.7-1.7" /></>,
+    memory: <path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" />,
+    journey: <><path d="M4 19c3-1 4-4 7-4s4 3 9 1" /><path d="M8.5 9.5 12 3l3.5 6.5" /><path d="M12 3v9" /></>,
+    collection: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><circle cx="9" cy="9.5" r="1.5" /><path d="M4.5 17.5 9.5 13l3.5 3 2.5-2 4 3.5" /></>,
+    seal: <path d="M12 3.2l2.1 5 5.4.4-4.1 3.5 1.3 5.3L12 14.6l-4.7 2.8 1.3-5.3-4.1-3.5 5.4-.4z" />,
   };
   return <svg className="lh-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[name]}</svg>;
 };
 
-export default function LumosHandbook({ open, onClose, anchor, request }: {
-  open: boolean; onClose: () => void; anchor?: { left: number; right: number; top: number };
-  /** External navigation, e.g. from the journey reminder. `seq` changes per request. */
+export default function LumosHandbook({
+  open,
+  onClose,
+  anchor,
+  request,
+  intimacy,
+  onAskAbout,
+}: {
+  open: boolean;
+  onClose: () => void;
+  anchor?: { left: number; right: number; top: number };
   request?: { page?: string; journeyId?: string; seq: number };
+  intimacy?: number;
+  onAskAbout?: (prompt: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<HandbookSnapshot | null>(null);
-  const [page, setPage] = useState<Page>("now");
+  const [monologues, setMonologues] = useState<InternalMonologueSnapshot | null>(null);
+  const [narrative, setNarrative] = useState<LifeNarrativeSnapshot | null>(null);
+  const [chapter, setChapter] = useState<Chapter>("now");
   const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [journeyId, setJourneyId] = useState<string | null>(null);
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [selectedStoryKey, setSelectedStoryKey] = useState<string | null>(null);
   const [editor, setEditor] = useState<{ draft: HandbookDraft; revision: number; character: string } | null>(null);
+  const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [imagePrompt, setImagePrompt] = useState<string | null>(null);
+  const [imageRequest, setImageRequest] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [archived, setArchived] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [group, setGroup] = useState("");
-  const [showCurated, setShowCurated] = useState(false);
-  const [sourcesOpen, setSourcesOpen] = useState(true);
-  const [imagePrompt, setImagePrompt] = useState<string | null>(null);
-  const [imageRequest, setImageRequest] = useState<string | null>(null);
   const [geometry, setGeometry] = useState<Geometry | null>(loadGeometry);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [viewport, setViewport] = useState({ width: window.innerWidth, height: window.innerHeight });
+
   const requestSequence = useRef(0);
   const mutation = useRef(false);
   const region = useRef<HTMLDivElement>(null);
@@ -101,10 +204,24 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
     const sequence = ++requestSequence.current;
     setLoading(true);
     try {
-      const next = await readHandbook();
-      if (sequence === requestSequence.current) { setSnapshot(next); }
-    } catch (reason) { if (sequence === requestSequence.current) setError(String(reason)); }
-    finally { if (sequence === requestSequence.current) setLoading(false); }
+      const [bookRes, monoRes, narRes] = await Promise.allSettled([
+        readHandbook(),
+        readInternalMonologue(14),
+        readLifeNarrative(),
+      ]);
+      if (sequence !== requestSequence.current) return;
+      if (bookRes.status === "fulfilled") {
+        setSnapshot(bookRes.value);
+      } else {
+        setError(String(bookRes.reason));
+      }
+      if (monoRes.status === "fulfilled") setMonologues(monoRes.value);
+      if (narRes.status === "fulfilled") setNarrative(narRes.value);
+    } catch (reason) {
+      if (sequence === requestSequence.current) setError(String(reason));
+    } finally {
+      if (sequence === requestSequence.current) setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -117,9 +234,21 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
       if (disposed || event.source !== "runtime.elaina" || !payload?.event?.startsWith("handbook_")) return;
       if (payload.error) setError(payload.error);
       void refresh();
-    }).then(cleanup => { if (disposed) cleanup(); else unlisten = cleanup; }).catch(reason => setError(String(reason)));
-    const interval = window.setInterval(() => { if (!document.hidden) void refresh(); }, 15000);
-    return () => { disposed = true; requestSequence.current++; unlisten?.(); window.clearInterval(interval); };
+    })
+      .then(cleanup => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch(reason => setError(String(reason)));
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 15000);
+    return () => {
+      disposed = true;
+      requestSequence.current++;
+      unlisten?.();
+      window.clearInterval(interval);
+    };
   }, [open, refresh]);
 
   useEffect(() => {
@@ -127,68 +256,142 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
     const previous = document.activeElement as HTMLElement | null;
     region.current?.focus();
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRef.current(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRef.current();
+      }
     };
     const resize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
     window.addEventListener("keydown", dismiss, true);
     window.addEventListener("resize", resize);
-    return () => { window.removeEventListener("keydown", dismiss, true); window.removeEventListener("resize", resize); previous?.focus({ preventScroll: true }); setDrag(null); };
+    return () => {
+      window.removeEventListener("keydown", dismiss, true);
+      window.removeEventListener("resize", resize);
+      previous?.focus({ preventScroll: true });
+      setDrag(null);
+    };
   }, [open]);
 
   useEffect(() => {
     if (!request) return;
-    if (request.page && pages.some(item => item.id === request.page)) { setPage(request.page as Page); setSelected(null); setEditor(null); }
-    if (request.journeyId) setJourneyId(request.journeyId);
+    setChapter(mapExternalPage(request.page));
+    setSelectedEntryId(null);
+    setEditor(null);
+    if (request.journeyId) {
+      setSelectedStoryKey(`journey:${request.journeyId}`);
+    }
   }, [request]);
 
   const doc = snapshot?.document;
   const entries = doc?.entries ?? [];
   const journeys = (doc?.journeys ?? []).slice().reverse();
-  const unreadJourneys = journeys.filter(item => !item.read_at).length;
-  const active = entries.filter(entry => !entry.archived);
-  const current = entries.find(entry => entry.id === selected);
-  const drawingJobs = (doc?.drawings ?? []).filter(job => job.entry_id === selected).slice().reverse();
-  const pending = doc?.drawings.some(job => job.status === "running") ?? false;
+  const unreadJourneys = journeys.filter(item => !item.read_at);
+  const allDrawings = (doc?.drawings ?? []).slice().reverse();
+  const pendingDrawing = allDrawings.some(job => job.status === "running");
   const scopedEditor = editor && editor.character === doc?.character_id ? editor : null;
-  const go = (entry: HandbookEntry) => {
-    setSelected(entry.id); setPage(entry.kind === "place" ? "setting" : entry.kind);
-    setEditor(null); setImagePrompt(null); setImageRequest(null);
-    setArchived(entry.archived); setFilter(""); setGroup("");
+
+  const navigate = (next: Chapter) => {
+    setChapter(next);
+    setSelectedEntryId(null);
+    setEditor(null);
+    setImagePrompt(null);
+    setImageRequest(null);
+    setSearchQuery("");
   };
-  const navigate = (next: Page) => { setPage(next); setSelected(null); setImagePrompt(null); setImageRequest(null); setFilter(""); setGroup(""); };
+
   const run = async (action: () => Promise<void>) => {
     if (mutation.current) return;
-    mutation.current = true; setBusy(true); setError("");
-    try { await action(); } catch (reason) { setError(String(reason)); }
-    finally { mutation.current = false; setBusy(false); }
+    mutation.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      mutation.current = false;
+      setBusy(false);
+    }
   };
+
   const beginEdit = (draft: HandbookDraft) => {
     if (!doc) return;
-    setEditor({ draft, revision: doc.revision, character: doc.character_id }); setImagePrompt(null);
+    setEditor({ draft, revision: doc.revision, character: doc.character_id });
+    setImagePrompt(null);
   };
-  const setFlag = (entry: HandbookEntry, flag: "locked" | "archived", value: boolean) => run(async () => {
-    if (!doc) return;
-    setSnapshot(await flagHandbook(doc.character_id, doc.revision, entry.id, flag, value));
-    setArchived(flag === "archived" ? value : entry.archived);
-  });
-  const openJourney = (item: JourneyPage) => {
-    setJourneyId(item.id);
-    if (!item.read_at && doc) void markJourneyRead(doc.character_id, item.id).catch(() => {});
+
+  const starSource = (source: HandbookSource) =>
+    run(async () => {
+      if (!doc) return;
+      const draft: HandbookDraft = {
+        ...emptyDraft("memory"),
+        title: (source.title || source.body).slice(0, 40),
+        body: source.body.slice(0, 6000),
+        group: source.group || "shared",
+        source_ref: source.id,
+      };
+      const next = await editHandbook(doc.character_id, doc.revision, draft);
+      setSnapshot(next);
+    });
+
+  const setFlag = (entry: HandbookEntry, flag: "locked" | "archived", value: boolean) =>
+    run(async () => {
+      if (!doc) return;
+      setSnapshot(await flagHandbook(doc.character_id, doc.revision, entry.id, flag, value));
+    });
+
+  const markAllJourneysRead = () =>
+    run(async () => {
+      if (!doc || unreadJourneys.length === 0) return;
+      await Promise.allSettled(unreadJourneys.map(item => markJourneyRead(doc.character_id, item.id)));
+      await refresh();
+    });
+
+  const openJourneyItem = (item: JourneyPage) => {
+    setSelectedStoryKey(`journey:${item.id}`);
+    if (!item.read_at && doc) {
+      void markJourneyRead(doc.character_id, item.id)
+        .then(() => refresh())
+        .catch(() => {});
+    }
+  };
+
+  const askElaina = (promptText: string) => {
+    if (!onAskAbout) return;
+    onClose();
+    onAskAbout(promptText);
   };
 
   /* geometry */
-  const vw = viewport.width, vh = viewport.height;
-  const narrow = vw < 480;
-  const sideWidth = Math.min(428, vw - 32);
-  const sideHeight = Math.min(790, vh - 64);
-  const placed: Geometry = narrow ? { left: 12, top: 12, width: vw - 24, height: vh - 24 }
-    : geometry ? clampGeometry(geometry, vw, vh)
-    : expanded ? (() => { const width = Math.min(1040, vw - 40), height = Math.min(860, vh - 64); return { left: Math.round((vw - width) / 2), top: 32, width, height }; })()
-    : anchor ? {
-      left: anchor.left - sideWidth - 20 >= 16 ? anchor.left - sideWidth - 20
-        : anchor.right + sideWidth + 36 <= vw ? anchor.right + 20 : 16,
-      top: Math.max(16, Math.min(anchor.top, vh - sideHeight - 16)), width: sideWidth, height: sideHeight,
-    } : { left: 24, top: 32, width: sideWidth, height: sideHeight };
+  const vw = viewport.width;
+  const vh = viewport.height;
+  const narrow = vw < 520;
+  const sideWidth = Math.min(540, vw - 36);
+  const sideHeight = Math.min(760, vh - 64);
+  const placed: Geometry = narrow
+    ? { left: 12, top: 12, width: vw - 24, height: vh - 24 }
+    : geometry
+      ? clampGeometry(geometry, vw, vh)
+      : expanded
+        ? (() => {
+            const width = Math.min(980, vw - 40);
+            const height = Math.min(820, vh - 64);
+            return { left: Math.round((vw - width) / 2), top: 32, width, height };
+          })()
+        : anchor
+          ? {
+              left:
+                anchor.left - sideWidth - 20 >= 16
+                  ? anchor.left - sideWidth - 20
+                  : anchor.right + sideWidth + 36 <= vw
+                    ? anchor.right + 20
+                    : Math.max(16, Math.round((vw - sideWidth) / 2)),
+              top: Math.max(16, Math.min(anchor.top, vh - sideHeight - 16)),
+              width: sideWidth,
+              height: sideHeight,
+            }
+          : { left: 28, top: 32, width: sideWidth, height: sideHeight };
 
   const beginDrag = (mode: Drag["mode"]) => (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0 || narrow) return;
@@ -197,186 +400,994 @@ export default function LumosHandbook({ open, onClose, anchor, request }: {
     event.currentTarget.setPointerCapture(event.pointerId);
     setDrag({ mode, x: event.clientX, y: event.clientY, start: placed });
   };
+
   const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (!drag) return;
-    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
     const s = drag.start;
     let next: Geometry = { ...s };
-    const mode = drag.mode;
-    if (mode === "move") next = { ...s, left: s.left + dx, top: s.top + dy };
-    if (mode === "e" || mode === "se") next.width = s.width + dx;
-    if (mode === "s" || mode === "se" || mode === "sw") next.height = s.height + dy;
-    if (mode === "n") { next.top = s.top + dy; next.height = s.height - dy; }
-    if (mode === "w" || mode === "sw") {
+    if (drag.mode === "move") next = { ...s, left: s.left + dx, top: s.top + dy };
+    if (drag.mode === "e" || drag.mode === "se") next.width = s.width + dx;
+    if (drag.mode === "s" || drag.mode === "se" || drag.mode === "sw") next.height = s.height + dy;
+    if (drag.mode === "n") {
+      next.top = s.top + dy;
+      next.height = s.height - dy;
+    }
+    if (drag.mode === "w" || drag.mode === "sw") {
       const width = Math.max(Math.min(MIN_W, vw - 2 * EDGE), s.width - dx);
-      next.left = s.left + s.width - width; next.width = width;
+      next.left = s.left + s.width - width;
+      next.width = width;
     }
     setGeometry(clampGeometry(next, vw, vh));
     setExpanded(false);
   };
+
   const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (!drag) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
     setDrag(null);
-    setGeometry(value => { saveGeometry(value); return value; });
+    setGeometry(value => {
+      saveGeometry(value);
+      return value;
+    });
   };
+
   const nudge = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const step = event.shiftKey ? 64 : 16;
     const delta = { ArrowRight: [step, 0], ArrowLeft: [-step, 0], ArrowDown: [0, step], ArrowUp: [0, -step] }[event.key];
     if (!delta) return;
-    event.preventDefault(); event.stopPropagation();
+    event.preventDefault();
+    event.stopPropagation();
     const next = clampGeometry({ ...placed, width: placed.width + delta[0], height: placed.height + delta[1] }, vw, vh);
-    setGeometry(next); saveGeometry(next); setExpanded(false);
+    setGeometry(next);
+    saveGeometry(next);
+    setExpanded(false);
   };
-  const resetGeometry = () => { setGeometry(null); saveGeometry(null); setExpanded(false); };
-  const dragHandlers = (mode: Drag["mode"]) => ({ onPointerDown: beginDrag(mode), onPointerMove: moveDrag, onPointerUp: endDrag, onPointerCancel: endDrag });
+
+  const resetGeometry = () => {
+    setGeometry(null);
+    saveGeometry(null);
+    setExpanded(false);
+  };
+
+  const dragHandlers = (mode: Drag["mode"]) => ({
+    onPointerDown: beginDrag(mode),
+    onPointerMove: moveDrag,
+    onPointerUp: endDrag,
+    onPointerCancel: endDrag,
+  });
 
   if (!open) return null;
-  const visible = entries.filter(entry => entry.archived === archived && (page === "setting" ? ["setting", "place"].includes(entry.kind) : entry.kind === page)
-    && (!group || entry.group === group) && `${entry.title} ${entry.body}`.toLowerCase().includes(filter.toLowerCase()));
-  const sources = (snapshot?.sources ?? []).filter(source => showCurated || !source.curated);
-  const curatedCount = (snapshot?.sources ?? []).filter(source => source.curated).length;
+
   const life = snapshot?.life;
   const currentState = life?.companion_state;
-  const phaseKey = life?.time.phase ?? (() => { const hour = life?.time.local_hour ?? new Date().getHours(); return hour >= 6 && hour < 10 ? "Morning" : hour >= 10 && hour < 16 ? "Afternoon" : hour >= 16 && hour < 21 ? "Evening" : "Night"; })();
+  const phaseKey =
+    life?.time.phase ??
+    (() => {
+      const hour = life?.time.local_hour ?? new Date().getHours();
+      return hour >= 6 && hour < 10 ? "Morning" : hour >= 10 && hour < 16 ? "Afternoon" : hour >= 16 && hour < 21 ? "Evening" : "Night";
+    })();
+  const phaseMeta = PHASES[phaseKey] ?? { latin: "CHRONICLE", zh: life?.time.phase_description ?? "此刻" };
   const energyLevel = Math.max(0, Math.min(1, currentState?.energy_level ?? life?.energy.level ?? 0));
-  const selectedJourney = journeys.find(item => item.id === journeyId) ?? null;
-  const latestJourney = journeys[0];
+  const recentMonologues = (monologues?.entries ?? []).slice().reverse().slice(0, 8);
+  const diaries: DiaryArtifact[] = narrative?.diaries ?? [];
+  const growthMarkers = (narrative?.growth_markers ?? []).slice().reverse();
 
-  return createPortal(<>
-    <InteractiveSurface regionId="lumos_handbook" elementRef={region}
-      className={`lumos-handbook ${expanded ? "is-expanded" : ""} ${drag ? "is-dragging" : ""}`}
-      style={{ left: placed.left, top: placed.top, width: placed.width, height: placed.height }}
-      role="dialog" aria-label="Lumos 旅途手记" tabIndex={-1}
-      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
-      <div className="lh-shell">
-        <header className="lh-header" {...dragHandlers("move")} onDoubleClick={event => { if (!(event.target as HTMLElement).closest("button")) resetGeometry(); }}
-          title={narrow ? undefined : "拖动移动 · 双击复位"}>
-          <div><span className="lh-eyebrow">LUMOS · COMPANION JOURNAL</span><h1>旅途手记<span aria-hidden="true">✦</span></h1></div>
-          <div className="lh-actions"><button onClick={() => { setGeometry(null); saveGeometry(null); setExpanded(value => !value); }} aria-label={expanded ? "收回侧栏" : "展开手记"}>{expanded ? "收拢" : "展开"}</button><button onClick={onClose} aria-label="合上手记">×</button></div>
-        </header>
-        <div className="lh-body-grid">
-          <nav className="lh-tabs" aria-label="手记章节">{pages.map(item => <button key={item.id} aria-current={page === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>
-            <Glyph name={item.id}/><span>{item.label}</span>{item.id === "journey" && unreadJourneys > 0 && <i className="lh-dot" aria-hidden="true"/>}
-          </button>)}</nav>
-          <div className="lh-main">
-            <div className="lh-heading"><div><span>{pages.find(item => item.id === page)?.subtitle}</span><small>{doc?.character_id ?? "载入中"} · {loading ? "正在同步" : "保存在本机"}</small></div><button aria-label="刷新手记" disabled={busy || loading} onClick={() => { setError(""); void refresh(); }}>↻</button></div>
-            {error && <div className="lh-error" role="alert">{error}</div>}
-            {editor && !scopedEditor && <div className="lh-error">角色已切换。未保存的内容仍保留在原角色草稿中。</div>}
-            {!snapshot ? <div className="lh-empty">{loading ? "正在翻开手记…" : "未能读取手记，请刷新重试。"}</div> : <div className="lh-content">
-              {page === "now" && <section className={`lh-now${latestJourney ? " has-teaser" : ""}`}>
-                <div className="lh-sky" data-phase={phaseKey}>
-                  <div className="lh-time">{phases[phaseKey] && life?.time.phase ? phases[phaseKey] : life?.time.phase_description ?? "此刻"}</div>
-                  <h2>今天，也在旅途中。</h2>
-                  <p>{(life?.needs.dominant && needs[life.needs.dominant]) ?? life?.needs.hint ?? "在行囊中收好物品，把值得留下的片段记在这里。"}</p>
+  // Unified Memory list: curated handbook memories + uncurated live Memora sources
+  const activeMemories = entries.filter(e => e.kind === "memory" && !e.archived);
+  const liveSources = (snapshot?.sources ?? []).filter(s => !s.curated);
+  const q = searchQuery.trim().toLowerCase();
+
+  type MemoryFeedItem =
+    | { kind: "curated"; id: string; group: string; title: string; body: string; at: string; entry: HandbookEntry }
+    | { kind: "memora"; id: string; group: string; title: string; body: string; at: string; source: HandbookSource };
+
+  const memoryFeed: MemoryFeedItem[] = [
+    ...activeMemories.map(entry => ({
+      kind: "curated" as const,
+      id: `entry:${entry.id}`,
+      group: entry.group || "shared",
+      title: entry.title,
+      body: entry.body,
+      at: entry.updated_at,
+      entry,
+    })),
+    ...liveSources.map(source => ({
+      kind: "memora" as const,
+      id: `source:${source.id}`,
+      group: source.group || "shared",
+      title: source.title || source.label,
+      body: source.body,
+      at: source.at,
+      source,
+    })),
+  ].filter(item => {
+    if (memoryFilter === "starred" && item.kind !== "curated") return false;
+    if (["user", "shared", "promise"].includes(memoryFilter) && item.group !== memoryFilter) return false;
+    if (q && !`${item.title} ${item.body}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  // Unified Story timeline (Diaries + Offline Journeys)
+  type StoryItem =
+    | { kind: "diary"; key: string; title: string; subtitle: string; body: string; at: string; diary: DiaryArtifact }
+    | { kind: "journey"; key: string; title: string; subtitle: string; body: string; at: string; unread: boolean; journey: JourneyPage };
+
+  const storyFeed: StoryItem[] = [
+    ...diaries.map((diary, idx) => ({
+      kind: "diary" as const,
+      key: `diary:${diary.id ?? idx}`,
+      title: diary.title || `魔女日记 · ${formatDate(diary.created_at ?? diary.date) || `#${idx + 1}`}`,
+      subtitle: "伊蕾娜亲笔日记",
+      body: diary.body || diary.content || diary.summary || "",
+      at: diary.created_at ?? diary.date ?? "",
+      diary,
+    })),
+    ...journeys.map(journey => ({
+      kind: "journey" as const,
+      key: `journey:${journey.id}`,
+      title: journey.premise,
+      subtitle: `${journey.scene_label} · ${formatAway(journey.last_observed_at, journey.resumed_at) || "旅途片段"}`,
+      body: journey.lingering_thought,
+      at: journey.resumed_at,
+      unread: !journey.read_at,
+      journey,
+    })),
+  ];
+
+  const activeStory = storyFeed.find(item => item.key === selectedStoryKey) ?? storyFeed[0] ?? null;
+
+  // Collection entries (items, settings, places)
+  const collectionEntries = entries.filter(
+    e =>
+      e.archived === showArchived &&
+      ["item", "setting", "place"].includes(e.kind) &&
+      (!q || `${e.title} ${e.body}`.toLowerCase().includes(q)),
+  );
+  const archivedCollectionCount = entries.filter(e => e.archived && ["item", "setting", "place"].includes(e.kind)).length;
+  const selectedEntry = entries.find(e => e.id === selectedEntryId) ?? null;
+  const selectedDrawings = allDrawings.filter(job => job.entry_id === selectedEntry?.id);
+  const finishedDrawings = allDrawings.filter(job => job.status === "finished" && job.drawing);
+
+  return createPortal(
+    <>
+      <InteractiveSurface
+        regionId="lumos_handbook"
+        elementRef={region}
+        className={`lumos-handbook ${expanded ? "is-expanded" : ""} ${drag ? "is-dragging" : ""}`}
+        style={{ left: placed.left, top: placed.top, width: placed.width, height: placed.height }}
+        role="dialog"
+        aria-label="灰之魔女手记"
+        tabIndex={-1}
+        onKeyDown={event => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onClose();
+          }
+        }}
+      >
+        <div className="lh-shell">
+          <header
+            className="lh-header"
+            {...dragHandlers("move")}
+            onDoubleClick={event => {
+              if (!(event.target as HTMLElement).closest("button")) resetGeometry();
+            }}
+            title={narrow ? undefined : "拖动移动 · 双击复位"}
+          >
+            <div className="lh-title-block">
+              <span className="lh-eyebrow">ASHEN WITCH · LUMOS GRIMOIRE</span>
+              <h1>
+                灰之魔女手记<span aria-hidden="true">✦</span>
+              </h1>
+            </div>
+            <div className="lh-actions">
+              <button
+                type="button"
+                aria-label="刷新手记"
+                title="同步最新记录"
+                disabled={busy || loading}
+                onClick={() => {
+                  setError("");
+                  void refresh();
+                }}
+              >
+                ↻
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGeometry(null);
+                  saveGeometry(null);
+                  setExpanded(value => !value);
+                }}
+                aria-label={expanded ? "收回侧栏" : "展开手记"}
+              >
+                {expanded ? "收拢" : "展开"}
+              </button>
+              <button type="button" onClick={onClose} aria-label="合上手记">
+                ×
+              </button>
+            </div>
+          </header>
+
+          <div className="lh-body-grid">
+            <nav className="lh-tabs" aria-label="手记章节">
+              {CHAPTERS.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={chapter === item.id ? "page" : undefined}
+                  onClick={() => navigate(item.id)}
+                >
+                  <span className="lh-tab-numeral">{item.numeral}</span>
+                  <Glyph name={item.id} />
+                  <span>{item.label}</span>
+                  {item.id === "journey" && unreadJourneys.length > 0 && (
+                    <i className="lh-dot" aria-label={`${unreadJourneys.length} 篇未读`} />
+                  )}
+                </button>
+              ))}
+            </nav>
+
+            <div className="lh-main">
+              <div className="lh-heading">
+                <div>
+                  <span>{CHAPTERS.find(item => item.id === chapter)?.subtitle}</span>
+                  <small>
+                    {doc?.character_id ?? "Elaina"} · {loading ? "魔导同步中…" : "本机留存"}
+                  </small>
                 </div>
-                <div className="lh-state">
-                  <div><small>活动</small><strong>{lifeActivityLabel(currentState?.activity)}</strong></div>
-                  <div><small>心境</small><strong>{life ? lifeMoodLabel(currentState?.mood ?? life.emotion.mood) : "尚无记录"}</strong></div>
-                  <div><small>精力</small><strong>{life ? lifeEnergyLabel(currentState?.energy_label ?? life.energy.label) : "尚无记录"}</strong>
-                    {life && <span className="lh-meter" role="img" aria-label={`精力 ${Math.round(energyLevel * 100)}%`}><span style={{ width: `${energyLevel * 100}%` }}/></span>}</div>
+                {chapter === "journey" && unreadJourneys.length > 0 && (
+                  <button type="button" className="lh-pill-btn" disabled={busy} onClick={() => void markAllJourneysRead()}>
+                    全部标为已读 ({unreadJourneys.length})
+                  </button>
+                )}
+              </div>
+
+              {error && (
+                <div className="lh-error" role="alert">
+                  {error}
                 </div>
-                {life && <small className="lh-muted">状态更新于 {date(currentState?.as_of ?? life.last_tick_at)}</small>}
-                {latestJourney && <button className="lh-journey-teaser" onClick={() => { navigate("journey"); openJourney(latestJourney); }}>
-                  <span className="lh-teaser-label">{latestJourney.read_at ? "最近的旅途" : "新的旅途手记"} · {latestJourney.scene_label}</span>
-                  <span className="lh-teaser-text">{latestJourney.premise}</span>
-                  {!latestJourney.read_at && <span className="lh-seal" aria-label="未读"><Glyph name="seal"/></span>}
-                </button>}
-                <div className="lh-index">{(["item", "memory", "setting"] as const).map(kind => <button key={kind} onClick={() => navigate(kind)}><Glyph name={kind}/><strong>{active.filter(e => e.kind === kind || kind === "setting" && e.kind === "place").length}</strong><span>{kind === "item" ? "行囊中的物品" : kind === "memory" ? "收藏的记忆" : "地点与设定"} →</span></button>)}</div>
-                <h3>最近留下的片段</h3>{active.slice().sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 3).map(entry => <button className="lh-recent" key={entry.id} onClick={() => go(entry)}><span>{entry.title}</span><small>{kinds[entry.kind]} · {date(entry.updated_at)}</small></button>)}
-                {!active.length && <p className="lh-muted">还没有手记。第一件物品、一个地点，或一句约定，都可以成为起点。</p>}
-              </section>}
-              {page === "journey" && <section className="lh-pages lh-journeys">
-                <ol className="lh-timeline" aria-label="旅途手记列表">{journeys.map(item => <li key={item.id}>
-                  <button className={selectedJourney?.id === item.id ? "is-selected" : ""} onClick={() => openJourney(item)} aria-current={selectedJourney?.id === item.id ? "true" : undefined}>
-                    <small>{date(item.resumed_at)} · {item.scene_label}</small>
-                    <strong>{item.premise}</strong>
-                    {!item.read_at && <span className="lh-seal" aria-label="未读"><Glyph name="seal"/></span>}
-                  </button></li>)}
-                  {!journeys.length && <li className="lh-empty">伊蕾娜离开一段时间后，会把路上的见闻整理成手记，收在这里。</li>}
-                </ol>
-                <div className="lh-detail">{selectedJourney ? <article className="lh-journey">
-                  <small className="lh-eyebrow">{selectedJourney.scene_label} · {away(selectedJourney.last_observed_at, selectedJourney.resumed_at)}</small>
-                  <h2>{date(selectedJourney.last_observed_at)} — {date(selectedJourney.resumed_at)}</h2>
-                  <p className="lh-muted">{selectedJourney.endpoint
-                    ? `旅途结束时 · ${lifeMoodLabel(selectedJourney.endpoint.mood)} · ${lifeEnergyLabel(selectedJourney.endpoint.energy_label)}（${Math.round(selectedJourney.endpoint.energy_basis_points / 100)}%） · ${lifeActivityLabel(selectedJourney.endpoint.activity)}`
-                    : "这页未记录当时的状态。"}</p>
-                  <p className="lh-body">{selectedJourney.premise}</p>
-                  <ol className="lh-beats">{journeyScenes(selectedJourney).slice(1, -1).map(scene => <li key={scene.label}><span>{scene.label}</span><p>{scene.text}</p></li>)}</ol>
-                  <blockquote className="lh-lingering">{selectedJourney.lingering_thought}</blockquote>
-                  <small className="lh-muted">一段可能的旅途：在不在一起的时间里推想而成，不是行动记录。</small>
-                </article> : journeys.length > 0 && <div className="lh-empty">选一页旅途，慢慢翻阅。</div>}</div>
-              </section>}
-              {page === "history" && <section className="lh-history"><p className="lh-muted">共 {snapshot.total_changes} 次修改，显示最近 100 次。配图记录保留在各条目中。</p>{doc?.history.map((change, index) => <article key={`${change.at}-${index}`}><time>{date(change.at)}</time><h3>{change.after?.title ?? change.before?.title}</h3><p>{change.action === "save" ? change.before ? "修正了条目" : "写下了新条目" : change.action === "locked" ? change.after?.locked ? "锁定了条目" : "解锁了条目" : change.after?.archived ? "收进了归档" : "从归档恢复"} · 用户手动操作</p><details><summary>查看改动</summary>{change.before && <p><b>之前</b> · {change.before.body || "（无正文）"} {change.before.kind === "item" && `×${change.before.quantity}`}</p>}<p><b>之后</b> · {change.after?.body || "（无正文）"} {change.after?.kind === "item" && `×${change.after.quantity}`}</p><small>关联：{change.before?.links.length ?? 0} → {change.after?.links.length ?? 0}</small></details></article>)}{!doc?.history.length && <div className="lh-empty">每一次保存都会在这里留下足迹。</div>}</section>}
-              {["item", "memory", "setting"].includes(page) && <>
-                <div className="lh-toolbar"><input aria-label="搜索手记" placeholder="寻找一个片段…" value={filter} onChange={e => setFilter(e.target.value)}/><button className="lh-primary" disabled={busy} onClick={() => beginEdit(empty(page as EntryKind))}>＋ 新条目</button></div>
-                <div className="lh-filters">{page === "memory" && <select aria-label="记忆分类筛选" value={group} onChange={e => setGroup(e.target.value)}><option value="">所有记忆</option>{Object.entries(groups).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select>}<label><input type="checkbox" checked={archived} onChange={e => { setArchived(e.target.checked); setSelected(null); }}/>查看归档</label></div>
-                <div className="lh-pages"><div className="lh-list">{visible.map(entry => <button className={current?.id === entry.id ? "is-selected" : ""} key={entry.id} onClick={() => go(entry)}><small>{entry.kind === "memory" ? groups[entry.group] : kinds[entry.kind]}{entry.locked ? " · 已锁定" : ""}</small><strong>{entry.title}{entry.kind === "item" && <em>×{entry.quantity}</em>}</strong><p>{entry.body || "还没有写下描述"}</p></button>)}{!visible.length && <div className="lh-empty">{filter ? "没有找到这个片段。" : archived ? "归档里还没有条目。" : "这一页还空着，写下第一条吧。"}</div>}</div>
-                <div className="lh-detail">{scopedEditor ? <form onSubmit={event => { event.preventDefault(); void run(async () => {
-                  const next = await editHandbook(scopedEditor.character, scopedEditor.revision, scopedEditor.draft);
-                  setSnapshot(next); setEditor(null);
-                  const saved = next.document.entries.find(e => e.id === scopedEditor.draft.id) ?? next.document.entries[next.document.entries.length - 1];
-                  if (saved) go(saved);
-                }); }}>
-                  <h2>{scopedEditor.draft.id ? "修正这一页" : "写下新条目"}</h2>
-                  {(page === "setting" || ["setting", "place"].includes(scopedEditor.draft.kind)) && <label>条目类型<select value={scopedEditor.draft.kind} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, kind: e.target.value as EntryKind } })}><option value="setting">固定设定</option><option value="place">地点</option></select></label>}
-                  <label>标题<input required maxLength={80} value={scopedEditor.draft.title} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, title: e.target.value } })}/></label>
-                  <label>内容<textarea rows={5} maxLength={6000} value={scopedEditor.draft.body} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, body: e.target.value } })}/></label>
-                  {scopedEditor.draft.kind === "item" && <label>数量<input type="number" min={0} max={9999} required value={scopedEditor.draft.quantity} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, quantity: Number(e.target.value) } })}/></label>}
-                  {scopedEditor.draft.kind === "memory" && <label>记忆分类<select value={scopedEditor.draft.group} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, group: e.target.value } })}>{Object.entries(groups).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>}
-                  <fieldset><legend>关联物品、记忆或地点</legend>{entries.filter(e => e.id !== scopedEditor.draft.id && (!e.archived || scopedEditor.draft.links.includes(e.id))).map(entry => <label key={entry.id} className="lh-check"><input type="checkbox" checked={scopedEditor.draft.links.includes(entry.id)} onChange={e => setEditor({ ...scopedEditor, draft: { ...scopedEditor.draft, links: e.target.checked ? [...scopedEditor.draft.links, entry.id] : scopedEditor.draft.links.filter(id => id !== entry.id) } })}/>{entry.title} <small>{kinds[entry.kind]}{entry.archived ? " · 已归档" : ""}</small></label>)}{entries.length === 0 && <small>创建更多条目后，即可把它们连接起来。</small>}</fieldset>
-                  {scopedEditor.revision !== doc?.revision && <p className="lh-muted">手记有新变化。请核对后<button type="button" onClick={() => doc && setEditor({ ...scopedEditor, revision: doc.revision })}>以当前版本保存这份草稿</button>。</p>}
-                  <div className="lh-actions"><button type="submit" className="lh-primary" disabled={busy || scopedEditor.revision !== doc?.revision}>{busy ? "保存中…" : "保存条目"}</button><button type="button" onClick={() => setEditor(null)}>取消编辑</button></div>
-                </form> : current ? <article>
-                  <small className="lh-eyebrow">{kinds[current.kind]}{current.archived ? " · 已归档" : ""}</small><h2>{current.title}</h2>
-                  <p className="lh-body">{current.body || "还没有补充描述。"}</p>
-                  <small className="lh-muted">{current.source_ref ? "整理自 Memora，原始记录独立保留" : "用户手动记录"} · {date(current.updated_at)}</small>
-                  {current.source_ref && <details className="lh-source"><summary>查看原始记忆</summary><p>{snapshot.sources.find(s => s.id === current.source_ref)?.body ?? "原始记录已不在当前记忆列表中，整理后的手记仍保留。"}</p></details>}
-                  <div className="lh-actions lh-entry-actions"><button disabled={busy || current.locked || current.archived} onClick={() => beginEdit(entryDraft(current))}>编辑</button><button disabled={busy} onClick={() => void setFlag(current, "locked", !current.locked)}>{current.locked ? "解锁" : "锁定"}</button><button disabled={busy || current.locked} onClick={() => void setFlag(current, "archived", !current.archived)}>{current.archived ? "恢复" : "归档"}</button></div>
-                  {current.links.length > 0 && <section className="lh-links"><h3>这一页连着…</h3>{current.links.map(id => { const linked = entries.find(e => e.id === id); return linked ? <button key={id} onClick={() => go(linked)}>{kinds[linked.kind]} · {linked.title}{linked.archived ? "（已归档）" : ""} ↗</button> : null; })}</section>}
-                  <section className="lh-illustration"><div className="lh-section-heading"><h3>为这个片段留一幅画</h3><span>ILLUSTRATION</span></div>
-                  <p className="lh-muted">{snapshot.image_model ? `使用 ${snapshot.image_model}` : "在魔力回路中选择图片生成模型后，即可配图。"}</p>
-                  {imagePrompt === null ? <button disabled={busy || pending || current.archived || !snapshot.image_model} onClick={() => { setImageRequest(null); setImagePrompt(`为「${current.title}」绘制一幅安静的手记插图。\n${current.body}\n风格：银灰、柔和的紫色和少量金色，细腻的绘本质感，不要文字。`); }}>{drawingJobs.some(job => job.status === "finished") ? "绘制另一个版本" : "准备配图"}</button> : <div><label>发给生图模型的描述<textarea rows={5} maxLength={12000} value={imagePrompt} onChange={e => { setImageRequest(null); setImagePrompt(e.target.value); }}/></label><p className="lh-muted">只发送上面的描述。配图是视觉演绎，不会写回记忆事实。新生成可能计费，失败不会自动重试。</p><div className="lh-actions"><button className="lh-primary" disabled={busy || pending || !imagePrompt.trim()} onClick={() => void run(async () => {
-                    if (!doc) return;
-                    const request = imageRequest ?? newClientProtocolId("handbook_image"); setImageRequest(request);
-                    await illustrateHandbook(doc.character_id, current.id, imagePrompt, request);
-                    setImagePrompt(null); setImageRequest(null); await refresh();
-                  })}>{imageRequest ? "查询这次请求" : "生成并保存"}</button><button onClick={() => setImagePrompt(null)}>收起</button></div></div>}
-                  {drawingJobs.map(job => <Drawing key={job.request_id} job={job}/>)}
-                  </section>
-                </article> : <div className="lh-empty">翻开左侧的一页，查看它的故事与关联。</div>}</div></div>
-                {page === "memory" && !archived && <section className="lh-sources">
-                  <div className="lh-section-heading"><h3>从已有记忆中整理 <small>{sources.length}</small></h3><button type="button" aria-expanded={sourcesOpen} onClick={() => setSourcesOpen(value => !value)}>{sourcesOpen ? "收起" : "展开"}</button></div>
-                  <p className="lh-muted">来自 Memora 的用户事实和共同经历。运行日志与自检记录不算作记忆，不会出现在这里。</p>
-                  {curatedCount > 0 && <label className="lh-check"><input type="checkbox" checked={showCurated} onChange={e => setShowCurated(e.target.checked)}/>显示已整理的 {curatedCount} 条</label>}
-                  {snapshot.source_error && <p role="alert">原始记忆暂时不可用：{snapshot.source_error}</p>}
-                  {sourcesOpen && <div className="lh-source-list">{sources.map(source => <article key={source.id} className={source.curated ? "is-curated" : ""}><small>{source.label} · {date(source.at)}</small><p>{source.body}</p>{source.curated ? <span className="lh-muted">已在手记中</span> : <button disabled={busy} onClick={() => beginEdit({ ...empty("memory"), title: source.body.slice(0, 36), body: source.body.slice(0, 6000), group: source.group, source_ref: source.id })}>整理进手记</button>}</article>)}
-                  {!sources.length && !snapshot.source_error && <p className="lh-muted">{curatedCount ? "所有记忆都已整理进手记。" : "暂时没有可整理的记忆，也可以手动写下。"}</p>}</div>}
-                </section>}
-              </>}
-            </div>}
+              )}
+
+              {!snapshot ? (
+                <div className="lh-empty">{loading ? "正在翻开灰之魔女的手记…" : "未能读取手记，请点击右上角刷新。"}</div>
+              ) : (
+                <div className="lh-content">
+                  {/* ========== CHAPTER I: NOW & INNER MONOLOGUE ========== */}
+                  {chapter === "now" && (
+                    <section className="lh-now">
+                      <div className="lh-sky" data-phase={phaseKey}>
+                        <div className="lh-time">
+                          <span className="lh-time-latin">{phaseMeta.latin}</span>
+                          <span>· {phaseMeta.zh}</span>
+                        </div>
+                        <h2>旅途仍在继续</h2>
+                        <p className="lh-epigraph">
+                          {(life?.needs.dominant && NEEDS[life.needs.dominant]) ??
+                            (life?.needs.hint ? `「${life.needs.hint}」` : "「星光落于纸页，记下与你同行的每一程。」")}
+                        </p>
+                      </div>
+
+                      <div className="lh-state-grid">
+                        {typeof intimacy === "number" && (
+                          <div className="lh-stat-card lh-stat-card--bond">
+                            <small>旅程羁绊</small>
+                            <strong className="lh-stat-numeral">{intimacy.toFixed(1)}</strong>
+                            <em>{bondTierLabel(intimacy)}</em>
+                          </div>
+                        )}
+                        <div className="lh-stat-card">
+                          <small>此刻心境</small>
+                          <strong>{life ? lifeMoodLabel(currentState?.mood ?? life.emotion.mood) : "平静"}</strong>
+                        </div>
+                        <div className="lh-stat-card">
+                          <small>当前状态</small>
+                          <strong>{lifeActivityLabel(currentState?.activity)}</strong>
+                        </div>
+                        <div className="lh-stat-card">
+                          <small>魔力精力</small>
+                          <strong>{life ? lifeEnergyLabel(currentState?.energy_label ?? life.energy.label) : "充沛"}</strong>
+                          {life && (
+                            <span className="lh-meter" role="img" aria-label={`精力 ${Math.round(energyLevel * 100)}%`}>
+                              <span style={{ width: `${energyLevel * 100}%` }} />
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {narrative?.reflection_summary && (
+                        <blockquote className="lh-reflection">
+                          <span className="lh-reflection-tag">✦ 近期自省</span>
+                          <p>{narrative.reflection_summary}</p>
+                        </blockquote>
+                      )}
+
+                      <div className="lh-section-block">
+                        <div className="lh-section-heading">
+                          <h3>伊蕾娜的内心独白</h3>
+                          <span className="lh-section-en">INNER MONOLOGUE</span>
+                        </div>
+                        {recentMonologues.length > 0 ? (
+                          <div className="lh-monologue-list">
+                            {recentMonologues.map(item => (
+                              <article key={item.id} className="lh-monologue-card">
+                                <header>
+                                  <span className="lh-badge">{MONOLOGUE_KIND_LABEL[item.kind] ?? item.kind}</span>
+                                  <time>{formatDate(item.created_at)}</time>
+                                </header>
+                                <p>「{item.thought}」</p>
+                                {onAskAbout && (
+                                  <button
+                                    type="button"
+                                    className="lh-inline-link"
+                                    onClick={() => askElaina(`你刚才心里在想：「${item.thought.slice(0, 60)}」，怎么突然想到这个啦？`)}
+                                  >
+                                    聊聊这个念头 →
+                                  </button>
+                                )}
+                              </article>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="lh-empty-inline">
+                            她此刻正安静陪伴着你，等相处久一些，心底泛起的碎碎念会自动收进这里。
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="lh-quick-stats">
+                        <button type="button" onClick={() => navigate("memory")}>
+                          <strong className="lh-stat-numeral">{activeMemories.length + liveSources.length}</strong>
+                          <span>铭记的记忆 →</span>
+                        </button>
+                        <button type="button" onClick={() => navigate("journey")}>
+                          <strong className="lh-stat-numeral">{storyFeed.length}</strong>
+                          <span>日记与见闻 →</span>
+                        </button>
+                        <button type="button" onClick={() => navigate("collection")}>
+                          <strong className="lh-stat-numeral">{finishedDrawings.length}</strong>
+                          <span>珍藏插画 →</span>
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
+                  {/* ========== CHAPTER II: MEMORIES (MEMORA AUTO-SURFACED) ========== */}
+                  {chapter === "memory" && (
+                    <section className="lh-memory-view">
+                      <div className="lh-toolbar">
+                        <input
+                          aria-label="搜索记忆"
+                          placeholder="搜索她记住的事、关键词或约定…"
+                          value={searchQuery}
+                          onChange={e => setSearchQuery(e.target.value)}
+                        />
+                        <button type="button" className="lh-primary" disabled={busy} onClick={() => beginEdit(emptyDraft("memory"))}>
+                          ＋ 记一笔
+                        </button>
+                      </div>
+
+                      <div className="lh-pill-row" role="tablist" aria-label="记忆分类">
+                        {(
+                          [
+                            ["all", "全部"],
+                            ["user", "关于你"],
+                            ["shared", "共同经历"],
+                            ["promise", "重要约定"],
+                            ["starred", "已星标"],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`lh-chip ${memoryFilter === id ? "is-active" : ""}`}
+                            onClick={() => setMemoryFilter(id)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {scopedEditor && scopedEditor.draft.kind === "memory" && (
+                        <EntryEditorForm
+                          editor={scopedEditor}
+                          docRevision={doc?.revision ?? 0}
+                          busy={busy}
+                          onChange={draft => setEditor({ ...scopedEditor, draft })}
+                          onSyncRevision={() => doc && setEditor({ ...scopedEditor, revision: doc.revision })}
+                          onCancel={() => setEditor(null)}
+                          onSave={() =>
+                            void run(async () => {
+                              const next = await editHandbook(scopedEditor.character, scopedEditor.revision, scopedEditor.draft);
+                              setSnapshot(next);
+                              setEditor(null);
+                            })
+                          }
+                        />
+                      )}
+
+                      {snapshot.source_error && (
+                        <p className="lh-error" role="alert">
+                          记忆库读取受限：{snapshot.source_error}
+                        </p>
+                      )}
+
+                      <div className="lh-memory-grid">
+                        {memoryFeed.map(item => (
+                          <article
+                            key={item.id}
+                            className={`lh-memory-card ${item.kind === "curated" ? "is-starred" : ""}`}
+                          >
+                            <header>
+                              <span className="lh-badge">
+                                {item.kind === "curated" ? "✦ 星标 · " : ""}
+                                {GROUPS[item.group] ?? "记忆"}
+                              </span>
+                              <time>{formatDate(item.at)}</time>
+                            </header>
+                            <h4>{item.title}</h4>
+                            {item.body && item.body !== item.title && <p>{item.body}</p>}
+                            <footer>
+                              {item.kind === "memora" ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void starSource(item.source)}
+                                >
+                                  ✦ 星标收藏
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy || item.entry.locked}
+                                    onClick={() => beginEdit(entryDraft(item.entry))}
+                                  >
+                                    修订
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void setFlag(item.entry, "locked", !item.entry.locked)}
+                                  >
+                                    {item.entry.locked ? "解锁" : "锁定"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy || item.entry.locked}
+                                    onClick={() => void setFlag(item.entry, "archived", true)}
+                                  >
+                                    收起
+                                  </button>
+                                </>
+                              )}
+                              {onAskAbout && (
+                                <button
+                                  type="button"
+                                  className="lh-inline-link"
+                                  onClick={() =>
+                                    askElaina(`你还记得这件事吗：「${(item.body || item.title).slice(0, 72)}」？`)
+                                  }
+                                >
+                                  聊聊 →
+                                </button>
+                              )}
+                            </footer>
+                          </article>
+                        ))}
+                        {memoryFeed.length === 0 && (
+                          <div className="lh-empty">
+                            {searchQuery
+                              ? "手记里还没有找到匹配的片段。"
+                              : "多和伊蕾娜聊聊天，她记住的关于你的细节与共同经历会自动浮现在这里。"}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* ========== CHAPTER III: DIARIES, GROWTH & JOURNEYS ========== */}
+                  {chapter === "journey" && (
+                    <section className="lh-story-view">
+                      {growthMarkers.length > 0 && (
+                        <div className="lh-growth-strip">
+                          <span className="lh-section-en">GROWTH MARKERS · 成长印记</span>
+                          <div className="lh-growth-tags">
+                            {growthMarkers.slice(0, 8).map(marker => (
+                              <span key={marker.id} className="lh-growth-pill" title={formatDate(marker.created_at)}>
+                                ✦ {marker.text}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {storyFeed.length === 0 ? (
+                        <div className="lh-empty">
+                          随着日复一日的陪伴，伊蕾娜写下的日记与旅途见闻会按时间顺序装订在这里。
+                        </div>
+                      ) : (
+                        <div className="lh-pages">
+                          <ol className="lh-timeline" aria-label="日记与见闻时间线">
+                            {storyFeed.map(item => (
+                              <li key={item.key}>
+                                <button
+                                  type="button"
+                                  className={activeStory?.key === item.key ? "is-selected" : ""}
+                                  onClick={() => {
+                                    if (item.kind === "journey") openJourneyItem(item.journey);
+                                    else setSelectedStoryKey(item.key);
+                                  }}
+                                >
+                                  <small>
+                                    {item.kind === "diary" ? "魔女日记" : item.journey.scene_label} · {formatDate(item.at)}
+                                  </small>
+                                  <strong>{item.title}</strong>
+                                  {item.kind === "journey" && item.unread && (
+                                    <span className="lh-seal" aria-label="未读">
+                                      <Glyph name="seal" />
+                                    </span>
+                                  )}
+                                </button>
+                              </li>
+                            ))}
+                          </ol>
+
+                          <div className="lh-detail">
+                            {activeStory?.kind === "journey" ? (
+                              <article className="lh-journey">
+                                <small className="lh-eyebrow">
+                                  {activeStory.journey.scene_label} ·{" "}
+                                  {formatAway(activeStory.journey.last_observed_at, activeStory.journey.resumed_at)}
+                                </small>
+                                <h2>
+                                  {formatDate(activeStory.journey.last_observed_at)} —{" "}
+                                  {formatDate(activeStory.journey.resumed_at)}
+                                </h2>
+                                {activeStory.journey.endpoint && (
+                                  <p className="lh-muted">
+                                    归来时 · {lifeMoodLabel(activeStory.journey.endpoint.mood)} ·{" "}
+                                    {lifeEnergyLabel(activeStory.journey.endpoint.energy_label)} ·{" "}
+                                    {lifeActivityLabel(activeStory.journey.endpoint.activity)}
+                                  </p>
+                                )}
+                                <p className="lh-body">{activeStory.journey.premise}</p>
+                                <ol className="lh-beats">
+                                  {journeyScenes(activeStory.journey)
+                                    .slice(1, -1)
+                                    .map(scene => (
+                                      <li key={scene.label}>
+                                        <span>{scene.label}</span>
+                                        <p>{scene.text}</p>
+                                      </li>
+                                    ))}
+                                </ol>
+                                <blockquote className="lh-lingering">
+                                  「{activeStory.journey.lingering_thought}」
+                                </blockquote>
+                                {onAskAbout && (
+                                  <button
+                                    type="button"
+                                    className="lh-primary"
+                                    onClick={() =>
+                                      askElaina(
+                                        `我想听你聊聊手记里的这一段见闻：「${activeStory.journey.premise.slice(0, 80)}」`,
+                                      )
+                                    }
+                                  >
+                                    和伊蕾娜聊聊这一篇
+                                  </button>
+                                )}
+                              </article>
+                            ) : activeStory?.kind === "diary" ? (
+                              <article className="lh-journey">
+                                <small className="lh-eyebrow">ELAINA DIARY · {formatDate(activeStory.at)}</small>
+                                <h2>{activeStory.title}</h2>
+                                <p className="lh-body">{activeStory.body || "（这一页只留下一缕淡淡的墨香。）"}</p>
+                                {onAskAbout && activeStory.body && (
+                                  <button
+                                    type="button"
+                                    className="lh-primary"
+                                    onClick={() =>
+                                      askElaina(`我翻到了你写的那篇日记「${activeStory.title}」，能多和我说说吗？`)
+                                    }
+                                  >
+                                    和伊蕾娜聊聊这篇日记
+                                  </button>
+                                )}
+                              </article>
+                            ) : null}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {/* ========== CHAPTER IV: GALLERY, SATCHEL & WORLD NOTES ========== */}
+                  {chapter === "collection" && (
+                    <section className="lh-collection-view">
+                      <div className="lh-section-block">
+                        <div className="lh-section-heading">
+                          <h3>旅途画册</h3>
+                          <span className="lh-section-en">ILLUSTRATIONS · {finishedDrawings.length}</span>
+                        </div>
+                        {finishedDrawings.length > 0 ? (
+                          <div className="lh-gallery-grid">
+                            {finishedDrawings.map(job => (
+                              <GalleryCard key={job.request_id} job={job} />
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="lh-empty-inline">
+                            {snapshot.image_model
+                              ? "在下方任意藏品或注记中点击「为这一页配图」，画作会收集进这里的画册。"
+                              : "在设置的「魔力回路」中配置图像模型后，可以为手记片段绘制专属插画。"}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="lh-section-block">
+                        <div className="lh-section-heading">
+                          <h3>随身行囊与世界注记</h3>
+                          <div className="lh-actions">
+                            {archivedCollectionCount > 0 && (
+                              <button
+                                type="button"
+                                className="lh-pill-btn"
+                                onClick={() => {
+                                  setShowArchived(v => !v);
+                                  setSelectedEntryId(null);
+                                }}
+                              >
+                                {showArchived ? "返回常规" : `已收起 (${archivedCollectionCount})`}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="lh-primary"
+                              disabled={busy}
+                              onClick={() => beginEdit(emptyDraft("item"))}
+                            >
+                              ＋ 新增藏品
+                            </button>
+                          </div>
+                        </div>
+
+                        {scopedEditor && scopedEditor.draft.kind !== "memory" && (
+                          <EntryEditorForm
+                            editor={scopedEditor}
+                            docRevision={doc?.revision ?? 0}
+                            busy={busy}
+                            allowKindSwitch
+                            onChange={draft => setEditor({ ...scopedEditor, draft })}
+                            onSyncRevision={() => doc && setEditor({ ...scopedEditor, revision: doc.revision })}
+                            onCancel={() => setEditor(null)}
+                            onSave={() =>
+                              void run(async () => {
+                                const next = await editHandbook(
+                                  scopedEditor.character,
+                                  scopedEditor.revision,
+                                  scopedEditor.draft,
+                                );
+                                setSnapshot(next);
+                                setEditor(null);
+                              })
+                            }
+                          />
+                        )}
+
+                        <div className="lh-pages">
+                          <div className="lh-list">
+                            {collectionEntries.map(entry => (
+                              <button
+                                key={entry.id}
+                                type="button"
+                                className={selectedEntry?.id === entry.id ? "is-selected" : ""}
+                                onClick={() => {
+                                  setSelectedEntryId(entry.id);
+                                  setImagePrompt(null);
+                                  setImageRequest(null);
+                                }}
+                              >
+                                <small>
+                                  {KINDS[entry.kind]}
+                                  {entry.locked ? " · 已锁定" : ""}
+                                </small>
+                                <strong>
+                                  {entry.title}
+                                  {entry.kind === "item" && <em>×{entry.quantity}</em>}
+                                </strong>
+                                <p>{entry.body || "点击查看详情或配图"}</p>
+                              </button>
+                            ))}
+                            {collectionEntries.length === 0 && (
+                              <div className="lh-empty">
+                                还没有记入行囊物品或世界注记，可点击右上角「＋ 新增藏品」留下一件旅途纪念。
+                              </div>
+                            )}
+                          </div>
+
+                          {selectedEntry && ["item", "setting", "place"].includes(selectedEntry.kind) && (
+                            <div className="lh-detail">
+                              <article>
+                                <small className="lh-eyebrow">
+                                  {KINDS[selectedEntry.kind]} · {formatDate(selectedEntry.updated_at)}
+                                </small>
+                                <h2>{selectedEntry.title}</h2>
+                                <p className="lh-body">{selectedEntry.body || "还没有补充描述。"}</p>
+                                <div className="lh-actions lh-entry-actions">
+                                  <button
+                                    type="button"
+                                    disabled={busy || selectedEntry.locked || selectedEntry.archived}
+                                    onClick={() => beginEdit(entryDraft(selectedEntry))}
+                                  >
+                                    修订
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void setFlag(selectedEntry, "locked", !selectedEntry.locked)}
+                                  >
+                                    {selectedEntry.locked ? "解锁" : "锁定"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy || selectedEntry.locked}
+                                    onClick={() => void setFlag(selectedEntry, "archived", !selectedEntry.archived)}
+                                  >
+                                    {selectedEntry.archived ? "恢复" : "收起"}
+                                  </button>
+                                </div>
+
+                                <section className="lh-illustration">
+                                  <div className="lh-section-heading">
+                                    <h3>为这一页配图</h3>
+                                    <span className="lh-section-en">ILLUSTRATE</span>
+                                  </div>
+                                  {imagePrompt === null ? (
+                                    <button
+                                      type="button"
+                                      disabled={busy || pendingDrawing || selectedEntry.archived || !snapshot.image_model}
+                                      onClick={() => {
+                                        setImageRequest(null);
+                                        setImagePrompt(
+                                          `为「${selectedEntry.title}」绘制一幅安静的手记插图。\n${selectedEntry.body}\n风格：灰银与琉璃蓝水彩绘本质感，细腻柔和，不要文字。`,
+                                        );
+                                      }}
+                                    >
+                                      {snapshot.image_model ? "准备绘制插图" : "需先在魔力回路配置图像模型"}
+                                    </button>
+                                  ) : (
+                                    <div className="lh-illustrate-box">
+                                      <textarea
+                                        rows={4}
+                                        maxLength={12000}
+                                        value={imagePrompt}
+                                        onChange={e => {
+                                          setImageRequest(null);
+                                          setImagePrompt(e.target.value);
+                                        }}
+                                      />
+                                      <div className="lh-actions">
+                                        <button
+                                          type="button"
+                                          className="lh-primary"
+                                          disabled={busy || pendingDrawing || !imagePrompt.trim()}
+                                          onClick={() =>
+                                            void run(async () => {
+                                              if (!doc) return;
+                                              const reqId = imageRequest ?? newClientProtocolId("handbook_image");
+                                              setImageRequest(reqId);
+                                              await illustrateHandbook(doc.character_id, selectedEntry.id, imagePrompt, reqId);
+                                              setImagePrompt(null);
+                                              setImageRequest(null);
+                                              await refresh();
+                                            })
+                                          }
+                                        >
+                                          生成并收进画册
+                                        </button>
+                                        <button type="button" onClick={() => setImagePrompt(null)}>
+                                          取消
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                  {selectedDrawings.map(job => (
+                                    <GalleryCard key={job.request_id} job={job} />
+                                  ))}
+                                </section>
+                              </article>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          <footer className="lh-footer">
+            <span className="lh-footer-motto">✦ 灰之魔女所经之处，皆留星迹</span>
+            <span className="lh-footer-status">
+              {pendingDrawing
+                ? "插画绘制中…"
+                : unreadJourneys.length > 0
+                  ? `${unreadJourneys.length} 篇见闻待阅`
+                  : "LUMOS CHRONICLE"}
+            </span>
+          </footer>
         </div>
-        <footer className="lh-footer"><span>✦ 留下的，都有来处</span><span>{pending ? "插图正在绘制 · 可以合上手记" : unreadJourneys ? `${unreadJourneys} 页旅途未读` : "Lumos"}</span></footer>
-      </div>
-      {!narrow && <>
-        {(["n", "e", "s", "w", "se", "sw"] as const).map(mode => <div key={mode} className={`lh-resize lh-resize-${mode}`} aria-hidden="true" {...dragHandlers(mode)}/>)}
-        <button type="button" className="lh-grip" aria-label="调整手记大小" title="拖动或用方向键调整大小 · 双击标题栏复位" onKeyDown={nudge} {...dragHandlers("se")}>
-          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M11 5 5 11M11 8.5 8.5 11"/></svg>
-        </button>
-      </>}
-    </InteractiveSurface>
-    {/* While a gesture is active, keep the whole window interactive so the
-        native click-through layer cannot drop the drag outside the panel. */}
-    {drag && <InteractiveSurface regionId="lumos_handbook_drag" className="lh-drag-shield" style={{ cursor: cursors[drag.mode] }} aria-hidden="true"/>}
-  </>, document.body);
+
+        {!narrow && (
+          <>
+            {(["n", "e", "s", "w", "se", "sw"] as const).map(mode => (
+              <div key={mode} className={`lh-resize lh-resize-${mode}`} aria-hidden="true" {...dragHandlers(mode)} />
+            ))}
+            <button
+              type="button"
+              className="lh-grip"
+              aria-label="调整手记大小"
+              title="拖动或用方向键调整大小 · 双击标题栏复位"
+              onKeyDown={nudge}
+              {...dragHandlers("se")}
+            >
+              <svg viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M11 5 5 11M11 8.5 8.5 11" />
+              </svg>
+            </button>
+          </>
+        )}
+      </InteractiveSurface>
+      {drag && (
+        <InteractiveSurface
+          regionId="lumos_handbook_drag"
+          className="lh-drag-shield"
+          style={{ cursor: CURSORS[drag.mode] }}
+          aria-hidden="true"
+        />
+      )}
+    </>,
+    document.body,
+  );
 }
 
-function Drawing({ job }: { job: DrawingJob }) {
+function EntryEditorForm({
+  editor,
+  docRevision,
+  busy,
+  allowKindSwitch = false,
+  onChange,
+  onSyncRevision,
+  onCancel,
+  onSave,
+}: {
+  editor: { draft: HandbookDraft; revision: number; character: string };
+  docRevision: number;
+  busy: boolean;
+  allowKindSwitch?: boolean;
+  onChange: (draft: HandbookDraft) => void;
+  onSyncRevision: () => void;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  const { draft } = editor;
+  return (
+    <form
+      className="lh-editor-card"
+      onSubmit={event => {
+        event.preventDefault();
+        onSave();
+      }}
+    >
+      <h3>{draft.id ? "修订这一页" : "写下新的一笔"}</h3>
+      {allowKindSwitch && (
+        <label>
+          类型
+          <select
+            value={draft.kind}
+            onChange={e => onChange({ ...draft, kind: e.target.value as EntryKind })}
+          >
+            <option value="item">随身行囊</option>
+            <option value="place">旅途地点</option>
+            <option value="setting">世界注记</option>
+          </select>
+        </label>
+      )}
+      {draft.kind === "memory" && (
+        <label>
+          分类
+          <select
+            value={draft.group}
+            onChange={e => onChange({ ...draft, group: e.target.value })}
+          >
+            {Object.entries(GROUPS).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label>
+        标题
+        <input
+          required
+          maxLength={80}
+          placeholder="写一句简短的标题…"
+          value={draft.title}
+          onChange={e => onChange({ ...draft, title: e.target.value })}
+        />
+      </label>
+      <label>
+        内容
+        <textarea
+          rows={4}
+          maxLength={6000}
+          placeholder="记录值得留下的细节…"
+          value={draft.body}
+          onChange={e => onChange({ ...draft, body: e.target.value })}
+        />
+      </label>
+      {draft.kind === "item" && (
+        <label>
+          数量
+          <input
+            type="number"
+            min={0}
+            max={9999}
+            required
+            value={draft.quantity}
+            onChange={e => onChange({ ...draft, quantity: Number(e.target.value) })}
+          />
+        </label>
+      )}
+      {editor.revision !== docRevision && (
+        <p className="lh-muted">
+          手记刚刚同步过，
+          <button type="button" className="lh-inline-link" onClick={onSyncRevision}>
+            以最新版本保存
+          </button>
+          。
+        </p>
+      )}
+      <div className="lh-actions">
+        <button type="submit" className="lh-primary" disabled={busy || editor.revision !== docRevision}>
+          {busy ? "留存中…" : "收进手记"}
+        </button>
+        <button type="button" onClick={onCancel}>
+          取消
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function GalleryCard({ job }: { job: DrawingJob }) {
   const [broken, setBroken] = useState(false);
-  return <figure className="lh-drawing">
-    {job.status === "finished" && job.drawing && !broken ? <img src={convertFileSrc(job.drawing.image_path)} alt="此条目的生成插图" loading="lazy" onError={() => setBroken(true)}/> : <p role="status">{job.status === "running" ? "正在绘制，可以继续翻阅…" : broken ? "图片文件暂时无法读取，生成记录仍然保留。" : job.error ?? "未能完成这幅画。"}</p>}
-    <figcaption>{date(job.created_at)} · {job.model} · {job.status === "finished" ? "生成插图" : job.status === "running" ? "绘制中" : "未完成"}</figcaption>
-    <details><summary>绘图记录</summary><p>{job.prompt}</p>{job.drawing && <small>{job.drawing.image_path}</small>}</details>
-  </figure>;
+  return (
+    <figure className="lh-drawing">
+      {job.status === "finished" && job.drawing && !broken ? (
+        <img src={convertFileSrc(job.drawing.image_path)} alt="旅途手记插图" loading="lazy" onError={() => setBroken(true)} />
+      ) : (
+        <p role="status">
+          {job.status === "running"
+            ? "插画正在落笔中…"
+            : broken
+              ? "图片文件暂时无法读取。"
+              : job.error ?? "这幅画未能完成。"}
+        </p>
+      )}
+      <figcaption>
+        {formatDate(job.created_at)} · {job.model}
+      </figcaption>
+    </figure>
+  );
 }

@@ -82,8 +82,8 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
       {/* Clean header: speaker name + compact non-overlapping controls */}
       <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 border-b border-[#273550]/10 pb-1.5 font-sans">
         <div className="flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#3B6CC4]" />
-          <span className="text-[12px] font-medium tracking-wide text-[#425068]">伊蕾娜</span>
+          <span className="text-[11px] leading-none text-[#3B6CC4]">✦</span>
+          <span style={{ fontFamily: "var(--font-display)" }} className="text-[13px] tracking-[0.08em] text-[#263652]">伊蕾娜</span>
           {actionLabel && (
             <span className="rounded-full bg-[#3B6CC4]/13 px-2 py-0.5 text-[10.5px] font-medium text-[#2A539E]">
               {actionLabel}

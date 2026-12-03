@@ -1274,3 +1274,91 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: awaiting live visual confirmation after restarting `Startup/elaina-tauri-debug.exe`.
 Commit: `fix(phase-6.14): recalibrate anime mouth palette, dainty scale, eye-roll alignment, and kuchi-paku cadence`
+
+---
+
+## Phase 6.15 Record: Redesign Elaina's Chronicle Handbook (Light Ash-Silver Grimoire), Remove Intrusive Desktop Card, And Add 4-Tier Open-Source Fantasy Typography
+
+Scope:
+- **Eliminate desktop clutter**: Remove the shoulder-pinned `OfflineJourneyCard` floating reminder from `App.tsx` so offline journey summaries no longer intrude over the user's desktop; surface unread status strictly via a subtle Ruri-iro indicator dot on the top `✦ 手记` button in `HeaderBadges.tsx`.
+- **4-Tier Open-Source (SIL OFL 1.1) Chuunibyou / Grimoire Typography (`Data/Fonts/`, `App.tsx`, `index.css`)**:
+  - Add three official SIL OFL 1.1 open-source fonts alongside `LXGWWenKai-Regular.ttf` in `Data/Fonts/` and load all four at runtime via `FontFace` with zero executable bloat:
+    - `CinzelDecorative-Bold.ttf` (`--font-grimoire`): engraved classical fantasy lettering for Latin grimoire eyebrows, Roman chapter numerals (`I · II · III · IV`), and bond numerals.
+    - `ZCOOLXiaoWei-Regular.ttf` (`--font-serif`): refined light-novel/grimoire Chinese display typeface for panel titles, chapter headings, and speech headers.
+    - `MaShanZheng-Regular.ttf` (`--font-calligraphy`): expressive brush calligraphy for chuunibyou witch epigraphs, monologue pull-quotes, and wax-seal stamps.
+    - `LXGWWenKai-Regular.ttf` (`--font-sans`): clean readable body prose.
+- **Redesign `LumosHandbook` into a 100% Opaque Light Ash-Silver + Ruri-iro Living Chronicle (`lumosHandbook.ts`, `LumosHandbook.tsx`, `LumosHandbook.css`)**:
+  - Replace the 6-tab dark developer CRUD admin layout with 4 auto-populated, Elaina-centered chapters:
+    1. **`I · 此刻` (`now`)**: Live bond/mood/activity/energy/desire hero banner + real-time **Inner Monologue stream (`internal_monologue`)** + **Self-Reflection (`life_narrative.reflection_summary`)**.
+    2. **`II · 记忆` (`memory`)**: Directly surfaces real Memora facts & shared experiences (`sources`) alongside curated/pinned memories with category filters (`全部 / 关于你 / 共同经历 / 约定 / 已星标`), one-click star curation, quick-add note, and `"聊聊这件事"` prompt handoff.
+    3. **`III · 见闻` (`journey`)**: Unified chronicle combining Elaina's **Diaries (`life_narrative.diaries`)**, **Growth Markers (`life_narrative.growth_markers`)**, and **Offline Journeys (`document.journeys`)**, with one-click `"全部标为已读"` and `"和伊蕾娜聊聊这一篇"`.
+    4. **`IV · 藏品` (`collection`)**: Visual **Illustration Gallery (`document.drawings`)** + compact **Satchel & World Notes (`item` / `setting` / `place`)** with inline creation, lock/edit, and illustration generation.
+  - 100% opaque light Ashen-Silver paper (`#F2F5FA` / `#E6ECF5`) + Ruri-iro (`#3B6CC4` / `#2854A3`) + crisp dark slate ink (`#172033`), matching Surface A speech bubbles with zero desktop bleed-through.
+
+Affected surfaces:
+- `Data/Fonts/{CinzelDecorative-Bold.ttf,ZCOOLXiaoWei-Regular.ttf,MaShanZheng-Regular.ttf}`
+- `elaina-rs/Web/src/App.tsx`
+- `elaina-rs/Web/src/index.css`
+- `elaina-rs/Web/src/Service/lumosHandbook.ts`
+- `elaina-rs/Web/src/Service/useCompanionStageBinding.ts`
+- `elaina-rs/Web/src/UI/HeaderBadges.tsx`
+- `elaina-rs/Web/src/UI/HeaderBadges.css`
+- `elaina-rs/Web/src/UI/CompanionStage.tsx`
+- `elaina-rs/Web/src/UI/SpeechBubble.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.css`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- All 4 runtime fonts resolve dynamically from `commandBus.getFontPath()`'s directory using forward/backslash-safe regex and `convertFileSrc`; all backend data uses existing `settings_read` scopes (`lumos_handbook`, `internal_monologue`, `life_narrative`).
+
+Implementation steps:
+1. Load all 4 SIL OFL fonts in `App.tsx` and define `--font-grimoire`, `--font-serif`, `--font-calligraphy`, and `--font-sans` in `index.css` (and apply subtle display styling to `SpeechBubble.tsx` and `HeaderBadges.css`).
+2. Remove desktop `OfflineJourneyCard` render in `App.tsx`, pass `unreadJourneyCount` + `onAskAboutJournal` into `CompanionStage` -> `HeaderBadges` & `LumosHandbook`.
+3. Add `readInternalMonologue` and `readLifeNarrative` helpers to `Service/lumosHandbook.ts`.
+4. Rebuild `LumosHandbook.tsx` and `LumosHandbook.css` into the 100% opaque Light Ash-Silver + Ruri-iro 4-chapter Grimoire Chronicle.
+5. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+6. Update Phase 6.15 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of the redesigned Grimoire panel and new fantasy typography.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- `OfflineJourneyCard.tsx` and `offlineJourney.ts` remain in source (preserving `check:lumos` startup selection test and allowing future opt-in re-enabling if desired); all existing `handbook_*` storage schemas remain 100% compatible.
+
+### Phase 6.15 Results
+
+Changed:
+- **Removed intrusive desktop card**: Removed the shoulder-pinned `OfflineJourneyCard` render from `Web/src/App.tsx`; replaced it with a subtle Ruri-iro unread dot on the top-bar `✦ 手记` button (`HeaderBadges.tsx`, `HeaderBadges.css`, `CompanionStage.tsx`).
+- **Added 4-tier open-source (SIL OFL 1.1) Grimoire typography**:
+  - Added `Data/Fonts/CinzelDecorative-Bold.ttf` (`62 KB`), `Data/Fonts/ZCOOLXiaoWei-Regular.ttf` (`6.3 MB`), and `Data/Fonts/MaShanZheng-Regular.ttf` (`5.9 MB`) alongside `LXGWWenKai-Regular.ttf`.
+  - Loaded all 4 fonts in parallel at runtime in `Web/src/App.tsx` via `FontFace` (zero executable bloat, binary size stayed `54.8 MB`) and wired `--font-display`, `--font-grimoire`, `--font-calligraphy`, and `--font-sans` in `Web/src/index.css`, `SpeechBubble.tsx`, `HeaderBadges.css`, and `LumosHandbook.css`.
+- **Rebuilt `LumosHandbook` as a 100% opaque Light Ash-Silver + Ruri-iro 4-Chapter Elaina Chronicle** (`Web/src/Service/lumosHandbook.ts`, `Web/src/UI/LumosHandbook.tsx`, `Web/src/UI/LumosHandbook.css`):
+  - **`I · 此刻`**: Live bond tier/mood/activity/energy banner + `internal_monologue` real-time inner thoughts stream + `life_narrative.reflection_summary` calligraphy quote.
+  - **`II · 记忆`**: Directly auto-surfaces live Memora user facts & shared experiences (`sources`) alongside curated starred memories with category chips (`全部 / 关于你 / 共同经历 / 重要约定 / 已星标`), one-click `✦ 星标收藏`, quick-add note, and `聊聊 →`.
+  - **`III · 见闻`**: Unified chronological book merging Elaina's diaries (`life_narrative.diaries`), growth markers (`life_narrative.growth_markers`), and offline journey pages (`document.journeys`), with one-click `全部标为已读` and `和伊蕾娜聊聊这一篇`.
+  - **`IV · 藏品`**: Visual illustration gallery (`document.drawings`) + compact satchel/world notes (`item` / `setting` / `place`) with inline creation and per-entry illustration generation.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live visual feel of the 4-tier fantasy fonts and Light Ash-Silver Grimoire Chronicle awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`C01479B845323394986DF0A3F933C35CE39E8C26534917D8F376DCA0D59F93FA`).
+
+Problems encountered: none.
+Remaining risks/follow-up: awaiting live visual confirmation in `Startup/elaina-tauri-debug.exe`; if any chapter layout, font sizing, or calligraphy weight needs adjustment, CSS tokens are centralized in `index.css` and `LumosHandbook.css`.
+Commit: `feat(phase-6.15): redesign Elaina Grimoire Handbook, remove desktop journey card, and add 4-tier SIL OFL fantasy fonts`
