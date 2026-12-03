@@ -15,6 +15,15 @@ impl super::super::AppRuntime {
         // Idempotent backfill: a story organized before this build, or while
         // the handbook store was unavailable, is archived on the next read.
         self.archive_offline_journey_for(&character);
+        // Ensure Elaina's canonical travel belongings are seeded once if her satchel is empty.
+        if character.eq_ignore_ascii_case("elaina") {
+            let _ = self.handbook.update(&character, |doc| {
+                if doc.ensure_elaina_canon_belongings() {
+                    doc.revision += 1;
+                }
+                Ok(())
+            });
+        }
         // Copy only the newest 100 changes; the full history is unbounded.
         let (document, total_changes, curated) = self.handbook.with(&character, |doc| {
             Ok((

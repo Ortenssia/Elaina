@@ -310,6 +310,150 @@ impl Handbook {
                 "quantity":e.data.quantity,"locked":e.locked,"updated_at":e.updated_at
             })).collect::<Vec<_>>()})
     }
+
+    /// Idempotently seeds Elaina's canonical travel belongings once when her
+    /// satchel has never been seeded and currently has no item records.
+    pub fn ensure_elaina_canon_belongings(&mut self) -> bool {
+        if !self.character_id.eq_ignore_ascii_case("elaina") {
+            return false;
+        }
+        let has_any_item_or_seed = self.entries.iter().any(|entry| {
+            entry.data.kind == EntryKind::Item
+                || entry
+                    .data
+                    .source_ref
+                    .as_deref()
+                    .is_some_and(|src| src.starts_with("canon:elaina:"))
+        });
+        if has_any_item_or_seed {
+            return false;
+        }
+        let defaults: [(&str, &str, &str, u32); 4] = [
+            (
+                "canon:elaina:brooch",
+                "星徽魔女胸针",
+                "成为正式魔女的证明，别在灰之魔女长袍胸前的精致星形胸针。",
+                1,
+            ),
+            (
+                "canon:elaina:nikes_adventures",
+                "《妮可的冒险谭》",
+                "陪伴旅途启程的冒险故事集，书页间夹着写满旅途批注的细长书签。",
+                1,
+            ),
+            (
+                "canon:elaina:broom_and_wand",
+                "飞天扫帚与魔杖",
+                "随身携带的魔导旅具，穿越各国风霜与云海的可靠搭档。",
+                1,
+            ),
+            (
+                "canon:elaina:travel_pouch",
+                "旅人钱袋与羽毛笔",
+                "叮当作响的各国银币钱袋，以及随时记下见闻的便携墨水瓶与羽毛笔。",
+                1,
+            ),
+        ];
+        let mut added = false;
+        for (source_ref, title, body, quantity) in defaults {
+            let draft = EntryDraft {
+                id: String::new(),
+                kind: EntryKind::Item,
+                title: title.into(),
+                body: body.into(),
+                group: String::new(),
+                quantity,
+                links: vec![],
+                source_ref: Some(source_ref.into()),
+            };
+            if self.save(draft, "canon_seed").is_ok() {
+                added = true;
+            }
+        }
+        added
+    }
+
+    /// Automatically applies durable chronicle updates (items, places, promises,
+    /// world notes) derived from conversation turns without overwriting locked entries.
+    pub fn apply_auto_updates(
+        &mut self,
+        updates: &[crate::interface::memory_types::HandbookAutoUpdate],
+    ) -> usize {
+        let mut applied = 0usize;
+        for update in updates.iter().take(4) {
+            let title = update.title.trim();
+            if title.is_empty() || title.chars().count() > 80 {
+                continue;
+            }
+            let body = update.body.trim();
+            let (kind, group) = match update.kind.trim().to_ascii_lowercase().as_str() {
+                "item" => (EntryKind::Item, String::new()),
+                "place" => (EntryKind::Place, String::new()),
+                "promise" => (EntryKind::Memory, "promise".to_string()),
+                "setting" => (EntryKind::Setting, String::new()),
+                _ => continue,
+            };
+            let title_key = title.to_lowercase();
+            let existing_idx = self.entries.iter().position(|entry| {
+                entry.data.kind == kind && entry.data.title.trim().to_lowercase() == title_key
+            });
+
+            if let Some(idx) = existing_idx {
+                let entry = &self.entries[idx];
+                if entry.locked {
+                    continue;
+                }
+                let mut next_draft = entry.data.clone();
+                if !body.is_empty() && body != next_draft.body {
+                    next_draft.body = body.chars().take(6000).collect();
+                }
+                let entry_id = entry.data.id.clone();
+                if kind == EntryKind::Item {
+                    let current_qty = next_draft.quantity as i64;
+                    let delta = update.quantity_delta as i64;
+                    let next_qty = (current_qty + delta).clamp(0, 9999) as u32;
+                    if delta < 0 && next_qty == 0 {
+                        if !entry.archived && self.flag(&entry_id, "archived", true, "auto_chronicle").is_ok() {
+                            applied += 1;
+                        }
+                        continue;
+                    }
+                    if entry.archived {
+                        let _ = self.flag(&entry_id, "archived", false, "auto_chronicle");
+                    }
+                    next_draft.quantity = next_qty.max(1);
+                } else if entry.archived {
+                    let _ = self.flag(&entry_id, "archived", false, "auto_chronicle");
+                }
+                if self.save(next_draft, "auto_chronicle").is_ok() {
+                    applied += 1;
+                }
+            } else {
+                if kind == EntryKind::Item && update.quantity_delta < 0 {
+                    continue;
+                }
+                let quantity = if kind == EntryKind::Item {
+                    update.quantity_delta.max(1).min(9999) as u32
+                } else {
+                    0
+                };
+                let draft = EntryDraft {
+                    id: String::new(),
+                    kind,
+                    title: title.into(),
+                    body: body.chars().take(6000).collect(),
+                    group,
+                    quantity,
+                    links: vec![],
+                    source_ref: Some("auto:dialogue".into()),
+                };
+                if self.save(draft, "auto_chronicle").is_ok() {
+                    applied += 1;
+                }
+            }
+        }
+        applied
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +499,81 @@ mod tests {
             ["帽子", "扫帚", "书签"]
         );
         assert_eq!(titles(&book.dialogue_context("")), ["扫帚", "帽子", "书签"]);
+    }
+
+    #[test]
+    fn canon_seed_and_auto_updates_manage_items_places_and_locked_entries() {
+        use crate::interface::memory_types::HandbookAutoUpdate;
+        let mut book = Handbook::new("elaina");
+        assert!(book.ensure_elaina_canon_belongings());
+        assert!(!book.ensure_elaina_canon_belongings(), "seed must be idempotent");
+        assert_eq!(book.entries.len(), 4);
+
+        let applied = book.apply_auto_updates(&[
+            HandbookAutoUpdate {
+                kind: "item".into(),
+                title: "抹茶马卡龙".into(),
+                body: "用户送的甜点".into(),
+                quantity_delta: 2,
+            },
+            HandbookAutoUpdate {
+                kind: "place".into(),
+                title: "港口咖啡馆".into(),
+                body: "约定一起看日落的地方".into(),
+                quantity_delta: 0,
+            },
+            HandbookAutoUpdate {
+                kind: "promise".into(),
+                title: "周末一起看海".into(),
+                body: "约好了天气放晴时出发".into(),
+                quantity_delta: 0,
+            },
+        ]);
+        assert_eq!(applied, 3);
+        let macaron = book
+            .entries
+            .iter()
+            .find(|e| e.data.title == "抹茶马卡龙")
+            .unwrap();
+        assert_eq!(macaron.data.quantity, 2);
+
+        // Consuming all units archives the item cleanly.
+        assert_eq!(
+            book.apply_auto_updates(&[HandbookAutoUpdate {
+                kind: "item".into(),
+                title: "抹茶马卡龙".into(),
+                body: "全部吃完了".into(),
+                quantity_delta: -2,
+            }]),
+            1
+        );
+        assert!(
+            book.entries
+                .iter()
+                .find(|e| e.data.title == "抹茶马卡龙")
+                .unwrap()
+                .archived
+        );
+
+        // Locked entries are never overwritten by automatic extraction.
+        let brooch_id = book
+            .entries
+            .iter()
+            .find(|e| e.data.title == "星徽魔女胸针")
+            .unwrap()
+            .data
+            .id
+            .clone();
+        book.flag(&brooch_id, "locked", true, "user").unwrap();
+        assert_eq!(
+            book.apply_auto_updates(&[HandbookAutoUpdate {
+                kind: "item".into(),
+                title: "星徽魔女胸针".into(),
+                body: "should not overwrite".into(),
+                quantity_delta: -1,
+            }]),
+            0
+        );
     }
 
     #[test]

@@ -47,12 +47,21 @@ pub struct MemoryFactUpdate {
     pub confidence: f64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandbookAutoUpdate {
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub quantity_delta: i32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MemoryDelta {
     pub intimacy_delta: f64,
     pub mood: Option<String>,
     pub facts: Vec<MemoryFactUpdate>,
     pub milestone: Option<String>,
+    pub handbook_updates: Vec<HandbookAutoUpdate>,
 }
 
 #[derive(Debug, Default)]

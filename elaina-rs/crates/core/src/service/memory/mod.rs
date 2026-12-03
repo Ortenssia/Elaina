@@ -22,7 +22,9 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::domain::memory::scheduler::WorkingMemoryBudget;
+use crate::infra::database::handbook::HandbookStore;
 use crate::infra::database::MemoryRepo;
+use crate::interface::bus::EventBus;
 use crate::infra::loader::config::{MemoryConfig, ModelRole, RuntimeConfig};
 use crate::infra::providers::client_factory::{build_client_for_provider, build_clients};
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
@@ -64,6 +66,8 @@ pub struct MemoryService {
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
     lore_cache: Arc<lore_snapshot::LoreCache>,
     consolidation_worker_started: Arc<std::sync::atomic::AtomicBool>,
+    handbook: Option<Arc<HandbookStore>>,
+    event_bus: Option<EventBus>,
 }
 
 impl MemoryService {
@@ -116,7 +120,21 @@ impl MemoryService {
             local_e5,
             lore_cache: Arc::new(lore_snapshot::LoreCache::default()),
             consolidation_worker_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            handbook: None,
+            event_bus: None,
         }
+    }
+
+    /// Attach the handbook store and event bus so post-turn consolidation can
+    /// automatically maintain Elaina's satchel items, places, promises, and notes.
+    pub fn with_handbook(
+        mut self,
+        handbook: Arc<HandbookStore>,
+        event_bus: EventBus,
+    ) -> Self {
+        self.handbook = Some(handbook);
+        self.event_bus = Some(event_bus);
+        self
     }
 
     fn current_config(&self) -> RuntimeConfig {

@@ -1362,3 +1362,86 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: awaiting live visual confirmation in `Startup/elaina-tauri-debug.exe`; if any chapter layout, font sizing, or calligraphy weight needs adjustment, CSS tokens are centralized in `index.css` and `LumosHandbook.css`.
 Commit: `feat(phase-6.15): redesign Elaina Grimoire Handbook, remove desktop journey card, and add 4-tier SIL OFL fantasy fonts`
+
+---
+
+## Phase 6.16 Record: Automatic Chronicle & Satchel Item Maintenance + Centered Spacious Open-Book Grimoire Spread
+
+Scope:
+- Address direct user feedback on the handbook UX & maintenance model:
+  1. **Automatic maintenance (including satchel items, places, promises & world notes)**:
+     - Extend the background post-turn memory consolidation pipeline (`interface/memory_types.rs`, `service/memory/consolidator.rs`, `service/memory/consolidation_worker.rs`, `service/memory/mod.rs`, `infra/loader/bootstrap.rs`) to extract optional `handbook_updates` (`item` with `quantity_delta`, `place`, `promise`, `setting`) in the same background LLM pass at zero extra API cost.
+     - Add `Handbook::apply_auto_updates(...)` and `Handbook::ensure_elaina_canon_belongings()` in `domain/handbook.rs` (wired in `runtime/settings/handbook.rs` and `consolidation_worker.rs`) so Elaina starts with her authentic canonical belongings (`魔女胸针`, `《妮可的冒险谭》`, `旅途魔杖与飞天扫帚`, `旅人钱袋与记事羽毛笔`) and automatically adds, updates, or depletes items, places, promises, and notes as conversations unfold (respecting any `locked` entries and emitting `handbook_auto_updated`).
+  2. **Centered Spacious Open-Book Grimoire Layout (`Web/src/UI/LumosHandbook.tsx`, `Web/src/UI/LumosHandbook.css`)**:
+     - Replace the cramped `540px` corner sidebar with a **centered, spacious open-book spread** (`860×640` default) over a soft dismissible veil, featuring a dedicated left Grimoire spine (`188px`) with bond crest + 4 chapters (`I · 此刻`, `II · 记忆`, `III · 行囊与画册`, `IV · 日记与见闻`) and an airy, single-scroll right reading page.
+     - Remove manual CRUD forms and admin buttons (`＋ 记一笔`, `＋ 新增藏品`, `修订`, `锁定`, `收起`, `已收起`) from the primary reading view; replace them with clean editorial cards, 2-column satchel/memory grids, subtle `✦ 对话后自动记录` status indicator, and natural reader actions (`聊聊` / `绘制插图` / `全部标为已读`).
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/interface/memory_types.rs`
+- `elaina-rs/crates/core/src/domain/handbook.rs`
+- `elaina-rs/crates/core/src/service/memory/consolidator.rs`
+- `elaina-rs/crates/core/src/service/memory/consolidation_worker.rs`
+- `elaina-rs/crates/core/src/service/memory/mod.rs`
+- `elaina-rs/crates/core/src/infra/database/postgres_memory/consolidation.rs`
+- `elaina-rs/crates/core/src/infra/loader/bootstrap.rs`
+- `elaina-rs/crates/core/src/runtime/settings/handbook.rs`
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.css`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Uses existing `HandbookStore`, `EventBus`, and `MemoryService` abstractions; no OS-specific paths.
+
+Implementation steps:
+1. Add `HandbookAutoUpdate` to `interface/memory_types.rs` and `apply_auto_updates` / `ensure_elaina_canon_belongings` (plus unit tests) to `domain/handbook.rs`.
+2. Extend `consolidator.rs` prompt/parser and wire `HandbookStore` + `EventBus` into `MemoryService` / `consolidation_worker.rs` / `bootstrap.rs` and `runtime/settings/handbook.rs`.
+3. Redesign `LumosHandbook.tsx` and `LumosHandbook.css` into a centered, wide, zero-manual-clutter open-book Grimoire spread.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, Rust unit & integration tests (`domain::handbook`, `service::memory::consolidator`, `elaina-tauri`), and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.16 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib domain::handbook`
+- `cargo test -p elaina-core --lib service::memory::consolidator`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of the centered open-book layout, automatic satchel items, and zero manual maintenance UX.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- All existing `save_handbook_entry` / `flag_handbook_entry` / `illustrate_handbook` backend protocols remain 100% intact for backward compatibility and tests; `ensure_elaina_canon_belongings` runs idempotently only when Elaina has zero items and no prior canon seed.
+
+### Phase 6.16 Results
+
+Changed:
+- **Automatic chronicle & satchel item maintenance in Rust core**:
+  - Added `HandbookAutoUpdate` to `crates/core/src/interface/memory_types.rs` (`MemoryDelta.handbook_updates`).
+  - Extended `CONSOLIDATION_SYSTEM_PROMPT` and `parse_consolidation_data` in `crates/core/src/service/memory/consolidator.rs` to extract up to 3 durable `handbook_updates` (`item` with `quantity_delta`, `place`, `promise`, `setting`) in the existing post-turn background LLM consolidation pass at zero extra API cost.
+  - Added `Handbook::ensure_elaina_canon_belongings()` (idempotently seeding Elaina's 4 canonical satchel belongings: `星徽魔女胸针`, `《妮可的冒险谭》`, `飞天扫帚与魔杖`, `旅人钱袋与羽毛笔` when empty) and `Handbook::apply_auto_updates(...)` (deduplicating by title, updating/depleting item quantities, and never overwriting `locked` entries) in `crates/core/src/domain/handbook.rs`.
+  - Wired `HandbookStore` + `EventBus` into `MemoryService` (`crates/core/src/service/memory/{mod.rs,consolidation_worker.rs}`, `crates/core/src/infra/loader/bootstrap.rs`, `crates/core/src/runtime/settings/handbook.rs`) so post-turn item/place/promise updates persist atomically and emit `handbook_auto_updated`.
+- **Centered spacious open-book Grimoire UI (`Web/src/UI/LumosHandbook.tsx`, `Web/src/UI/LumosHandbook.css`)**:
+  - Replaced the narrow `540px` corner drawer with a **centered `880×640` open-book 2-column spread** over a soft click-to-dismiss veil (`100%` opaque Light Ash-Silver paper + Ruri-iro).
+  - Moved the bond crest, 4 chapters (`I · 此刻状态`, `II · 行囊与画册`, `III · 铭记的记忆`, `IV · 日记与见闻`), live counts, and `✦ 对话后自动记录` badge onto a dedicated `204px` left spine, leaving a single-scroll spacious right reading page with 2-column satchel/memory/monologue card grids and zero manual CRUD forms.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries with 0 known debt/settings-boundary/model-catalog/media-routing/lumos gates, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib domain::handbook`: passed (7/7, including canon seed, item quantity increment/depletion, and locked-entry protection).
+- `cargo test -p elaina-core --lib parse_consolidation_data_extracts_safe_handbook_updates`: passed (1/1).
+- `cargo test -p elaina-tauri`: passed (23/23: 21 lib + 2 bin).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live visual feel of the centered open-book spread and post-conversation automatic item/promise updates awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`499EB56D5A9827A6C7D468DD78F1293D619E392DD53D9251377F21F9FCECAA64`).
+
+Problems encountered:
+- Initial compile caught `EventBus` passed by value (already internally `Arc`) and `EventBus::emit_object` signature + `MemoryDelta` test literal in `postgres_memory/consolidation.rs`; all fixed cleanly.
+Remaining risks/follow-up: PostgreSQL-backed `consolidator` integration tests require `ELAINA_DATABASE_URL` in env and were not run against live Postgres in this pass; pure in-memory parsing and `domain::handbook` state-machine tests passed.
+Commit: `feat(phase-6.16): auto-maintain chronicle items/places/promises post-turn and redesign centered open-book Grimoire UI`

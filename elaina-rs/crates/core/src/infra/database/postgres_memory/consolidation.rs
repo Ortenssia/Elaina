@@ -235,6 +235,7 @@ mod tests {
                 confidence: 0.9,
             }],
             milestone: Some("shared tea".into()),
+            handbook_updates: vec![],
         }
     }
 

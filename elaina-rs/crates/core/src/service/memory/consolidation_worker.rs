@@ -42,9 +42,49 @@ impl MemoryService {
                             Err(AppError::Other("Memory extraction timed out".into()))
                         });
                         let repo = service.repo.clone();
+                        let handbook = service.handbook.clone();
+                        let event_bus = service.event_bus.clone();
                         let id = job.id;
                         let result = database_work(move || match result {
-                            Ok(delta) => repo.apply_memory_delta(Some(&job), &delta).map(|_| ()),
+                            Ok(delta) => {
+                                let handbook_updates = delta.handbook_updates.clone();
+                                repo.apply_memory_delta(Some(&job), &delta)?;
+                                if !handbook_updates.is_empty() {
+                                    if let Some(store) = handbook {
+                                        match store.update("elaina", |doc| {
+                                            doc.ensure_elaina_canon_belongings();
+                                            let applied = doc.apply_auto_updates(&handbook_updates);
+                                            if applied > 0 {
+                                                doc.revision += 1;
+                                            }
+                                            Ok(applied)
+                                        }) {
+                                            Ok(applied) if applied > 0 => {
+                                                if let Some(bus) = event_bus {
+                                                    bus.emit_object(
+                                                        crate::interface::ObjectEvent::new(
+                                                            crate::interface::new_protocol_id("evt_handbook"),
+                                                            "runtime.elaina",
+                                                            crate::interface::EventKind::OutputDelta,
+                                                        )
+                                                        .with_status(crate::interface::OperationStatus::Finished)
+                                                        .with_payload(serde_json::json!({
+                                                            "event": "handbook_auto_updated",
+                                                            "character_id": "elaina",
+                                                            "applied": applied,
+                                                        })),
+                                                    );
+                                                }
+                                            }
+                                            Ok(_) => {}
+                                            Err(error) => {
+                                                tracing::warn!("Could not auto-update handbook: {error}");
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            }
                             Err(error) => {
                                 tracing::warn!(
                                     job_id = id,

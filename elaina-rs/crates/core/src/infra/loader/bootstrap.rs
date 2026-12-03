@@ -139,11 +139,14 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let registry = runtime.registry.clone();
     let agent_runtime: Arc<dyn crate::interface::AgentRuntimePort> = runtime.clone();
 
-    let memory_service = Arc::new(MemoryService::new_shared(
-        repo.clone(),
-        shared_config.clone(),
-        runtime.local_embedder.clone(),
-    ));
+    let memory_service = Arc::new(
+        MemoryService::new_shared(
+            repo.clone(),
+            shared_config.clone(),
+            runtime.local_embedder.clone(),
+        )
+        .with_handbook(runtime.handbook.clone(), runtime.event_bus.clone()),
+    );
     memory_service.start_consolidation_worker();
 
     let dialogue_service = Arc::new(
