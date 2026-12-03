@@ -218,18 +218,22 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const visibleLayers = layout.layers.filter((layer) => layer.visible !== false);
     const sortedLayers = [...visibleLayers].sort((a, b) => a.z_index - b.z_index);
 
+    const finiteDepth = (value: unknown, fallback: number): number =>
+      typeof value === "number" && Number.isFinite(value) ? value : fallback;
+
     let faceDepth = 0.3568;
     let bodyDepth = 0.55;
     for (const l of visibleLayers) {
-      if (l.name.toLowerCase().includes("face") || l.name.includes("脸")) {
-        faceDepth = l.depth;
+      if ((l.name.toLowerCase().includes("face") || l.name.includes("脸")) && Number.isFinite(l.depth)) {
+        faceDepth = l.depth as number;
         break;
       }
     }
     for (const l of visibleLayers) {
-      if (l.name.toLowerCase().includes("topwear") || l.name.includes("衣")) {
-        bodyDepth = l.depth;
-        break;
+      const lower = l.name.toLowerCase().trim();
+      if ((lower === "topwear" || lower.includes("topwear") || l.name.includes("衣")) && Number.isFinite(l.depth)) {
+        bodyDepth = l.depth as number;
+        if (lower === "topwear") break;
       }
     }
 
@@ -284,7 +288,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         isLeft,
         isEye,
         isExactFace: nameLower === "face" || nameLower === "脸",
-        shiftDepth: isHair ? layer.depth : isHeadKeyword ? faceDepth : bodyDepth,
+        shiftDepth: isHair
+          ? finiteDepth(layer.depth, faceDepth)
+          : isHeadKeyword
+            ? faceDepth
+            : bodyDepth,
         opacity: Math.max(0, Math.min(1, layer.opacity ?? 1)),
         blendMode: canvasBlendMode(layer.blend_mode),
       };

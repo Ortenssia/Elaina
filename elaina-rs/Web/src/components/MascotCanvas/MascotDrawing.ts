@@ -8,7 +8,7 @@ interface Layer {
   x: number;
   y: number;
   z_index: number;
-  depth: number;
+  depth?: number;
   shift_depth?: number;
   visible?: boolean;
   opacity?: number;

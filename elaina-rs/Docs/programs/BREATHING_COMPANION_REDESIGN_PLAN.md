@@ -1820,3 +1820,62 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: 4K (`3840×2160`) splash arts & design sheets remain archived in the isolated gallery directory (`scratch/elaina_existing_12_v2/artworks/`); original `1280×1280` outfit backup remains under `scratch/backup_clothing_1280/` for instant rollback.
 Commit: `feat(phase-6.21): align sprite mouth overlay with faceRestRoll and deploy V2 2560px outfit caches`
+
+### Phase 6.22 Plan (Post-6.21 Live Fix: Missing `depth` on `topwear-behind` Vanishing All Body Layers)
+
+Goal:
+- Fix the critical live rendering regression observed immediately after Phase 6.21 (`media_1796306681864_21838e81.jpg`, where only Elaina's head & hair rendered while the entire body vanished on `私服`), prevent the same regression on `咖啡店`, and harden `MascotCanvas.tsx` so a missing/non-finite `depth` on any layout layer can never poison `shiftDepth`/`dx`/`dy` into `NaN`.
+
+Root cause verified:
+1. During the V2 `2560×2560` cache rebuild (`scratch/fix_sr12_v2.py` `ensure_collar_behind_parity`), the synthesized `topwear-behind` collar layer inserted at `z_index` before `neck` in `私服` and `咖啡店` omitted the `"depth"` field (unlike `Tool/image/psd/generate_cache.py` line 175 which writes `max(neck.depth + 0.02, topwear.depth)`).
+2. In `elaina-rs/Web/src/components/MascotCanvas.tsx` lines 229–234, the `bodyDepth` lookup matched `l.name.toLowerCase().includes("topwear")` in layer order, hitting `topwear-behind` (`z=3`) before `topwear` (`z=7`) and assigning `bodyDepth = undefined` without a `Number.isFinite` guard.
+3. Consequently, every non-head, non-hair layer received `shiftDepth = undefined`, turning `shiftX`/`shiftY`/`dx`/`dy` into `NaN` and causing Canvas 2D `ctx.drawImage` to silently drop the entire body, clothing, arms, legs, and shoes.
+
+Exact files to change:
+- `Characters/Elaina/Clothing/私服/私服_cache_v3/model_layout.json` and `Characters/Elaina/Clothing/咖啡店/咖啡店_cache_v3/model_layout.json` (plus staged V2 copies & `scratch/fix_sr12_v2.py`): restore exact `"depth": max(neck.depth + 0.02, topwear.depth)` on `topwear-behind` (`0.71411766529083254` for `私服`, `0.66705884456634523` for `咖啡店`) and verify all 12 outfits pass full layer schema parity.
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`:
+  - Guard `faceDepth`, `bodyDepth`, and `shiftDepth` with finite-number validation (`Number.isFinite`).
+  - Prefer exact `"topwear"` match over substring `"topwear"` matches (such as `"topwear-behind"`) when deriving `bodyDepth`.
+- `elaina-rs/Web/src/components/MascotCanvas/MascotDrawing.ts`: make `Layer.depth` optional (`depth?: number`) or add a pure helper for finite depth resolution if clean, keeping TypeScript strictness aligned with runtime resilience.
+
+Verification plan:
+- Schema parity audit across all 12 `Characters/Elaina/Clothing/*/*_cache_v3/model_layout.json` files (zero missing `depth`, zero missing PNGs, valid opacity/bounds/z_index).
+- `npm --prefix elaina-rs/Web run build` (TypeScript + all 14 gates + `vite build`).
+- `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib renderer`, `cargo test -p elaina-tauri`.
+- `node elaina-rs/scripts/check-doc-links.mjs`.
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Real-run plan:
+- Deploy updated SHA-256 verified `Startup/elaina-tauri-debug.exe` so the user can restart and verify full-body rendering on `私服` and `咖啡店`.
+
+Startup sync plan:
+- Sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Rollback/follow-up risks:
+- Low risk; changes strictly restore missing `"depth"` parity with `generate_cache.py` and add finite-number guards in `MascotCanvas.tsx`.
+
+### Phase 6.22 Results
+
+Changed:
+- **Restored missing `depth` on `topwear-behind` collar slices (`Characters/Elaina/Clothing/{私服,咖啡店}/*_cache_v3/model_layout.json`)**:
+  - Patched `私服` `topwear-behind` (`z=3`, `depth: 0.714117665290833`) and `咖啡店` `topwear-behind` (`z=2`, `depth: 0.667058844566345`) to exact parity with `Tool/image/psd/generate_cache.py` (`max(neck.depth + 0.02, topwear.depth)`), and updated `scratch/fix_sr12_v2.py` plus staged V2 caches so future rebuilds always emit `"depth"`.
+- **Hardened `MascotCanvas` depth resolution (`elaina-rs/Web/src/components/MascotCanvas.tsx`, `MascotDrawing.ts`)**:
+  - Added finite-number guards (`Number.isFinite`) around `faceDepth`, `bodyDepth`, and `shiftDepth`, and prioritized exact `"topwear"` over substring matches (`"topwear-behind"`) when deriving `bodyDepth` so a missing or non-finite `depth` on any single layer can never turn body/clothing transforms into `NaN`.
+  - Updated `Layer.depth` in `MascotDrawing.ts` to optional (`depth?: number`).
+
+Verified:
+- Full 12-outfit backup-vs-live schema parity audit: 12/12 outfits (`春游`, `海风`, `咖啡店`, `露肩`, `秋游`, `书店`, `私服`, `晚间`, `现代都市立绘`, `学院私服`, `薰衣草少女`, `泳装`) passed with 0 missing `depth`, 0 missing PNGs, and exact layer count / blend_mode / visible / 8-variant mouth parity.
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 gates with 0 debt, `vite build` in `3.08s`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib renderer` & `cargo test -p elaina-tauri`: all passed.
+- `node elaina-rs/scripts/check-doc-links.mjs`: passed (`161 links in 37 files`).
+
+Real-run result:
+- Updated debug binary built and synced; live desktop verification of full-body rendering on `私服` and `咖啡店` awaits user restart of `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`FCEBA043CCF1D7081D56DA12C4B6E159AF803015D3521BAB97F5DF641FF991F7`).
+
+Problems encountered: none.
+Remaining risks/follow-up: none beyond live visual check across `私服` and `咖啡店` after restarting the desktop app.
+Commit: `fix(phase-6.22): restore topwear-behind depth and guard MascotCanvas against NaN shiftDepth`
