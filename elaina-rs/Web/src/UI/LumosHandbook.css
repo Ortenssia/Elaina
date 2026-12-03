@@ -1,13 +1,6 @@
 /* Elaina Grimoire Chronicle — Centered Spacious Open-Book Spread
    100% Opaque Light Ash-Silver Paper + Ruri-iro + 4-Tier SIL OFL Fantasy Typography. */
 
-.lh-veil {
-  position: fixed;
-  inset: 0;
-  z-index: 1190;
-  background: rgba(16, 25, 44, 0.28);
-}
-
 .lumos-handbook {
   --lh-ink: #172033;
   --lh-ink-soft: #33415a;

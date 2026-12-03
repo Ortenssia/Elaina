@@ -1516,3 +1516,70 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: a few older fact rows already persisted in PostgreSQL before this change contain English text from the previous prompt; newly extracted memories will strictly be written in Simplified Chinese (existing rows can be translated in Postgres on request).
 Commit: `fix(phase-6.17): hydrate HTML/MD diary prose, hide raw memory keys, enforce Chinese memory extraction, and fix spine wrap`
+
+---
+
+## Phase 6.18 Record: Remove Full-Screen Handbook Dimming Veil, Clarify Settings Memory Tab Naming, And Restore Style-Bert-VITS2 Python 3.12.15
+
+Scope:
+- **Remove full-screen grey dimming veil (`Web/src/UI/LumosHandbook.tsx`, `Web/src/UI/LumosHandbook.css`)**:
+  - In a full-screen transparent desktop overlay window, `.lh-veil` (`position: fixed; inset: 0; background: rgba(16, 25, 44, 0.28)`) dimmed the entire Windows desktop and swallowed outside clicks. Remove `.lh-veil` completely so the desktop stays crisp and interactive outside the centered Grimoire panel (which closes via its `×` button or `Esc`).
+- **Clarify Settings vs. Handbook boundary (`Web/src/UI/Settings/settingsNavigation.ts`)**:
+  - Rename the Settings database/lore management tab from `旅行日记` to `记忆与世界书` (`subtitle: "管理世界书触发规则、记忆条数统计与清理范围。"`) so users clearly distinguish Settings' low-level memory administration from the desktop companion's read-first `灰之魔女手记`.
+- **Environment recovery (host `mise` Python 3.12.15)**:
+  - Install `python@3.12.15` via `mise` so `Voice/Engines/Style-Bert-VITS2/{venv,venv-onnx-rp}` resolve `C:\Users\20476\AppData\Local\mise\installs\python\3.12.15\python.exe` cleanly (eliminating both the `Voice mode settings: No Python at ...` error and `style-bert-vits2-jpextra` exit 103).
+
+Affected surfaces:
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.css`
+- `elaina-rs/Web/src/UI/Settings/settingsNavigation.ts`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure UI/CSS & label changes; no OS-specific code paths added.
+
+Implementation steps:
+1. Remove `.lh-veil` from `LumosHandbook.tsx` and `LumosHandbook.css`.
+2. Rename `TAB_DEFINITIONS.memory` label/title in `settingsNavigation.ts` from `旅行日记` to `记忆与世界书`.
+3. Verify `Style-Bert-VITS2/{venv,venv-onnx-rp}` Python 3.12.15 works after `mise install python@3.12.15`.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.18 Results and commit cleanly.
+
+Verification:
+- `Style-Bert-VITS2\venv-onnx-rp\Scripts\python.exe --version` & `venv\Scripts\python.exe --version`
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` so the desktop stays bright when opening `✦ 手记` and `style-bert-vits2-jpextra` starts cleanly.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- `GPT-SoVITS/.venv-gpt-sovits-v5/pyvenv.cfg` also points to `uv` Python `3.11.15`; if the user switches to GPT-SoVITS later, `uv python install 3.11.15` restores it identically.
+
+### Phase 6.18 Results
+
+Changed:
+- Removed `.lh-veil` from `Web/src/UI/LumosHandbook.tsx` and `Web/src/UI/LumosHandbook.css` so opening `✦ 手记` never dims the whole desktop or blocks desktop clicks outside the panel.
+- Renamed `TAB_DEFINITIONS.memory` in `Web/src/UI/Settings/settingsNavigation.ts` from `旅行日记` to `记忆与世界书` (`hint: "规则管理与清理"`, `subtitle: "管理世界书关键词注入规则、记忆库条数统计与清理范围。"`) to separate Settings administration cleanly from the companion's `灰之魔女手记`.
+- Installed `python@3.12.15` via `mise` on this Windows host, restoring `C:\Users\20476\AppData\Local\mise\installs\python\3.12.15\python.exe` referenced by both `Voice/Engines/Style-Bert-VITS2/venv/pyvenv.cfg` and `Voice/Engines/Style-Bert-VITS2/venv-onnx-rp/pyvenv.cfg`.
+
+Verified:
+- `E:\Elaina\Voice\Engines\Style-Bert-VITS2\venv-onnx-rp\Scripts\python.exe --version` and `venv\Scripts\python.exe --version`: both returned `Python 3.12.15`.
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live voice startup (`style-bert-vits2-jpextra`) and un-dimmed desktop handbook view await user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`399A670F2F06DB54A057DD026B32DA43B5F42084B6A15985489165BCE0F530C5`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if the user switches TTS engine to `GPT-SoVITS` later, its venv (`Voice/Engines/GPT-SoVITS/.venv-gpt-sovits-v5/pyvenv.cfg`) references `uv` Python `3.11.15` (recoverable with `uv python install 3.11.15`).
+Commit: `fix(phase-6.18): remove handbook full-screen veil and clarify Settings memory tab naming`

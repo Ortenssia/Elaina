@@ -480,12 +480,6 @@ export default function LumosHandbook({
   return createPortal(
     <>
       <InteractiveSurface
-        regionId="lumos_handbook_veil"
-        className="lh-veil"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <InteractiveSurface
         regionId="lumos_handbook"
         elementRef={region}
         className={`lumos-handbook ${drag ? "is-dragging" : ""}`}

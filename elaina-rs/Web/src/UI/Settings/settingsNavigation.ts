@@ -56,11 +56,11 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
   },
   memory: {
     key: "memory",
-    label: "旅行日记",
-    hint: "世界书与记忆",
+    label: "记忆与世界书",
+    hint: "规则管理与清理",
     sigil: "▣",
-    title: "旅行日记",
-    subtitle: "整理世界书、记忆计数和清理范围。",
+    title: "记忆与世界书",
+    subtitle: "管理世界书关键词注入规则、记忆库条数统计与清理范围。",
     visibility: "default",
   },
   security: {
