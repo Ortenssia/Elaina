@@ -180,6 +180,87 @@ def split_collar_around_neck(psd_path: Path, build_dir: Path, manifest_layers: l
     )
 
 
+def restore_washed_mouth(psd_path: Path, build_dir: Path, manifest_layers: list):
+    """Restore contrast on thin closed-mouth slices whose alpha was underestimated during
+    AI PSD matting (max alpha < 245) by sampling the original source illustration against face."""
+    import numpy as np
+    from PIL import Image
+
+    src_path = psd_path.parent / psd_path.stem / "src_img.png"
+    if not src_path.exists():
+        return
+
+    mouth = next((l for l in manifest_layers if l["name"].lower().strip() == "mouth"), None)
+    face = next((l for l in manifest_layers if l["name"].lower().strip() == "face"), None)
+    if mouth is None or face is None:
+        return
+
+    mouth_path = build_dir / mouth["filename"]
+    face_path = build_dir / face["filename"]
+    if not (mouth_path.exists() and face_path.exists()):
+        return
+
+    m_arr = np.array(Image.open(mouth_path).convert("RGBA"))
+    if int(m_arr[..., 3].max()) >= 245:
+        return
+
+    f_arr = np.array(Image.open(face_path).convert("RGBA"))
+    s_arr = np.array(Image.open(src_path).convert("RGBA"))
+    mh, mw = m_arr.shape[:2]
+    fh, fw = f_arr.shape[:2]
+    sh, sw = s_arr.shape[:2]
+
+    # Build a 3px-dilated safe gate around existing mouth alpha so we never touch chin/hair.
+    orig_a = m_arr[..., 3].astype(np.float32) / 255.0
+    gate = np.zeros((mh, mw), dtype=np.float32)
+    for dy in range(-3, 4):
+        for dx in range(-3, 4):
+            wgt = max(0.0, 1.0 - float(np.hypot(dx, dy)) / 3.8)
+            if wgt <= 0.0:
+                continue
+            y0_src = max(0, -dy)
+            y1_src = min(mh, mh - dy)
+            x0_src = max(0, -dx)
+            x1_src = min(mw, mw - dx)
+            y0_dst = max(0, dy)
+            y1_dst = min(mh, mh + dy)
+            x0_dst = max(0, dx)
+            x1_dst = min(mw, mw + dx)
+            if y1_dst > y0_dst and x1_dst > x0_dst:
+                gate[y0_dst:y1_dst, x0_dst:x1_dst] = np.maximum(
+                    gate[y0_dst:y1_dst, x0_dst:x1_dst],
+                    orig_a[y0_src:y1_src, x0_src:x1_src] * wgt,
+                )
+    gate = np.clip(gate * 3.5, 0.0, 1.0)
+
+    out_arr = np.zeros_like(m_arr)
+    mx0, my0 = int(mouth["x"]), int(mouth["y"])
+    fx0, fy0 = int(face["x"]), int(face["y"])
+    for y in range(mh):
+        cy = my0 + y
+        fy = cy - fy0
+        if not (0 <= cy < sh and 0 <= fy < fh):
+            continue
+        for x in range(mw):
+            g_val = float(gate[y, x])
+            if g_val <= 0.01:
+                continue
+            cx = mx0 + x
+            fx = cx - fx0
+            if not (0 <= cx < sw and 0 <= fx < fw):
+                continue
+            sc = s_arr[cy, cx, :3].astype(np.float32)
+            fc = f_arr[fy, fx, :3].astype(np.float32)
+            diff = float(np.linalg.norm(fc - sc))
+            diff_alpha = min(1.0, max(0.0, (diff - 3.0) / 15.0))
+            alpha = max(float(orig_a[y, x]), diff_alpha) * g_val
+            if alpha > 0.01:
+                out_arr[y, x, :3] = s_arr[cy, cx, :3]
+                out_arr[y, x, 3] = int(round(alpha * 255.0))
+
+    Image.fromarray(out_arr, "RGBA").save(mouth_path, "PNG")
+
+
 def publish_cache(build_dir: Path, cache_dir: Path):
     backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
     if backup_dir.exists():
@@ -343,6 +424,7 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
             })
             
         split_collar_around_neck(psd_path, build_dir, manifest_layers)
+        restore_washed_mouth(psd_path, build_dir, manifest_layers)
 
         layout_data = {
             "model_name": psd_path.stem,

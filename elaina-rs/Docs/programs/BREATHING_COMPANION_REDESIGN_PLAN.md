@@ -922,3 +922,65 @@ Problems encountered:
 
 Remaining risks/follow-up: awaiting live confirmation in `Startup/elaina-tauri-debug.exe`.
 Commit: `fix(phase-6.9): split high-collar topwear back rim behind neck using PSD depth maps`
+
+---
+
+## Phase 6.10 Record: Restore Washed-Out Mouth Alpha Slices From Original Source Illustration
+
+Scope:
+- Fix faint / nearly invisible closed mouths on `私服` (`maxA=177`), `书店` (`maxA=161`), `春游` (`maxA=203`), and `学院私服` (`maxA=206`):
+  - The AI PSD alpha-matting splitter exported thin closed-mouth slices with underestimated opacity (`maxA = 161..206`) and lightened RGB, so compositing over bright inpainted `face` skin washed out ~50% of the mouth's contrast (e.g. `私服` darkest mouth luminance washed from `168` in `src_img.png` up to `207`, disappearing at desktop display scale).
+  - Add `restore_washed_mouth(...)` in `Tool/image/psd/generate_cache.py` so whenever a `mouth` slice has `maxA < 245` and sibling `<outfit>/src_img.png` exists, the slice pixels within a 3px-dilated safe mouth mask are restored directly from `src_img.png` with opacity ramped smoothly from `||face - src_img||`, matching the original illustration pixel-for-pixel when closed while remaining cleanly articulated during speech.
+- Immediately apply the restoration to the 4 affected local runtime caches (`私服`, `学院私服`, `书店`, `春游`).
+
+Affected surfaces:
+- `Tool/image/psd/generate_cache.py`
+- Local gitignored runtime caches under `Characters/Elaina/Clothing/{私服,学院私服,书店,春游}/*_cache_v3/*_mouth.png`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Uses `pathlib.Path` relative to `psd_path`; skips gracefully when `<outfit>/src_img.png` is absent or `mouth` already has `maxA >= 245`.
+
+Implementation steps:
+1. Add `restore_washed_mouth(...)` to `Tool/image/psd/generate_cache.py` and call it right after `split_collar_around_neck(...)`.
+2. Apply the exact restoration to the 4 affected local runtime mouth slices (`私服`, `学院私服`, `书店`, `春游`) and verify `maxA == 255` and composite contrast matches `src_img.png`.
+3. Verify with `node elaina-rs/scripts/check-doc-links.mjs` and `npm --prefix elaina-rs/Web run check:release-gate`.
+4. Update Phase 6.10 Results and commit cleanly.
+
+Verification:
+- 4× zoomed visual composite check of all 4 restored mouths against `src_img.png`
+- Post-write pixel audit verifying `maxA == 255` and matching darkest luminance on all 4 live cache slices
+- `node elaina-rs/scripts/check-doc-links.mjs`
+- `npm --prefix elaina-rs/Web run check:release-gate`
+
+Real-run plan:
+- Runtime mascot renderer loads `*_mouth.png` directly from disk; restarting `Startup/elaina-tauri-debug.exe` (or re-selecting the outfit) immediately shows the restored mouth without rebuilding the Rust binary.
+
+Startup sync plan:
+- Not required (runtime slice cache + PSD generator update only).
+
+Rollback/follow-up risks:
+- `generate_cache.py --force` can cleanly rebuild any outfit cache from its `.psd` at any time.
+
+### Phase 6.10 Results
+
+Changed:
+- Added `restore_washed_mouth(...)` to `Tool/image/psd/generate_cache.py` right after `split_collar_around_neck(...)`: whenever an exported `mouth` slice has underestimated matting alpha (`maxA < 245`) and sibling `<outfit>/src_img.png` exists, restores crisp authored mouth pixels inside a 3px-dilated safe mouth mask from `src_img.png` with opacity ramped from `||face - src_img||`.
+- Applied the exact restoration to all 4 affected local runtime caches:
+  - `私服_cache_v3/15_mouth.png`: `maxA` `177 -> 255`, darkest luminance `207 -> 168` (exact match to `src_img.png`).
+  - `学院私服_cache_v3/15_mouth.png`: `maxA` `206 -> 255`, darkest luminance `202 -> 148` (exact match to `src_img.png`).
+  - `书店_cache_v3/14_mouth.png`: `maxA` `161 -> 255`, darkest luminance `109`.
+  - `春游_cache_v3/18_mouth.png`: `maxA` `203 -> 255`, darkest luminance `141`.
+
+Verified:
+- 4× zoomed side-by-side visual inspection of `BEFORE` vs `RESTORED` vs `src_img.png` across all 4 outfits confirmed pixel-accurate restoration with zero chin/hair bleed.
+- Post-write audit confirmed `maxA == 255` and exact source contrast on all 4 live slices; all other 8 outfits' mouths and all 12 outfits' noses already had `maxA >= 245`.
+- `node elaina-rs/scripts/check-doc-links.mjs` and `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+
+Real-run result:
+- Runtime mascot renderer loads `*_mouth.png` directly from disk; restarting `Startup/elaina-tauri-debug.exe` (or switching outfits once) immediately displays the restored mouth without rebuilding the Rust binary.
+
+Startup sync result: not required (runtime slice cache + PSD generator update only).
+Problems encountered: none.
+Remaining risks/follow-up: awaiting live confirmation in `Startup/elaina-tauri-debug.exe`.
+Commit: `fix(phase-6.10): restore washed-out closed-mouth alpha slices from source illustrations`
