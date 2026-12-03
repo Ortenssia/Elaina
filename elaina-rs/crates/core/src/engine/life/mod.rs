@@ -21,8 +21,9 @@ use crate::domain::life::needs::{
 };
 use crate::domain::life::relationship::RelationshipMilestone;
 use crate::domain::life::rules::{
-    dialogue_style_for_state, effect_label_for_emotion_event, expression_id_for_mood,
-    monologue_for_emotion_event, need_value, rhythm_weighted_dominant_need,
+    dialogue_style_for_state, effect_label_for_emotion_event, energy_zh, expression_id_for_mood,
+    milestone_monologue_zh, monologue_for_emotion_event, mood_zh, need_value, need_zh, phase_zh,
+    rhythm_weighted_dominant_need,
 };
 use crate::domain::life::state::{
     InterruptionCue, LifeConfig, LifeEventRecord, LifeState, OfflineTravelBridge,
@@ -782,7 +783,7 @@ impl LumosEngine {
             if minutes >= 120 && self.state.tick_count % 30 == 0 {
                 self.push_monologue(
                     MonologueKind::Observation,
-                    format!("It has been quiet for about {minutes} minutes. I can stay present without demanding attention."),
+                    format!("已经安静地过了约 {minutes} 分钟，就这样静静陪在旁边也挺好。"),
                     now,
                     "long_idle",
                 );
@@ -794,7 +795,7 @@ impl LumosEngine {
         if mood != previous_mood {
             self.push_monologue(
                 MonologueKind::Reflection,
-                format!("My mood moved from {previous_mood} toward {mood}. I should notice that before I speak."),
+                format!("心境悄悄从{}转向了{}，开口前先留意一下这份变化吧。", mood_zh(previous_mood), mood_zh(mood)),
                 now,
                 "emotion_shift",
             );
@@ -805,7 +806,7 @@ impl LumosEngine {
         if need != previous_need && need_value(self.state.needs, need) >= 0.65 {
             self.push_monologue(
                 MonologueKind::Desire,
-                format!("The strongest pull right now is {need:?}; that says something about what I want next."),
+                format!("此刻心底最明显的念头是「{}」，接下来顺着这份心情走吧。", need_zh(need)),
                 now,
                 "dominant_need_shift",
             );
@@ -816,7 +817,7 @@ impl LumosEngine {
         if energy != previous_energy {
             self.push_monologue(
                 MonologueKind::Observation,
-                format!("My energy feels {energy} now; I should pace myself around that."),
+                format!("现在的魔力精力显得有些{}，还是按自己的节奏慢慢来。", energy_zh(energy)),
                 now,
                 "energy_shift",
             );
@@ -827,8 +828,8 @@ impl LumosEngine {
             self.push_monologue(
                 MonologueKind::Observation,
                 format!(
-                    "The day moved into {:?}; my presence should follow that rhythm.",
-                    self.state.time_context.phase
+                    "天色转入了{}，陪伴的节奏也跟着柔和下来吧。",
+                    phase_zh(self.state.time_context.phase)
                 ),
                 now,
                 "time_phase_shift",
@@ -840,7 +841,7 @@ impl LumosEngine {
         if need_value(self.state.needs, need) >= 0.9 && self.state.tick_count % 20 == 0 {
             self.push_monologue(
                 MonologueKind::Desire,
-                format!("{need:?} is getting intense. I should look for a gentle, useful outlet."),
+                format!("「{}」的念头越来越强烈了，得找个温和又合适的方式安放这份心情。", need_zh(need)),
                 now,
                 "need_peak",
             );
@@ -869,18 +870,17 @@ impl LumosEngine {
         self.state.internal_monologue.push(entry);
     }
 
+    /// Record newly unlocked relationship milestones in Chinese inner monologue.
     fn push_relationship_milestones(
         &mut self,
         milestones: Vec<RelationshipMilestone>,
         now: DateTime<Utc>,
     ) {
         for milestone in milestones {
+            let thought = milestone_monologue_zh(&milestone);
             self.push_monologue(
                 MonologueKind::MemoryTrigger,
-                format!(
-                    "Relationship milestone: {}. {}",
-                    milestone.title, milestone.description
-                ),
+                thought,
                 now,
                 "relationship_milestone",
             );

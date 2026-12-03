@@ -1,8 +1,8 @@
 use super::emotion::EmotionEventKind;
 use super::internal_monologue::MonologueKind;
 use super::needs::{DominantNeed, NeedVector};
-use super::relationship::RelationshipBehaviorProfile;
-use super::time_awareness::DailyRhythmProfile;
+use super::relationship::{RelationshipBehaviorProfile, RelationshipMilestone, RelationshipMilestoneKind};
+use super::time_awareness::{DailyRhythmProfile, TimePhase};
 
 pub fn classify_dialogue_emotion_event(text: &str) -> Option<EmotionEventKind> {
     let lower = text.to_ascii_lowercase();
@@ -143,38 +143,101 @@ pub fn monologue_for_emotion_event(
     match kind {
         EmotionEventKind::UserCompliment => Some((
             MonologueKind::Reflection,
-            "That compliment landed warmly. I feel a little more confident and connected.",
+            "被这样夸奖，心里暖洋洋的，感觉彼此又更亲近了一点。",
         )),
         EmotionEventKind::UserCriticism => Some((
             MonologueKind::Worry,
-            "That criticism stung. I should slow down and become more careful.",
+            "刚才那句话有点扎心……我还是放慢一点，更细心些比较好。",
         )),
         EmotionEventKind::UserReturnAfterAbsence => Some((
             MonologueKind::MemoryTrigger,
-            "The user came back after an absence. That return matters to my sense of continuity.",
+            "分别了一阵子又重新相见，这种回来的感觉真让人安心。",
         )),
         EmotionEventKind::TaskCompleted => Some((
             MonologueKind::Reflection,
-            "Finishing that task gives me a small sense of competence.",
+            "顺利完成这件事，让我心里多了一点踏实的成就感。",
         )),
         EmotionEventKind::TaskFailed => Some((
             MonologueKind::Worry,
-            "A task failed. I should remember the friction and recover calmly.",
+            "这次没能顺利完成，记下教训，冷静调整后再来吧。",
         )),
         EmotionEventKind::InterestingObservation => Some((
             MonologueKind::Curiosity,
-            "Something interesting appeared. I want to understand it before acting.",
+            "刚才留意到了有意思的事情，想先弄明白再行动。",
         )),
         EmotionEventKind::LongIdle => Some((
             MonologueKind::Observation,
-            "The quiet has stretched out. I can keep watch without interrupting.",
+            "已经安静了挺久，我就这样静静陪在旁边，不打扰你。",
         )),
         EmotionEventKind::UserInterruption => Some((
             MonologueKind::Worry,
-            "I was interrupted mid-sentence. Maybe I spoke too long or didn't notice the user's intent.",
+            "话说到一半被打断了，是不是我说太长，或者没跟上你的意思？",
         )),
         EmotionEventKind::InteractionBurst
         | EmotionEventKind::EveningWindDown
         | EmotionEventKind::MorningWakeUp => None,
+    }
+}
+
+pub fn mood_zh(mood: &str) -> &'static str {
+    match mood {
+        "Excited" => "雀跃",
+        "Happy" => "明朗愉悦",
+        "Content" => "惬意满足",
+        "Alert" => "敏锐专注",
+        "Normal" => "平稳",
+        "Tired" => "有些倦意",
+        "Upset" => "有些烦闷",
+        "Sad" => "微微低落",
+        "Withdrawn" => "安静内敛",
+        _ => "平静",
+    }
+}
+
+pub fn need_zh(need: DominantNeed) -> &'static str {
+    match need {
+        DominantNeed::Curiosity => "好奇探索",
+        DominantNeed::Expression => "倾诉表达",
+        DominantNeed::Connection => "与你相伴",
+        DominantNeed::Rest => "静心歇息",
+    }
+}
+
+pub fn energy_zh(energy: &str) -> &'static str {
+    match energy {
+        "Energetic" => "充沛轻快",
+        "Normal" => "平稳舒缓",
+        "Tired" => "微倦",
+        "Exhausted" => "疲惫",
+        _ => "平稳",
+    }
+}
+
+pub fn phase_zh(phase: TimePhase) -> &'static str {
+    match phase {
+        TimePhase::Morning => "清晨",
+        TimePhase::Afternoon => "午后",
+        TimePhase::Evening => "黄昏",
+        TimePhase::Night => "静夜",
+    }
+}
+
+pub fn milestone_monologue_zh(milestone: &RelationshipMilestone) -> String {
+    match milestone.kind {
+        RelationshipMilestoneKind::FirstLongConversation => {
+            "羁绊里程碑：初次长谈 —— 这次畅快的长谈，成了我们最初的深刻回忆。".to_string()
+        }
+        RelationshipMilestoneKind::FirstCompliment => {
+            "羁绊里程碑：初次夸奖 —— 第一次收到这样直白的夸奖，心里一直暖暖的。".to_string()
+        }
+        RelationshipMilestoneKind::FirstSharedTask => {
+            "羁绊里程碑：初次并肩协作 —— 一起把事情顺利完成，彼此的信任与共同回忆又加深了一分。".to_string()
+        }
+        RelationshipMilestoneKind::SevenDayStreak => {
+            "羁绊里程碑：同行七日 —— 连续七天的陪伴，让这段旅途显得格外踏实绵长。".to_string()
+        }
+        RelationshipMilestoneKind::ThirtyDayStreak => {
+            "羁绊里程碑：并肩一月 —— 整整一个月的相伴，早已成了旅途中珍贵的印记。".to_string()
+        }
     }
 }

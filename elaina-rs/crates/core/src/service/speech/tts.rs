@@ -30,7 +30,7 @@ use crate::Result;
 use crate::interface::ObjectRegistry;
 
 const TTS_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
-const TTS_READY_TIMEOUT: Duration = Duration::from_secs(90);
+const TTS_READY_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn is_gpt_sovits_v5_provider(provider: &str) -> bool {
     matches!(provider, "gpt-sovits-v5dev" | "gpt-sovits-v5turbo")
@@ -391,7 +391,7 @@ impl TtsService {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         Err(crate::AppError::Other(format!(
-            "TTS provider '{provider}' did not become ready within 90 seconds"
+            "TTS provider '{provider}' did not become ready within 180 seconds"
         )))
     }
 
@@ -1047,7 +1047,7 @@ impl TtsService {
     pub async fn prewarm_selected_provider(&self) -> std::result::Result<(), String> {
         tokio::time::timeout(TTS_READY_TIMEOUT, self.prewarm_selected_provider_inner())
             .await
-            .map_err(|_| "TTS readiness timed out after 90 seconds".to_string())?
+            .map_err(|_| "TTS readiness timed out after 180 seconds".to_string())?
     }
 
     async fn prewarm_selected_provider_inner(&self) -> std::result::Result<(), String> {
@@ -1158,7 +1158,7 @@ impl TtsService {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         Err(format!(
-            "TTS provider '{provider}' did not become ready within 90 seconds"
+            "TTS provider '{provider}' did not become ready within 180 seconds"
         ))
     }
 

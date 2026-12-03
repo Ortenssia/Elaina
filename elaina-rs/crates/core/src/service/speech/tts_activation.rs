@@ -539,7 +539,7 @@ async fn wait_for_service_ready(
     let startup_timeout = if spec.id.starts_with("gpt-sovits-v5") {
         Duration::from_secs(180)
     } else {
-        Duration::from_secs(90)
+        Duration::from_secs(180)
     };
     let deadline = tokio::time::Instant::now() + startup_timeout;
     while tokio::time::Instant::now() < deadline {

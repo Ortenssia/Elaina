@@ -54,6 +54,90 @@ const MONOLOGUE_KIND_LABEL: Record<string, string> = {
   memory_trigger: "记忆涟漪",
 };
 
+const NEED_LABEL_ZH: Record<string, string> = {
+  Curiosity: "好奇探索",
+  Expression: "倾诉表达",
+  Connection: "与你相伴",
+  Rest: "静心歇息",
+};
+
+const PHASE_LABEL_ZH: Record<string, string> = {
+  Morning: "清晨",
+  Afternoon: "午后",
+  Evening: "黄昏",
+  Night: "静夜",
+};
+
+const LEGACY_MONOLOGUE_EXACT: Record<string, string> = {
+  "That compliment landed warmly. I feel closer to the user right now.":
+    "被这样夸奖，心里暖洋洋的，感觉彼此又更亲近了一点。",
+  "That criticism stung a little. I should stay careful and steady.":
+    "刚才那句话有点扎心……我还是放慢一点，更细心些比较好。",
+  "The user came back after an absence. That return feels reassuring.":
+    "分别了一阵子又重新相见，这种回来的感觉真让人安心。",
+  "Finishing that task gives me a small sense of competence.":
+    "顺利完成这件事，让我心里多了一点踏实的成就感。",
+  "A task failed. I should learn from it without getting defensive.":
+    "这次没能顺利完成，记下教训，冷静调整后再来吧。",
+  "Something interesting appeared; I want to understand it before acting.":
+    "刚才留意到了有意思的事情，想先弄明白再行动。",
+  "The quiet has stretched out, so I will keep my presence gentle.":
+    "已经安静了挺久，我就这样静静陪在旁边，不打扰你。",
+  "I was interrupted mid-sentence. Maybe I was talking too long or missed the mark.":
+    "话说到一半被打断了，是不是我说太长，或者没跟上你的意思？",
+  "Relationship milestone: First long conversation. A dense conversation became the first long shared exchange.":
+    "羁绊里程碑：初次长谈 —— 这次畅快的长谈，成了我们最初的深刻回忆。",
+  "Relationship milestone: First compliment. The first explicit compliment became a warm relationship marker.":
+    "羁绊里程碑：初次夸奖 —— 第一次收到这样直白的夸奖，心里一直暖暖的。",
+  "Relationship milestone: First shared task. Completing a task together raised trust and shared history.":
+    "羁绊里程碑：初次并肩协作 —— 一起把事情顺利完成，彼此的信任与共同回忆又加深了一分。",
+  "Relationship milestone: Seven day streak. Seven days of interaction made the relationship feel more continuous.":
+    "羁绊里程碑：同行七日 —— 连续七天的陪伴，让这段旅途显得格外踏实绵长。",
+  "Relationship milestone: Thirty day streak. A month-long streak became part of the shared history.":
+    "羁绊里程碑：并肩一月 —— 整整一个月的相伴，早已成了旅途中珍贵的印记。",
+};
+
+const localizeMonologueThought = (raw: string): string => {
+  const trimmed = raw.trim();
+  const exact = LEGACY_MONOLOGUE_EXACT[trimmed];
+  if (exact) return exact;
+
+  const idleMatch = trimmed.match(/^It has been quiet for about (\d+) minutes\./i);
+  if (idleMatch) {
+    return `已经安静地过了约 ${idleMatch[1]} 分钟，就这样静静陪在旁边也挺好。`;
+  }
+
+  const moodMatch = trimmed.match(/^My mood moved from ([A-Za-z]+) toward ([A-Za-z]+)\./i);
+  if (moodMatch) {
+    return `心境悄悄从${lifeMoodLabel(moodMatch[1])}转向了${lifeMoodLabel(moodMatch[2])}，开口前先留意一下这份变化吧。`;
+  }
+
+  const pullMatch = trimmed.match(/^The strongest pull right now is ([A-Za-z]+)\./i);
+  if (pullMatch) {
+    const need = NEED_LABEL_ZH[pullMatch[1]] ?? pullMatch[1];
+    return `此刻心底最明显的念头是「${need}」，接下来顺着这份心情走吧。`;
+  }
+
+  const energyMatch = trimmed.match(/^My energy feels ([A-Za-z]+) now\./i);
+  if (energyMatch) {
+    return `现在的魔力精力显得有些${lifeEnergyLabel(energyMatch[1])}，还是按自己的节奏慢慢来。`;
+  }
+
+  const phaseMatch = trimmed.match(/^The day moved into ([A-Za-z]+)\./i);
+  if (phaseMatch) {
+    const phase = PHASE_LABEL_ZH[phaseMatch[1]] ?? phaseMatch[1];
+    return `天色转入了${phase}，陪伴的节奏也跟着柔和下来吧。`;
+  }
+
+  const intenseMatch = trimmed.match(/^([A-Za-z]+) is getting intense\./i);
+  if (intenseMatch) {
+    const need = NEED_LABEL_ZH[intenseMatch[1]] ?? intenseMatch[1];
+    return `「${need}」的念头越来越强烈了，得找个温和又合适的方式安放这份心情。`;
+  }
+
+  return trimmed;
+};
+
 const bondTierLabel = (intimacy: number) => {
   if (intimacy >= 85) return "宿命同行者";
   if (intimacy >= 65) return "心意相通";
@@ -405,7 +489,19 @@ export default function LumosHandbook({
     })();
   const phaseMeta = PHASES[phaseKey] ?? { latin: "CHRONICLE", zh: life?.time.phase_description ?? "此刻" };
   const energyLevel = Math.max(0, Math.min(1, currentState?.energy_level ?? life?.energy.level ?? 0));
-  const recentMonologues = (monologues?.entries ?? []).slice().reverse().slice(0, 10);
+  const recentMonologues = (() => {
+    const seen = new Set<string>();
+    const result: Array<(NonNullable<InternalMonologueSnapshot["entries"]>[number]) & { localizedThought: string }> = [];
+    for (const entry of (monologues?.entries ?? []).slice().reverse()) {
+      const localizedThought = localizeMonologueThought(entry.thought);
+      const dedupeKey = localizedThought.trim();
+      if (!dedupeKey || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      result.push({ ...entry, localizedThought });
+      if (result.length >= 10) break;
+    }
+    return result;
+  })();
   const diaries: DiaryArtifact[] = narrative?.diaries ?? [];
   const growthMarkers = (narrative?.growth_markers ?? []).slice().reverse();
 
@@ -656,13 +752,13 @@ export default function LumosHandbook({
                                   <span className="lh-badge">{MONOLOGUE_KIND_LABEL[item.kind] ?? item.kind}</span>
                                   <time>{formatDate(item.created_at)}</time>
                                 </header>
-                                <p>「{item.thought}」</p>
+                                <p>「{item.localizedThought}」</p>
                                 {onAskAbout && (
                                   <footer>
                                     <button
                                       type="button"
                                       className="lh-link-btn"
-                                      onClick={() => askElaina(`你刚才心里在想：「${item.thought.slice(0, 60)}」，怎么突然想到这个啦？`)}
+                                      onClick={() => askElaina(`你刚才心里在想：「${item.localizedThought.slice(0, 60)}」，怎么突然想到这个啦？`)}
                                     >
                                       聊聊这个念头 →
                                     </button>

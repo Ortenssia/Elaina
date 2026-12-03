@@ -1583,3 +1583,85 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if the user switches TTS engine to `GPT-SoVITS` later, its venv (`Voice/Engines/GPT-SoVITS/.venv-gpt-sovits-v5/pyvenv.cfg`) references `uv` Python `3.11.15` (recoverable with `uv python install 3.11.15`).
 Commit: `fix(phase-6.18): remove handbook full-screen veil and clarify Settings memory tab naming`
+
+---
+
+## Phase 6.19 Record: Separate Bubble Chinese/Japanese Zones With Calm Typewriter Pacing, Extend TTS Cold-Start Timeout To 180s, And Localize Inner Monologues
+
+Scope:
+- Fix three live issues reported from user testing (`media_1796295332899_ddd5c559.jpg`, `media_1796295337396_65741b83.jpg`, `media_1796295350329_27bd8e2e.jpg`):
+  1. **Bubble text too fast & Japanese subtitle pushing Chinese offscreen (`Web/src/UI/SpeechBubble.tsx`)**:
+     - Split primary Chinese prose and secondary Japanese subtitle into **two independent scroll containers** (primary Chinese zone `max-h-[172px]` always stays visible at top; compact Japanese subtitle strip `max-h-[70px]` below with its own scroll), so Japanese can never scroll Chinese out of view.
+     - Add a gentle, human-readable typewriter reveal (`~34ms`/char, pausing subtly at punctuation and revealing Japanese proportionally) so replies flow naturally instead of dumping whole blocks instantly.
+  2. **TTS engine falsely timing out right after cold start (`crates/core/src/service/speech/{tts.rs,tts_activation.rs}`)**:
+     - `Data/Logs/services/style-bert-vits2-jpextra.log` confirmed ONNX CUDA cold start + first synthesis succeeded at `86.74s`, which exceeded the combined `90s` `TTS_READY_TIMEOUT` once the follow-up prewarm probe ran.
+     - Raise `TTS_READY_TIMEOUT` and `startup_timeout` from `90s` to `180s` (consistent with `gpt-sovits-v5`).
+  3. **English inner monologues in Handbook (`crates/core/src/domain/life/rules.rs`, `crates/core/src/engine/life/mod.rs`, `Web/src/UI/LumosHandbook.tsx`)**:
+     - Translate all hardcoded English monologue templates in `rules.rs` and `engine/life/mod.rs` into natural in-character Simplified Chinese.
+     - Localize and deduplicate already-persisted legacy English monologues from `life_state.json` on display in `LumosHandbook.tsx`.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/service/speech/tts.rs`
+- `elaina-rs/crates/core/src/service/speech/tts_activation.rs`
+- `elaina-rs/crates/core/src/domain/life/rules.rs`
+- `elaina-rs/crates/core/src/engine/life/mod.rs`
+- `elaina-rs/Web/src/UI/SpeechBubble.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure timeout, localization, and React UI updates; no OS-specific paths.
+
+Implementation steps:
+1. Raise TTS readiness/startup timeout from `90s` to `180s` in `tts.rs` and `tts_activation.rs`.
+2. Localize all inner monologue templates in `domain/life/rules.rs` and `engine/life/mod.rs`, and add legacy English monologue translation + deduplication in `LumosHandbook.tsx`.
+3. Split `SpeechBubble.tsx` into independent Chinese/Japanese scroll zones with smooth readable typewriter pacing.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, Rust tests (`domain::life`, `engine::life`, `elaina-tauri`), and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.19 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib domain::life`
+- `cargo test -p elaina-core --lib engine::life`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of bubble readability/pacing, clean `style-bert-vits2-jpextra` readiness, and Chinese inner monologues.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Legacy English fact values in PostgreSQL (2 older rows from pre-6.17 turns) remain untouched unless explicitly requested; all inner monologues and newly consolidated memories are now Chinese.
+
+### Phase 6.19 Results
+
+Changed:
+- **Bubble pacing & independent CN/JP scroll zones (`Web/src/UI/SpeechBubble.tsx`)**:
+  - Split primary Chinese prose (`primaryScrollRef`, `flex-1 min-h-0`) and secondary Japanese subtitle (`subtitleScrollRef`, fixed `max-h-[68px]` below divider inside `max-h-[304px]` bubble) into strictly independent scroll areas so incoming Japanese text can never scroll Chinese lines off the top.
+  - Added calm, punctuation-aware typewriter pacing for both Chinese (`36ms/char`, `64ms` clause pause, `108ms` sentence pause, gentle backlog catchup) and Japanese (`26ms/char`, independent reveal).
+- **TTS cold-start readiness window (`crates/core/src/service/speech/tts.rs`, `crates/core/src/service/speech/tts_activation.rs`)**:
+  - Raised `TTS_READY_TIMEOUT` and non-GPT-SoVITS `startup_timeout` from `90s` to `180s` (with matching error messages) so ONNX CUDA cold starts (`86.74s` + prewarm probe observed in `Data/Logs/services/style-bert-vits2-jpextra.log`) complete reliably without false timeout failures.
+- **Chinese inner monologues & legacy deduplication (`crates/core/src/domain/life/rules.rs`, `crates/core/src/engine/life/mod.rs`, `Web/src/UI/LumosHandbook.tsx`)**:
+  - Localized all emotion-event, tick-transition, and relationship-milestone inner monologue templates into Simplified Chinese, placing `mood_zh`, `need_zh`, `energy_zh`, `phase_zh`, and `milestone_monologue_zh` in `domain/life/rules.rs` to keep core-boundary test line baselines intact.
+  - Added `localizeMonologueThought` in `LumosHandbook.tsx` to translate legacy persisted English entries in `life_state.json` on display and deduplicate identical thoughts (keeping the latest timestamp).
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib domain::life`: passed (11/11).
+- `cargo test -p elaina-core --lib engine::life`: passed (8/8).
+- `cargo test -p elaina-tauri`: passed (23/23: 21 lib + 2 bin).
+- `node elaina-rs/scripts/check-doc-links.mjs`: passed (161 links in 37 files).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live observation of bubble typing cadence, CN/JP zone separation, `style-bert-vits2-jpextra` readiness past `90s`, and Chinese monologues awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`1E151F866401D24349A0D21C61EE35110B375AE744FFB8C9FE4EB1A6F14E53CA`).
+
+Problems encountered: initial placement of Chinese label helpers inside `engine/life/mod.rs` shifted 4 test-only `std::fs` line numbers in `check-core-boundary`; moved those pure domain helpers into `domain/life/rules.rs` and kept `engine/life/mod.rs` line alignment intact so `check-core-boundary` passed with 0 debt.
+Remaining risks/follow-up: 2 legacy English rows in PostgreSQL user facts from pre-6.17 turns remain untouched unless explicitly requested; all inner monologues and newly consolidated memories are now Simplified Chinese.
+Commit: `fix(phase-6.19): split bubble zones with calm pacing, raise TTS timeout to 180s, and localize inner monologues`
