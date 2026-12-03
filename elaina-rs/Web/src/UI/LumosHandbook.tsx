@@ -83,6 +83,8 @@ const mapExternalPage = (page?: string): Chapter => {
   return "now";
 };
 
+const isRawMachineKey = (text: string) => /^[a-z][a-z0-9_.-]*$/i.test(text.trim());
+
 const itemOriginLabel = (entry: HandbookEntry) => {
   if (entry.source_ref?.startsWith("canon:elaina:")) return "原著随身";
   if (entry.source_ref === "auto:dialogue") return "对话自动收入";
@@ -98,8 +100,8 @@ const MIN_H = 440;
 const EDGE = 12;
 
 const centeredGeometry = (vw: number, vh: number): Geometry => {
-  const width = Math.round(Math.min(880, Math.max(Math.min(MIN_W, vw - 2 * EDGE), vw - 56)));
-  const height = Math.round(Math.min(640, Math.max(Math.min(MIN_H, vh - 2 * EDGE), vh - 72)));
+  const width = Math.round(Math.min(900, Math.max(Math.min(MIN_W, vw - 2 * EDGE), vw - 56)));
+  const height = Math.round(Math.min(650, Math.max(Math.min(MIN_H, vh - 2 * EDGE), vh - 72)));
   return {
     width,
     height,
@@ -443,15 +445,18 @@ export default function LumosHandbook({
     | { kind: "journey"; key: string; title: string; subtitle: string; body: string; at: string; unread: boolean; journey: JourneyPage };
 
   const storyFeed: StoryItem[] = [
-    ...diaries.map((diary, idx) => ({
-      kind: "diary" as const,
-      key: `diary:${diary.id ?? idx}`,
-      title: diary.title || `魔女日记 · ${formatDate(diary.created_at ?? diary.date) || `#${idx + 1}`}`,
-      subtitle: "伊蕾娜亲笔日记",
-      body: diary.body || diary.content || diary.summary || "",
-      at: diary.created_at ?? diary.date ?? "",
-      diary,
-    })),
+    ...diaries.map((diary, idx) => {
+      const diaryAt = diary.created_at ?? diary.modified ?? diary.date ?? "";
+      return {
+        kind: "diary" as const,
+        key: `diary:${diary.id ?? diary.path ?? idx}`,
+        title: diary.title || `魔女日记 · ${formatDate(diaryAt) || `#${idx + 1}`}`,
+        subtitle: "伊蕾娜亲笔日记",
+        body: diary.body || diary.content || diary.summary || "",
+        at: diaryAt,
+        diary,
+      };
+    }),
     ...journeys.map(journey => ({
       kind: "journey" as const,
       key: `journey:${journey.id}`,
@@ -807,29 +812,33 @@ export default function LumosHandbook({
 
                       {memoryFeed.length > 0 ? (
                         <div className="lh-grid-2">
-                          {memoryFeed.map(item => (
-                            <article key={item.id} className="lh-card">
-                              <header>
-                                <span className="lh-badge">{GROUPS[item.group] ?? "记忆"}</span>
-                                <time>{formatDate(item.at)}</time>
-                              </header>
-                              <h4>{item.title}</h4>
-                              {item.body && item.body !== item.title && <p>{item.body}</p>}
-                              {onAskAbout && (
-                                <footer>
-                                  <button
-                                    type="button"
-                                    className="lh-link-btn"
-                                    onClick={() =>
-                                      askElaina(`你还记得这件事吗：「${(item.body || item.title).slice(0, 72)}」？`)
-                                    }
-                                  >
-                                    聊聊这件事 →
-                                  </button>
-                                </footer>
-                              )}
-                            </article>
-                          ))}
+                          {memoryFeed.map(item => {
+                            const showHeading = Boolean(item.title && !isRawMachineKey(item.title) && item.title !== item.body);
+                            const primaryText = item.body || item.title;
+                            return (
+                              <article key={item.id} className="lh-card">
+                                <header>
+                                  <span className="lh-badge">{GROUPS[item.group] ?? "记忆"}</span>
+                                  <time>{formatDate(item.at)}</time>
+                                </header>
+                                {showHeading && <h4>{item.title}</h4>}
+                                <p className={showHeading ? "" : "lh-card-lead"}>{primaryText}</p>
+                                {onAskAbout && (
+                                  <footer>
+                                    <button
+                                      type="button"
+                                      className="lh-link-btn"
+                                      onClick={() =>
+                                        askElaina(`你还记得这件事吗：「${primaryText.slice(0, 72)}」？`)
+                                      }
+                                    >
+                                      聊聊这件事 →
+                                    </button>
+                                  </footer>
+                                )}
+                              </article>
+                            );
+                          })}
                         </div>
                       ) : (
                         <div className="lh-empty-soft">

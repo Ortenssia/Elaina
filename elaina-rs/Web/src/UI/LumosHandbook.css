@@ -86,7 +86,7 @@
 
 /* ===== LEFT SPINE ===== */
 .lh-spine {
-  width: 204px;
+  width: 222px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -197,7 +197,8 @@
 .lh-nav-label {
   font-family: var(--font-display);
   font-size: 14px;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
   flex: 1;
 }
 .lh-nav-count {
@@ -378,6 +379,11 @@
   line-height: 1.72;
   color: var(--lh-ink-soft);
   white-space: pre-wrap;
+}
+.lh-card p.lh-card-lead {
+  font-size: 14px;
+  color: var(--lh-ink);
+  line-height: 1.78;
 }
 .lh-card footer {
   display: flex;

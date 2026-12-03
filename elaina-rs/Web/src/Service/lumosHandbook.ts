@@ -55,11 +55,13 @@ export interface GrowthMarker {
 
 export interface DiaryArtifact {
   id?: string;
+  path?: string;
   title?: string;
   summary?: string;
   body?: string;
   content?: string;
   created_at?: string;
+  modified?: string;
   date?: string;
 }
 

@@ -1445,3 +1445,74 @@ Problems encountered:
 - Initial compile caught `EventBus` passed by value (already internally `Arc`) and `EventBus::emit_object` signature + `MemoryDelta` test literal in `postgres_memory/consolidation.rs`; all fixed cleanly.
 Remaining risks/follow-up: PostgreSQL-backed `consolidator` integration tests require `ELAINA_DATABASE_URL` in env and were not run against live Postgres in this pass; pure in-memory parsing and `domain::handbook` state-machine tests passed.
 Commit: `feat(phase-6.16): auto-maintain chronicle items/places/promises post-turn and redesign centered open-book Grimoire UI`
+
+---
+
+## Phase 6.17 Record: Hydrate Full Diary Prose (HTML/Markdown), Hide Raw Memory Keys, Enforce Chinese Memory Extraction, And Fix Spine Wrapping
+
+Scope:
+- Fix three live issues reported from user screenshots (`media_1796294269851_b52431c4.jpg`, `media_1796294275465_98cb8cc6.jpg`):
+  1. **Diary body appeared empty (`（这一页只留下一缕淡淡的墨香。）`)**: `life_narrative` in `crates/core/src/runtime/settings/life.rs` listed diary artifacts via `build_world_artifact_context` (which only returns metadata `{path, title, modified}` without file contents). Hydrate each diary's actual file via `read_world_artifact(path)`, cleanly extract readable multi-paragraph prose from `<article class="diary-body">` / `<body>` HTML or Markdown (with unit test), and extract `elaina-artifact-created-at` date metadata.
+  2. **Raw English database keys (`user_wears_gray_hooded_jacket`) and English fact values in Memories**:
+     - Hide raw ASCII snake_case internal keys (`/^[a-z][a-z0-9_]*$/`) from card headings in `Web/src/UI/LumosHandbook.tsx`, rendering the human-readable memory prose cleanly as primary content.
+     - Explicitly mandate **natural Simplified Chinese (`简体中文`)** for `facts[].value`, `milestone`, and `handbook_updates[].title` / `body` in `CONSOLIDATION_SYSTEM_PROMPT` (`crates/core/src/service/memory/consolidator.rs`).
+  3. **Left spine label wrap**: Widen `.lh-spine` to `222px` and set `white-space: nowrap` on `.lh-nav-label` in `LumosHandbook.css` so `IV 日记与见闻 [4]` always stays cleanly on one line.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/runtime/settings/life.rs`
+- `elaina-rs/crates/core/src/service/memory/consolidator.rs`
+- `elaina-rs/Web/src/Service/lumosHandbook.ts`
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.css`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Uses existing safe `world_artifacts::read_world_artifact(relative_path)` sandbox reader; no new OS-specific paths.
+
+Implementation steps:
+1. Hydrate diary prose & `created_at` in `crates/core/src/runtime/settings/life.rs` with HTML/Markdown extraction helper and unit tests.
+2. Enforce Simplified Chinese output in `crates/core/src/service/memory/consolidator.rs`.
+3. Hide raw `user_*` snake_case keys in `Web/src/UI/LumosHandbook.tsx`, include `modified` fallback in `DiaryArtifact`, and widen `.lh-spine` (`222px`, `white-space: nowrap`) in `Web/src/UI/LumosHandbook.css`.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, Rust unit tests (`runtime::settings::life`, `elaina-tauri`), and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.17 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib runtime::settings::life`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of full diary prose, clean Chinese memory cards, and crisp single-line navigation.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Previously persisted English fact values already stored in PostgreSQL remain untouched unless translated/updated; newly consolidated facts will strictly be written in Simplified Chinese.
+
+### Phase 6.17 Results
+
+Changed:
+- **Full HTML/Markdown diary hydration (`crates/core/src/runtime/settings/life.rs`, `Web/src/Service/lumosHandbook.ts`, `Web/src/UI/LumosHandbook.tsx`)**: added `hydrate_diary_artifacts`, `extract_diary_prose`, and `extract_diary_created_at` so `life_narrative.diaries` reads each diary file via `world_artifacts::read_world_artifact(path)`, extracts clean multi-paragraph prose from `<article class="diary-body">` / `<body>` HTML (without spurious spaces between Chinese sentences) or Markdown, and populates `created_at` from `elaina-artifact-created-at` metadata.
+- **Hide raw database keys & enforce Simplified Chinese memories (`Web/src/UI/LumosHandbook.tsx`, `Web/src/UI/LumosHandbook.css`, `crates/core/src/service/memory/consolidator.rs`)**:
+  - Suppressed raw ASCII snake_case internal keys (`user_wears_gray_hooded_jacket`, etc.) from memory card headings so human-readable memory text leads directly.
+  - Updated `CONSOLIDATION_SYSTEM_PROMPT` to explicitly mandate natural Simplified Chinese (`简体中文`) for `facts[].value`, `milestone`, and `handbook_updates[].title/body`.
+- **Single-line spine navigation (`Web/src/UI/LumosHandbook.css`)**: widened `.lh-spine` to `222px` and set `white-space: nowrap` on `.lh-nav-label` so `IV 日记与见闻 [4]` stays cleanly on one line.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib runtime::settings::life`: passed (1/1, `extracts_html_diary_article_paragraphs_and_timestamp`).
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live rendering of the full `魔女の日記 Day1` prose and cleaned memory cards awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`FEC714AA701101E0CD6FD69AFDE16FF46A8557C2493816C578DCD81917E3EB5D`).
+
+Problems encountered: none.
+Remaining risks/follow-up: a few older fact rows already persisted in PostgreSQL before this change contain English text from the previous prompt; newly extracted memories will strictly be written in Simplified Chinese (existing rows can be translated in Postgres on request).
+Commit: `fix(phase-6.17): hydrate HTML/MD diary prose, hide raw memory keys, enforce Chinese memory extraction, and fix spine wrap`

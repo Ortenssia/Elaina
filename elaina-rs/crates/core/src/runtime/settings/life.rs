@@ -67,10 +67,12 @@ impl super::super::AppRuntime {
                         }),
                     );
                 let diaries = match artifacts_res {
-                    Ok(val) => val
-                        .get("artifacts")
-                        .cloned()
-                        .unwrap_or(serde_json::json!([])),
+                    Ok(val) => hydrate_diary_artifacts(
+                        val.get("artifacts")
+                            .and_then(serde_json::Value::as_array)
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
                     Err(_) => serde_json::json!([]),
                 };
                 Some(Ok(serde_json::json!({
@@ -212,5 +214,196 @@ impl super::super::AppRuntime {
             }
             _ => None,
         }
+    }
+}
+
+fn hydrate_diary_artifacts(items: Vec<serde_json::Value>) -> serde_json::Value {
+    let hydrated: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|mut item| {
+            let Some(path) = item.get("path").and_then(serde_json::Value::as_str) else {
+                return item;
+            };
+            let raw = crate::service::agent::world_artifacts::read_world_artifact(path);
+            if raw.starts_with("Error reading Elaina World artifact:") {
+                return item;
+            }
+            let body = extract_diary_prose(&raw);
+            let created_at = extract_diary_created_at(&raw);
+            if let Some(obj) = item.as_object_mut() {
+                if !body.is_empty() {
+                    obj.insert("body".into(), serde_json::Value::String(body));
+                }
+                if let Some(ts) = created_at {
+                    obj.insert("created_at".into(), serde_json::Value::String(ts));
+                }
+            }
+            item
+        })
+        .collect();
+    serde_json::Value::Array(hydrated)
+}
+
+fn extract_diary_created_at(raw: &str) -> Option<String> {
+    let marker = "name=\"elaina-artifact-created-at\"";
+    let idx = raw.find(marker)?;
+    let tail = &raw[idx + marker.len()..];
+    let content_idx = tail.find("content=\"")?;
+    let rest = &tail[content_idx + "content=\"".len()..];
+    let end = rest.find('"')?;
+    let value = rest[..end].trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn extract_diary_prose(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("<!doctype html") || lower.contains("<article") || lower.contains("<body") {
+        let slice = extract_html_section(trimmed, "article")
+            .or_else(|| extract_html_section(trimmed, "body"))
+            .unwrap_or(trimmed);
+        return clean_html_to_paragraphs(slice);
+    }
+    // Markdown artifact: strip leading '# Title' and metadata comment lines
+    let mut lines = Vec::new();
+    let mut skipped_header = false;
+    for line in trimmed.lines() {
+        let l = line.trim();
+        if !skipped_header && (l.starts_with("# ") || l.starts_with("- kind:") || l.starts_with("- created_at:") || l.starts_with("- source:") || l.is_empty()) {
+            if l.starts_with("# ") || l.starts_with("- ") {
+                continue;
+            }
+            if lines.is_empty() {
+                continue;
+            }
+        }
+        skipped_header = true;
+        lines.push(line.trim_end());
+    }
+    lines.join("\n").trim().to_string()
+}
+
+fn extract_html_section<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
+    let lower = html.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let start_tag = lower.find(&open_pat)?;
+    let content_start = html[start_tag..].find('>')? + start_tag + 1;
+    let end_tag = lower[content_start..].find(&close_pat)? + content_start;
+    Some(&html[content_start..end_tag])
+}
+
+fn clean_html_to_paragraphs(fragment: &str) -> String {
+    // Strip <style> and <script> blocks if any leaked into body fallback
+    let mut s = fragment.to_string();
+    for tag in ["style", "script"] {
+        loop {
+            let lower = s.to_ascii_lowercase();
+            let open_pat = format!("<{tag}");
+            let close_pat = format!("</{tag}>");
+            let Some(start) = lower.find(&open_pat) else {
+                break;
+            };
+            let Some(rel_end) = lower[start..].find(&close_pat) else {
+                s.truncate(start);
+                break;
+            };
+            s.replace_range(start..start + rel_end + close_pat.len(), "");
+        }
+    }
+    // Preserve paragraph breaks before stripping tags
+    let mut with_breaks = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    for ch in s.chars() {
+        if ch == '<' {
+            in_tag = true;
+            tag_buf.clear();
+            continue;
+        }
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                let tag_name = tag_buf
+                    .trim()
+                    .trim_start_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(tag_name.as_str(), "p" | "br" | "div" | "h1" | "h2" | "h3" | "li") {
+                    with_breaks.push_str("\n\n");
+                }
+            } else {
+                tag_buf.push(ch);
+            }
+            continue;
+        }
+        with_breaks.push(ch);
+    }
+    let decoded = with_breaks
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    let mut paragraphs = Vec::new();
+    let mut current = String::new();
+    for line in decoded.lines() {
+        let piece = line.trim();
+        if piece.is_empty() {
+            if !current.is_empty() {
+                paragraphs.push(std::mem::take(&mut current));
+            }
+        } else {
+            if let (Some(prev_ch), Some(next_ch)) = (current.chars().last(), piece.chars().next()) {
+                if prev_ch.is_ascii_alphanumeric() && next_ch.is_ascii_alphanumeric() {
+                    current.push(' ');
+                }
+            }
+            current.push_str(piece);
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+    paragraphs.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_diary_created_at, extract_diary_prose};
+
+    #[test]
+    fn extracts_html_diary_article_paragraphs_and_timestamp() {
+        let html = r#"<!DOCTYPE html>
+<html><head>
+<meta name="elaina-artifact-created-at" content="2026-10-16T15:37:48Z">
+<style>body { color: red; }</style>
+</head><body>
+<header><h1>Title</h1></header>
+<article class="diary-body">
+<p><span>十月十六日。晴。</span><span>今天飞了大半天。</span></p>
+<p><span>傍晚喝了热果茶。</span></p>
+</article>
+<footer>Footer</footer>
+</body></html>"#;
+        assert_eq!(
+            extract_diary_created_at(html).as_deref(),
+            Some("2026-10-16T15:37:48Z")
+        );
+        let prose = extract_diary_prose(html);
+        assert!(prose.contains("十月十六日。晴。今天飞了大半天。"));
+        assert!(prose.contains("傍晚喝了热果茶。"));
+        assert!(!prose.contains("Footer"));
+        assert!(!prose.contains("color: red"));
     }
 }
