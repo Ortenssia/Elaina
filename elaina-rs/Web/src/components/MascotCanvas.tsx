@@ -234,6 +234,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       const isEar = nameLower.includes("ear") || nameLower.includes("耳");
       const isHeadwear = nameLower.includes("headwear") || nameLower.includes("hat") || nameLower.includes("帽");
       const isFootwear = nameLower.includes("footwear") || nameLower.includes("shoe") || nameLower.includes("鞋") || nameLower.includes("脚");
+      const isLegwear = nameLower.includes("legwear") || nameLower.includes("leg") || nameLower.includes("腿") || nameLower.includes("袜");
+      const isLowerBody = isFootwear || isLegwear;
       const isMouth = nameLower.includes("mouth") || nameLower.includes("嘴");
       const isNose = nameLower.includes("nose") || nameLower.includes("鼻");
       const isEyebrow = nameLower.includes("eyebrow") || nameLower.includes("眉");
@@ -254,7 +256,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         isBackHair,
         isHeadwear,
         isBodyLayer,
-        isFootwear,
+        isLowerBody,
         isArm,
         isSkirt,
         isObject,
@@ -361,7 +363,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           isBackHair,
           isHeadwear,
           isBodyLayer,
-          isFootwear,
+          isLowerBody,
           isArm,
           isSkirt,
           isObject,
@@ -406,7 +408,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
         if (isHeadLayer) {
           dy += upperRiseY + motion.headY * scale;
-        } else if (!isFootwear) {
+        } else if (!isLowerBody) {
           dy += motion.bodyY * scale;
         }
 
@@ -465,12 +467,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         renderedLayersRef.current.push({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
 
         ctx.save();
-        // 1. Feet-anchored gentle body sway + organic torso breathing (shoes stay grounded).
+        // 1. Feet-anchored body sway (footwear + legwear rigidly locked together so ankles never shear)
+        //    + upper-body chest breathing (calves and shoes never stretch vertically on inhale).
         ctx.translate(feetPivotX, feetPivotY);
-        if (!isFootwear) {
-          ctx.rotate(motion.bodyAngle);
-        }
-        if (isBodyLayer && !isFootwear) {
+        ctx.rotate(motion.bodyAngle);
+        if (isBodyLayer && !isLowerBody) {
           ctx.scale(breathScaleX, breathScaleY);
         }
         ctx.translate(-feetPivotX, -feetPivotY);

@@ -1058,3 +1058,70 @@ Startup sync result: not required (runtime layout caches + PSD generator update 
 Problems encountered: none.
 Remaining risks/follow-up: awaiting live visual confirmation across outfits in `Startup/elaina-tauri-debug.exe`.
 Commit: `fix(phase-6.11): enforce anatomical Z-order across all 12 PSD outfits to fix AI layer inversions`
+
+---
+
+## Phase 6.12 Record: Eliminate Legwear/Footwear Ankle Seam In PSD Caches And Lock Lower-Body Kinematics
+
+Scope:
+- Fix the visible horizontal ankle seam between `legwear` and `footwear` (observed on `私服` tights and confirmed across all 12 outfits):
+  - **Root cause 1 (AI PSD split edge)**: In the `legwear`/`footwear` overlap band, the AI splitter painted mismatched RGB and a sharp cut rim across the ankles/insteps (`badPx > 12`: `100` on `私服`, `1891` on `学院私服`, `1365` on `薰衣草少女`, etc.).
+  - **Root cause 2 (Kinematics mismatch in `MascotCanvas.tsx`)**: `legwear` previously received `bodyAngle` rotation, chest `breathScaleY`, and `bodyY` translation while `footwear` was exempted (`!isFootwear`), visibly shearing the ankle seam on every breath and sway.
+- **Fixes**:
+  1. In `Web/src/components/MascotCanvas.tsx`, group `legwear` and `footwear` into `isLowerBody`: both rotate identically around `feetPivot` (`motion.bodyAngle`, keeping shoe soles planted at `feetPivotY`) and neither receives chest `breathScaleY` or `bodyY` offset, eliminating relative shear across the ankle joint.
+  2. Add `blend_legwear_footwear_seam(...)` to `Tool/image/psd/generate_cache.py`: across unoccluded `legwear`/`footwear` overlap pixels where sibling `src_img.png` is opaque (`A > 200`), harmonize both layers' RGB directly from `src_img.png` so `upper * a + lower * (1 - a) == src_img` with zero seam line.
+  3. Apply the seam blend atomically across all 12 local `*_cache_v3` outfits.
+
+Affected surfaces:
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- `Tool/image/psd/generate_cache.py`
+- Local gitignored runtime caches `Characters/Elaina/Clothing/*/*_cache_v3/{*_legwear.png,*_footwear.png}`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure Canvas/TypeScript and Python `pathlib.Path` updates; no OS-specific paths.
+
+Implementation steps:
+1. Lock `legwear` and `footwear` transforms together in `Web/src/components/MascotCanvas.tsx` (`isLowerBody`, excluding chest breath scale and `bodyY` offset from both while keeping both rigidly on `feetPivot`).
+2. Add `blend_legwear_footwear_seam(...)` to `Tool/image/psd/generate_cache.py` and apply it atomically to all 12 local outfit caches.
+3. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+4. Update Phase 6.12 Results and commit cleanly.
+
+Verification:
+- Visual side-by-side ankle inspection against `src_img.png` (`私服`, `学院私服`, `薰衣草少女`, `海风`) + post-blend error audit across all 12 outfits
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` so the locked lower-body kinematics and seamless ankle slices run together.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- `generate_cache.py --force` reproduces all blended slices cleanly from `.psd` and sibling `src_img.png`.
+
+### Phase 6.12 Results
+
+Changed:
+- Locked `legwear` and `footwear` transforms together in `elaina-rs/Web/src/components/MascotCanvas.tsx` (`isLegwear`, `isLowerBody = isFootwear || isLegwear`): both now rotate identically around `feetPivot` (`motion.bodyAngle`) and neither receives chest `breathScaleY` or `bodyY` translation, preventing relative shear across the ankle seam during breathing and body sway.
+- Added `blend_legwear_footwear_seam(...)` to `Tool/image/psd/generate_cache.py` (invoked after `enforce_anatomical_layer_order(...)`), harmonizing unoccluded `legwear`/`footwear` overlap pixels directly from sibling `src_img.png` where `src.A > 200` so the composite matches the source illustration seamlessly.
+- Atomically blended all 12 local runtime caches (`书店` 1706px, `咖啡店` 1902px, `学院私服` 5151px, `春游` 1167px, `晚间` 795px, `泳装` 1171px, `海风` 769px, `现代都市立绘` 1984px, `私服` 2146px, `秋游` 5466px, `薰衣草少女` 2743px, `露肩` 1874px).
+
+Verified:
+- Pre-apply visual ankle comparison against `src_img.png` (`私服`, `学院私服`, `薰衣草少女`, `海风`) confirmed seamless tights and restored shoe/sandal detail with zero hard ankle cut line.
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build` in 3.07s).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23: 21 lib + 2 bin).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live animated ankle continuity across outfits awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`1E09CE845A1CA7A6E34748E85014AD53BA55413164E41B17530C205A626D6DAD`).
+
+Problems encountered: none.
+Remaining risks/follow-up: awaiting live visual confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+Commit: `fix(phase-6.12): lock legwear/footwear ankle kinematics and blend PSD ankle seams`

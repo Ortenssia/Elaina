@@ -383,6 +383,81 @@ def enforce_anatomical_layer_order(psd_path: Path, build_dir: Path, manifest_lay
         layer["z_index"] = new_z
 
 
+def blend_legwear_footwear_seam(psd_path: Path, build_dir: Path, manifest_layers: list):
+    """Eliminate hard AI cut seams across the ankle overlap between legwear and footwear by
+    harmonizing unoccluded overlap RGB pixels directly from sibling src_img.png."""
+    import numpy as np
+    from PIL import Image
+
+    src_path = psd_path.parent / psd_path.stem / "src_img.png"
+    if not src_path.exists():
+        return
+
+    fw = next((l for l in manifest_layers if l["name"].lower().strip() == "footwear"), None)
+    lw = next((l for l in manifest_layers if l["name"].lower().strip() == "legwear"), None)
+    if fw is None or lw is None:
+        return
+
+    fw_path = build_dir / fw["filename"]
+    lw_path = build_dir / lw["filename"]
+    if not (fw_path.exists() and lw_path.exists()):
+        return
+
+    s_arr = np.array(Image.open(src_path).convert("RGBA"))
+    fw_arr = np.array(Image.open(fw_path).convert("RGBA"))
+    lw_arr = np.array(Image.open(lw_path).convert("RGBA"))
+    sh, sw = s_arr.shape[:2]
+
+    x0 = max(0, max(int(fw["x"]), int(lw["x"])) - 3)
+    x1 = min(sw, min(int(fw["x"]) + int(fw["width"]), int(lw["x"]) + int(lw["width"])) + 3)
+    y0 = max(0, max(int(fw["y"]), int(lw["y"])) - 3)
+    y1 = min(sh, min(int(fw["y"]) + int(fw["height"]), int(lw["y"]) + int(lw["height"])) + 3)
+    if x1 <= x0 or y1 <= y0:
+        return
+
+    max_z = max(int(fw["z_index"]), int(lw["z_index"]))
+    above_layers = []
+    for layer in manifest_layers:
+        if layer.get("visible", True) and int(layer["z_index"]) > max_z:
+            p = build_dir / layer["filename"]
+            if p.exists():
+                above_layers.append((layer, np.array(Image.open(p).convert("RGBA"))))
+
+    changed = False
+    for cy in range(y0, y1):
+        fy = cy - int(fw["y"])
+        ly = cy - int(lw["y"])
+        if not (0 <= fy < fw_arr.shape[0] and 0 <= ly < lw_arr.shape[0]):
+            continue
+        for cx in range(x0, x1):
+            fx = cx - int(fw["x"])
+            lx = cx - int(lw["x"])
+            if not (0 <= fx < fw_arr.shape[1] and 0 <= lx < lw_arr.shape[1]):
+                continue
+            if fw_arr[fy, fx, 3] == 0 or lw_arr[ly, lx, 3] == 0:
+                continue
+            if s_arr[cy, cx, 3] <= 200:
+                continue
+
+            occluded = False
+            for ab_layer, ab_arr in above_layers:
+                ax = cx - int(ab_layer["x"])
+                ay = cy - int(ab_layer["y"])
+                if 0 <= ax < ab_arr.shape[1] and 0 <= ay < ab_arr.shape[0] and ab_arr[ay, ax, 3] > 20:
+                    occluded = True
+                    break
+            if occluded:
+                continue
+
+            fw_arr[fy, fx, :3] = s_arr[cy, cx, :3]
+            lw_arr[ly, lx, :3] = s_arr[cy, cx, :3]
+            changed = True
+
+    if changed:
+        Image.fromarray(fw_arr, "RGBA").save(fw_path, "PNG")
+        Image.fromarray(lw_arr, "RGBA").save(lw_path, "PNG")
+
+
 def publish_cache(build_dir: Path, cache_dir: Path):
     backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
     if backup_dir.exists():
@@ -548,6 +623,7 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
         split_collar_around_neck(psd_path, build_dir, manifest_layers)
         restore_washed_mouth(psd_path, build_dir, manifest_layers)
         enforce_anatomical_layer_order(psd_path, build_dir, manifest_layers)
+        blend_legwear_footwear_seam(psd_path, build_dir, manifest_layers)
 
         layout_data = {
             "model_name": psd_path.stem,
