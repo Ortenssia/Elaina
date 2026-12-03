@@ -1879,3 +1879,68 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: none beyond live visual check across `私服` and `咖啡店` after restarting the desktop app.
 Commit: `fix(phase-6.22): restore topwear-behind depth and guard MascotCanvas against NaN shiftDepth`
+
+### Phase 6.23 Plan (Stage A 1280 Baseline Restoration -> Stage B Mipmap Renderer + V3 Lineart-Preserving 2560px SR)
+
+Goal:
+- Eliminate the perceived softness/blurriness reported after Phase 6.21/6.22 by first restoring the crisp native `1280×1280` outfit baseline (Stage A), then upgrading both the renderer and the `2560×2560` asset pipeline (Stage B) so the mascot is strictly as sharp or sharper than native `1280` at default `500px` desktop size AND genuinely sharper when zoomed up to `2×–3×`.
+
+Verified root causes addressed:
+1. **Asset edge wash-out in V2 SR (`fix_sr12_v2.py`)**: bleeding RGB from `alpha >= 210` overwrote semi-transparent dark anime outlines (`alpha = 20..209`), shifting `私服` chin outline mean RGB from `[74.3, 60.2, 54.7]` (100% dark) to `[170.0, 146.9, 140.1]` (22.4% dark) and dropping face Laplacian variance to `77.8%` of native 1280.
+2. **Single-pass Canvas 2D 4×–5× downscale**: `CompanionStage.tsx` displays the mascot at `500px` CSS height (`500–750px` backing height via `CanvasBudget.ts`), so drawing `2560px` (`2456px` character height) directly via `ctx.drawImage` incurs a `3.3×–4.9×` single-pass reduction outside Chromium/Skia Canvas 2D's non-mipmapped cubic filter sweet spot (`1.0×–2.0×`).
+
+Exact plan & files to change:
+- **Stage A (Immediate crisp baseline)**:
+  - Restore all 12 outfits (`*.psd`, `*.psd.json`, `*_cache_v3/`, depth maps, `src_img.png`) from `scratch/backup_clothing_1280/` into `Characters/Elaina/Clothing/` while leaving all tracked `*.yaml` files untouched.
+- **Stage B.1 (Frontend Mipmap Pipeline)**:
+  - Add `elaina-rs/Web/src/components/MascotCanvas/MipmapCache.ts` providing deterministic power-of-2 progressive halving mipmap generation (`level = clamp(floor(log2(1 / scale)), 0, maxLevel)`) so every `ctx.drawImage` downscale ratio stays strictly in `[1.0×, 2.0×)` with clean disposal on outfit change/unmount.
+  - Integrate `MipmapCache` into `elaina-rs/Web/src/components/MascotCanvas.tsx` for layer and mouth-sprite draws, plus unit test coverage in `elaina-rs/Web/scripts/` or existing frontend check scripts.
+- **Stage B.2 (V3 Lineart-Preserving 2560px Rebuild)**:
+  - Write `scratch/fix_sr12_v3.py`: replace `alpha >= 210` RGB bleed with low-threshold `alpha >= 16` safe exterior bleed (preserving 100% of `alpha = 20..209` dark lineart), remove `binary_dilation` fringe expansion, use crisp alpha resampling, tune face/eye SR blend to avoid skin/line over-smoothing, and always emit valid `"depth"` on `topwear-behind`.
+  - Validate on `私服` first (chin dark-outline parity >= 90%, face Laplacian parity >= 95%, zero halo, visual side-by-side approval), then batch-rebuild all 12 outfits (preserving 96 refined 2560px `mouth_*.png` sprites) and deploy into `Characters/Elaina/Clothing/`.
+
+Verification plan:
+- Quantified pixel audit on `私服` (V3 2560 vs native 1280: chin outline RGB/dark fraction, per-layer Laplacian sharpness, multi-step mipmap composite visual check).
+- Full 12-outfit backup-vs-live schema parity audit (layer counts, `depth`, `blend_mode`, `visible`, 8 `mouth_variants`, zero missing PNGs, tracked `*.yaml` untouched).
+- `npm --prefix elaina-rs/Web run build` (TypeScript + all gates + `vite build`).
+- `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib renderer`, `cargo test -p elaina-tauri`.
+- `node elaina-rs/scripts/check-doc-links.mjs`.
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Real-run & Startup sync plan:
+- Sync SHA-256 verified `Startup/elaina-tauri-debug.exe` so the user can verify sharp full-body rendering at both default desktop `500px` and zoomed sizes.
+
+Rollback/follow-up risks:
+- Full `1280×1280` backup remains untouched under `scratch/backup_clothing_1280/` for instant rollback; mipmap offscreen canvases add ~33% (1/4 + 1/16) bitmap memory per active outfit and are explicitly cleared (`width = 1; height = 1`) on outfit switch and unmount.
+
+### Phase 6.23 Results
+
+Changed:
+- **Stage A (Baseline restoration)**: Restored all 12 outfits cleanly from `scratch/backup_clothing_1280/` (`1280×1280` native lineart baseline) before executing Stage B.
+- **Stage B.1 (Canvas 2D Mipmap Pipeline)**:
+  - Added `elaina-rs/Web/src/components/MascotCanvas/MipmapCache.ts` (`selectMipLevel` + progressive 2× offscreen halving `MipmapCache` with explicit `.dispose()` cleanup), keeping every `ctx.drawImage` downscale ratio strictly within `[1.0×, 2.0×)`.
+  - Wired `MipmapCache` into `elaina-rs/Web/src/components/MascotCanvas.tsx` for both layer draws and sprite mouth overlays, standardized initial `ctx.imageSmoothingQuality = "high"`, and disposed cached mipmaps on outfit change/unmount.
+  - Added `selectMipLevel` invariant and pathological-input regression checks to `elaina-rs/Web/scripts/check-mascot-residency.mjs`.
+- **Stage B.2 (V3 Lineart-Preserving `2560×2560` Rebuild & Merge)**:
+  - Rebuilt all 12 outfits from pristine `1280×1280` backup via `scratch/fix_sr12_v3.py` on local RTX 4070 (`RealESRGAN_x4plus_anime_6B`), fixing V2's `alpha >= 210` outline wash-out by bleeding strictly from `alpha >= 12` exterior pixels, removing `binary_dilation` fringe expansion on LANCZOS-upscaled alpha, tuning face/eye `sr_blend=0.72` vs `0.85` on hair/clothing, writing valid `"depth"` on `topwear-behind`, and carrying forward all 96 refined `2560px` `mouth_*.png` sprites.
+  - Merged all 12 V3 `2560×2560` outfits into `Characters/Elaina/Clothing/` with all tracked `*.yaml` untouched.
+
+Verified:
+- Quantitative & visual audit on `私服` (`scratch/verify_v3_sifu.py`, `cmp_v3_1280scale.png`, `cmp_v3_desktop500_mip.png`):
+  - Chin outline (`20 < alpha < 200`): restored from V2's washed-out `RGB [170.0, 146.9, 140.1]` (`22.4%` dark) to `RGB [61.8, 49.4, 46.3]` (`100.0%` dark, matching native 1280's `100.0%` dark `[74.3, 60.2, 54.7]`).
+  - 1280-scale per-layer Laplacian sharpness vs native 1280: `face 169.1%` (up from V2 `77.8%`), `front hair 215.0%`, `back hair 235.7%`, `eyelash-l/r 190.1%/146.3%`, `irides-l 177.6%`, `topwear 287.3%`, `bottomwear 237.2%`.
+  - Simulated desktop `500px` mipmap render sharpness: `119.8%` of native `1280` with zero halo and zero dotted edge artifacts.
+- Full 12-outfit V3 post-merge audit: `12/12` outfits verified `2560×2560`, exact layer count / name / `blend_mode` / `visible` parity with 1280 backup, `0` missing `depth`, `0` missing PNGs, `8/8` `mouth_variants` (`96/96` files).
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 gates including new mipmap selection tests with 0 debt, `vite build` in `3.21s`).
+- `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib renderer`, `cargo test -p elaina-tauri`: all passed.
+- `node elaina-rs/scripts/check-doc-links.mjs`: passed (`161 links in 37 files`).
+
+Real-run result:
+- Debug binary built (`54.8 MB`) and deployed; live desktop visual confirmation of sharp rendering at both default `500px` and zoomed sizes awaits user restart of `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`224853DD731C6F84B23049248184EA1E76D3E6BC45C2F7A8114BE11802D29B16`).
+
+Problems encountered: none.
+Remaining risks/follow-up: pristine `1280×1280` backup remains untouched under `scratch/backup_clothing_1280/` for instant rollback if needed.
+Commit: `feat(phase-6.23): add MascotCanvas mipmap pyramid and deploy V3 lineart-preserving 2560px caches`

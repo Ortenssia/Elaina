@@ -8,6 +8,7 @@ import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestC
 import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 import { canvasBackingSize } from "./MascotCanvas/CanvasBudget";
+import { MipmapCache } from "./MascotCanvas/MipmapCache";
 import type { MouthSignal } from "../Service/mouthSignal";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
@@ -211,7 +212,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "medium";
+    ctx.imageSmoothingQuality = "high";
+    const mipmaps = new MipmapCache();
 
     // PSD layers are stored back-to-front. Depth is for parallax only and must
     // never replace the authored layer stack.
@@ -619,7 +621,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         if (drawAlpha > 0.005) {
           ctx.globalAlpha = drawAlpha;
           ctx.globalCompositeOperation = blendMode;
-          ctx.drawImage(img, dx, dy, dw, dh);
+          const drawSource = mipmaps.get(img, dw, dh);
+          ctx.drawImage(drawSource, dx, dy, dw, dh);
         }
 
         if (mouthOverlay && mouthOverlay.alpha > 0.005) {
@@ -633,8 +636,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             if (Math.abs(faceRestRoll) > 0.001) {
               ctx.rotate(faceRestRoll);
             }
+            const mouthSource = mipmaps.get(mouthOverlay.img, mouthOverlay.w, mouthOverlay.h);
             ctx.drawImage(
-              mouthOverlay.img,
+              mouthSource,
               -mouthOverlay.w / 2,
               -mouthOverlay.h / 2,
               mouthOverlay.w,
@@ -714,6 +718,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     return () => {
       cancelAnimationFrame(animId);
+      mipmaps.dispose();
       canvas.width = 1;
       canvas.height = 1;
       renderedLayersRef.current = [];
