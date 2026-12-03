@@ -1,0 +1,436 @@
+# Style-Bert-VITS2-RP v4 Data & Training Pipeline Plan
+
+Status: Phase 1 complete and uploaded (`Ortensia/Elaina-clean-v4`, commit `3771420`); Phase 2 (L1 training upgrade) in progress (2026-12-03).
+
+## Scope
+
+Build an isolated, version-controlled v4 data-cleaning, multi-speaker purification,
+multi-emotion bucketing, and Colab A100 training toolchain under `Tool/voice/sbv2_v4/`,
+while keeping large runtime artifacts, checkpoints, and caches under the gitignored
+`Voice/Training/sbv2-rp-v4/` directory and leaving the active inference engine
+(`Voice/Engines/Style-Bert-VITS2/`) untouched during Phase 1.
+
+This first milestone implements **Phase 1 (Colab A100 High-Purity Data Cleaning,
+Speaker Purification, Multi-Emotion Bucketing, and HF Dataset Packaging)**:
+
+- Pull raw sources (`Voice/Data/Raw/` anime 12 episodes, 38 Drama CD tracks, bonus
+  clips) from private Hugging Face dataset `Ortensia/Elaina-raw-data` (or read from
+  local `Voice/Data/Raw/`).
+- Provide a fixed-window acceptance harness (`source / vocals / residual`) before
+  running full-corpus BS-RoFormer vocal separation and optional gentle de-reverb,
+  plus Drama CD dry-track detection.
+- Reuse the repository's pause- and alignment-aware segmentation primitives from
+  `Tool/voice/utterance_segmentation.py` (44.1 kHz float working stems, 120/200 ms
+  head/tail padding, no mid-word splits, >12 s quarantine) paired with WhisperX
+  Japanese word-level alignment and transcript hygiene checks.
+- Enforce multi-layer multi-speaker and overlap removal:
+  1. Verified Elaina enrollment manifest (SHA-256 checked, dataset-excluded) plus
+     optional negative-speaker prototypes.
+  2. Whole-clip and sliding sub-window speaker verification (WeSpeaker ResNet34-LM
+     and optional ECAPA-TDNN cross-check) to catch intra-clip turn changes.
+  3. Neural overlapped-speech detection (pyannote when token access is enabled) with
+     automatic fallback to sub-window consistency and quarantine routing.
+  4. Explicit flagging of special Drama CD tracks (e.g., voice-changer episodes
+     tracks 18-20) so altered voices are reviewed rather than silently merged.
+- Perform multi-emotion bucketing (`Neutral`, `Happy`, `Angry`, `Sad`, `Smug`,
+  optional `Whisper` gated by minimum clean duration) using `emotion2vec+ large`
+  and acoustic prosody features, aligned with `Characters/Elaina/Voice/voice.yaml`.
+- Generate deterministic train/val/fixed-30-eval splits (leak-free), Style-Bert-VITS2
+  `esd.list`, per-bucket Top-20 + quarantine HTML listening review sheets, and upload
+  packaged outputs to private Hugging Face dataset `Ortensia/Elaina-clean-v4`.
+
+## Affected Surfaces
+
+- New planning document: `elaina-rs/Docs/programs/SBV2_RP_V4_UPGRADE_PLAN.md`
+- New Python package and Colab notebook under `Tool/voice/sbv2_v4/`:
+  - `Tool/voice/sbv2_v4/__init__.py`
+  - `Tool/voice/sbv2_v4/config.py`
+  - `Tool/voice/sbv2_v4/separation.py`
+  - `Tool/voice/sbv2_v4/speaker_purify.py`
+  - `Tool/voice/sbv2_v4/emotion_bucket.py`
+  - `Tool/voice/sbv2_v4/dataset_export.py`
+  - `Tool/voice/sbv2_v4/review_html.py`
+  - `Tool/voice/sbv2_v4/phase1_pipeline.py`
+  - `Tool/voice/sbv2_v4/phase1_colab_a100_clean_and_bucket.ipynb`
+  - `Tool/voice/sbv2_v4/README.md`
+- New unit tests: `Tool/voice/tests/test_sbv2_v4_phase1.py`
+- No changes to Rust/Tauri crates, Web UI, `Startup/`, or `Voice/Engines/Style-Bert-VITS2/`.
+
+## Path/OS Compatibility Check
+
+- All paths are derived from CLI flags, environment variables, or `Path(__file__)`
+  repository-root discovery (`pathlib.Path`), with no hard-coded drive letters or
+  user home paths in production scripts.
+- Supports both Linux (Google Colab A100) and Windows local execution/testing.
+- GPU-only ML dependencies (`audio-separator`, `whisperx`, `funasr`, `pyannote.audio`,
+  `speechbrain`) are lazily imported with explicit `supported` / `degraded` /
+  `unsupported` capability diagnostics so pure-Python logic and unit tests run cleanly
+  on CPU-only Windows/Linux hosts.
+
+## Implementation Steps
+
+1. Write this planning record before creating any tracked code files.
+2. Implement `Tool/voice/sbv2_v4/` configuration, raw-asset discovery (including
+   Drama CD special-track tagging), separation/de-reverb wrapper with acceptance
+   window support, and WhisperX + `utterance_segmentation.py` integration.
+3. Implement multi-layer speaker purification (`speaker_purify.py`): enrollment
+   manifest validation, whole-clip + sliding sub-window WeSpeaker/ECAPA scoring,
+   negative-prototype margin filtering, optional pyannote overlap detection, and
+   gold/silver/quarantine/reject decision rules.
+4. Implement emotion bucketing (`emotion_bucket.py`), leak-free train/val/eval
+   splitting and Style-Bert-VITS2 `esd.list` + manifest export (`dataset_export.py`),
+   and self-contained HTML listening review pages (`review_html.py`).
+5. Assemble the CLI orchestrator (`phase1_pipeline.py`) and step-by-step Colab A100
+   notebook (`phase1_colab_a100_clean_and_bucket.ipynb`) with explicit human
+   listening gates before full separation and before HF upload.
+6. Add deterministic unit tests (`Tool/voice/tests/test_sbv2_v4_phase1.py`) covering
+   multi-speaker rejection, intra-clip turn-change detection, overlap rejection,
+   voice-changer track flagging, emotion bucketing + sparse-bucket folding,
+   duplicate-free `style2id` export, leak-free split integrity, and HTML review
+   generation.
+7. Run local verification tests, syntax/ruff checks, notebook JSON validation, and
+   documentation link checks; record results below.
+
+## Verification
+
+- `python -m unittest discover -s Tool/voice/tests -p "test_*.py" -v` (or repository
+  Python environment with numpy/soundfile)
+- `python -m py_compile Tool/voice/sbv2_v4/*.py`
+- Notebook JSON & cell syntax validation script
+- `npm --prefix elaina-rs/Web run check:docs` (verify documentation links)
+
+## Real-Run Plan
+
+- Local CPU smoke run: synthetic multi-speaker / overlap / emotion fixtures exercised
+  end-to-end through `speaker_purify`, `emotion_bucket`, `dataset_export`, and
+  `review_html` via `unittest`, plus `--dry-run` manifest inspection against local
+  `Voice/Data/Raw/` and `Characters/Elaina/Voice/ref/`.
+- Full GPU run: executed by the user on Google Colab A100 using
+  `Tool/voice/sbv2_v4/phase1_colab_a100_clean_and_bucket.ipynb` with `HF_TOKEN`,
+  passing the fixed-window listening acceptance check before full-corpus processing
+  and reviewing the Top-20 emotion/quarantine HTML sheets before uploading to
+  `Ortensia/Elaina-clean-v4`.
+
+## Startup Sync Plan
+
+Not applicable for Phase 1 (no Rust/Tauri or frontend files modified).
+
+## Rollback/Follow-Up Risks
+
+- Rollback is removing `Tool/voice/sbv2_v4/`, `Tool/voice/tests/test_sbv2_v4_phase1.py`,
+  and this planning record; active TTS inference is unaffected.
+- Risks:
+  - Pyannote gated overlap models require HF license acceptance; pipeline must
+    report `degraded` status explicitly and fall back to sliding-window speaker
+    consistency rather than silently claiming neural overlap detection ran.
+  - Sparse emotion buckets (such as `Whisper` or `Angry`) may contain too little
+    clean audio for discrete style centroids; automatic minimum-duration folding
+    prevents under-trained style vectors.
+  - Future Phases 3 (L2) and 4 (L3) will modify inference architecture and require
+    a dedicated inference/ONNX compatibility plan before deployment.
+
+### Phase 1.5: Local Interactive Audio Curation Workbench
+
+Add a portable, zero-build local web workbench (`Tool/voice/sbv2_v4/workbench.py`) so the user
+can visually inspect waveforms, audition clip tails (`Last 1.5s`), trim head/tail other-speaker
+bleeds with 10 ms edge fades, reject contaminated clips, adjust emotion buckets/transcripts, and
+export a refreshed leak-free clean dataset bundle (`v3`) without mutating the source bundle:
+
+- Affected surfaces:
+  - `Tool/voice/sbv2_v4/workbench.py`
+  - `Tool/voice/tests/test_sbv2_v4_workbench.py`
+- Non-destructive persistence via `curation_edits.json` beside the bundle.
+- Export preserves exact `train` / `val` / `eval_30` split integrity, rebuilds `esd.list`,
+  `style2id.json`, `style_vectors.npy`, `metadata.jsonl`, and `dataset_manifest.json`, and flags
+  trimmed utterances (`trimmed: true`) cleanly.
+
+## Phase 2 (L1): Inference-Compatible Training Upgrade (`3.0.0-RP-JP-Extra`)
+
+### Scope
+
+Build an isolated, self-contained L1 training stack under `Tool/voice/sbv2_v4/l1_train/`
+that trains a 100% drop-in compatible `3.0.0-RP-JP-Extra` generator (`SynthesizerTrn`,
+`n_vocab=53`, `n_tones=3`, `blank_tone_id=2`, `n_languages=1`, `num_styles=3` for
+`Neutral/Angry/Happy`) on `Ortensia/Elaina-clean-v4` without modifying `Voice/Engines/Style-Bert-VITS2/`
+or breaking ONNX / `rp-runtime` inference compatibility:
+
+- **44.1 kHz Multi-Resolution STFT Discriminator (MRD)** (`discriminators.py`):
+  Three 2D-conv STFT magnitude discriminators (`(1024, 120, 600)`, `(2048, 240, 1200)`,
+  `(512, 50, 240)`) operating at native 44.1 kHz alongside `MultiPeriodDiscriminator`
+  and 16 kHz `WavLMDiscriminator`, with smooth adversarial/feature-matching warmup.
+- **Multi-Scale Mel Reconstruction Loss** (`losses_l1.py`):
+  FP32 multi-resolution log-Mel L1 across `n_fft ∈ {512, 1024, 2048}` (`n_mels ∈ {64, 80, 128}`)
+  covering up to 22.05 kHz Nyquist to sharpen sibilants/plosives and reduce buzzy vocoder artifacts.
+- **DurationDiscriminator + WavLM Generator Supervision Fix** (`trainer.py`):
+  Enable `DurationDiscriminator` (masked LSGAN) and unconditionally apply WavLM feature-matching
+  and adversarial generator losses (fixing the upstream `train_ms_jp_extra.py` bug where WavLM
+  generator loss was nested under `if net_dur_disc is not None`).
+- **Native A100 `bf16` + Generator EMA** (`ema.py`, `trainer.py`):
+  Run true `bfloat16` autocast without `GradScaler`, keep spectral/KL/MAS math in FP32, and
+  maintain Exponential Moving Average (`decay=0.999` with step warmup) weights exported as
+  inference-ready `.safetensors` (`for_infer=True`, excluding `enc_q.*`).
+- **Leak-Free Dataset Prep & Automated Fixed-Eval** (`prepare_dataset.py`, `eval_l1.py`):
+  Preserve exact `train.list`, `val.list`, and held-out `eval_30.list` splits from
+  `Ortensia/Elaina-clean-v4`, precompute `ku-nlp/deberta-v2-large-japanese-char-wwm`
+  `.bert.pt` with `blank_tone_id=2`, convert `litagin/Style-Bert-VITS2-2.0-base-JP-Extra`
+  `G_0.safetensors` losslessly via `style_bert_vits2_rp.models.migration.convert_state`,
+  and synthesize `eval_30.list` periodically with objective validation Mel L1 + HTML listening sheets.
+
+### Phase 2 Affected Surfaces
+
+- New Python package under `Tool/voice/sbv2_v4/l1_train/`:
+  - `Tool/voice/sbv2_v4/l1_train/__init__.py`
+  - `Tool/voice/sbv2_v4/l1_train/config.py`
+  - `Tool/voice/sbv2_v4/l1_train/discriminators.py`
+  - `Tool/voice/sbv2_v4/l1_train/losses_l1.py`
+  - `Tool/voice/sbv2_v4/l1_train/ema.py`
+  - `Tool/voice/sbv2_v4/l1_train/prepare_dataset.py`
+  - `Tool/voice/sbv2_v4/l1_train/trainer.py`
+  - `Tool/voice/sbv2_v4/l1_train/eval_l1.py`
+- New unit tests: `Tool/voice/tests/test_sbv2_v4_l1.py`
+- No modifications to `Voice/Engines/Style-Bert-VITS2/`, Rust/Tauri crates, Web UI, or `Startup/`.
+
+### Phase 2 Verification & Real-Run Plan
+
+- Local CPU tests (`uv run --no-project --python 3.11 --with torch --with numpy --with soundfile ...`):
+  Verify MRD forward/backward shapes & finite gradients, Multi-Scale Mel L1 gradient flow & FP32 stability,
+  EMA shadow tracking + inference state-dict export (`enc_q.*` stripped), v2->v3-RP `convert_state` +
+  single-speaker `emb_g` initialization, masked duration discriminator loss, and `ruff check`.
+- Colab A100-40GB / L4 / G4 (96 GB Blackwell) real runs:
+  Pull `Ortensia/Elaina-clean-v4`, preprocess JP-Extra G2P + DeBERTa `.bert.pt`, run L1 training
+  (baseline L4 `batch_size=6, segment_size=16384, epochs=100` on Account 1 + optimized 96 GB G4 run
+  `Elaina_RP_v4_L1_G4Opt` on Account 2), upload best EMA `.safetensors` + `config.json` +
+  `style_vectors.npy` + `eval_30` audio & HTML comparison sheets to private HF repo
+  `Ortensia/Elaina-sbv2-v4-l1`, and stop Colab sessions immediately.
+
+### Phase 2.1 (L1 Optimizer, Cosine Schedule, Bucketed Batching & 96 GB Long-Segment Tuning)
+
+Upgrade `Tool/voice/sbv2_v4/l1_train/{config.py,trainer.py}` while preserving 100% `3.0.0-RP-JP-Extra`
+and ONNX drop-in inference compatibility:
+
+- **Decoupled Param-Group `AdamW` + Differential LR + CUDA Fused**:
+  - Exclude `bias`, 1D norm/scale parameters (`ndim <= 1`), `weight_g` (weight-norm scales), and
+    `emb_*` / `style` parameters from weight decay (`weight_decay=0.0`); apply configurable
+    fine-tuning `weight_decay` (default `1e-4`) only to 2D+ Conv/Linear weight tensors.
+  - Apply `text_encoder_lr_scale` (e.g. `0.5`) to pretrained `enc_p.*` / `dp.*` / `sdp.*` so
+    317-utterance fine-tuning adapts acoustic decoder/flow/vocoder layers at full rate without
+    overfitting text/duration priors; optional `disc_lr_scale` / `mrd_lr_scale` for discriminator
+    balance; enable CUDA `fused=True` automatically when supported.
+- **Warmup + Cosine Annealing LR Schedule (`lr_schedule="cosine"`)**:
+  - Linear warmup over `warmup_epochs`, followed by cosine decay down to `min_lr_ratio * lr`
+    (retaining `"exp"` as backward-compatible fallback) to eliminate late-epoch high-LR oscillation.
+- **Length-Bucketed Batch Sampler (`use_bucket_sampler=True`)**:
+  - Group utterances by spectrogram frame length with per-epoch intra-bucket jitter and shuffled
+    batch order to cut zero-padding waste by ~30-50% and stabilize batch VRAM.
+- **96 GB G4 Long-Segment Acoustic Window (`segment_size=32768`, `batch_size=16..20`, `epochs=200`)**:
+  - Double training slice length from 0.37 s (`16384`) to 0.74 s (`32768`, 64 mel frames) so MPD,
+    44.1 kHz MRD, and 16 kHz WavLM observe complete multi-syllable transitions and phrase endings
+    without altering inference-time architecture.
+- **Per-Model HF Artifact Isolation**:
+  - Upload `eval` and `logs` under `eval/{model_name}` and `logs/{model_name}` (when distinct from
+    default or always namespaced) so parallel runs do not overwrite each other.
+- **Verification**:
+  - Extend `Tool/voice/tests/test_sbv2_v4_l1.py` with deterministic CPU tests for param-group
+    weight-decay/LR partitioning, cosine vs exp schedule bounds, length-bucketed batch sampler
+    coverage, and 32768-sample MRD/Mel forward-backward; run `uvx ruff check`, `unittest`, and
+    `npm --prefix elaina-rs/Web run check:docs`.
+
+## Phase 3 (L2): Route-A Acoustic Prosody & Zero-Init Global Conditioning
+
+### Root Cause Confirmed by Phase 2 Listening & Code Audit
+
+In single-speaker `3.0.0-RP-JP-Extra` (`n_speakers=1`), `g = emb_g(0)` is constant across all
+utterances, so `enc_p.encoder`, `sdp`, `dp`, `flow`, `dec`, and `enc_q` receive zero dynamic
+emotion/prosody conditioning; `style_vec` is only added once at the bottom of `TextEncoder` and
+comes from speaker-invariant `wespeaker` embeddings (centroid cosines 0.91-0.97, overlapping with
+Anime vs DramaCD channel shift 0.9649). Purifying micro-style centroids (Route A) reduced
+artifacts, while confirming that expressiveness requires wiring true acoustic prosody into `g`
+and `enc_p`.
+
+### Scope
+
+Implement an isolated L2 training stack under `Tool/voice/sbv2_v4/l2_train/` that warm-starts
+losslessly from `Elaina_RP_v4_L1_G4Opt_best_ema.safetensors` without touching
+`Voice/Engines/Style-Bert-VITS2/` until blind A/B acceptance passes:
+
+- **`ProsodyReferenceEncoder`** (`prosody_modules.py`):
+  Lightweight `Conv2d + GroupNorm + SiLU` + `GRU` + bounded `64`-dim `LayerNorm + Tanh`
+  bottleneck -> `256`-dim prosody embedding extracted from a randomly cropped (1.1-2.5 s) and
+  lightly SpecAugment-masked 128-band 44.1 kHz Log-Mel reference segment to prevent text/content
+  leakage. Uses `GroupNorm` (zero batch-size=1 BN drift).
+- **Zero-Init Global `g` Modulation (`ZeroInitGlobalGMod`) & `enc_p` Output FiLM (`ZeroInitFiLM`)**:
+  - Injects `g_eff = emb_g(sid) + intensity * ZeroInitGlobalGMod(prosody)` into all `gin_channels=512`
+    paths (`enc_p.encoder`, `sdp`, `dp`, `flow`, `dec`, `enc_q`).
+  - Applies `ZeroInitFiLM` to `enc_p` hidden state `x` before `dp` / `sdp` / `enc_p.proj`.
+  - Strict zero-initialization guarantees bit-exact L1 equivalence at Step 0 and at `intensity=0.0`.
+  - Applies 12% null-condition dropout during training so inference supports smooth
+    `emotion_intensity` scaling (`0.0` neutral -> `1.0` anchor -> `1.3` enhanced) with either
+    precomputed Route-A anchor vectors or live reference audio.
+- **Two-Stage Warm-Start Trainer** (`trainer.py`):
+  - Stage 1 (`freeze_base_epochs=8`): freeze `base` L1 weights so `prosody_enc` / `g_mod` /
+    `enc_p_film` align cleanly to the L1 latent manifold and prove prosody uptake (logged via
+    `val_mel_with_ref` vs `val_mel_null_ref`).
+  - Stage 2: unfreeze full network with differential LR (`l2_adapter=2.0x`, `base_acoustic=0.6x`,
+    `base_enc_p=0.3x`), decoupled weight decay, Cosine schedule, length-bucketed batching,
+    `segment_size=32768`, 44.1 kHz MRD + FP32 Multi-Scale Mel + DurDisc + WavLM + EMA.
+  - Inference overhead on RTX 4070 Laptop: < 2 MB weights, < 1 ms latency (anchor prosody vectors
+    precomputed offline; pure `Linear/Conv/SiLU/Mul/Add` TRT-friendly ops).
+
+### Phase 3 Affected Surfaces
+
+- New Python package under `Tool/voice/sbv2_v4/l2_train/`:
+  - `Tool/voice/sbv2_v4/l2_train/__init__.py`
+  - `Tool/voice/sbv2_v4/l2_train/config.py`
+  - `Tool/voice/sbv2_v4/l2_train/prosody_modules.py`
+  - `Tool/voice/sbv2_v4/l2_train/trainer.py`
+- New unit tests: `Tool/voice/tests/test_sbv2_v4_l2.py`
+- No modifications to `Voice/Engines/Style-Bert-VITS2/`, Rust/Tauri crates, Web UI, or `Startup/`.
+
+### Phase 3 Verification & Real-Run Plan
+
+- Local CPU tests (`Tool/voice/tests/test_sbv2_v4_l2.py`):
+  Verify bit-exact Zero-Init equivalence against raw `SynthesizerTrn` (`max_abs_diff < 1e-6`),
+  Stage-1 frozen-base gradient flow into `prosody_enc`/`g_mod`/`enc_p_film`, random ref Mel
+  cropping/masking safety on short clips, EMA `base.enc_q.*` stripping, and differential LR
+  grouping; plus `uvx ruff check` and `npm --prefix elaina-rs/Web run check:docs`.
+- Colab 96 GB G4 (`parallel-gpu-u2`) real run:
+  Warm-start from finished `Elaina_RP_v4_L1_G4Opt_best_ema.safetensors`, train 120 epochs
+  (`batch_size=16`, `segment_size=32768`, `bf16`), verify `val_mel_with_ref < val_mel_null_ref`,
+  generate side-by-side Route-A anchor & `intensity ∈ {0.0, 1.0, 1.3}` listening HTML against L1,
+  and upload artifacts to private HF `Ortensia/Elaina-sbv2-v4-l2`.
+
+### Phase 3 Rollback & Compatibility Notes
+
+- Rollback is removing `Tool/voice/sbv2_v4/l2_train/` and `Tool/voice/tests/test_sbv2_v4_l2.py`;
+  L1 artifacts and active `Voice/Engines/Style-Bert-VITS2/` remain untouched.
+- Phase 3 introduces new inference keys (`prosody_enc.*`, `g_mod.*`, `enc_p_film.*`) and optional
+  `prosody_vec` + `emotion_intensity` inputs; Phase 5 will wire these into the RTX 4070 Laptop
+  TensorRT / ONNX deployment pipeline only after listening acceptance passes.
+
+### Phase 1.5.1 Multi-Segment Split (`Elaina - Other - Elaina`) Plan
+
+To raise data utilization on multi-speaker blocks (where clean Elaina utterances bracket a brief
+other-speaker interjection), extend the local curation workbench (`Tool/voice/sbv2_v4/workbench.py`)
+with non-destructive multi-segment splitting:
+
+- **Backward-compatible `curation_edits.json` schema**: add optional `segments` list
+  (`[{"start", "end", "style", "text"}]`) alongside legacy single-clip `trim_start`/`trim_end`.
+  Deleting down to 1 segment collapses cleanly back into single-clip mode.
+- **Validation & Leak-Free Export**: validate each segment duration `>= 0.6s`, non-overlapping
+  chronological ordering, and export multi-segment parents as `{clip_id}_p01.wav`,
+  `{clip_id}_p02.wav`, ... with 10 ms cosine edge fades, inheriting the parent's `split`
+  (`train`/`val`/`eval_30`) and marking `parent_clip_id`, `curation_split=True`,
+  `needs_style_reembed=True`, and `needs_retranscribe` (when segment text is omitted).
+- **Waveform & Keyboard UX**: render all kept segments on the waveform canvas, switch active
+  segment via segment pills or canvas click, support one-key `X` split-at-cursor / add-segment-at-gap,
+  `P` sequential preview of all kept segments, per-segment style/transcript editing, and queue
+  filtering for split clips.
+- **Verification**: extend `Tool/voice/tests/test_sbv2_v4_workbench.py` with a multi-segment
+  HTTP + export round-trip test, run `uvx ruff check`, `unittest`, and `check:docs`, then restart
+  the live local workbench daemon on `http://127.0.0.1:8765/`.
+- **Single-Style + L2 Reference Anchor Mode (`--single-style`)**: per community SBV2 / AivisSpeech
+  best practice and user decision, drop forced coarse emotion bucketing during curation (export
+  clean single-bucket `Neutral`, relying on accurate Japanese punctuation `？/！/、/。/……` + DeBERTa
+  for syntax/intonation), and replace the coarse style bar with one-key `★` reference-audio starring
+  (`F`) + freeform fine-grained tone tags exported to `reference_anchors.json` for L2 inference.
+
+### Phase 1.5.2 Data Hygiene (EP12 Alternate-Voice Guard) & 《魔女之旅》 OpenJTalk Lexicon
+
+1. **Workbench EP12 Alternate-Persona Review Flag** (`Tool/voice/sbv2_v4/workbench.py`):
+   - Episode 12 (*A Tale of All the Ashen Witches*) contains multiple alternate-world Elaina
+     personas (violent/childish/gloomy) whose vocal timbres diverge from main Elaina.
+   - Detect EP12 provenance (`anime_ep12` / `ep12` in `source_asset_id` or `clip_id`), display a
+     prominent `⚠️ EP12 异变声线复核` warning badge in the workbench UI, and add a dedicated
+     `⚠️ EP12 复核` queue filter so alternate voices can be audited and rejected cleanly.
+2. **《魔女之旅》 Custom `pyopenjtalk` User Dictionary** (`Tool/voice/sbv2_v4/g2p_lexicon.py`,
+   `Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`):
+   - Maintain a versioned OpenJTalk/MeCab user dictionary CSV for *Majo no Tabitabi* proper nouns
+     and signature phrases (`イレイナ`, `フラン`, `サヤ`, `ミナ`, `アムネシア`, `アヴィリア`,
+     `ロベリア`, `シーラ`, `ニケ`, `灰の魔女`, `星屑の魔女`, `炭の魔女`, `暗夜の魔女`,
+     `魔女の旅々`, etc.) with verified Katakana readings and pitch-accent (`accent/mora`) entries.
+   - Provide portable helper APIs (`compile_user_dict`, `apply_user_dict`, `verify_lexicon`) that
+     compile to a runtime `.dic` without hard-coded paths and report explicit `supported` /
+     `degraded` / `unsupported` status when `pyopenjtalk` is unavailable.
+
+### Phase 5.1 RTX 4070 Laptop Exclusive: Offline DeBERTa Distillation & Dual-Stage CUDA Graph Plan
+
+Incorporating validated ideas from `Data/tts_rtx_4070_laptop.html` while keeping 800h JP-Extra
+acoustic priors intact:
+
+- **Offline DeBERTa Hidden-State Distillation** (`Tool/voice/sbv2_v4/deberta_distill/`):
+  - Distill `ku-nlp/deberta-v2-large-japanese-char-wwm` (`300M`, `hidden_states[-3]`, `1024`-dim)
+    into a same-tokenizer lightweight DeBERTa-v2 student (`ku-nlp/deberta-v2-tiny-japanese-char-wwm`
+    if matching vocab exists, otherwise a compact 4- or 6-layer `DebertaV2Model` student) +
+    `Linear(hidden, 1024)` projection head using `MSE + (1 - CosineSimilarity)` on pure Japanese
+    dialogue/web/light-novel text (zero Elaina audio consumed; runs offline on idle Colab L4).
+  - Acceptance gate: held-out cosine similarity `>= 0.96` on Japanese + Elaina `eval_30` prompts,
+    plus blind A/B audio comparison against full `deberta-v2-large` using the same frozen L1/L2
+    acoustic model to confirm intact question intonation and pitch accent.
+- **Dual-Stage Static-Bucket TensorRT + CUDA Graph + Three-Tier Hibernation Engine** (Phase 5 target):
+  - Runtime host inside `elaina-rs`: Safe Rust state machine + ~250-line C++17 C-ABI shim linking
+    `libnvinfer_lean` (version-compatible lean runtime, zero Python/PyTorch runtime dependency) +
+    pure-Rust OpenJTalk G2P (`jpreprocess`) loading `elaina_openjtalk_dict.csv`.
+  - Split execution into Engine 1 (`DeBERTa-student FP8/FP16 + TextEnc + DP`, bucketed by
+    `T_phoneme ∈ {32, 64, 128, 256}`) and Engine 2 (`Flow + Vocoder FP16`, bucketed by
+    `T_frame ∈ {128, 256, 512, 1024}`), captured with `cudaStreamCaptureModeThreadLocal` and
+    aliasing a single shared device scratch arena via
+    `ExecutionContextAllocationStrategy::kUSER_MANAGED` + `setDeviceMemoryV2`.
+  - NVML-driven L0 / L1 / L2 hibernation (`nvml-wrapper`):
+    - **L0 Active**: ~225–350 MB steady-state VRAM (weights + shared scratch + CUDA Graphs),
+      ~8–14 ms TTFA (leaving `> 7 GB` free on RTX 4070 Laptop 8 GB for local LLM / games).
+    - **L1 Warm Standby** (idle >= 60 s): destroy CUDA Graphs + `setDeviceMemoryV2(nullptr, 0)` +
+      `cudaFree` shared scratch arena; millisecond wake.
+    - **L2 Deep Sleep** (free VRAM < 1 GB under game/LLM pressure): unload engine (or exit isolated
+      TTS worker process to release the WDDM CUDA primary context to true `0 MB VRAM`), keeping
+      `.engine` warm in OS `mmap` page cache for ~20–50 ms cold wake.
+  - Conditional L3 vocoder fallback: evaluate lossless BD L1 first; if high-frequency aliasing
+    remains, adopt pretrained `Vocos` with 100% pure-convolution `F.conv_transpose1d` fixed Hann
+    Fourier basis (eliminating complex `torch.istft` TensorRT CPU fallbacks without custom C++
+    `SnakeBeta` plugins that conflict with `nvinfer_lean`).
+- **Affected Surfaces & Verification**:
+  - `Tool/voice/sbv2_v4/workbench.py`, `Tool/voice/sbv2_v4/g2p_lexicon.py`,
+    `Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`, `Tool/voice/sbv2_v4/deberta_distill/`,
+    and unit tests under `Tool/voice/tests/`.
+  - Local gates: `uvx ruff check`, `unittest` (workbench EP12 flag/filter, OpenJTalk lexicon CSV
+    schema + `pyopenjtalk` pronunciation test if available, DeBERTa student architecture + loss
+    forward/backward CPU test), and `npm --prefix elaina-rs/Web run check:docs`.
+  - Remote real-run: Colab L4 (`phase3-a1`) offline DeBERTa distillation run + eval metrics & HF
+    upload (`Ortensia/Elaina-deberta-distill`).
+
+## Result Record
+
+Changed:
+- Added `Tool/voice/sbv2_v4/` Phase 1 pipeline modules (`config.py`, `separation.py`, `speaker_purify.py`, `emotion_bucket.py`, `dataset_export.py`, `review_html.py`, `phase1_pipeline.py`, `README.md`) and Colab A100 notebook `phase1_colab_a100_clean_and_bucket.ipynb`.
+- Synced calibrated Phase 1 bimodal thresholds (`gold=0.68`, `silver=0.62`, `quarantine=0.55`, `ecapa=0.58`, active-speech 2.0s sub-window check, `dramacd_bypass_dry_tracks=True`, `min_bucket_seconds=90`, multi-emotion enrollment) back into `Tool/voice/sbv2_v4/`.
+- Added Phase 1.5 interactive local audio curation workbench (`Tool/voice/sbv2_v4/workbench.py`) and tests (`Tool/voice/tests/test_sbv2_v4_workbench.py`), and extended it in Phase 1.5.1 with multi-segment splitting (`segments` schema, `X` cursor split / gap add, `Q` segment switch, `P` sequential preview, per-segment style/transcript, and `_p01`/`_p02` leak-free export).
+- Added Phase 2 (L1) training stack under `Tool/voice/sbv2_v4/l1_train/` (`config.py`, `discriminators.py`, `losses_l1.py`, `ema.py`, `prepare_dataset.py`, `eval_l1.py`, `trainer.py`), browser Colab notebook `Tool/voice/sbv2_v4/phase2_l1_colab_train.ipynb`, and tests (`Tool/voice/tests/test_sbv2_v4_l1.py`).
+- Upgraded Phase 2.1 (`config.py`, `trainer.py`, `test_sbv2_v4_l1.py`) with decoupled param-group `AdamW` (zero weight decay on norms/bias/embeddings/style/weight_g, differential `0.5x` LR on pretrained `enc_p`/`dp`/`sdp`, optional `mrd_lr_scale`, CUDA `fused=True`), Warmup + Cosine Annealing LR schedule, length-bucketed batch sampling (`LengthBucketBatchSampler`), 32768-sample (0.74 s) long-segment support, and per-model HF `eval/` & `logs/` namespacing.
+- Implemented Phase 3 (L2) Route-A Acoustic Prosody & Zero-Init Global Conditioning under `Tool/voice/sbv2_v4/l2_train/` (`__init__.py`, `config.py`, `prosody_modules.py`, `trainer.py`), updated `l1_train/ema.py` to strip `base.enc_q.*`, and added `Tool/voice/tests/test_sbv2_v4_l2.py`.
+- Added Phase 1.5.2 EP12 alternate-persona review guard (`is_ep12` detection, `⚠️ EP12` queue badge & banner, `ep12` filter, `alt_voice` reject reason) to `Tool/voice/sbv2_v4/workbench.py`, and created the 26-entry *Majo no Tabitabi* OpenJTalk user dictionary (`Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`, `Tool/voice/sbv2_v4/g2p_lexicon.py`).
+- Added Phase 5.1 offline DeBERTa hidden-state distillation package under `Tool/voice/sbv2_v4/deberta_distill/` (`__init__.py`, `model.py`, `trainer.py`) and deterministic CPU tests (`Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py`).
+Verified:
+- `uvx ruff check Tool/voice/sbv2_v4/workbench.py Tool/voice/sbv2_v4/g2p_lexicon.py Tool/voice/sbv2_v4/deberta_distill Tool/voice/tests/test_sbv2_v4_workbench.py Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py` -> pass (0 errors); `unittest` (`test_sbv2_v4_workbench` + `test_sbv2_v4_lexicon_and_distill`) -> pass (10/10 OK in 0.94s, covering multi-segment split, `--single-style` + `reference_anchors.json`, EP12 detection, 26-entry OpenJTalk mora/accent validation, and DeBERTa student forward/backward/loss identity).
+- Real `pyopenjtalk` compilation & probe verification on Colab L4: compiled `elaina_openjtalk_dict.csv` (27 entries incl. `セレステリア`) -> `elaina.dic` (`status: supported`) and loaded cleanly via `update_global_jtalk_with_user_dict`.
+- Full local gate pass across all 5 SBV2-RP v4 test modules (`test_sbv2_v4_phase1`, `test_sbv2_v4_workbench`, `test_sbv2_v4_l1`, `test_sbv2_v4_l2`, `test_sbv2_v4_lexicon_and_distill`): **29/29 OK**; `uvx ruff check Tool/voice/sbv2_v4 ...` -> 0 errors; `npm --prefix elaina-rs/Web run check:docs` -> pass (161 links in 37 files).
+- Live local workbench daemon restarted on `http://127.0.0.1:8765/` (`--single-style`), verified `/api/items` returning `single_style=True, total=443, ep12=38`.
+- Colab L4 (`phase3-a1`) offline DeBERTa distillation launched (`PID=50644`, `100% GPU`, `4654 / 23034 MiB`, `teacher=328.5M -> student=6.40M`, `51.4x` compression, 28 held-out `eval_30` strictly excluded from training).
+- `uvx ruff check Tool/voice/sbv2_v4/l1_train Tool/voice/sbv2_v4/l2_train Tool/voice/tests/test_sbv2_v4_l1.py Tool/voice/tests/test_sbv2_v4_l2.py` -> pass (0 errors).
+- `unittest`: Phase 2.1 L1 + Phase 3 L2 suites (`test_sbv2_v4_l1.py` + `test_sbv2_v4_l2.py`) -> pass (9/9 tests OK in 9.42s, including Zero-Init bit-exact L1 equivalence `<1e-6`, Stage-1 frozen-base gradient flow through `prosody_enc`/`g_mod`/`enc_p_film`, short-clip ref Mel crop safety, EMA `base.enc_q.*` stripping, and differential LR grouping).
+- Live local workbench daemon verified on `http://127.0.0.1:8765/` against `Voice/Training/sbv2-rp-v4/phase1/07_clean_bundle_v2` (5 Gate 2 items pre-seeded).
+- Notebook JSON + AST parse check -> pass (11 cells, 8 code cells parsed).
+- `npm --prefix elaina-rs/Web run check:docs` -> pass (161 links in 37 files).
+Real-run result:
+- Local Windows CPU smoke passed (`discover`: 51 raw assets; `prepare-enrollment`: 6 SHA-256 refs).
+- Full Colab A100-40GB run (`phase1-a100`, total spend 29.3 CU, session cleanly stopped at 0.00 CU/hr):
+  - Separated 51/51 assets (12 anime + 2 BGM Drama CD + 1 bonus via BS-RoFormer; 36/38 Drama CD bypassed as dry studio tracks with residual <= 8%).
+  - Extracted 3,902 Japanese utterance candidates via Silero VAD + WhisperX `large-v3` alignment.
+  - Calibrated WeSpeaker + ECAPA bimodal thresholds against 43 reviewed multi-emotion Elaina references (`WeSpk` valley at 0.60-0.65, pure Elaina peak 0.70-0.90; 99.7% dual-encoder agreement).
+  - Exported 443 high-purity clips (33.74 min total; 31.15 min train+val across `Neutral`: 18.54 min, `Happy`: 9.86 min, `Angry`: 2.74 min; `eval_30`: 30 clips; `quarantine`: 480 clips) and downloaded both `elaina_clean_v4_bundle_v2.zip` (154.3 MB) and portable Gate 2 review pack locally.
+  - Gate 2 approved & manually curated via local workbench (442/443 reviewed; 80 noisy/other-speaker/distorted clips rejected; 42 clips head/tail trimmed with 10 ms edge fades; 67 BGM-noted Drama CD clips post-cleaned via local RTX 4070 BS-RoFormer removing 16.2% avg BGM residual with 1.0295 >6 kHz vocal retention).
+  - Exported curated v3 bundle (363 total clips: `train: 317`, `val: 18` -> 24.66 min across 4 `voice.yaml`-aligned buckets `Neutral`: 203, `Happy`: 73, `Sad`: 44, `Angry`: 15; `eval_30`: 28; sparse `Smug`/`Whisper` folded into `Neutral`) and uploaded to private HF dataset `Ortensia/Elaina-clean-v4` (`commit 87df1ac38fad085ee45749c2c54e53692111a46b`, 0 GPU CU cost).
+Startup sync result: not applicable (no Rust/Tauri/Web changes).
+Problems encountered:
+- Existing engine venvs pointed to moved Python paths; verified via `uv run --no-project --python 3.11`.
+Remaining risks/follow-up:
+- Complete G4 lossless BD + fine-grained extraction, curate new candidates in `--single-style` workbench, merge into `Elaina-clean-v5`, retrain single-style punctuated L1 -> L2, evaluate L4 DeBERTa-tiny distillation on `eval_30` A/B listening, and implement Phase 5 RTX 4070 Laptop native engine (`libnvinfer_lean` + `jpreprocess` + NVML L0/L1/L2) inside `elaina-rs`.
+Commit: `feat(sbv2-v4): add SBV2-RP v4 data, workbench, L1/L2 training, lexicon, and DeBERTa distillation stack`.
