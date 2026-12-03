@@ -862,3 +862,63 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if any specific outfit's shoulder or waist seam looks slightly too wide during an arm/skirt beat, amplitude clamps in `MotionController.ts` (`armLeftAngle`/`armRightAngle`, `skirtSway`) can be fine-tuned per taste.
 Commit: `feat(phase-6.8): make Settings opaque slate-ruri and upgrade mascot to full-rig autonomous animation`
+
+---
+
+## Phase 6.9 Record: Depth-Guided Collar Split Around Neck For Layered PSD Caches
+
+Scope:
+- Fix the neck-occlusion bug in `Characters/Elaina/Clothing/私服` (and any future single-layer high-collar PSD outfits):
+  - In `私服`, the PSD contains `04_neck.png` (`z=4`) behind `07_topwear.png` (`z=7`), where `07_topwear.png` includes both the front ruffled stand collar and the shaded inner back rim of the collar in a single layer. Consequently, the inner collar back rim covered Elaina's neck all the way up to her chin.
+  - Use the outfit's existing per-pixel depth maps (`<outfit>/topwear_depth.png` vs `<outfit>/neck_depth.png`) with a non-skin color guard (so open-chest outfits like `书店`, `晚间`, `薰衣草少女`, `露肩` are untouched) and a 3×3 soft alpha feather to split the collar back rim into a separate `topwear-behind` layer placed strictly behind `neck`, leaving the ruffled collar front in front of `neck` (`topwear-behind < neck < topwear`).
+- Persist this split logic in `Tool/image/psd/generate_cache.py` so future cache refreshes keep the fix automatically, and immediately apply it to the local `私服_cache_v3` (and `咖啡店_cache_v3` where applicable) runtime caches.
+
+Affected surfaces:
+- `Tool/image/psd/generate_cache.py`
+- Local gitignored runtime caches under `Characters/Elaina/Clothing/{私服,咖啡店}/*_cache_v3/`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Uses `pathlib.Path` relative to `psd_path`; skips gracefully when sibling `topwear_depth.png` / `neck_depth.png` maps are absent.
+
+Implementation steps:
+1. Add `split_collar_around_neck(...)` to `Tool/image/psd/generate_cache.py` (with non-skin RGB distance guard >= 30 against median neck skin color, 3×3 feathered alpha transition, integer `z_index` preservation, and safe no-op when a `topwear` layer already sits behind `neck`).
+2. Apply the feathered depth-guided collar split to `Characters/Elaina/Clothing/私服/私服_cache_v3/` (and `咖啡店_cache_v3/` if non-skin collar back rim is detected) and visually inspect the resulting composites against `src_img.png`.
+3. Verify Python syntax (`Tool/image/psd/generate_cache.py`), `check-doc-links.mjs`, and `npm --prefix elaina-rs/Web run build`.
+4. Update Phase 6.9 Results and commit cleanly.
+
+Verification:
+- Visual composite inspection of `私服_cache_v3` against `私服/src_img.png`
+- `node elaina-rs/scripts/check-doc-links.mjs`
+- `npm --prefix elaina-rs/Web run build`
+
+Real-run plan:
+- Runtime mascot renderer loads `model_layout.json` and slice PNGs directly from `Characters/Elaina/Clothing/私服/私服_cache_v3/`, so the fix takes effect immediately upon relaunching `Startup/elaina-tauri-debug.exe` without rebuilding the Rust binary.
+
+Startup sync plan:
+- Not required (no Rust or Web bundle source changed; `Startup/elaina-tauri-debug.exe` stays current at `0C541C5E558C5656CC90D4532E383320E27B9574831C8A6BEAA00ABA948B6ABA`).
+
+Rollback/follow-up risks:
+- Backup copies of the previous `07_topwear.png` and `model_layout.json` are not left inside `_cache_v3` to avoid stray files; `generate_cache.py --force` can cleanly rebuild any outfit cache from its `.psd` at any time.
+
+### Phase 6.9 Results
+
+Changed:
+- Added `split_collar_around_neck(...)` to `Tool/image/psd/generate_cache.py` using sibling `topwear_depth.png` / `neck_depth.png` depth maps, a non-skin color distance guard (`rgb_dist >= 75.0` against median neck skin color so open-chest outfits are untouched), and a 3×3 feathered alpha edge to split single-layer high-collar back walls into `topwear-behind` strictly behind `neck` (`topwear-behind < neck < topwear`).
+- Applied the feathered depth-guided collar split to the local runtime caches `Characters/Elaina/Clothing/私服/私服_cache_v3/` (`collar_behind_07_topwear.png` at `z=4`, `04_neck.png` at `z=5`, `07_topwear.png` front at `z=8`; `rgbDist=86.4`) and `Characters/Elaina/Clothing/咖啡店/咖啡店_cache_v3/` (`collar_behind_06_topwear.png` at `z=2`, `02_neck.png` at `z=3`, `06_topwear.png` front at `z=7`; `rgbDist=102.0`), while keeping all other outfits (`书店`, `晚间`, `海风`, `薰衣草少女`, `露肩`, `学院私服`, `现代都市立绘`, `春游`, `泳装`, `秋游`) clean and untouched.
+
+Verified:
+- Visual composite verification of live `私服_cache_v3` and `咖啡店_cache_v3` directly from disk (`model_layout.json` + slices) confirmed Elaina's neck cleanly emerges from the center of the collar, matching `src_img.png` with smooth anti-aliased edges.
+- `node elaina-rs/scripts/check-doc-links.mjs` and `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+
+Real-run result:
+- `MascotCanvas` loads `model_layout.json` and slice PNGs from disk at runtime; restarting `Startup/elaina-tauri-debug.exe` (or switching outfits) immediately renders the corrected `私服` / `咖啡店` collar-neck sandwich without needing a binary rebuild.
+
+Startup sync result:
+- Not required (no Rust or Web bundle source changed; `Startup/elaina-tauri-debug.exe` stays current at `0C541C5E558C5656CC90D4532E383320E27B9574831C8A6BEAA00ABA948B6ABA`).
+
+Problems encountered:
+- Initial `rgb_dist >= 30.0` threshold split open-chest skin layers on 4 outfits (`书店`, `晚间`, `海风`, `薰衣草少女`); tightened threshold to `>= 75.0` (clean margin between max open-chest `61.9` and min high-collar `86.4`) and restored pristine `topwear` slices for those 4 outfits from their source `topwear.png`.
+
+Remaining risks/follow-up: awaiting live confirmation in `Startup/elaina-tauri-debug.exe`.
+Commit: `fix(phase-6.9): split high-collar topwear back rim behind neck using PSD depth maps`

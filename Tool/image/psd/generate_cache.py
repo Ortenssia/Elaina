@@ -38,6 +38,148 @@ def authored_mouth_bounds(non_transparent, layer_width: int, layer_height: int):
     )
 
 
+def split_collar_around_neck(psd_path: Path, build_dir: Path, manifest_layers: list):
+    """Split a high-collar topwear layer into collar-back (behind neck) and front (above neck)
+    using sibling depth maps when available, avoiding skin-on-skin open-chest outfits."""
+    import numpy as np
+    from PIL import Image
+
+    raw_dir = psd_path.parent / psd_path.stem
+    top_depth_path = raw_dir / "topwear_depth.png"
+    neck_depth_path = raw_dir / "neck_depth.png"
+    if not (top_depth_path.exists() and neck_depth_path.exists()):
+        return
+
+    neck_idx = next(
+        (i for i, l in enumerate(manifest_layers) if l["name"].lower().strip() == "neck"),
+        None,
+    )
+    if neck_idx is None:
+        return
+    neck = manifest_layers[neck_idx]
+
+    # Skip if the PSD already has a topwear layer placed behind the neck.
+    has_top_behind_neck = any(
+        l["name"].lower().strip() == "topwear" and l["z_index"] < neck["z_index"]
+        for l in manifest_layers
+    )
+    if has_top_behind_neck:
+        return
+
+    top_idx = next(
+        (
+            i
+            for i, l in enumerate(manifest_layers)
+            if l["name"].lower().strip() == "topwear" and l["z_index"] > neck["z_index"]
+        ),
+        None,
+    )
+    if top_idx is None:
+        return
+    top = manifest_layers[top_idx]
+
+    x0 = max(int(neck["x"]) - 2, int(top["x"]))
+    x1 = min(int(neck["x"]) + int(neck["width"]) + 2, int(top["x"]) + int(top["width"]))
+    y0 = max(int(neck["y"]), int(top["y"]))
+    y1 = min(int(neck["y"]) + int(neck["height"]), int(top["y"]) + int(top["height"]))
+    if x1 <= x0 or y1 <= y0:
+        return
+
+    td = np.array(Image.open(top_depth_path).convert("L"))
+    nd = np.array(Image.open(neck_depth_path).convert("L"))
+    t_arr = np.array(Image.open(build_dir / top["filename"]).convert("RGBA"))
+    n_arr = np.array(Image.open(build_dir / neck["filename"]).convert("RGBA"))
+
+    th, tw = t_arr.shape[:2]
+    nh, nw = n_arr.shape[:2]
+    dh, dw = td.shape[:2]
+    raw_mask = np.zeros((th, tw), dtype=np.float32)
+
+    cx0 = max(0, x0)
+    cx1 = min(dw, x1)
+    cy0 = max(0, y0)
+    cy1 = min(dh, y1)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+
+    for cy in range(cy0, cy1):
+        ty = cy - int(top["y"])
+        ny = cy - int(neck["y"])
+        if not (0 <= ty < th and 0 <= ny < nh):
+            continue
+        for cx in range(cx0, cx1):
+            tx = cx - int(top["x"])
+            nx = cx - int(neck["x"])
+            if not (0 <= tx < tw and 0 <= nx < nw):
+                continue
+            if t_arr[ty, tx, 3] > 0 and n_arr[ny, nx, 3] > 8:
+                if int(td[cy, cx]) >= int(nd[cy, cx]) - 2:
+                    raw_mask[ty, tx] = 1.0
+
+    behind_pts = raw_mask > 0.5
+    if int(behind_pts.sum()) < 30:
+        return
+
+    # Guard against bare open-chest outfits where topwear behind neck is skin-colored.
+    neck_opaque = n_arr[..., 3] > 128
+    if int(neck_opaque.sum()) == 0:
+        return
+    neck_median_rgb = np.median(n_arr[neck_opaque][:, :3], axis=0)
+    behind_rgb = np.median(t_arr[behind_pts][:, :3], axis=0)
+    rgb_dist = float(np.linalg.norm(behind_rgb - neck_median_rgb))
+    if rgb_dist < 75.0:
+        return
+
+    # 3x3 box feather so the front collar rim transitions cleanly with zero 1px fringe.
+    padded = np.pad(raw_mask, 1, mode="edge")
+    soft_mask = (
+        padded[:-2, :-2] + padded[:-2, 1:-1] + padded[:-2, 2:]
+        + padded[1:-1, :-2] + padded[1:-1, 1:-1] + padded[1:-1, 2:]
+        + padded[2:, :-2] + padded[2:, 1:-1] + padded[2:, 2:]
+    ) / 9.0
+
+    back_arr = t_arr.copy()
+    front_arr = t_arr.copy()
+    back_arr[..., 3] = np.clip(np.round(t_arr[..., 3].astype(np.float32) * soft_mask), 0, 255).astype(np.uint8)
+    front_arr[..., 3] = np.clip(np.round(t_arr[..., 3].astype(np.float32) * (1.0 - soft_mask)), 0, 255).astype(np.uint8)
+
+    # Crop tight bounding box for collar-back slice (with 4px padding).
+    by, bx = np.where(back_arr[..., 3] > 0)
+    if by.size == 0:
+        return
+    by0 = max(0, int(by.min()) - 4)
+    by1 = min(th - 1, int(by.max()) + 4)
+    bx0 = max(0, int(bx.min()) - 4)
+    bx1 = min(tw - 1, int(bx.max()) + 4)
+
+    back_crop = back_arr[by0 : by1 + 1, bx0 : bx1 + 1]
+    back_filename = f"collar_behind_{top['filename']}"
+    Image.fromarray(back_crop, "RGBA").save(build_dir / back_filename, "PNG")
+    Image.fromarray(front_arr, "RGBA").save(build_dir / top["filename"], "PNG")
+
+    insert_z = neck["z_index"]
+    for layer_entry in manifest_layers:
+        if layer_entry["z_index"] >= insert_z:
+            layer_entry["z_index"] += 1
+
+    manifest_layers.insert(
+        neck_idx,
+        {
+            "name": "topwear-behind",
+            "filename": back_filename,
+            "width": int(bx1 - bx0 + 1),
+            "height": int(by1 - by0 + 1),
+            "x": int(top["x"]) + bx0,
+            "y": int(top["y"]) + by0,
+            "z_index": insert_z,
+            "depth": max(float(neck.get("depth", 0.6)) + 0.02, float(top.get("depth", 0.5))),
+            "visible": top.get("visible", True),
+            "opacity": top.get("opacity", 1.0),
+            "blend_mode": top.get("blend_mode", "normal"),
+        },
+    )
+
+
 def publish_cache(build_dir: Path, cache_dir: Path):
     backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
     if backup_dir.exists():
@@ -200,6 +342,8 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
                 "blend_mode": layer.blend_mode.name.lower().replace("_", "-")
             })
             
+        split_collar_around_neck(psd_path, build_dir, manifest_layers)
+
         layout_data = {
             "model_name": psd_path.stem,
             "canvas_width": psd.width,
