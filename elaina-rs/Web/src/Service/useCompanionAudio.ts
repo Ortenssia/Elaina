@@ -119,7 +119,7 @@ export const useCompanionAudio = () => {
     try {
       activeAudioRef.current = playAudioWithLipSync(
         next.wavPath,
-        (volume) => mouthSignal.publish(volume),
+        (volume, form) => mouthSignal.publish(volume, form),
         (result) => {
           const ownsPlaybackSlot = playbackGenerationRef.current === playbackGeneration;
           if (ownsPlaybackSlot) {

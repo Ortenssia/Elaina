@@ -1125,3 +1125,82 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: awaiting live visual confirmation after restarting `Startup/elaina-tauri-debug.exe`.
 Commit: `fix(phase-6.12): lock legwear/footwear ankle kinematics and blend PSD ankle seams`
+
+---
+
+## Phase 6.13 Record: Hybrid Expressive Mouth Animation (Scheme C) With Spectral Lip-Sync And Sprite Variant Extension
+
+Scope:
+- Upgrade mascot mouth rendering from static closed-line vertical stretching (`authoredMouthBounds` 1.42x on a `12x5 px` slice) into **Scheme C (Hybrid Expressive Mouth Animation)**:
+  1. **Spectral Vowel Lip-Sync (`Web/src/Service/mouthSignal.ts`, `audio.ts`, `useCompanionAudio.ts`)**:
+     - Extend `MouthSignal` backward-compatibly with `readShape?: () => MouthShapeFrame` (`open`, `form` in `-1..+1`, and `vowel: "closed" | "a" | "i" | "u" | "e" | "o"`).
+     - Compute low/mid/high spectral band balance from Web Audio `AnalyserNode.getByteFrequencyData` (gracefully guarded for test stubs) alongside time-domain RMS so spoken audio drives distinct wide (`i/e`), open (`a`), and rounded (`o/u`) mouth shapes.
+  2. **Expressive Mouth Kinematics & Silent Text-Pace Fallback (`MotionController.ts`, `CompanionStage.tsx`, `MascotCanvas.tsx`)**:
+     - Blend mood-aware corner curvature (`mouthSmile`: lifted for `Happy/Gentle/Proud/Smug/Teasing`, downturned for `Angry/Annoyed/Sad/Sulking/Depressed`, rounded bias for `Surprised/Curious`) and subtle idle breath parting (`gentle_sigh_settle`).
+     - When TTS audio is active (`mouthSignal.read() > 0.02`), real audio drives lip-sync with 100% priority; when audio is unavailable/muted and Elaina streams or outputs a new text bubble, synthesize a natural, punctuation-aware syllable rhythm from the updated text so her mouth moves naturally in text-only sessions too.
+  3. **Hybrid Anime Vector Mouth + Optional PNG Sprite Override (`MascotDrawing.ts`, `MascotCanvas.tsx`)**:
+     - When closed (`open < 0.045`), preserve the authored PSD `mouth` slice at 100% fidelity.
+     - Support optional `mouth_variants` (`closed/a/i/u/e/o/smile/pout`) in `model_layout.json` / `MascotLayout`: if an outfit provides authored mouth PNG sprites, crossfade directly to them.
+     - Otherwise, smoothly crossfade from the authored closed mouth into a high-DPI anime Canvas mouth calibrated to Elaina's facial proportions (delicate upper lip line, muted plum-rose cavity gradient, subtle upper teeth edge on open/wide vowels, soft pink tongue highlight, and whisper-light lower lip shadow).
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/renderer/load_layout.rs`
+- `elaina-rs/Web/src/Service/mouthSignal.ts`
+- `elaina-rs/Web/src/Service/audio.ts`
+- `elaina-rs/Web/src/Service/useCompanionAudio.ts`
+- `elaina-rs/Web/src/components/MascotCanvas/MotionController.ts`
+- `elaina-rs/Web/src/components/MascotCanvas/MascotDrawing.ts`
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- `elaina-rs/Web/src/UI/CompanionStage.tsx`
+- `elaina-rs/Web/scripts/check-mouth-signal.mjs`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure TypeScript / Web Audio / Canvas 2D updates; optional `mouth_variants` filenames resolve through the same `cache_dir` path helper as existing PSD layers.
+
+Implementation steps:
+1. Extend `mouthSignal.ts`, `audio.ts`, `useCompanionAudio.ts`, and `check-mouth-signal.mjs` with spectral `form` / `vowel` lip-sync while keeping all existing `read()`/`publish(v)`/`reset()` contracts intact.
+2. Add mood/vowel/text-pace mouth kinematics in `MotionController.ts` and wire `speechText` from `CompanionStage.tsx` to `MascotCanvas.tsx`.
+3. Add `MouthVariantMap`, `resolveMouthVariantKey`, and `drawAnimeMouth` in `MascotDrawing.ts`, and integrate hybrid sprite-override / vector-mouth crossfading in `MascotCanvas.tsx`.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.13 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build` (including extended `check:mouth-signal` and `check:speech-lifecycle` gates)
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` so the hybrid mouth animations run live across all 12 outfits.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Vector mouth proportions and color tones are parameterized in `drawAnimeMouth` and can be fine-tuned easily, or overridden per outfit at any time via `mouth_variants` in `model_layout.json`.
+
+### Phase 6.13 Results
+
+Changed:
+- **Spectral vowel lip-sync signal** (`Web/src/Service/mouthSignal.ts`, `Web/src/Service/audio.ts`, `Web/src/Service/useCompanionAudio.ts`, `Web/scripts/check-mouth-signal.mjs`): extended `MouthSignal` backward-compatibly with `readShape()` (`open`, `form` in `-1..+1`, and `vowel: "closed" | "a" | "i" | "u" | "e" | "o"`) driven by Web Audio `AnalyserNode.getByteFrequencyData` low/mid/high band balance alongside RMS volume (with safe guard for unit-test stubs).
+- **Expressive mouth kinematics & silent text-pace fallback** (`Web/src/components/MascotCanvas/MotionController.ts`, `Web/src/UI/CompanionStage.tsx`): added mood-driven corner curvature (`mouthSmile`), vowel bias (`mouthForm`), subtle sigh/startle parting (`gentle_sigh_settle`, `Surprised`, `Tap`), and punctuation-aware syllable rhythm when no TTS audio is playing (`!hasActiveAudio`) while giving live audio 100% priority whenever active.
+- **Hybrid anime vector mouth + sprite variant override** (`crates/core/src/renderer/load_layout.rs`, `Web/src/components/MascotCanvas/MascotDrawing.ts`, `Web/src/components/MascotCanvas.tsx`):
+  - Closed state (`open < 0.045`) renders the authored PSD `mouth` slice at 100% fidelity.
+  - Open state smoothly crossfades into optional `mouth_variants` PNG sprites (either explicitly listed in `model_layout.json` or auto-discovered from `mouth_{closed,a,i,u,e,o,smile,pout}.png` in the outfit's `*_cache_v3` folder by `load_layout.rs`).
+  - When no PNG sprite override exists, renders `drawAnimeMouth` (cel-shaded plum-rose cavity gradient, subtle upper teeth rim on open/wide vowels, soft pink tongue highlight, warm mauve-brown upper lip contour, and light lower lip shadow calibrated to `faceHeight`).
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/extended `check:mouth-signal`/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build` in 2.61s).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23: 21 lib + 2 bin).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live visual feel of mouth open/vowel proportions, color harmony, and speaking cadence awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`9B2CD5BDAF8E85C70B8D6D9AC60C2AB944ABC093B5D1FE7C672C9B51FED24254`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if the vector mouth opening height, lip stroke weight, or interior rose saturation feels slightly too strong or subtle on desktop scale, all proportions and colors are centralized in `drawAnimeMouth` (`MascotDrawing.ts`) for rapid tuning, or can be overridden per outfit by dropping `mouth_{a,i,u,e,o,smile,pout}.png` into `*_cache_v3/`.
+Commit: `feat(phase-6.13): add hybrid anime mouth animation with spectral vowel lip-sync and sprite variant override`

@@ -845,6 +845,7 @@ export default function CompanionStage(props: CompanionStageProps) {
             <MascotCanvas
               key={`${currentSkinPath}:${skinRenderRevision}`}
               mouthSignal={mouthSignal}
+              speechText={bubbleVisible && !model.hasActiveAudio ? bubbleText : ""}
               mood={mascotMood}
               motionGroup={motionGroup}
               ambientPosture={ambientPosture}

@@ -72,7 +72,7 @@ export async function blobTo16kPcm(blob: Blob): Promise<Uint8Array> {
 
 export const playAudioWithLipSync = (
   wavPath: string,
-  onVolumeChange: (vol: number) => void,
+  onVolumeChange: (vol: number, form?: number) => void,
   onSettled: (result: AudioPlaybackResult) => void,
   onStart?: () => void,
   onTimeUpdate?: (currentTime: number, duration: number) => void,
@@ -91,6 +91,9 @@ export const playAudioWithLipSync = (
 
   const bufferLength = analyser.frequencyBinCount;
   const dataArray = new Uint8Array(bufferLength);
+  const freqArray = new Uint8Array(bufferLength);
+  const hasFrequencyData = typeof analyser.getByteFrequencyData === "function";
+  let smoothedForm = 0;
   let animId = 0;
   let finalized = false;
   let playbackStarted = false;
@@ -118,7 +121,7 @@ export const playAudioWithLipSync = (
     source.disconnect();
     analyser.disconnect();
     audioContext.removeEventListener("statechange", handleContextStateChange);
-    onVolumeChange(0);
+    onVolumeChange(0, 0);
     onSettled(result);
   };
 
@@ -140,7 +143,29 @@ export const playAudioWithLipSync = (
     // Smooth power curve mapping without sudden step thresholds
     let targetMouth = Math.min(1.0, Math.pow(Math.max(0.0, (rms - 0.005) * 25.0), 0.8));
     if (targetMouth < 0.02) targetMouth = 0.0;
-    onVolumeChange(targetMouth);
+    let targetForm = 0;
+    if (targetMouth > 0.02 && hasFrequencyData) {
+      analyser.getByteFrequencyData(freqArray);
+      const nyquist = (audioContext.sampleRate || 48000) / 2;
+      const binHz = nyquist / Math.max(bufferLength, 1);
+      let low = 0;
+      let mid = 0;
+      let high = 0;
+      for (let i = 1; i < bufferLength; i++) {
+        const hz = i * binHz;
+        const mag = freqArray[i];
+        if (hz < 850) low += mag;
+        else if (hz < 2100) mid += mag;
+        else if (hz < 5200) high += mag;
+      }
+      const total = low + mid + high;
+      if (total > 12) {
+        const rawForm = ((high * 1.35 - low * 0.92) / total) * 2.2;
+        targetForm = Math.max(-1, Math.min(1, rawForm));
+      }
+    }
+    smoothedForm += (targetForm - smoothedForm) * 0.34;
+    onVolumeChange(targetMouth, targetMouth > 0.02 ? smoothedForm : 0);
     if (onTimeUpdate && Number.isFinite(audio.duration) && audio.duration > 0) {
       onTimeUpdate(audio.currentTime, audio.duration);
     }

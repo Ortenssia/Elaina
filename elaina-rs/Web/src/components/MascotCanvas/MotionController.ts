@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import type { MouthSignal } from "../../Service/mouthSignal";
+import { classifyMouthVowel, type MouthSignal, type MouthVowel } from "../../Service/mouthSignal";
 
 export type AmbientPosture =
   | "idle_calm"
@@ -48,6 +48,88 @@ const EXPRESSION_POSES = Object.fromEntries(
 ) as Record<string, ExpressionPose>;
 
 const HAPPY_MOODS = new Set(["Happy", "Gentle", "Proud", "Smug", "Teasing"]);
+
+const MOUTH_SMILE_BY_MOOD: Record<string, number> = {
+  Happy: 0.84,
+  Gentle: 0.78,
+  Proud: 0.72,
+  Smug: 0.74,
+  Teasing: 0.76,
+  Normal: 0.18,
+  Curious: 0.12,
+  Surprised: -0.05,
+  Embarrassed: -0.12,
+  Confused: -0.18,
+  Tired: -0.20,
+  Sad: -0.58,
+  Depressed: -0.62,
+  Sulking: -0.56,
+  Annoyed: -0.52,
+  Angry: -0.72,
+};
+
+const MOUTH_FORM_BIAS_BY_MOOD: Record<string, number> = {
+  Happy: 0.24,
+  Gentle: 0.16,
+  Proud: 0.18,
+  Smug: 0.26,
+  Teasing: 0.22,
+  Surprised: -0.48,
+  Curious: -0.22,
+  Sulking: -0.30,
+  Sad: -0.16,
+};
+
+interface TextSyllable {
+  open: number;
+  form: number;
+  duration: number;
+}
+
+const PAUSE_PUNCTUATION = /[，。！？、；：…,.!?;:~～—\-\n]/;
+
+function buildTextSyllables(deltaText: string): TextSyllable[] {
+  const result: TextSyllable[] = [];
+  const trimmed = deltaText.trim();
+  if (!trimmed) return result;
+  let totalDuration = 0;
+  for (const ch of trimmed) {
+    if (totalDuration >= 4.2) break;
+    if (/\s/.test(ch)) continue;
+    if (PAUSE_PUNCTUATION.test(ch)) {
+      const pauseDur = /[。！？!?.…]/.test(ch) ? 0.22 : 0.13;
+      result.push({ open: 0, form: 0, duration: pauseDur });
+      totalDuration += pauseDur;
+      continue;
+    }
+    const code = ch.codePointAt(0) ?? 0;
+    const lower = ch.toLowerCase();
+    let form = 0;
+    let open = 0.56;
+    if (lower === "o" || lower === "u" || ch === "お" || ch === "う" || ch === "哦" || ch === "唔") {
+      form = -0.68;
+      open = lower === "u" || ch === "う" ? 0.36 : 0.62;
+    } else if (lower === "i" || lower === "e" || ch === "い" || ch === "え" || ch === "咦" || ch === "呢") {
+      form = 0.66;
+      open = lower === "i" || ch === "い" ? 0.34 : 0.54;
+    } else if (lower === "a" || ch === "あ" || ch === "啊" || ch === "哈") {
+      form = 0.04;
+      open = 0.74;
+    } else {
+      // Deterministic natural vowel cycling across CJK/kana/latin characters
+      const bucket = code % 5;
+      if (bucket === 0) { open = 0.68; form = 0.02; }       // a
+      else if (bucket === 1) { open = 0.38; form = 0.62; }  // i
+      else if (bucket === 2) { open = 0.36; form = -0.58; } // u
+      else if (bucket === 3) { open = 0.54; form = 0.48; }  // e
+      else { open = 0.60; form = -0.52; }                   // o
+    }
+    const dur = 0.115 + (code % 3) * 0.018;
+    result.push({ open, form, duration: dur });
+    totalDuration += dur;
+  }
+  return result;
+}
 
 type IdleBeatKind =
   | "none"
@@ -140,6 +222,7 @@ export function useMascotMotion(
   mood: string,
   motionGroup: string,
   ambientPosture: AmbientPosture = "idle_calm",
+  speechText = "",
 ) {
   const tiltRef = useRef({ x: 0, y: 0 });
   const targetTiltRef = useRef({ x: 0, y: 0 });
@@ -154,7 +237,47 @@ export function useMascotMotion(
   const isMouseOverMascotRef = useRef(false);
   const breathProgressRef = useRef(Math.random());
   const mouthVisualRef = useRef(0);
+  const mouthFormRef = useRef(0);
+  const mouthSmileRef = useRef(MOUTH_SMILE_BY_MOOD[mood] ?? 0.18);
   const speechEnergyRef = useRef(0);
+
+  // Silent text-pace lip-sync fallback when TTS audio is muted/unavailable
+  const prevSpeechTextRef = useRef(speechText);
+  const textLipSyncRef = useRef<{
+    syllables: TextSyllable[];
+    cursor: number;
+    elapsedInSyllable: number;
+  }>({ syllables: [], cursor: 0, elapsedInSyllable: 0 });
+
+  useEffect(() => {
+    const prev = prevSpeechTextRef.current;
+    prevSpeechTextRef.current = speechText;
+    if (!speechText) {
+      textLipSyncRef.current = { syllables: [], cursor: 0, elapsedInSyllable: 0 };
+      return;
+    }
+    if (speechText === prev) return;
+    const isAppend = prev.length > 0 && speechText.startsWith(prev);
+    const deltaText = isAppend ? speechText.slice(prev.length) : speechText;
+    const nextSyllables = buildTextSyllables(deltaText);
+    if (nextSyllables.length === 0) return;
+    if (isAppend) {
+      const queue = textLipSyncRef.current;
+      const remaining = queue.syllables.slice(queue.cursor);
+      const merged = remaining.concat(nextSyllables).slice(0, 36);
+      textLipSyncRef.current = {
+        syllables: merged,
+        cursor: 0,
+        elapsedInSyllable: remaining.length > 0 ? queue.elapsedInSyllable : 0,
+      };
+    } else {
+      textLipSyncRef.current = {
+        syllables: nextSyllables,
+        cursor: 0,
+        elapsedInSyllable: 0,
+      };
+    }
+  }, [speechText]);
 
   // Full-rig hierarchical kinematics & second-order springs
   const headAngleRef = useRef(0);
@@ -225,13 +348,45 @@ export function useMascotMotion(
     const posture = postureRef.current;
     const currentMood = moodRef.current;
 
-    // Smooth mouth amplitude & conversational speech energy
-    const targetMouth = mouthSignal.read();
-    const mouthActive = targetMouth > 0.02 || Math.abs(targetMouth - mouthVisualRef.current) > 0.01;
-    const mouthBlend = 1 - Math.exp(-delta / (targetMouth > mouthVisualRef.current ? 0.042 : 0.088));
-    mouthVisualRef.current += (targetMouth - mouthVisualRef.current) * mouthBlend;
+    // Smooth mouth amplitude, spectral vowel form & silent text-pace fallback
+    const rawShape = mouthSignal.readShape?.();
+    const audioMouth = rawShape ? rawShape.open : mouthSignal.read();
+    const audioForm = rawShape ? rawShape.form : 0;
 
-    const targetSpeechEnergy = targetMouth > 0.04 ? clamp(0.35 + targetMouth * 0.95, 0, 1) : 0;
+    let textMouth = 0;
+    let textForm = 0;
+    if (audioMouth > 0.02) {
+      // Real audio lip-sync always takes 100% priority over silent text cadence.
+      textLipSyncRef.current = { syllables: [], cursor: 0, elapsedInSyllable: 0 };
+    } else {
+      const queue = textLipSyncRef.current;
+      if (queue.cursor < queue.syllables.length) {
+        queue.elapsedInSyllable += delta;
+        while (
+          queue.cursor < queue.syllables.length
+          && queue.elapsedInSyllable >= queue.syllables[queue.cursor].duration
+        ) {
+          queue.elapsedInSyllable -= queue.syllables[queue.cursor].duration;
+          queue.cursor += 1;
+        }
+        if (queue.cursor < queue.syllables.length) {
+          const syl = queue.syllables[queue.cursor];
+          const p = clamp(queue.elapsedInSyllable / Math.max(syl.duration, 0.01), 0, 1);
+          const env = Math.sin(Math.PI * p);
+          textMouth = syl.open * env;
+          textForm = syl.form;
+        } else {
+          queue.syllables = [];
+          queue.cursor = 0;
+          queue.elapsedInSyllable = 0;
+        }
+      }
+    }
+
+    const activeSpeechMouth = Math.max(audioMouth, textMouth);
+    const activeSpeechForm = audioMouth > 0.02 ? audioForm : textForm;
+
+    const targetSpeechEnergy = activeSpeechMouth > 0.04 ? clamp(0.35 + activeSpeechMouth * 0.95, 0, 1) : 0;
     const speechTau = targetSpeechEnergy > speechEnergyRef.current ? 0.14 : 0.55;
     speechEnergyRef.current += (targetSpeechEnergy - speechEnergyRef.current) * (1 - Math.exp(-delta / speechTau));
     const speechEnergy = speechEnergyRef.current;
@@ -284,6 +439,8 @@ export function useMascotMotion(
     let beatWinkLeft = 0;
     let beatEyeSoftClose = 0;
     let beatHappyArc = 0;
+    let beatMouthOpen = 0;
+    let beatMouthForm = 0;
 
     if (beatActive) {
       const d = beat.dir;
@@ -307,6 +464,8 @@ export function useMascotMotion(
           beatTurnY = 0.24 * exhale;
           beatEyeSoftClose = 0.52 * exhale;
           beatHappyArc = 0.45 * exhale;
+          beatMouthOpen = 0.16 * exhale;
+          beatMouthForm = -0.45;
           beatArmLeft = -0.026 * inhale + 0.014 * exhale;
           beatArmRight = 0.026 * inhale - 0.014 * exhale;
           break;
@@ -597,6 +756,40 @@ export function useMascotMotion(
     const targetObjAngle = clamp(skirtSpringRef.current.x * 0.95 + bodyAngleRef.current * 0.35, -0.045, 0.045);
     objectAngleRef.current += (targetObjAngle - objectAngleRef.current) * (1 - Math.exp(-delta / 0.24));
 
+    // Final blended mouth pose (real audio > text cadence > subtle mood/idle sigh)
+    const gestureMouthOpen = motionActive && activeMotionRef.current === "Tap"
+      ? 0.24 * Math.sin(Math.PI * clamp(elapsed / Math.max(motionDurationRef.current, 0.01), 0, 1))
+      : 0;
+    const moodIdleOpen = currentMood === "Surprised" ? 0.28 : 0;
+    const targetMouthOpen = clamp(
+      Math.max(activeSpeechMouth, beatMouthOpen, gestureMouthOpen, moodIdleOpen),
+      0,
+      1,
+    );
+    const mouthBlend = 1 - Math.exp(-delta / (targetMouthOpen > mouthVisualRef.current ? 0.040 : 0.085));
+    mouthVisualRef.current += (targetMouthOpen - mouthVisualRef.current) * mouthBlend;
+
+    const moodFormBias = MOUTH_FORM_BIAS_BY_MOOD[currentMood] ?? 0;
+    const targetMouthForm = activeSpeechMouth > 0.03
+      ? clamp(activeSpeechForm * 0.85 + moodFormBias * 0.30, -1, 1)
+      : beatMouthOpen > 0.02
+        ? beatMouthForm
+        : clamp(moodFormBias, -1, 1);
+    mouthFormRef.current += (targetMouthForm - mouthFormRef.current) * (1 - Math.exp(-delta / 0.075));
+
+    const targetMouthSmile = clamp(
+      (MOUTH_SMILE_BY_MOOD[currentMood] ?? 0.18) + (gestureHappySquint > 0.1 ? 0.45 : 0) + (beatHappyArc > 0.3 ? 0.22 : 0),
+      -1,
+      1,
+    );
+    mouthSmileRef.current += (targetMouthSmile - mouthSmileRef.current) * (1 - Math.exp(-delta / 0.18));
+
+    const mouthOpen = mouthVisualRef.current;
+    const mouthForm = mouthFormRef.current;
+    const mouthSmile = mouthSmileRef.current;
+    const mouthVowel: MouthVowel = classifyMouthVowel(mouthOpen, mouthForm);
+    const mouthActive = targetMouthOpen > 0.02 || mouthOpen > 0.015;
+
     return {
       tilt: tiltRef.current,
       isMouseOverMascotRef,
@@ -618,7 +811,11 @@ export function useMascotMotion(
       hairSwayBack: clamp(hairSpringRef.current.x * 1.32, -0.072, 0.072),
       headY,
       bodyY,
-      mouthVisual: mouthVisualRef.current,
+      mouthVisual: mouthOpen,
+      mouthOpen,
+      mouthForm,
+      mouthSmile,
+      mouthVowel,
       gaze: gazeRef.current,
       expression,
       highFrequency:

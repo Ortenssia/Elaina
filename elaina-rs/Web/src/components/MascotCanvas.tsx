@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
-import { MascotLayout, authoredMouthBounds } from "./MascotCanvas/MascotDrawing";
+import { MascotLayout, drawAnimeMouth, resolveMouthVariantKey } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion, type AmbientPosture } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
@@ -14,6 +14,7 @@ const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
 
 interface MascotCanvasProps {
   mouthSignal?: MouthSignal;
+  speechText?: string;
   mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
   motionGroup?: string; // "Idle", "Tap", "Flick"
   ambientPosture?: AmbientPosture;
@@ -38,7 +39,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", renderScale = 2, displayScale = 1, interactionEnabled = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", renderScale = 2, displayScale = 1, interactionEnabled = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -48,7 +49,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
   const [renderActive, setRenderActive] = useState(!document.hidden);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
-  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture);
+  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText);
 
   // Ref to track drawn coordinates of each layer for hit testing
   const renderedLayersRef = useRef<RenderedLayer[]>([]);
@@ -108,17 +109,27 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     const loadedImages: Record<string, HTMLImageElement> = {};
     const pending: HTMLImageElement[] = [];
     const layers = layout.layers.filter(layer => layer.visible !== false && (layer.opacity ?? 1) > 0);
+    const variantFiles = Array.from(
+      new Set(
+        Object.values(layout.mouth_variants ?? {}).filter(
+          (name): name is string => typeof name === "string" && name.length > 0,
+        ),
+      ),
+    );
+    const filenamesToLoad = Array.from(
+      new Set([...layers.map((layer) => layer.filename), ...variantFiles]),
+    );
 
-    if (layers.length === 0) {
+    if (filenamesToLoad.length === 0) {
       setLoading(false);
       return;
     }
 
-    layers.forEach((layer) => {
+    filenamesToLoad.forEach((filename) => {
       const img = new Image();
       pending.push(img);
       img.crossOrigin = "anonymous";
-      let fullPath = `${layout.cache_dir}/${layer.filename}`;
+      let fullPath = `${layout.cache_dir}/${filename}`;
       if (fullPath.startsWith("//?/")) {
         fullPath = fullPath.substring(4);
       } else if (fullPath.startsWith("\\\\?\\")) {
@@ -128,17 +139,19 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       img.onload = () => {
         if (disposed) return;
         loadedCount++;
-        loadedImages[layer.filename] = img;
-        if (loadedCount === layers.length) {
+        loadedImages[filename] = img;
+        if (loadedCount === filenamesToLoad.length) {
           setImages(loadedImages);
           setLoading(false);
         }
       };
       img.onerror = (e) => {
         if (disposed) return;
-        console.error(`Failed to load image: ${fullPath}`, e);
+        if (!variantFiles.includes(filename)) {
+          console.error(`Failed to load image: ${fullPath}`, e);
+        }
         loadedCount++;
-        if (loadedCount === layers.length) {
+        if (loadedCount === filenamesToLoad.length) {
           setImages(loadedImages);
           if (Object.keys(loadedImages).length === 0) {
             setError(`所有图层图片加载失败，请检查 Tauri 资源访问权限。最后尝试路径: ${fullPath}`);
@@ -421,6 +434,10 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
 
         let drawAlpha = opacity;
         let closedEyelidArc: { x: number; y: number; w: number; h: number; alpha: number; happy: number } | null = null;
+        let mouthOverlay:
+          | { kind: "sprite"; img: HTMLImageElement; x: number; y: number; w: number; h: number; alpha: number }
+          | { kind: "vector"; x: number; y: number; w: number; h: number; alpha: number; open: number; form: number; smile: number }
+          | null = null;
 
         if (isEye) {
           const openRatio = isLeft ? motion.expression.eyeLeftOpen : motion.expression.eyeRightOpen;
@@ -461,7 +478,57 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         }
 
         if (isMouth) {
-          [dx, dy, dw, dh] = authoredMouthBounds([dx, dy, dw, dh], layer.height, faceHeight, motion.mouthVisual);
+          const open = motion.mouthOpen;
+          const variantKey = resolveMouthVariantKey(motion.mouthVowel, open, motion.mouthSmile);
+          const variantFile = layout.mouth_variants?.[variantKey];
+          const variantImg = variantFile ? images[variantFile] : undefined;
+
+          if (open >= 0.045) {
+            const blend = smoothstep(0.045, 0.20, open);
+            drawAlpha = opacity * (1 - blend);
+            if (variantImg) {
+              const spriteW = variantImg.naturalWidth > 0 ? variantImg.naturalWidth * scale : dw;
+              const spriteH = variantImg.naturalHeight > 0 ? variantImg.naturalHeight * scale : dh;
+              const cx = dx + dw * 0.5;
+              const cy = dy + dh * 0.5;
+              mouthOverlay = {
+                kind: "sprite",
+                img: variantImg,
+                x: cx - spriteW * 0.5,
+                y: cy - spriteH * 0.5,
+                w: spriteW,
+                h: spriteH,
+                alpha: blend * opacity,
+              };
+            } else {
+              mouthOverlay = {
+                kind: "vector",
+                x: dx,
+                y: dy,
+                w: dw,
+                h: dh,
+                alpha: blend * opacity,
+                open,
+                form: motion.mouthForm,
+                smile: motion.mouthSmile,
+              };
+            }
+          } else if (variantImg && variantKey !== "closed") {
+            drawAlpha = 0;
+            const spriteW = variantImg.naturalWidth > 0 ? variantImg.naturalWidth * scale : dw;
+            const spriteH = variantImg.naturalHeight > 0 ? variantImg.naturalHeight * scale : dh;
+            const cx = dx + dw * 0.5;
+            const cy = dy + dh * 0.5;
+            mouthOverlay = {
+              kind: "sprite",
+              img: variantImg,
+              x: cx - spriteW * 0.5,
+              y: cy - spriteH * 0.5,
+              w: spriteW,
+              h: spriteH,
+              alpha: opacity,
+            };
+          }
         }
 
         renderedLayersRef.current.push({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
@@ -532,6 +599,32 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           ctx.globalAlpha = drawAlpha;
           ctx.globalCompositeOperation = blendMode;
           ctx.drawImage(img, dx, dy, dw, dh);
+        }
+
+        if (mouthOverlay && mouthOverlay.alpha > 0.005) {
+          if (mouthOverlay.kind === "sprite") {
+            ctx.globalAlpha = mouthOverlay.alpha;
+            ctx.globalCompositeOperation = "source-over";
+            ctx.drawImage(
+              mouthOverlay.img,
+              mouthOverlay.x,
+              mouthOverlay.y,
+              mouthOverlay.w,
+              mouthOverlay.h,
+            );
+          } else {
+            drawAnimeMouth(ctx, {
+              x: mouthOverlay.x,
+              y: mouthOverlay.y,
+              w: mouthOverlay.w,
+              h: mouthOverlay.h,
+              faceHeightScaled: faceHeight * scale,
+              open: mouthOverlay.open,
+              form: mouthOverlay.form,
+              smile: mouthOverlay.smile,
+              alpha: mouthOverlay.alpha,
+            });
+          }
         }
 
         if (closedEyelidArc) {

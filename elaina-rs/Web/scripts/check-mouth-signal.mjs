@@ -52,14 +52,35 @@ const signal = createMouthSignal();
 const signalIdentity = signal;
 const readIdentity = signal.read;
 assert.equal(signal.read(), 0);
+assert.deepEqual(signal.readShape?.(), { open: 0, form: 0, vowel: "closed" });
 
 signal.publish(0.625);
 assert.equal(signal.read(), 0.625);
+assert.deepEqual(signal.readShape?.(), { open: 0.625, form: 0, vowel: "a" });
 assert.equal(signal, signalIdentity);
 assert.equal(signal.read, readIdentity);
 
+signal.publish(0.6, -0.7);
+assert.deepEqual(signal.readShape?.(), { open: 0.6, form: -0.7, vowel: "o" });
+
+signal.publish(0.3, -0.7);
+assert.deepEqual(signal.readShape?.(), { open: 0.3, form: -0.7, vowel: "u" });
+
+signal.publish(0.65, 0.75);
+assert.deepEqual(signal.readShape?.(), { open: 0.65, form: 0.75, vowel: "e" });
+
+signal.publish(0.28, 0.75);
+assert.deepEqual(signal.readShape?.(), { open: 0.28, form: 0.75, vowel: "i" });
+
+signal.publish(0.5, 99);
+assert.equal(signal.readShape?.().form, 1);
+
+signal.publish(0.5, -99);
+assert.equal(signal.readShape?.().form, -1);
+
 signal.publish(-1);
 assert.equal(signal.read(), 0);
+assert.deepEqual(signal.readShape?.(), { open: 0, form: 0, vowel: "closed" });
 
 signal.publish(2);
 assert.equal(signal.read(), 1);
