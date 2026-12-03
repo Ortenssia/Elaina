@@ -291,6 +291,19 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     });
     const faceLayer = preparedLayers.find((prepared) => prepared.isExactFace)?.layer;
     const faceHeight = faceLayer?.height ?? 140;
+    const leftEyeLayer = preparedLayers.find((p) => (p.isIris || p.isEyelash) && p.isLeft)?.layer;
+    const rightEyeLayer = preparedLayers.find((p) => (p.isIris || p.isEyelash) && !p.isLeft)?.layer;
+    const faceRestRoll = (() => {
+      if (!leftEyeLayer || !rightEyeLayer) return 0;
+      const lx = leftEyeLayer.x + leftEyeLayer.width * 0.5;
+      const ly = leftEyeLayer.y + leftEyeLayer.height * 0.5;
+      const rx = rightEyeLayer.x + rightEyeLayer.width * 0.5;
+      const ry = rightEyeLayer.y + rightEyeLayer.height * 0.5;
+      const dxEyes = lx - rx;
+      if (Math.abs(dxEyes) < 8) return 0;
+      const raw = dxEyes > 0 ? Math.atan2(ly - ry, dxEyes) : Math.atan2(ry - ly, -dxEyes);
+      return Math.max(-0.26, Math.min(0.26, raw));
+    })();
 
     const characterBounds = visibleLayers.reduce(
       (bounds, layer) => ({
@@ -623,6 +636,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
               form: mouthOverlay.form,
               smile: mouthOverlay.smile,
               alpha: mouthOverlay.alpha,
+              roll: faceRestRoll,
             });
           }
         }

@@ -63,6 +63,7 @@ export interface AnimeMouthParams {
   form: number;
   smile: number;
   alpha: number;
+  roll?: number;
 }
 
 function clamp01(value: number): number {
@@ -71,11 +72,6 @@ function clamp01(value: number): number {
 
 function clampRange(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / Math.max(edge1 - edge0, 0.0001));
-  return t * t * (3 - 2 * t);
 }
 
 export function resolveMouthVariantKey(
@@ -105,8 +101,9 @@ export function authoredMouthBounds(
 }
 
 /**
- * Render a delicate cel-shaded anime mouth anchored to the authored PSD mouth bounds.
- * Designed to blend seamlessly with soft pastel anime illustrations at any DPI.
+ * Render a delicate pastel-anime kuchi-paku mouth calibrated to Elaina's
+ * soft porcelain skin (#FDECE6) and warm taupe-rose lineart (#B7A39E).
+ * No stark white teeth bars or heavy dark borders.
  */
 export function drawAnimeMouth(
   ctx: CanvasRenderingContext2D,
@@ -118,171 +115,124 @@ export function drawAnimeMouth(
 
   const form = clampRange(params.form, -1, 1);
   const smile = clampRange(params.smile, -1, 1);
+  const roll = clampRange(params.roll ?? 0, -0.26, 0.26);
   const faceUnit = Math.max(params.faceHeightScaled, params.w * 5.2, 24);
 
   const cx = params.x + params.w * 0.5;
-  const anchorY = params.y + params.h * 0.52;
+  const anchorY = params.y + params.h * 0.48;
 
-  // Width narrows for rounded vowels (u/o) and widens for spread vowels (i/e)
+  // Dainty anime proportions: slightly narrower than the closed mouth on open a/o,
+  // gently wider on spread i/e, never oversized or grinning.
   const formWidthScale = form < 0
-    ? 1 + form * 0.42 // -1 -> 0.58x
-    : 1 + form * 0.24; // +1 -> 1.24x
-  const baseWidth = Math.max(params.w * 1.18, faceUnit * 0.116);
-  const openWidthScale = 0.80 + 0.24 * Math.sqrt(open);
+    ? 1 + form * 0.34 // -1 -> 0.66x (cute tiny o/u bud)
+    : 1 + form * 0.22; // +1 -> 1.22x (delicate e/i)
+  const baseWidth = faceUnit * 0.072;
+  const openWidthScale = 0.86 + 0.14 * Math.sqrt(open);
   const rx = clampRange(
     baseWidth * formWidthScale * openWidthScale * 0.5,
-    Math.max(2.0, params.w * 0.28),
-    faceUnit * 0.095,
+    Math.max(1.8, faceUnit * 0.016),
+    faceUnit * 0.052,
   );
 
-  // Height opens gently downward while upper lip stays anchored near the philtrum
+  // Subtle downward jaw drop while upper lip stays anchored cleanly near philtrum
   const formHeightScale = form < 0
-    ? 1 + Math.abs(form) * 0.18
+    ? 1 + Math.abs(form) * 0.15
     : 1 - form * 0.22;
   const ry = Math.max(
-    1.1,
-    faceUnit * (0.008 + 0.045 * Math.pow(open, 0.88)) * formHeightScale,
+    0.85,
+    faceUnit * (0.006 + 0.025 * Math.pow(open, 0.90)) * formHeightScale,
   );
-  const cy = anchorY + ry * 0.44;
+  const localCy = ry * 0.54;
 
-  // Mood-aware corner curve: lifted on happy/smug, gently downturned on sad/angry
-  const cornerLift = clampRange(
-    -smile * ry * 0.40 - Math.max(0, form) * ry * 0.12,
-    -ry * 0.55,
-    ry * 0.55,
-  );
-  const leftX = cx - rx;
-  const rightX = cx + rx;
-  const cornerY = cy - ry * 0.16 + cornerLift;
+  // Gentle mood corner inflection (subtle, never exaggerated)
+  const cornerLift = clampRange(-smile * ry * 0.18, -ry * 0.26, ry * 0.26);
+  const cornerY = localCy - ry * 0.12 + cornerLift;
+  const upperApexY = localCy - ry * (0.86 - smile * 0.10 + Math.max(0, -form) * 0.08);
+  const lowerApexY = localCy + ry * (1.05 + Math.max(0, -form) * 0.08);
 
-  // Upper lip stays flatter on a happy D-smile and arches higher on rounded o/u
-  const upperApexY = cy - ry * (0.78 - smile * 0.18 + Math.max(0, -form) * 0.14);
-  const lowerApexY = cy + ry * (1.06 + Math.max(0, -form) * 0.12 - Math.max(0, smile) * 0.06);
-
-  const buildMouthPath = () => {
+  const buildLocalMouthPath = () => {
     ctx.beginPath();
-    ctx.moveTo(leftX, cornerY);
+    ctx.moveTo(-rx, cornerY);
     ctx.bezierCurveTo(
-      cx - rx * 0.52,
+      -rx * 0.48,
       upperApexY,
-      cx + rx * 0.52,
+      rx * 0.48,
       upperApexY,
-      rightX,
+      rx,
       cornerY,
     );
     ctx.bezierCurveTo(
-      cx + rx * 0.62,
+      rx * 0.56,
       lowerApexY,
-      cx - rx * 0.62,
+      -rx * 0.56,
       lowerApexY,
-      leftX,
+      -rx,
       cornerY,
     );
     ctx.closePath();
   };
 
   ctx.save();
+  ctx.translate(cx, anchorY);
+  if (Math.abs(roll) > 0.002) {
+    ctx.rotate(roll);
+  }
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = alpha;
 
-  // 1. Clipped oral cavity: muted plum-rose depth gradient + subtle teeth + soft tongue
+  // 1. Soft pastel coral-rose cavity fill (matches warm watercolor face palette)
   ctx.save();
-  buildMouthPath();
+  buildLocalMouthPath();
   ctx.clip();
 
-  const cavityGrad = ctx.createLinearGradient(cx, upperApexY, cx, lowerApexY);
-  cavityGrad.addColorStop(0, "#753c49");
-  cavityGrad.addColorStop(0.55, "#ae5e6c");
-  cavityGrad.addColorStop(1, "#cf808a");
+  const cavityGrad = ctx.createLinearGradient(0, upperApexY, 0, lowerApexY);
+  cavityGrad.addColorStop(0, "rgba(198, 126, 130, 0.92)");
+  cavityGrad.addColorStop(0.58, "rgba(229, 162, 165, 0.93)");
+  cavityGrad.addColorStop(1, "rgba(241, 184, 186, 0.94)");
   ctx.fillStyle = cavityGrad;
-  ctx.fillRect(leftX - 2, upperApexY - 2, rx * 2 + 4, (lowerApexY - upperApexY) + 4);
+  ctx.fillRect(-rx - 2, upperApexY - 2, rx * 2 + 4, (lowerApexY - upperApexY) + 4);
 
-  // Subtle pearlescent upper tooth rim on open / wide vowels (suppressed on pursed u/o)
-  const teethAlpha = smoothstep(0.20, 0.48, open) * smoothstep(-0.48, -0.05, form) * 0.88;
-  if (teethAlpha > 0.02) {
-    ctx.save();
-    ctx.globalAlpha = alpha * teethAlpha;
-    ctx.fillStyle = "#fff9f7";
+  // Luminous soft-pink tongue glow near bottom of cavity
+  if (open > 0.18) {
+    ctx.fillStyle = "rgba(249, 206, 206, 0.58)";
     ctx.beginPath();
-    const teethBottomY = upperApexY + (lowerApexY - upperApexY) * 0.30;
-    ctx.moveTo(leftX - rx * 0.05, upperApexY - ry * 0.25);
-    ctx.lineTo(rightX + rx * 0.05, upperApexY - ry * 0.25);
-    ctx.lineTo(rightX + rx * 0.05, teethBottomY);
-    ctx.quadraticCurveTo(cx, teethBottomY + ry * 0.14, leftX - rx * 0.05, teethBottomY);
-    ctx.closePath();
+    ctx.ellipse(0, localCy + ry * 0.68, rx * 0.64, ry * 0.52, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
-  }
-
-  // Soft pastel tongue dome inside lower cavity when opening further
-  const tongueAlpha = smoothstep(0.26, 0.56, open) * 0.82;
-  if (tongueAlpha > 0.02) {
-    ctx.save();
-    ctx.globalAlpha = alpha * tongueAlpha;
-    const tongueY = lowerApexY + ry * 0.12;
-    const tongueGrad = ctx.createRadialGradient(
-      cx,
-      tongueY - ry * 0.38,
-      ry * 0.08,
-      cx,
-      tongueY,
-      Math.max(rx * 0.9, ry * 0.9),
-    );
-    tongueGrad.addColorStop(0, "#f2b5ba");
-    tongueGrad.addColorStop(1, "#dc8b93");
-    ctx.fillStyle = tongueGrad;
-    ctx.beginPath();
-    ctx.ellipse(cx, tongueY, rx * 0.72, ry * 0.62, 0, Math.PI, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
   }
 
   ctx.restore();
 
-  // 2. Crisp anime upper lip line (warm muted dark mauve-brown matching pastel lineart)
-  const upperLineWidth = Math.max(1.0, faceUnit * 0.0108);
-  ctx.strokeStyle = "#5b3b44";
-  ctx.lineWidth = upperLineWidth;
+  // 2. Ultra-delicate warm taupe-rose upper lip line (matching #B7A39E lineart)
+  ctx.strokeStyle = "rgba(162, 118, 118, 0.82)";
+  ctx.lineWidth = Math.max(0.75, faceUnit * 0.0068);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.beginPath();
-  ctx.moveTo(leftX, cornerY);
+  ctx.moveTo(-rx * 0.92, cornerY + ry * 0.04);
   ctx.bezierCurveTo(
-    cx - rx * 0.52,
+    -rx * 0.45,
     upperApexY,
-    cx + rx * 0.52,
+    rx * 0.45,
     upperApexY,
-    rightX,
-    cornerY,
+    rx * 0.92,
+    cornerY + ry * 0.04,
   );
   ctx.stroke();
 
-  // 3. Lighter, slightly inset lower lip contour (delicate anime line break at corners)
-  ctx.strokeStyle = "rgba(116, 73, 84, 0.62)";
-  ctx.lineWidth = Math.max(0.7, faceUnit * 0.0072);
+  // 3. Whisper-soft lower lip edge tint (NO dark lower outline)
+  ctx.strokeStyle = "rgba(196, 138, 140, 0.36)";
+  ctx.lineWidth = Math.max(0.55, faceUnit * 0.0052);
   ctx.beginPath();
-  ctx.moveTo(cx - rx * 0.80, cornerY + ry * 0.32);
+  ctx.moveTo(-rx * 0.65, localCy + ry * 0.46);
   ctx.bezierCurveTo(
-    cx - rx * 0.42,
+    -rx * 0.32,
     lowerApexY,
-    cx + rx * 0.42,
+    rx * 0.32,
     lowerApexY,
-    cx + rx * 0.80,
-    cornerY + ry * 0.32,
+    rx * 0.65,
+    localCy + ry * 0.46,
   );
   ctx.stroke();
-
-  // 4. Whisper-light lower lip shadow underneath when mouth is noticeably open
-  const shadowAlpha = smoothstep(0.20, 0.55, open) * 0.24;
-  if (shadowAlpha > 0.01) {
-    ctx.strokeStyle = `rgba(170, 114, 122, ${shadowAlpha.toFixed(3)})`;
-    ctx.lineWidth = Math.max(0.8, faceUnit * 0.008);
-    ctx.beginPath();
-    const shadowY = lowerApexY + Math.max(1.0, faceUnit * 0.011);
-    ctx.moveTo(cx - rx * 0.34, shadowY);
-    ctx.quadraticCurveTo(cx, shadowY + ry * 0.14, cx + rx * 0.34, shadowY);
-    ctx.stroke();
-  }
 
   ctx.restore();
 }

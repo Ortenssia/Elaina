@@ -105,26 +105,26 @@ function buildTextSyllables(deltaText: string): TextSyllable[] {
     const code = ch.codePointAt(0) ?? 0;
     const lower = ch.toLowerCase();
     let form = 0;
-    let open = 0.56;
+    let open = 0.44;
     if (lower === "o" || lower === "u" || ch === "お" || ch === "う" || ch === "哦" || ch === "唔") {
       form = -0.68;
-      open = lower === "u" || ch === "う" ? 0.36 : 0.62;
+      open = lower === "u" || ch === "う" ? 0.30 : 0.48;
     } else if (lower === "i" || lower === "e" || ch === "い" || ch === "え" || ch === "咦" || ch === "呢") {
-      form = 0.66;
-      open = lower === "i" || ch === "い" ? 0.34 : 0.54;
+      form = 0.62;
+      open = lower === "i" || ch === "い" ? 0.28 : 0.42;
     } else if (lower === "a" || ch === "あ" || ch === "啊" || ch === "哈") {
       form = 0.04;
-      open = 0.74;
+      open = 0.56;
     } else {
-      // Deterministic natural vowel cycling across CJK/kana/latin characters
+      // Crisp, light anime kuchi-paku vowel variation across CJK/kana/latin characters
       const bucket = code % 5;
-      if (bucket === 0) { open = 0.68; form = 0.02; }       // a
-      else if (bucket === 1) { open = 0.38; form = 0.62; }  // i
-      else if (bucket === 2) { open = 0.36; form = -0.58; } // u
-      else if (bucket === 3) { open = 0.54; form = 0.48; }  // e
-      else { open = 0.60; form = -0.52; }                   // o
+      if (bucket === 0) { open = 0.52; form = 0.02; }       // a
+      else if (bucket === 1) { open = 0.30; form = 0.58; }  // i
+      else if (bucket === 2) { open = 0.28; form = -0.56; } // u
+      else if (bucket === 3) { open = 0.42; form = 0.44; }  // e
+      else { open = 0.46; form = -0.52; }                   // o
     }
-    const dur = 0.115 + (code % 3) * 0.018;
+    const dur = 0.105 + (code % 3) * 0.015;
     result.push({ open, form, duration: dur });
     totalDuration += dur;
   }
@@ -372,7 +372,8 @@ export function useMascotMotion(
         if (queue.cursor < queue.syllables.length) {
           const syl = queue.syllables[queue.cursor];
           const p = clamp(queue.elapsedInSyllable / Math.max(syl.duration, 0.01), 0, 1);
-          const env = Math.sin(Math.PI * p);
+          // Crisp anime kuchi-paku pulse: cleanly closes between syllables instead of floating half-open
+          const env = Math.pow(Math.sin(Math.PI * p), 1.35);
           textMouth = syl.open * env;
           textForm = syl.form;
         } else {
@@ -383,7 +384,10 @@ export function useMascotMotion(
       }
     }
 
-    const activeSpeechMouth = Math.max(audioMouth, textMouth);
+    const audioMouthDainty = audioMouth > 0.02
+      ? clamp(Math.pow(audioMouth, 0.92) * 0.82, 0, 0.85)
+      : 0;
+    const activeSpeechMouth = Math.max(audioMouthDainty, textMouth);
     const activeSpeechForm = audioMouth > 0.02 ? audioForm : textForm;
 
     const targetSpeechEnergy = activeSpeechMouth > 0.04 ? clamp(0.35 + activeSpeechMouth * 0.95, 0, 1) : 0;
@@ -439,8 +443,6 @@ export function useMascotMotion(
     let beatWinkLeft = 0;
     let beatEyeSoftClose = 0;
     let beatHappyArc = 0;
-    let beatMouthOpen = 0;
-    let beatMouthForm = 0;
 
     if (beatActive) {
       const d = beat.dir;
@@ -464,8 +466,6 @@ export function useMascotMotion(
           beatTurnY = 0.24 * exhale;
           beatEyeSoftClose = 0.52 * exhale;
           beatHappyArc = 0.45 * exhale;
-          beatMouthOpen = 0.16 * exhale;
-          beatMouthForm = -0.45;
           beatArmLeft = -0.026 * inhale + 0.014 * exhale;
           beatArmRight = 0.026 * inhale - 0.014 * exhale;
           break;
@@ -756,25 +756,15 @@ export function useMascotMotion(
     const targetObjAngle = clamp(skirtSpringRef.current.x * 0.95 + bodyAngleRef.current * 0.35, -0.045, 0.045);
     objectAngleRef.current += (targetObjAngle - objectAngleRef.current) * (1 - Math.exp(-delta / 0.24));
 
-    // Final blended mouth pose (real audio > text cadence > subtle mood/idle sigh)
-    const gestureMouthOpen = motionActive && activeMotionRef.current === "Tap"
-      ? 0.24 * Math.sin(Math.PI * clamp(elapsed / Math.max(motionDurationRef.current, 0.01), 0, 1))
-      : 0;
-    const moodIdleOpen = currentMood === "Surprised" ? 0.28 : 0;
-    const targetMouthOpen = clamp(
-      Math.max(activeSpeechMouth, beatMouthOpen, gestureMouthOpen, moodIdleOpen),
-      0,
-      1,
-    );
-    const mouthBlend = 1 - Math.exp(-delta / (targetMouthOpen > mouthVisualRef.current ? 0.040 : 0.085));
+    // Final blended mouth pose: stays strictly in authored closed PSD slice unless actively speaking
+    const targetMouthOpen = clamp(activeSpeechMouth, 0, 0.85);
+    const mouthBlend = 1 - Math.exp(-delta / (targetMouthOpen > mouthVisualRef.current ? 0.036 : 0.068));
     mouthVisualRef.current += (targetMouthOpen - mouthVisualRef.current) * mouthBlend;
 
     const moodFormBias = MOUTH_FORM_BIAS_BY_MOOD[currentMood] ?? 0;
     const targetMouthForm = activeSpeechMouth > 0.03
-      ? clamp(activeSpeechForm * 0.85 + moodFormBias * 0.30, -1, 1)
-      : beatMouthOpen > 0.02
-        ? beatMouthForm
-        : clamp(moodFormBias, -1, 1);
+      ? clamp(activeSpeechForm * 0.85 + moodFormBias * 0.25, -1, 1)
+      : clamp(moodFormBias, -1, 1);
     mouthFormRef.current += (targetMouthForm - mouthFormRef.current) * (1 - Math.exp(-delta / 0.075));
 
     const targetMouthSmile = clamp(

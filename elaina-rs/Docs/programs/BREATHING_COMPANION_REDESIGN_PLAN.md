@@ -1204,3 +1204,73 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if the vector mouth opening height, lip stroke weight, or interior rose saturation feels slightly too strong or subtle on desktop scale, all proportions and colors are centralized in `drawAnimeMouth` (`MascotDrawing.ts`) for rapid tuning, or can be overridden per outfit by dropping `mouth_{a,i,u,e,o,smile,pout}.png` into `*_cache_v3/`.
 Commit: `feat(phase-6.13): add hybrid anime mouth animation with spectral vowel lip-sync and sprite variant override`
+
+---
+
+## Phase 6.14 Record: Recalibrate Anime Mouth Palette, Scale, Eye-Roll Alignment, And Kuchi-Paku Cadence
+
+Scope:
+- Fix the uncanny / sticker-like vector mouth seen in live feedback (`media_1796269709485_0b4c5a1b.jpg`):
+  - **Root causes**:
+    1. Previous vector mouth was ~1.8–2× oversized relative to Elaina's authored `12×5 px` closed mouth (`faceHeight = 137px`) and used heavy high-contrast dark plum outlines (`#5b3b44` / `#753c49`, Lum ~68) plus a stark white teeth bar (`#fff9f7`) over `#FDECE6` porcelain skin whose authored lip lineart is soft warm taupe-rose (`#B7A39E`, Lum ~168).
+    2. Horizontal mouth geometry ignored each outfit's authored head-tilt roll (e.g. `私服` tilts ~`-8°`).
+    3. Idle sigh / tap / surprised states opened the mouth while not speaking, and text-pace fallback lingered wide open (`0.54..0.74`) instead of crisp anime *kuchi-paku* syllables.
+- **Fixes**:
+  1. Recalibrate `drawAnimeMouth` in `MascotDrawing.ts` to match Elaina's exact pastel watercolor palette (`#C87E82 -> #E5A2A5 -> #F3C2C3` soft coral-rose interior, soft tongue glow, thin warm taupe-rose upper lip arc `rgba(162, 118, 118, 0.80)`, whisper-soft lower lip edge, zero stark white teeth bar, and dainty anime proportions `baseWidth = faceUnit * 0.072`, `ry` up to `0.031 * faceUnit`).
+  2. Automatically derive each outfit's authored `faceRestRoll` from left/right eye centers (`irides`/`eyelash`) in `MascotCanvas.tsx` (clamped to `±0.26 rad`) and rotate `drawAnimeMouth` around the mouth anchor so tilted poses stay naturally aligned with the eyes and chin.
+  3. Restrict mouth opening strictly to active speech (real TTS audio or silent text-pace *kuchi-paku* cadence), removing involuntary idle/tap/mood mouth opening and tightening syllable envelopes (`Math.pow(sin(π*p), 1.35)`, `open: 0.24..0.58`) for natural Japanese anime *kuchi-paku* pacing.
+
+Affected surfaces:
+- `elaina-rs/Web/src/components/MascotCanvas/MascotDrawing.ts`
+- `elaina-rs/Web/src/components/MascotCanvas/MotionController.ts`
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure Canvas 2D / TypeScript changes; no OS-specific paths.
+
+Implementation steps:
+1. Update `drawAnimeMouth` in `MascotDrawing.ts` with the face-sampled pastel palette, dainty anime scale, zero white teeth bar, and optional `roll` angle support.
+2. Compute `faceRestRoll` from eye centers in `MascotCanvas.tsx` and pass it to `drawAnimeMouth`.
+3. Refine `MotionController.ts` to remove involuntary idle/tap/mood mouth openings and tighten *kuchi-paku* speaking cadence.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.14 Results and commit cleanly.
+
+Verification:
+- 5-frame 2× zoomed visual preview rendered directly onto `私服` face (`Closed`, `Soft 0.28`, `Speak a 0.55`, `Round o 0.55`, `Wide e 0.45`)
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- All palette and scale parameters remain centralized in `drawAnimeMouth` (`MascotDrawing.ts`) and per-outfit PNG sprite overrides remain active via `mouth_variants`.
+
+### Phase 6.14 Results
+
+Changed:
+- **Face-sampled pastel anime palette & dainty scale** (`Web/src/components/MascotCanvas/MascotDrawing.ts`): sampled `私服` porcelain skin (`#FDECE6`) and authored lip line (`#B7A39E`), removed the dark plum cavity and stark white teeth bar, halved the vector mouth footprint (`baseWidth = faceUnit * 0.072`, `ry` up to `0.031 * faceUnit`), and switched to a luminous coral-rose gradient (`rgba(198,126,130)` -> `rgba(241,184,186)`) with a thin warm taupe-rose upper lip line (`rgba(162,118,118,0.82)`) and whisper-soft lower lip edge.
+- **Automatic head-roll alignment** (`Web/src/components/MascotCanvas.tsx`): derived `faceRestRoll` from left/right eye centers (`irides`/`eyelash`, clamped to `±0.26 rad`) and passed `roll` into `drawAnimeMouth` so tilted illustrations align naturally with Elaina's eyes and chin.
+- **Strict speech-only kuchi-paku cadence** (`Web/src/components/MascotCanvas/MotionController.ts`): removed involuntary mouth opening during idle sighs, taps, and mood holds; tightened silent text-pace syllable envelopes (`Math.pow(sin(π*p), 1.35)`, `open: 0.28..0.56`) and softened audio peak mapping (`<= 0.85`).
+
+Verified:
+- 5-frame 2× zoomed visual preview composited directly onto `私服` face (`Closed`, `Soft 0.28`, `Speak a 0.55`, `Round o 0.55`, `Wide e 0.45`) confirmed delicate anime proportions and color harmony matching the original illustration.
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live speaking appearance awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`F10D7D40E318FA22D242CCF6F1B5D827588C80C3AEDF63607A9359BE929A66B6`).
+
+Problems encountered: none.
+Remaining risks/follow-up: awaiting live visual confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+Commit: `fix(phase-6.14): recalibrate anime mouth palette, dainty scale, eye-roll alignment, and kuchi-paku cadence`
