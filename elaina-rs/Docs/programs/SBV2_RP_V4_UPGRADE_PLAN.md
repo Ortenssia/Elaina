@@ -369,25 +369,36 @@ fixing all 5 audited prototype defects:
     same-vocab `ku-nlp/deberta-v2-base-japanese-char-wwm` (`hidden=768`, ~40–55 MB in FP8, `< 3 ms`).
   - Acceptance gate: held-out `eval_30` cosine/MSE tracking + blind A/B audio comparison against
     full `deberta-v2-large` using the same frozen L1/L2 acoustic model.
-- **Dual-Stage Static-Bucket TensorRT Lean + Shared Scratch Pool Engine**:
+- **Latent-`z` Split + Single 64-Frame Sliding-Chunk Vocoder CUDA Graph (`libnvinfer_lean`)**:
   - Runtime host inside `elaina-rs`: Safe Rust + ~250-line C++17 C-ABI shim linking
     `libnvinfer_lean` (version-compatible lean runtime, zero Python/PyTorch runtime dependency).
   - Pure-Rust frontend: `jpreprocess` (pure-Rust OpenJTalk with accent-sandhi rules, compiling
     `Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`) + HuggingFace `tokenizers` crate (exact 22,012
     char-wwm vocab) producing `(phoneme_ids, tone_ids, bert_ids, word2ph)`.
-  - Split execution into **Engine 1** (`DeBERTa-student FP8/FP16 + gather(word2ph) + TextEnc + DP`,
-    bucketed by `T_phoneme ∈ {32, 64, 128, 256}` with explicit `rng_seed`/`noise_scale` inputs so
-    repeated lines stay natural) → ~5 μs host frame sum `T_frame` → **Engine 2** (`Flow + Vocoder
-    FP16`, bucketed by `T_frame ∈ {128, 256, 512, 1024}`, returning exact `T_frame * 512` `f32`
-    samples directly for `cpal` without `int16`/FP16 pointer mismatch or padded silence compute).
-  - Capture bucket graphs with `cudaStreamCaptureModeThreadLocal` and alias a single shared device
-    scratch arena across bucket contexts via `ExecutionContextAllocationStrategy::kUSER_MANAGED` +
-    `setDeviceMemoryV2`.
+  - **Algebraic Front-End Fusion (Zero-Approximation, Zero Retraining)**: fuse the distilled
+    DeBERTa student's final linear layer (`d -> 1024`) with `TextEncoder.bert_proj` (`1024 -> 192`)
+    offline into a single `d -> 192` projection *before* `gather(word2ph)`, shrinking `word2ph`
+    memory traffic by `5.33x` while remaining 100% compatible with linear `assist_text` mean pooling.
+  - **Engine 1 (Front-End + `SDP` + `Flow` Micro-Graph)**: takes `(phoneme_ids, tone_ids, bert_ids,
+    word2ph, prosody_vec, emotion_intensity, assist_text_vec, sdp_ratio, noise_scale, noise_scale_w,
+    length_scale)` + host-generated pinned Gaussian noise (`d_z_noise`, `d_sdp_noise`) and emits
+    exact frame count `T_frame` + 192-dim latent sequence `z` with zero phoneme-bucket silence
+    waste and no 256-phoneme length cap.
+  - **Engine 2 (Single Fixed 64-Frame Streaming Chunk Vocoder CUDA Graph)**: replaces 4 frame-bucket
+    vocoder contexts with **1 single fixed-shape static CUDA Graph** (`64` core frames ≈ `0.74 s`
+    + `12–16` left/right receptive-field context frames for stock HiFi-GAN, `4–8 ms` cosine OLA at
+    chunk boundaries, verified `max_abs_diff < 1e-4` against full-utterance synthesis). Keeps even
+    stock HiFi-GAN intermediate activations well inside AD106's 32 MB L2 cache and streams the first
+    `0.74 s` chunk to WASAPI in ~2–4 ms.
+  - Capture with `cudaStreamCaptureModeThreadLocal` on a highest-priority stream
+    (`cudaStreamCreateWithPriority`), aliasing a single user-managed device scratch arena via
+    `ExecutionContextAllocationStrategy::kUSER_MANAGED` + `setDeviceMemoryV2` (optional Ada L2
+    persisting cache window via `cudaLimitPersistingL2CacheSize`, strictly reset on L1/L2 demotion).
   - Conditional L3 vocoder fallback: evaluate lossless BD L1 first; if high-frequency aliasing
     remains, adopt pretrained `Vocos` with 100% pure-convolution `F.conv_transpose1d` fixed Hann
     Fourier basis (eliminating complex `torch.istft` TRT CPU fallbacks without custom C++
     `SnakeBeta` plugins that complicate `nvinfer_lean`).
-- **Tauri v2 + React Native Audio & Lip-Sync Integration**:
+- **Tauri v2 + React Native Audio, Lip-Sync & Prosody Polish**:
   - **Single Dedicated OS-Thread TTS Actor**: owns `ElainaEngine` / CUDA context exclusively so
     CUDA capture/destroy never races across threads and never blocks Tokio async commands.
   - **Zero PCM over Tauri JSON IPC**: Actor writes 44.1 kHz `f32` PCM (resampled to 48 kHz if OS
@@ -396,16 +407,23 @@ fixing all 5 audited prototype defects:
   - **60 Hz Telemetry Channel**: push only lightweight `TtsStreamEvent` (`ClauseStarted`,
     `LipSyncFrame { rms, vowel_a..o }`, `Finished`, `Interrupted`) over `tauri::ipc::Channel`,
     writing mouth parameters directly to canvas refs with zero 60 Hz React re-renders.
-  - **Clause Chunking + Millisecond Barge-in + L2 Reference Anchors**: split streaming LLM output
-    on Japanese sentence/clause boundaries (`。/！/？/、`), synthesize first short clause immediately
-    (~11–18 ms target audible TTFA), stitch clauses with 12 ms cosine crossfades, interrupt in
-    `< 1 ms` via `AtomicU64` `epoch` flush, and support per-clause L2 reference anchor selection &
-    spherical interpolation (`slerp`) from curated `reference_anchors.json`.
-- **NVIDIA Optimus Battery D3cold Guard & Cross-Device Fallback**:
-  - **Lazy Cold Start**: boot `elaina-rs` in `L2DeepSleep` (zero CUDA context until first speech).
-  - **L0 Active** (~225–350 MB VRAM): weights + single shared scratch + bucket CUDA Graphs, leaving
-    `> 7 GB` VRAM free on RTX 4070 Laptop 8 GB for local LLM / games.
-  - **L1 Warm Standby** (AC power, idle >= 60 s): destroy CUDA Graphs + `setDeviceMemoryV2(nullptr, 0)`
+  - **Clause Chunking + Cross-Clause Context + Millisecond Barge-in + L2 Reference Anchors**:
+    split streaming LLM output on Japanese clause boundaries (`。/！/？/、`); prepend left context
+    (previous ~6 chars, plus right lookahead ~4 chars whenever buffered) into distilled DeBERTa
+    before slicing the current clause; stitch clauses with target-RMS loudness smoothing + 12 ms
+    cosine crossfades (+ optional subtle 35–60 ms lossless Elaina breath pool); interrupt in
+    `< 1 ms` via `AtomicU64` `epoch` flush; and bind per-anchor `(sdp_ratio, noise_scale,
+    noise_scale_w, length_scale)` defaults + `slerp` + optional LLM `assist_text` (`0.3–0.4`
+    weight) to curated `reference_anchors.json`.
+- **NVIDIA Optimus Battery D3cold Guard, Speculative Prewarm & Cross-Device Fallback**:
+  - **Lazy Cold Start + LLM-Shadow Speculative Prewarm**: boot `elaina-rs` in `L2DeepSleep` (zero
+    CUDA context until first speech). When the user sends a message, React fires a non-blocking
+    `prewarm_tts` command during the 200–600 ms LLM first-clause wait window to silently wake
+    `L2 -> L0` and run a 0.5 ms dummy vocoder chunk that lifts AD106 from P8 (210 MHz) to P0
+    before the first clause arrives.
+  - **L0 Active** (~225–350 MB VRAM): weights + single shared scratch + single 64-frame vocoder
+    CUDA Graph, leaving `> 7 GB` VRAM free on RTX 4070 Laptop 8 GB for local LLM / games.
+  - **L1 Warm Standby** (AC power, idle >= 60 s): destroy CUDA Graph + `setDeviceMemoryV2(nullptr, 0)`
     + `cudaFree` shared scratch arena (~203 MB weights resident, millisecond wake).
   - **L2 Deep Sleep** (on battery, OR L1 idle >= 5 min, OR NVML free VRAM < 1 GB): unload engine,
     release CUDA primary context (`cudaDeviceReset` or isolated worker child exit, verified on real
