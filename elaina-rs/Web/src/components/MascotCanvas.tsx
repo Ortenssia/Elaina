@@ -616,15 +616,23 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
         if (mouthOverlay && mouthOverlay.alpha > 0.005) {
           if (mouthOverlay.kind === "sprite") {
+            ctx.save();
             ctx.globalAlpha = mouthOverlay.alpha;
             ctx.globalCompositeOperation = "source-over";
+            const mcx = mouthOverlay.x + mouthOverlay.w / 2;
+            const mcy = mouthOverlay.y + mouthOverlay.h / 2;
+            ctx.translate(mcx, mcy);
+            if (Math.abs(faceRestRoll) > 0.001) {
+              ctx.rotate(faceRestRoll);
+            }
             ctx.drawImage(
               mouthOverlay.img,
-              mouthOverlay.x,
-              mouthOverlay.y,
+              -mouthOverlay.w / 2,
+              -mouthOverlay.h / 2,
               mouthOverlay.w,
               mouthOverlay.h,
             );
+            ctx.restore();
           } else {
             drawAnimeMouth(ctx, {
               x: mouthOverlay.x,

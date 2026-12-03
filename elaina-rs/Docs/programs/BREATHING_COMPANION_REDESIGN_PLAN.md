@@ -1751,3 +1751,72 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if custom offsets were saved previously in `localStorage` (`elaina_layout_offsets`), resetting layout restores the new `432px` dialogue stack alignment.
 Commit: `fix(phase-6.20): bypass Python on cached skin switch, widen bubble to 432px, and differentiate Models UI hierarchy`
+
+---
+
+## Phase 6.21 Record: Merge V2 2560×2560 Layered Mascot Caches & 96 Mouth Sprites, And Align Sprite Mouth Roll With Head Tilt
+
+Scope:
+- **Merge V2 audited `2560×2560` outfit assets & 96 mouth sprites into local `Characters/Elaina/Clothing/` (gitignored binary assets, preserving all tracked YAML files untouched)**:
+  - Back up the original `1280×1280` `Characters/Elaina/Clothing/` binary assets (PSDs, depth maps, `src_img.png`, and `*_cache_v3/`) to `C:\Users\20476\.gemini\antigravity\brain\35a1b020-27e1-41ea-ad07-f8a595ffd184\scratch\backup_clothing_1280\` before replacing.
+  - Deploy the V2 halo-free `2560×2560` PSDs, `*.psd.json`, 2× depth maps, `src_img.png`, and `*_cache_v3/` (including Phase 6.9 `collar_behind_*` splits on `私服`/`咖啡店`, Phase 6.12 ankle seam blending, 0 bloated bboxes with `MAX_CX_ERR = 8.0px`, and 8 refined `mouth_*.png` sprites per outfit) across all 12 outfits without modifying any `*.yaml` lore/profile files.
+- **Align sprite mouth overlay with head tilt (`Web/src/components/MascotCanvas.tsx`)**:
+  - In `MascotCanvas.tsx` (`mouthOverlay.kind === "sprite"`), rotate the canvas around the mouth sprite's center `(mouthOverlay.x + mouthOverlay.w / 2, mouthOverlay.y + mouthOverlay.h / 2)` by `faceRestRoll` (matching the existing `vector` branch), so mouth sprites on tilted portraits (`现代都市立绘`, `私服`) sit naturally along the eye/jaw plane instead of horizontally flat.
+
+Affected surfaces:
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- Local gitignored runtime outfit caches under `Characters/Elaina/Clothing/*/` (12 outfits; tracked `*.yaml` files untouched)
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure Canvas 2D transform (`ctx.save()` / `ctx.translate()` / `ctx.rotate(faceRestRoll)` / `ctx.restore()`) in `MascotCanvas.tsx`; OS-agnostic.
+
+Implementation steps:
+1. Back up original `1280×1280` outfit binary assets (`*.psd`, `*.psd.json`, `src_img.png`, 4 depth maps, `*_cache_v3/`) to isolated scratch backup, then copy V2 `2560×2560` binary assets & 96 mouth sprites into `Characters/Elaina/Clothing/` while preserving all `*.yaml` files untouched.
+2. Add `faceRestRoll` center rotation to the `mouthOverlay.kind === "sprite"` draw branch in `Web/src/components/MascotCanvas.tsx`.
+3. Verify `load_mascot_layout_for_character` / `renderer` tests, `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+4. Update Phase 6.21 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib renderer`
+- `cargo test -p elaina-tauri`
+- Live check that all 12 `Characters/Elaina/Clothing/*/*_cache_v3/model_layout.json` report `2560×2560` with 8 `mouth_variants` and zero dirty tracked `*.yaml` changes.
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of `2560×2560` sharpness, 8-variant mouth lip-sync with head-tilt roll alignment, and instant outfit switching.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Full `1280×1280` backup is preserved under `C:\Users\20476\.gemini\antigravity\brain\35a1b020-27e1-41ea-ad07-f8a595ffd184\scratch\backup_clothing_1280\` for immediate rollback if needed; `2560×2560` layered caches increase per-outfit PNG decode memory ~4× compared to `1280×1280` (acceptable for single active outfit on desktop).
+
+### Phase 6.21 Results
+
+Changed:
+- **Backed up & merged V2 audited `2560×2560` outfit assets across all 12 outfits (`Characters/Elaina/Clothing/*`)**:
+  - Preserved a complete `1280×1280` rollback backup of all 12 original outfits (`*.psd`, `*.psd.json`, `src_img.png`, depth maps, and `*_cache_v3/`) under `C:\Users\20476\.gemini\antigravity\brain\35a1b020-27e1-41ea-ad07-f8a595ffd184\scratch\backup_clothing_1280\`.
+  - Deployed V2 halo-free `2560×2560` PSDs, `*.psd.json`, 2× depth maps, `src_img.png`, and `*_cache_v3/` (12/12 exact layer count parity including `私服` `collar_behind_07_topwear.png` and `咖啡店` `collar_behind_06_topwear.png`, `0` bloated bboxes with `MAX_CX_ERR = 8.0px`, and 96 refined `mouth_*.png` sprites) while leaving all tracked `*.yaml` files untouched.
+- **Aligned sprite mouth rendering with head tilt (`Web/src/components/MascotCanvas.tsx`)**:
+  - Updated `mouthOverlay.kind === "sprite"` in `MascotCanvas.tsx` to wrap `ctx.drawImage(...)` in `ctx.save()` / `ctx.translate(mcx, mcy)` / `ctx.rotate(faceRestRoll)` / `ctx.restore()`, matching the `vector` mouth branch so tilted portraits (`现代都市立绘`, `私服`) align mouth sprites cleanly along the eye/jaw plane.
+
+Verified:
+- Post-merge asset integrity check: 12/12 `Characters/Elaina/Clothing/*/*_cache_v3/model_layout.json` verified at `2560×2560`, 8/8 `mouth_variants` present per outfit (96/96 PNGs), and all referenced layer files present on disk; tracked `*.yaml` untouched.
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib renderer`: passed (including live `Clothing/私服/私服.psd` 2560×2560 cache fast-path test).
+- `cargo test -p elaina-tauri`: passed (23/23).
+- `node elaina-rs/scripts/check-doc-links.mjs`: passed (161 links in 37 files).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live rendering of the upgraded `2560×2560` outfits and `faceRestRoll`-aligned sprite lip-sync awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`1A64712DFB38FC308E52A0C6132DA1F3BAA3A55DC3F29288CF43791B615FA8A7`).
+
+Problems encountered: none.
+Remaining risks/follow-up: 4K (`3840×2160`) splash arts & design sheets remain archived in the isolated gallery directory (`scratch/elaina_existing_12_v2/artworks/`); original `1280×1280` outfit backup remains under `scratch/backup_clothing_1280/` for instant rollback.
+Commit: `feat(phase-6.21): align sprite mouth overlay with faceRestRoll and deploy V2 2560px outfit caches`
