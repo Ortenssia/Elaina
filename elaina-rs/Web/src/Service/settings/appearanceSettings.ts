@@ -98,7 +98,8 @@ export function useAppearanceSettings({
         setWardrobeStatus("committed");
         setWardrobeStatusText("已自动保存");
         skinSaved.current = true;
-      } catch {
+      } catch (err) {
+        console.error("Failed to save skin:", err);
         skinSaved.current = false;
         setWardrobeStatus("error");
         setWardrobeStatusText("装扮保存失败，请重新选择重试。");

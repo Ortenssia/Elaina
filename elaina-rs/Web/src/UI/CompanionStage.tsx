@@ -120,10 +120,10 @@ const DEFAULT_LAYOUT_RECTS: Record<string, (viewportWidth: number, viewportHeigh
   // Disjoint bands: controlBar sits along the bottom right; chatPanel, userBubble, and
   // speechBubble stack cleanly above controlBar and to the left of mascot with zero overlap.
   badges: (vw, vh, anchorHeight) => ({ left: vw - 20 - 400, top: vh - anchorHeight + 15, width: 400, height: 48 }),
-  bubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(72, vh - 568), width: 344, height: 272 }),
-  userBubble: (vw, vh) => ({ left: vw - 374 - 344, top: Math.max(352, vh - 280), width: 344, height: 84 }),
+  bubble: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: Math.max(56, vh - 588), width: 432, height: 304 }),
+  userBubble: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: Math.max(368, vh - 274), width: 432, height: 80 }),
   mascot: (vw, vh) => ({ left: vw - 20 - 330, top: vh - 68 - 500, width: 330, height: 500 }),
-  chatPanel: (vw, vh) => ({ left: vw - 374 - 344, top: vh - 72 - 110, width: 344, height: 110 }),
+  chatPanel: (vw, vh) => ({ left: Math.max(16, vw - 374 - 432), top: vh - 72 - 110, width: 432, height: 110 }),
   controlBar: (vw, vh) => ({ left: vw - 20 - 396, top: vh - 12 - 48, width: 396, height: 48 }),
 };
 

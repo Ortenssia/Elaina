@@ -141,7 +141,7 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
     load_mascot_layout_for_character("Elaina", skin)
 }
 
-pub fn load_mascot_layout_for_character(character_id: &str, skin: &str) -> Result<MascotLayout> {
+fn psd_cache_dir_for_character(character_id: &str, skin: &str) -> Result<std::path::PathBuf> {
     if skin.is_empty() {
         return Err(crate::AppError::Config("No skin configured".into()));
     }
@@ -154,10 +154,14 @@ pub fn load_mascot_layout_for_character(character_id: &str, skin: &str) -> Resul
         .parent()
         .ok_or_else(|| crate::AppError::Parse("Invalid skin path parent".into()))?;
     let cache_dir_name = format!("{}_cache_v3", stem);
-    let cache_abs = crate::infra::loader::paths::get_characters_dir()
+    Ok(crate::infra::loader::paths::get_characters_dir()
         .join(character_id)
         .join(parent)
-        .join(cache_dir_name);
+        .join(cache_dir_name))
+}
+
+pub fn load_mascot_layout_for_character(character_id: &str, skin: &str) -> Result<MascotLayout> {
+    let cache_abs = psd_cache_dir_for_character(character_id, skin)?;
 
     let layout_file = cache_abs.join("model_layout.json");
     if !layout_file.exists() {
@@ -187,6 +191,17 @@ fn run_psd_cache_generator(
     skin_path_relative: &str,
     force: bool,
 ) -> Result<()> {
+    // Fast-path: when a valid v3 cache already exists on disk and regeneration was
+    // not explicitly requested, skip spawning Python completely so outfit switching
+    // is instantaneous and resilient to missing system Python aliases.
+    if !force {
+        if let Ok(cache_dir) = psd_cache_dir_for_character(character_id, skin_path_relative) {
+            if cache_dir.join("model_layout.json").is_file() {
+                return Ok(());
+            }
+        }
+    }
+
     let root = crate::infra::loader::paths::get_project_root();
 
     ensure_psd_dependencies(&root)?;
@@ -235,27 +250,48 @@ fn run_psd_cache_generator(
     Ok(())
 }
 
-/// Resolve the Python executable from the project's bundled conda environment,
-/// falling back to the system `python` if the bundled environment is not available.
+/// Resolve a real Python executable: prefer project-local conda/venv, then
+/// mise-managed installations on Windows (avoiding the Microsoft Store stub),
+/// falling back to `python` on PATH.
 fn resolve_python_exe(root: &Path) -> std::path::PathBuf {
     #[cfg(target_os = "windows")]
-    let relative = Path::new(".conda")
-        .join("envs")
-        .join("Elaina")
-        .join("python.exe");
+    let local_candidates = [
+        root.join(".conda").join("envs").join("Elaina").join("python.exe"),
+        root.join(".venv").join("Scripts").join("python.exe"),
+    ];
     #[cfg(not(target_os = "windows"))]
-    let relative = Path::new(".conda")
-        .join("envs")
-        .join("Elaina")
-        .join("bin")
-        .join("python");
+    let local_candidates = [
+        root.join(".conda").join("envs").join("Elaina").join("bin").join("python"),
+        root.join(".venv").join("bin").join("python"),
+    ];
 
-    let bundled = root.join(&relative);
-    if bundled.exists() {
-        bundled
-    } else {
-        std::path::PathBuf::from("python")
+    for candidate in local_candidates {
+        if candidate.is_file() {
+            return candidate;
+        }
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let mise_python_root = Path::new(&local_app_data)
+                .join("mise")
+                .join("installs")
+                .join("python");
+            if let Ok(entries) = std::fs::read_dir(&mise_python_root) {
+                let mut versions: Vec<std::path::PathBuf> = entries
+                    .filter_map(|entry| entry.ok().map(|e| e.path().join("python.exe")))
+                    .filter(|exe| exe.is_file())
+                    .collect();
+                versions.sort();
+                if let Some(latest) = versions.pop() {
+                    return latest;
+                }
+            }
+        }
+    }
+
+    std::path::PathBuf::from("python")
 }
 
 /// Ensure the bundled Python environment has the required packages for PSD processing.
@@ -316,4 +352,28 @@ fn ensure_psd_dependencies(root: &Path) -> Result<()> {
 
     tracing::info!("Python PSD dependencies installed successfully.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn psd_cache_dir_resolves_v3_folder_for_nested_skin_path() {
+        let dir = psd_cache_dir_for_character("Elaina", "Clothing/私服/私服.psd").unwrap();
+        assert!(dir.ends_with(Path::new("Elaina").join("Clothing").join("私服").join("私服_cache_v3")));
+    }
+
+    #[test]
+    fn ensure_psd_cache_skips_python_when_layout_already_exists() {
+        // Real project outfits already ship with *_cache_v3/model_layout.json.
+        // If present in this checkout, ensure_psd_cache_for_character must return Ok(())
+        // immediately without invoking Python.
+        if let Ok(cache_dir) = psd_cache_dir_for_character("Elaina", "Clothing/私服/私服.psd") {
+            if cache_dir.join("model_layout.json").is_file() {
+                ensure_psd_cache_for_character("Elaina", "Clothing/私服/私服.psd")
+                    .expect("existing v3 cache should bypass Python regeneration");
+            }
+        }
+    }
 }

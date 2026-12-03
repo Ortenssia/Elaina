@@ -1665,3 +1665,89 @@ Startup sync result:
 Problems encountered: initial placement of Chinese label helpers inside `engine/life/mod.rs` shifted 4 test-only `std::fs` line numbers in `check-core-boundary`; moved those pure domain helpers into `domain/life/rules.rs` and kept `engine/life/mod.rs` line alignment intact so `check-core-boundary` passed with 0 debt.
 Remaining risks/follow-up: 2 legacy English rows in PostgreSQL user facts from pre-6.17 turns remain untouched unless explicitly requested; all inner monologues and newly consolidated memories are now Simplified Chinese.
 Commit: `fix(phase-6.19): split bubble zones with calm pacing, raise TTS timeout to 180s, and localize inner monologues`
+
+---
+
+## Phase 6.20 Record: Fix Wardrobe Save Cache Fast-Path, Widen Dialogue Bubble Stack, And Differentiate Models Settings Hierarchy
+
+Scope:
+- Address three issues reported from user testing (`media_1796296453213_4daa50f1.jpg`):
+  1. **Wardrobe outfit switching always failed with `"装扮保存失败，请重新选择重试。"` (`crates/core/src/renderer/resource.rs`, `Web/src/Service/settings/appearanceSettings.ts`)**:
+     - Root cause: `commit_skin_direct` -> `prepare_skin_change` called `ensure_psd_cache_for_character(...)`, which unconditionally invoked `ensure_psd_dependencies` -> `resolve_python_exe` -> bare `"python"` (hitting Windows Store's dummy `WindowsApps\python.exe` alias and failing `pip install`), even though all 12 outfits already had valid `*_cache_v3/model_layout.json` caches on disk.
+     - Short-circuit `run_psd_cache_generator(..., force: false)` immediately when the outfit's `*_cache_v3/model_layout.json` already exists so switching cached outfits is instant and requires zero Python invocation.
+     - Upgrade `resolve_python_exe` to check real local interpreters (`.conda/envs/Elaina`, `.venv`, `%LOCALAPPDATA%/mise/installs/python/*/python.exe`) before falling back to `"python"`, so explicit `"更新所选装扮缓存"` (`force: true`) also works reliably on Windows.
+     - Log the actual caught error in `appearanceSettings.ts` `previewSkin` instead of swallowing it silently.
+  2. **Speech bubble too narrow (`Web/src/UI/CompanionStage.tsx`)**:
+     - Widen the default dialogue stack (`bubble`, `userBubble`, `chatPanel`) from `344px` to `432px` (aligned to the same right anchor `vw - 374` beside Elaina) and synchronize `bubble` height budget (`304px`) and vertical band spacing so Chinese lines wrap cleanly (~24 chars/line) with zero overlap.
+  3. **Models Settings (`魔力回路`) lacked visual hierarchy and focal contrast (`Web/src/UI/Settings/SettingsTabGeneral.tsx`)**:
+     - Reorganize `tab === "models"` into clearly distinct color-coded and form-differentiated zones while preserving all existing interactive controls and test contracts (`check-model-catalog`, `check-tts-selection`):
+       - **Top Active Circuit Dashboard**: 3 elevated cards with bold top-edge semantic color bars (Ruri-iro Sapphire `#4F83E0` for 主推理, Cyan `#22B8CF` for 感知, Warm Amber `#E5AE58` for 语音).
+       - **Model Routing (`模型用途与路由`) promoted above raw API provider credentials**, with distinct left accent stripes, tinted domain headers, and layout contrast: `reason_primary` (`Lumos 对话 · 主推理核心`) rendered as a highlighted full-width **Primary Hero Card** (`核心必选` badge + sapphire frame), secondary roles (`行动` / `记忆` / `叙事` / `备用推理核心`) arranged in a compact **2-column grid** below, `感知模型` in a **2-column Cyan-accented grid**, `绘图模型` with **Rose accent**, and `语音合成` with **Warm Amber accent**.
+       - **API Providers (`连接与模型列表`)** styled with an **Emerald/Slate infrastructure identity** and sync-status left borders (Emerald = synced, Amber = stale, Rose = error, Slate = unsynced) so API connection management visually separates from model role assignment.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/renderer/resource.rs`
+- `elaina-rs/Web/src/Service/settings/appearanceSettings.ts`
+- `elaina-rs/Web/src/UI/CompanionStage.tsx`
+- `elaina-rs/Web/src/UI/Settings/SettingsTabGeneral.tsx`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- `psd_cache_dir_for_character` uses `PathBuf::join` relative to `get_characters_dir()`; `resolve_python_exe` checks Windows and Unix standard locations cleanly via `#[cfg(target_os = "windows")]` without hardcoded user paths (`LOCALAPPDATA` / `HOME`).
+
+Implementation steps:
+1. Add `psd_cache_dir_for_character`, fast-path `model_layout.json` existence check in `run_psd_cache_generator` when `!force`, improved `resolve_python_exe` discovery, and a unit test in `crates/core/src/renderer/resource.rs`.
+2. Log errors in `appearanceSettings.ts` `previewSkin`.
+3. Widen `bubble`, `userBubble`, and `chatPanel` in `CompanionStage.tsx` (`DEFAULT_LAYOUT_RECTS`) to `432px` with non-overlapping vertical bands matching `304px` bubble height.
+4. Upgrade `SettingsTabGeneral.tsx` (`tab === "models"`) visual hierarchy, color accents, and card form contrast while preserving every `data-name`, label, className, and DOM assertion tested by `check-model-catalog.mjs` and `check-tts-selection.mjs`.
+5. Verify with `npm --prefix elaina-rs/Web run build`, `node elaina-rs/Web/scripts/check-tts-selection.mjs`, `cargo check --workspace --all-targets`, `cargo test -p elaina-core --lib renderer::resource`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+6. Update Phase 6.20 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `node elaina-rs/Web/scripts/check-tts-selection.mjs`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-core --lib renderer::resource`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live confirmation of instant outfit switching, wider bubble proportions, and clear visual hierarchy in `魔力回路`.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- Users who previously dragged custom offsets into `localStorage` (`elaina_layout_offsets`) retain their offsets relative to the updated `DEFAULT_LAYOUT_RECTS`; if a user had manually moved the bubble far left, resetting layout restores the new `432px` centered stack cleanly.
+
+### Phase 6.20 Results
+
+Changed:
+- **Wardrobe outfit save fast-path & Python resolver (`crates/core/src/renderer/resource.rs`, `Web/src/Service/settings/appearanceSettings.ts`)**:
+  - Extracted `psd_cache_dir_for_character(...)` and short-circuited `run_psd_cache_generator(..., force: false)` when `*_cache_v3/model_layout.json` already exists on disk, making cached outfit switching instant with zero Python invocation.
+  - Upgraded `resolve_python_exe` to probe `.conda/envs/Elaina`, `.venv`, and Windows `%LOCALAPPDATA%/mise/installs/python/*/python.exe` before falling back to `python` (avoiding the Windows Store `WindowsApps\python.exe` stub when explicitly regenerating caches).
+  - Logged caught errors in `appearanceSettings.ts` `previewSkin` and added 2 unit tests in `renderer::resource::tests`.
+- **Wider dialogue bubble stack (`Web/src/UI/CompanionStage.tsx`)**:
+  - Widened `DEFAULT_LAYOUT_RECTS` `bubble`, `userBubble`, and `chatPanel` from `344px` to `432px` (aligned to `Math.max(16, vw - 374 - 432)`) and synced `bubble` height budget (`304px`, `top: Math.max(56, vh - 588)`) and `userBubble` (`top: Math.max(368, vh - 274)`, `height: 80`) with zero overlap.
+- **Visual hierarchy & color/form differentiation in Models Settings (`Web/src/UI/Settings/SettingsTabGeneral.tsx`)**:
+  - Promoted a 3-card color-coded **Active Circuit Overview** (`✦ 主推理` Sapphire `#5B8DEF`, `◎ 感知` Cyan `#22B8CF`, `♪ 语音` Warm Amber `#E6B05C`) + quick-jump navigation chips to the top of `魔力回路`.
+  - Placed **模型用途与路由 (`MODEL ROUTING`)** first with distinct semantic domain colors and structural contrast: `reason_primary` (`Lumos 对话 · 主推理核心`) renders as a full-width highlighted **核心主脑** Hero Card (`border-l-[3px] border-l-[#5B8DEF] bg-[#1A2438]`), optional secondary roles (`行动` / `记忆` / `叙事` / `备用推理核心`) sit below in a 2-column grid separated by a hairline divider, `感知模型` uses a Cyan 2-column grid, `绘图模型` uses Rose accents, and `语音合成` uses Warm Amber accents.
+  - Separated **连接与模型列表 (`API PROVIDERS`)** below with an Emerald/Slate infrastructure identity and sync-health left edge rails (Emerald / Amber / Rose / Slate).
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 debt, and `vite build`).
+- `node elaina-rs/Web/scripts/check-tts-selection.mjs`: passed (`passed: true` in headless browser DOM check).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-core --lib renderer::resource`: passed (2/2, including live cache fast-path test against `Clothing/私服/私服.psd`).
+- `cargo test -p elaina-tauri`: passed (23/23).
+- `node elaina-rs/scripts/check-doc-links.mjs`: passed (161 links in 37 files).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live desktop visual feel of instant outfit switching, `432px` bubble width, and `魔力回路` visual hierarchy awaits user confirmation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`124A1FB2F4E2042DB555E42FC5B8583DDE1DEF40C0AD2F8D0F5DD54DBBE2D9C7`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if custom offsets were saved previously in `localStorage` (`elaina_layout_offsets`), resetting layout restores the new `432px` dialogue stack alignment.
+Commit: `fix(phase-6.20): bypass Python on cached skin switch, widen bubble to 432px, and differentiate Models UI hierarchy`
