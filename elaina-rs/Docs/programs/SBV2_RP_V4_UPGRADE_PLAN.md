@@ -352,48 +352,76 @@ with non-destructive multi-segment splitting:
      compile to a runtime `.dic` without hard-coded paths and report explicit `supported` /
      `degraded` / `unsupported` status when `pyopenjtalk` is unavailable.
 
-### Phase 5.1 RTX 4070 Laptop Exclusive: Offline DeBERTa Distillation & Dual-Stage CUDA Graph Plan
+### Phase 5.1 RTX 4070 Laptop & `elaina-rs` (React + Tauri v2) Native Runtime Blueprint
 
-Incorporating validated ideas from `Data/tts_rtx_4070_laptop.html` while keeping 800h JP-Extra
-acoustic priors intact:
+Consolidating validated architecture from `Data/tts_rtx_4070_laptop.html` and
+`Data/tensorrt_tts_react_tauri_v2.html` while keeping 800h JP-Extra acoustic priors intact and
+fixing all 5 audited prototype defects:
 
 - **Offline DeBERTa Hidden-State Distillation** (`Tool/voice/sbv2_v4/deberta_distill/`):
-  - Distill `ku-nlp/deberta-v2-large-japanese-char-wwm` (`300M`, `hidden_states[-3]`, `1024`-dim)
-    into a same-tokenizer lightweight DeBERTa-v2 student (`ku-nlp/deberta-v2-tiny-japanese-char-wwm`
-    if matching vocab exists, otherwise a compact 4- or 6-layer `DebertaV2Model` student) +
-    `Linear(hidden, 1024)` projection head using `MSE + (1 - CosineSimilarity)` on pure Japanese
-    dialogue/web/light-novel text (zero Elaina audio consumed; runs offline on idle Colab L4).
-  - Acceptance gate: held-out cosine similarity `>= 0.96` on Japanese + Elaina `eval_30` prompts,
-    plus blind A/B audio comparison against full `deberta-v2-large` using the same frozen L1/L2
-    acoustic model to confirm intact question intonation and pitch accent.
-- **Dual-Stage Static-Bucket TensorRT + CUDA Graph + Three-Tier Hibernation Engine** (Phase 5 target):
-  - Runtime host inside `elaina-rs`: Safe Rust state machine + ~250-line C++17 C-ABI shim linking
-    `libnvinfer_lean` (version-compatible lean runtime, zero Python/PyTorch runtime dependency) +
-    pure-Rust OpenJTalk G2P (`jpreprocess`) loading `elaina_openjtalk_dict.csv`.
-  - Split execution into Engine 1 (`DeBERTa-student FP8/FP16 + TextEnc + DP`, bucketed by
-    `T_phoneme ∈ {32, 64, 128, 256}`) and Engine 2 (`Flow + Vocoder FP16`, bucketed by
-    `T_frame ∈ {128, 256, 512, 1024}`), captured with `cudaStreamCaptureModeThreadLocal` and
-    aliasing a single shared device scratch arena via
-    `ExecutionContextAllocationStrategy::kUSER_MANAGED` + `setDeviceMemoryV2`.
-  - NVML-driven L0 / L1 / L2 hibernation (`nvml-wrapper`):
-    - **L0 Active**: ~225–350 MB steady-state VRAM (weights + shared scratch + CUDA Graphs),
-      ~8–14 ms TTFA (leaving `> 7 GB` free on RTX 4070 Laptop 8 GB for local LLM / games).
-    - **L1 Warm Standby** (idle >= 60 s): destroy CUDA Graphs + `setDeviceMemoryV2(nullptr, 0)` +
-      `cudaFree` shared scratch arena; millisecond wake.
-    - **L2 Deep Sleep** (free VRAM < 1 GB under game/LLM pressure): unload engine (or exit isolated
-      TTS worker process to release the WDDM CUDA primary context to true `0 MB VRAM`), keeping
-      `.engine` warm in OS `mmap` page cache for ~20–50 ms cold wake.
+  - Distill `ku-nlp/deberta-v2-large-japanese-char-wwm` (`328.5M`, `hidden_states[-3]`, `1024`-dim)
+    into same-vocab `ku-nlp/deberta-v2-tiny-japanese-char-wwm` (`6.40M`, 3 layers, `hidden=192`) +
+    2-layer MLP projector (`192 -> 512 -> 1024`) using masked `MSE + Cosine + sentence-mean Cosine`
+    with `1.5x` weight on Japanese punctuation tokens on pure Japanese text (zero Elaina audio
+    consumed; runs offline on Colab L4).
+  - Capacity fallback: if 3-layer `tiny` hits a cosine ceiling and degrades question/intonation
+    quality in blind A/B listening on frozen L1/L2, promote to a 4- or 6-layer student pruned from
+    same-vocab `ku-nlp/deberta-v2-base-japanese-char-wwm` (`hidden=768`, ~40–55 MB in FP8, `< 3 ms`).
+  - Acceptance gate: held-out `eval_30` cosine/MSE tracking + blind A/B audio comparison against
+    full `deberta-v2-large` using the same frozen L1/L2 acoustic model.
+- **Dual-Stage Static-Bucket TensorRT Lean + Shared Scratch Pool Engine**:
+  - Runtime host inside `elaina-rs`: Safe Rust + ~250-line C++17 C-ABI shim linking
+    `libnvinfer_lean` (version-compatible lean runtime, zero Python/PyTorch runtime dependency).
+  - Pure-Rust frontend: `jpreprocess` (pure-Rust OpenJTalk with accent-sandhi rules, compiling
+    `Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`) + HuggingFace `tokenizers` crate (exact 22,012
+    char-wwm vocab) producing `(phoneme_ids, tone_ids, bert_ids, word2ph)`.
+  - Split execution into **Engine 1** (`DeBERTa-student FP8/FP16 + gather(word2ph) + TextEnc + DP`,
+    bucketed by `T_phoneme ∈ {32, 64, 128, 256}` with explicit `rng_seed`/`noise_scale` inputs so
+    repeated lines stay natural) → ~5 μs host frame sum `T_frame` → **Engine 2** (`Flow + Vocoder
+    FP16`, bucketed by `T_frame ∈ {128, 256, 512, 1024}`, returning exact `T_frame * 512` `f32`
+    samples directly for `cpal` without `int16`/FP16 pointer mismatch or padded silence compute).
+  - Capture bucket graphs with `cudaStreamCaptureModeThreadLocal` and alias a single shared device
+    scratch arena across bucket contexts via `ExecutionContextAllocationStrategy::kUSER_MANAGED` +
+    `setDeviceMemoryV2`.
   - Conditional L3 vocoder fallback: evaluate lossless BD L1 first; if high-frequency aliasing
     remains, adopt pretrained `Vocos` with 100% pure-convolution `F.conv_transpose1d` fixed Hann
-    Fourier basis (eliminating complex `torch.istft` TensorRT CPU fallbacks without custom C++
-    `SnakeBeta` plugins that conflict with `nvinfer_lean`).
+    Fourier basis (eliminating complex `torch.istft` TRT CPU fallbacks without custom C++
+    `SnakeBeta` plugins that complicate `nvinfer_lean`).
+- **Tauri v2 + React Native Audio & Lip-Sync Integration**:
+  - **Single Dedicated OS-Thread TTS Actor**: owns `ElainaEngine` / CUDA context exclusively so
+    CUDA capture/destroy never races across threads and never blocks Tokio async commands.
+  - **Zero PCM over Tauri JSON IPC**: Actor writes 44.1 kHz `f32` PCM (resampled to 48 kHz if OS
+    WASAPI device locks to 48 kHz) into a lock-free `ringbuf` SPSC consumed directly by native
+    `cpal` (WASAPI low-latency), aligned with `elaina-rs`'s existing voice/MascotCanvas pipeline.
+  - **60 Hz Telemetry Channel**: push only lightweight `TtsStreamEvent` (`ClauseStarted`,
+    `LipSyncFrame { rms, vowel_a..o }`, `Finished`, `Interrupted`) over `tauri::ipc::Channel`,
+    writing mouth parameters directly to canvas refs with zero 60 Hz React re-renders.
+  - **Clause Chunking + Millisecond Barge-in + L2 Reference Anchors**: split streaming LLM output
+    on Japanese sentence/clause boundaries (`。/！/？/、`), synthesize first short clause immediately
+    (~11–18 ms target audible TTFA), stitch clauses with 12 ms cosine crossfades, interrupt in
+    `< 1 ms` via `AtomicU64` `epoch` flush, and support per-clause L2 reference anchor selection &
+    spherical interpolation (`slerp`) from curated `reference_anchors.json`.
+- **NVIDIA Optimus Battery D3cold Guard & Cross-Device Fallback**:
+  - **Lazy Cold Start**: boot `elaina-rs` in `L2DeepSleep` (zero CUDA context until first speech).
+  - **L0 Active** (~225–350 MB VRAM): weights + single shared scratch + bucket CUDA Graphs, leaving
+    `> 7 GB` VRAM free on RTX 4070 Laptop 8 GB for local LLM / games.
+  - **L1 Warm Standby** (AC power, idle >= 60 s): destroy CUDA Graphs + `setDeviceMemoryV2(nullptr, 0)`
+    + `cudaFree` shared scratch arena (~203 MB weights resident, millisecond wake).
+  - **L2 Deep Sleep** (on battery, OR L1 idle >= 5 min, OR NVML free VRAM < 1 GB): unload engine,
+    release CUDA primary context (`cudaDeviceReset` or isolated worker child exit, verified on real
+    laptop for D3cold 0W), and suspend the NVML watchdog on `Condvar::wait` (zero periodic NVML
+    polling so Optimus never wakes AD106); keep `.engine` in OS `mmap` cache for ~20–50 ms wake.
+  - **Eco-Mode / Non-NVIDIA Fallback**: ship quantized `.onnx`, compile SM 8.9 `.engine` lazily
+    into `app_local_data_dir()`, and report explicit `degraded` fallback to `ort` (DirectML / CPU)
+    when the laptop runs in iGPU Eco mode or on non-NVIDIA hardware.
 - **Affected Surfaces & Verification**:
   - `Tool/voice/sbv2_v4/workbench.py`, `Tool/voice/sbv2_v4/g2p_lexicon.py`,
     `Tool/voice/sbv2_v4/elaina_openjtalk_dict.csv`, `Tool/voice/sbv2_v4/deberta_distill/`,
-    and unit tests under `Tool/voice/tests/`.
-  - Local gates: `uvx ruff check`, `unittest` (workbench EP12 flag/filter, OpenJTalk lexicon CSV
-    schema + `pyopenjtalk` pronunciation test if available, DeBERTa student architecture + loss
-    forward/backward CPU test), and `npm --prefix elaina-rs/Web run check:docs`.
+    and unit tests under `Tool/voice/tests/` (Phase 5.1 prep).
+  - Future Phase 5.2 runtime integration: `elaina-rs/crates/core`, `elaina-rs/crates/tauri`,
+    `elaina-rs/Web/src/` (gated by `cargo check --workspace`, `cargo test`, `npm run build`,
+    `deploy-debug.ps1`, and real RTX 4070 Laptop D3cold / latency measurement).
+  - Local gates (current): `uvx ruff check`, `unittest` (29 tests), and `npm --prefix elaina-rs/Web run check:docs`.
   - Remote real-run: Colab L4 (`phase3-a1`) offline DeBERTa distillation run + eval metrics & HF
     upload (`Ortensia/Elaina-deberta-distill`).
 
@@ -433,4 +461,4 @@ Problems encountered:
 - Existing engine venvs pointed to moved Python paths; verified via `uv run --no-project --python 3.11`.
 Remaining risks/follow-up:
 - Complete G4 lossless BD + fine-grained extraction, curate new candidates in `--single-style` workbench, merge into `Elaina-clean-v5`, retrain single-style punctuated L1 -> L2, evaluate L4 DeBERTa-tiny distillation on `eval_30` A/B listening, and implement Phase 5 RTX 4070 Laptop native engine (`libnvinfer_lean` + `jpreprocess` + NVML L0/L1/L2) inside `elaina-rs`.
-Commit: `feat(sbv2-v4): add SBV2-RP v4 data, workbench, L1/L2 training, lexicon, and DeBERTa distillation stack`.
+Commit: `ec830ab9` (`feat(sbv2-v4): add SBV2-RP v4 data, workbench, L1/L2 training, lexicon, and DeBERTa distillation stack`) + `docs(sbv2-v4): finalize Phase 5 Tauri v2, cpal/Channel, Optimus D3cold, and ORT fallback blueprint`.
