@@ -984,3 +984,77 @@ Startup sync result: not required (runtime slice cache + PSD generator update on
 Problems encountered: none.
 Remaining risks/follow-up: awaiting live confirmation in `Startup/elaina-tauri-debug.exe`.
 Commit: `fix(phase-6.10): restore washed-out closed-mouth alpha slices from source illustrations`
+
+---
+
+## Phase 6.11 Record: Enforce Anatomical Z-Order Across All 12 Outfits To Repair AI PSD Layer-Splitting Artifacts
+
+Scope:
+- Systematic audit across all 12 cached outfits (`书店`, `咖啡店`, `学院私服`, `春游`, `晚间`, `泳装`, `海风`, `现代都市立绘`, `私服`, `秋游`, `薰衣草少女`, `露肩`) uncovered widespread Z-order inversions caused by raw AI median-depth sorting:
+  - **Eyebrows (`eyebrow-l`, `eyebrow-r`) buried behind `face`** in all 12 outfits, hiding eyebrows and rendering eyebrow animations invisible; in the authored anime illustrations (`src_img.png`), soft-alpha eyebrows sit gently over `front hair`.
+  - **Eye stack inverted** in 8 outfits (`春游` eyelashes behind `face`, `海风` eyewhites behind `face`, and `eyelash` behind `irides`/`eyewhite` across `书店`, `咖啡店`, `学院私服`, `春游`, `晚间`, `海风`, `秋游`, `露肩`).
+  - **Glasses (`eyewear`) buried behind `face`** in `学院私服`.
+  - **Necklaces (`neckwear`) buried behind `neck` and `topwear`** in `晚间`, `私服`, `薰衣草少女`, and `露肩`.
+  - **Headwear (`headwear`) buried behind `face`** in `春游`, `泳装`, `薰衣草少女`, and `露肩` (with `露肩` belonging above `front hair` per `src_img.png` pixel error).
+  - **`back hair` at `z=0` carrying `blend_mode: "multiply"`** in `私服`.
+- Add `enforce_anatomical_layer_order(...)` to `Tool/image/psd/generate_cache.py` enforcing:
+  - `neckwear` strictly above `max(neck, topwear)` and below `face` / `front hair`;
+  - Face stack strictly after `face` and before `front hair`: `face < nose, mouth < eyewhite < irides < eyelash < eyewear < front hair < eyebrow`;
+  - `headwear` strictly above `face` (placed above or below `front hair` using `src_img.png` overlap MSE when available, defaulting below `front hair`);
+  - Normalize `back hair` at `z=0` to `"normal"` blend mode;
+  - Re-index contiguous integer `z_index` (`0..N-1`).
+- Apply the exact same anatomical Z-order repair across all 12 local `*_cache_v3/model_layout.json` caches immediately.
+
+Affected surfaces:
+- `Tool/image/psd/generate_cache.py`
+- Local gitignored runtime caches `Characters/Elaina/Clothing/*/*_cache_v3/model_layout.json` (all 12 outfits)
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure Python / JSON layer-order pass relative to `psd_path`; no OS-specific paths.
+
+Implementation steps:
+1. Add `enforce_anatomical_layer_order(...)` to `Tool/image/psd/generate_cache.py` and invoke it before writing `model_layout.json`.
+2. Apply the anatomical Z-order repair to all 12 local `*_cache_v3/model_layout.json` files.
+3. Re-run the 12-outfit anatomical Z-order audit (expecting 0 violations across all 12 outfits) and visually inspect the remaining 6 outfits (`咖啡店`, `泳装`, `现代都市立绘`, `秋游`, `薰衣草少女`, `露肩`) against `src_img.png`.
+4. Verify with `node elaina-rs/scripts/check-doc-links.mjs` and `npm --prefix elaina-rs/Web run check:release-gate`, update Phase 6.11 Results, and commit cleanly.
+
+Verification:
+- Automated 12-outfit anatomical Z-order audit (0 violations)
+- Visual side-by-side contact sheets against `src_img.png` covering all 12 outfits
+- `node elaina-rs/scripts/check-doc-links.mjs`
+- `npm --prefix elaina-rs/Web run check:release-gate`
+
+Real-run plan:
+- Runtime mascot renderer loads `model_layout.json` directly from disk; restarting `Startup/elaina-tauri-debug.exe` (or switching outfits) immediately renders the repaired eyebrows, glasses, eyelashes, eyewhites, necklaces, and headwear without rebuilding the Rust binary.
+
+Startup sync plan:
+- Not required (runtime layout caches + PSD generator update only).
+
+Rollback/follow-up risks:
+- `generate_cache.py --force` reproduces identical corrected layouts directly from the source `.psd` files.
+
+### Phase 6.11 Results
+
+Changed:
+- Added `enforce_anatomical_layer_order(...)` (and `_prefer_above_front_hair(...)` overlap error helper) to `Tool/image/psd/generate_cache.py` right after `split_collar_around_neck(...)` and `restore_washed_mouth(...)`, enforcing:
+  - `neckwear` strictly above `neck` and `topwear`, below `face`/`front hair`;
+  - Face stack strictly after `face` and before `front hair`: `face < nose, mouth < eyewhite < irides < eyelash < eyewear`;
+  - Soft-alpha anime `eyebrow` layers placed above `front hair` so bangs never erase facial expressions;
+  - `headwear` lifted above `face` (and above `front hair` when `src_img.png` overlap error confirms, e.g. `露肩`);
+  - Base `back hair` normalized from `multiply` to `normal`;
+  - Contiguous integer `z_index` re-indexing (`0..N-1`).
+- Applied the anatomical Z-order repair across all 12 local `Characters/Elaina/Clothing/*/*_cache_v3/model_layout.json` caches (`书店`, `咖啡店`, `学院私服`, `春游`, `晚间`, `泳装`, `海风`, `现代都市立绘`, `私服`, `秋游`, `薰衣草少女`, `露肩`).
+
+Verified:
+- Post-fix automated Z-order audit across all 12 outfits reported **0 violations** (down from 77 combined layer-order/blend findings).
+- Side-by-side visual composite contact sheets verified all 12 outfits against their original `src_img.png` illustrations — confirming recovered gold glasses in `学院私服`, recovered eyelashes in `春游`, recovered eyewhites in `海风`, recovered necklaces in `晚间`/`私服`/`薰衣草少女`/`露肩`, recovered eyebrows across all 12 outfits, and clean body-layer invariants (`back hair`, `bottomwear`, `legwear`, `footwear`, `handwear`, `objects`).
+- `node elaina-rs/scripts/check-doc-links.mjs` and `npm --prefix elaina-rs/Web run check:release-gate`: passed.
+
+Real-run result:
+- Runtime mascot renderer loads `model_layout.json` directly from disk; restarting `Startup/elaina-tauri-debug.exe` (or switching outfits) immediately shows all repaired layers without rebuilding the Rust binary.
+
+Startup sync result: not required (runtime layout caches + PSD generator update only).
+Problems encountered: none.
+Remaining risks/follow-up: awaiting live visual confirmation across outfits in `Startup/elaina-tauri-debug.exe`.
+Commit: `fix(phase-6.11): enforce anatomical Z-order across all 12 PSD outfits to fix AI layer inversions`

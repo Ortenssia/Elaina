@@ -261,6 +261,128 @@ def restore_washed_mouth(psd_path: Path, build_dir: Path, manifest_layers: list)
     Image.fromarray(out_arr, "RGBA").save(mouth_path, "PNG")
 
 
+def _prefer_above_front_hair(psd_path: Path, build_dir: Path, target: dict, front_hair: dict) -> bool:
+    """Compare overlap pixels against sibling src_img.png to determine whether an accessory
+    (such as headwear) belongs in front of or behind front hair."""
+    import numpy as np
+    from PIL import Image
+
+    src_path = psd_path.parent / psd_path.stem / "src_img.png"
+    t_path = build_dir / target["filename"]
+    fh_path = build_dir / front_hair["filename"]
+    if not (src_path.exists() and t_path.exists() and fh_path.exists()):
+        return False
+
+    s_arr = np.array(Image.open(src_path).convert("RGBA"))
+    t_arr = np.array(Image.open(t_path).convert("RGBA"))
+    fh_arr = np.array(Image.open(fh_path).convert("RGBA"))
+
+    x0 = max(0, int(target["x"]), int(front_hair["x"]))
+    x1 = min(s_arr.shape[1], int(target["x"]) + int(target["width"]), int(front_hair["x"]) + int(front_hair["width"]))
+    y0 = max(0, int(target["y"]), int(front_hair["y"]))
+    y1 = min(s_arr.shape[0], int(target["y"]) + int(target["height"]), int(front_hair["y"]) + int(front_hair["height"]))
+    if x1 <= x0 or y1 <= y0:
+        return False
+
+    s_crop = s_arr[y0:y1, x0:x1, :3].astype(np.float32)
+    t_crop = t_arr[y0 - int(target["y"]) : y1 - int(target["y"]), x0 - int(target["x"]) : x1 - int(target["x"])]
+    fh_crop = fh_arr[y0 - int(front_hair["y"]) : y1 - int(front_hair["y"]), x0 - int(front_hair["x"]) : x1 - int(front_hair["x"])]
+    overlap = (t_crop[..., 3] > 120) & (fh_crop[..., 3] > 120)
+    if int(overlap.sum()) <= 5:
+        return False
+
+    err_top = float(np.abs(s_crop[overlap] - t_crop[overlap, :3].astype(np.float32)).mean())
+    err_below = float(np.abs(s_crop[overlap] - fh_crop[overlap, :3].astype(np.float32)).mean())
+    return err_top < err_below
+
+
+def enforce_anatomical_layer_order(psd_path: Path, build_dir: Path, manifest_layers: list):
+    """Repair common AI depth-sorting Z-order inversions so facial features, glasses,
+    eyebrows, necklaces, and headwear render in anatomically faithful order."""
+    manifest_layers.sort(key=lambda l: l["z_index"])
+
+    def key_of(layer: dict) -> str:
+        return layer["name"].lower().strip()
+
+    # 1. Normalize base back hair blend_mode at bottom of stack.
+    for layer in manifest_layers:
+        if key_of(layer) == "back hair" and layer.get("blend_mode") == "multiply":
+            layer["blend_mode"] = "normal"
+
+    # 2. Keep neckwear (necklaces/ribbons) strictly above neck and topwear, below face/front hair.
+    neckwear_layers = [l for l in manifest_layers if key_of(l) == "neckwear"]
+    if neckwear_layers:
+        anchor_indices = [
+            i for i, l in enumerate(manifest_layers) if key_of(l) in {"neck", "topwear"}
+        ]
+        if anchor_indices:
+            for nw in neckwear_layers:
+                nw_idx = manifest_layers.index(nw)
+                max_anchor = max(
+                    i for i, l in enumerate(manifest_layers) if key_of(l) in {"neck", "topwear"}
+                )
+                if nw_idx < max_anchor:
+                    manifest_layers.remove(nw)
+                    max_anchor = max(
+                        i for i, l in enumerate(manifest_layers) if key_of(l) in {"neck", "topwear"}
+                    )
+                    manifest_layers.insert(max_anchor + 1, nw)
+
+    # 3. Enforce face feature stack strictly above face and below front hair:
+    #    face < nose, mouth < eyewhite < irides < eyelash < eyewear
+    face_layer = next((l for l in manifest_layers if key_of(l) == "face"), None)
+    if face_layer is not None:
+        face_stack_order = (
+            "nose", "mouth",
+            "eyewhite-r", "eyewhite-l",
+            "irides-r", "irides-l",
+            "eyelash-r", "eyelash-l",
+            "eyewear",
+        )
+        extracted = []
+        for target_name in face_stack_order:
+            matched = [l for l in manifest_layers if key_of(l) == target_name]
+            for item in matched:
+                manifest_layers.remove(item)
+                extracted.append(item)
+        insert_pos = manifest_layers.index(face_layer) + 1
+        for offset, item in enumerate(extracted):
+            manifest_layers.insert(insert_pos + offset, item)
+
+    # 4. Place anime eyebrows (soft alpha) gently above front hair so bangs never erase expressions.
+    front_hair = next((l for l in manifest_layers if key_of(l) == "front hair"), None)
+    eyebrows = [l for l in manifest_layers if key_of(l) in {"eyebrow-r", "eyebrow-l", "eyebrow"}]
+    if eyebrows:
+        for brow in eyebrows:
+            manifest_layers.remove(brow)
+        anchor = front_hair if front_hair is not None else face_layer
+        if anchor is not None:
+            insert_pos = manifest_layers.index(anchor) + 1
+            for offset, brow in enumerate(eyebrows):
+                manifest_layers.insert(insert_pos + offset, brow)
+        else:
+            manifest_layers.extend(eyebrows)
+
+    # 5. Lift headwear buried behind face (place above front hair when src_img confirms).
+    if face_layer is not None:
+        headwear_layers = [l for l in manifest_layers if key_of(l) == "headwear"]
+        for hw in headwear_layers:
+            if manifest_layers.index(hw) < manifest_layers.index(face_layer):
+                manifest_layers.remove(hw)
+                if front_hair is not None:
+                    fh_pos = manifest_layers.index(front_hair)
+                    if _prefer_above_front_hair(psd_path, build_dir, hw, front_hair):
+                        manifest_layers.insert(fh_pos + 1, hw)
+                    else:
+                        manifest_layers.insert(fh_pos, hw)
+                else:
+                    manifest_layers.append(hw)
+
+    # Re-assign contiguous integer z_index values.
+    for new_z, layer in enumerate(manifest_layers):
+        layer["z_index"] = new_z
+
+
 def publish_cache(build_dir: Path, cache_dir: Path):
     backup_dir = cache_dir.with_name(f"{cache_dir.name}_previous")
     if backup_dir.exists():
@@ -425,6 +547,7 @@ def generate_cache(skin_path_relative: str, character_id: str = "Elaina", force:
             
         split_collar_around_neck(psd_path, build_dir, manifest_layers)
         restore_washed_mouth(psd_path, build_dir, manifest_layers)
+        enforce_anatomical_layer_order(psd_path, build_dir, manifest_layers)
 
         layout_data = {
             "model_name": psd_path.stem,
