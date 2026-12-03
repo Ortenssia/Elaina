@@ -28,8 +28,8 @@ interface MascotCanvasProps {
 }
 
 const HEAD_KEYWORDS = [
-  "face", "eyebrow", "eyelash", "irides", "eyewhite", "eyewear",
-  "ears", "nose", "mouth", "cheek", "blush", "眼", "眉", "嘴", "鼻", "脸", "耳"
+  "face", "eyebrow", "eyelash", "irides", "eyewhite", "eyewear", "headwear", "hat",
+  "ears", "nose", "mouth", "cheek", "blush", "眼", "眉", "嘴", "鼻", "脸", "耳", "帽"
 ];
 
 const BODY_KEYWORDS = [
@@ -223,26 +223,51 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
     const preparedLayers = sortedLayers.map((layer) => {
       const nameLower = layer.name.toLowerCase().trim();
       const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
+      const isFrontHair = nameLower.includes("front hair") || nameLower.includes("fronthair") || nameLower.includes("前发");
+      const isBackHair = isHair && !isFrontHair;
       const isHeadKeyword = HEAD_KEYWORDS.some((keyword) => nameLower.includes(keyword));
       const isBodyLayer = BODY_KEYWORDS.some((keyword) => nameLower.includes(keyword));
+      const isLeft = nameLower.endsWith("-l") || nameLower.endsWith("_l") || nameLower.includes("左");
+      const isArm = nameLower.includes("handwear") || nameLower.includes("arm") || nameLower.includes("手");
+      const isSkirt = nameLower.includes("bottomwear") || nameLower.includes("skirt") || nameLower.includes("裙");
+      const isObject = nameLower.includes("objects") || nameLower.includes("prop") || nameLower.includes("物");
+      const isEar = nameLower.includes("ear") || nameLower.includes("耳");
+      const isHeadwear = nameLower.includes("headwear") || nameLower.includes("hat") || nameLower.includes("帽");
+      const isFootwear = nameLower.includes("footwear") || nameLower.includes("shoe") || nameLower.includes("鞋") || nameLower.includes("脚");
+      const isMouth = nameLower.includes("mouth") || nameLower.includes("嘴");
+      const isNose = nameLower.includes("nose") || nameLower.includes("鼻");
+      const isEyebrow = nameLower.includes("eyebrow") || nameLower.includes("眉");
+      const isIris = nameLower.includes("irides") || nameLower.includes("iris") || nameLower.includes("瞳");
+      const isEyeWhite = nameLower.includes("eyewhite") || nameLower.includes("眼白");
+      const isEyelash = nameLower.includes("eyelash") || nameLower.includes("睫") || (nameLower.includes("眼") && !nameLower.includes("eyebrow") && !nameLower.includes("眼白") && !nameLower.includes("瞳"));
+      const isEye =
+        (nameLower.includes("eyelash")
+          || nameLower.includes("irides")
+          || nameLower.includes("eyewhite")
+          || nameLower.includes("眼"))
+        && !nameLower.includes("eyebrow");
+      const isFaceFeature = isEye || isEyebrow || isNose || isMouth || nameLower.includes("eyewear") || nameLower.includes("cheek") || nameLower.includes("blush");
       return {
         layer,
         isHair,
-        isFrontHair: nameLower.includes("front hair") || nameLower.includes("fronthair") || nameLower.includes("前发"),
+        isFrontHair,
+        isBackHair,
+        isHeadwear,
         isBodyLayer,
+        isFootwear,
+        isArm,
+        isSkirt,
+        isObject,
+        isEar,
+        isFaceFeature,
         isHeadLayer: isHeadKeyword || isHair,
-        isMouth: nameLower.includes("mouth") || nameLower.includes("嘴"),
-        isEyebrow: nameLower.includes("eyebrow") || nameLower.includes("眉"),
-        isIris: nameLower.includes("irides") || nameLower.includes("iris") || nameLower.includes("瞳"),
-        isEyeWhite: nameLower.includes("eyewhite") || nameLower.includes("眼白"),
-        isEyelash: nameLower.includes("eyelash") || nameLower.includes("睫") || (nameLower.includes("眼") && !nameLower.includes("eyebrow") && !nameLower.includes("眼白") && !nameLower.includes("瞳")),
-        isLeft: nameLower.endsWith("-l") || nameLower.endsWith("_l") || nameLower.includes("左"),
-        isEye:
-          (nameLower.includes("eyelash")
-            || nameLower.includes("irides")
-            || nameLower.includes("eyewhite")
-            || nameLower.includes("眼"))
-          && !nameLower.includes("eyebrow"),
+        isMouth,
+        isEyebrow,
+        isIris,
+        isEyeWhite,
+        isEyelash,
+        isLeft,
+        isEye,
         isExactFace: nameLower === "face" || nameLower === "脸",
         shiftDepth: isHair ? layer.depth : isHeadKeyword ? faceDepth : bodyDepth,
         opacity: Math.max(0, Math.min(1, layer.opacity ?? 1)),
@@ -316,9 +341,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
       const neckPivotY = faceLayer
         ? offsetY + (faceLayer.y + faceLayer.height * 0.96) * scale
         : offsetY + ((Number.isFinite(characterBounds.minY) ? characterBounds.minY : 0) + characterHeight * 0.24) * scale;
-      const breathScaleY = 1.0 + motion.breathExpand * 0.0052;
-      const breathScaleX = 1.0 + motion.breathExpand * 0.0022;
-      const upperRiseY = -motion.breathExpand * characterHeight * 0.0038 * scale;
+      const breathScaleY = 1.0 + motion.breathExpand * 0.0068;
+      const breathScaleX = 1.0 + motion.breathExpand * 0.0028;
+      const upperRiseY = -motion.breathExpand * characterHeight * 0.0046 * scale;
 
       const smoothstep = (edge0: number, edge1: number, x: number) => {
         const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(edge1 - edge0, 0.0001)));
@@ -333,7 +358,15 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           layer,
           isHair,
           isFrontHair,
+          isBackHair,
+          isHeadwear,
           isBodyLayer,
+          isFootwear,
+          isArm,
+          isSkirt,
+          isObject,
+          isEar,
+          isFaceFeature,
           isHeadLayer,
           isMouth,
           isEyebrow,
@@ -352,28 +385,44 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         const shiftX = (focusDepth - shiftDepth) * maxShiftX * (motion.tilt.x / 24.0);
         const shiftY = (focusDepth - shiftDepth) * maxShiftY * (motion.tilt.y / 18.0);
 
-        let dx = offsetX + (layer.x + shiftX) * scale;
-        let dy = offsetY + (layer.y + shiftY) * scale;
+        // Live2D-style 2.5D face turn parallax: inner features lead, ears & back hair counter-shift.
+        let turnParallaxX = 0;
+        let turnParallaxY = 0;
+        if (isFaceFeature) {
+          turnParallaxX = motion.headTurnX * 3.4 * scale;
+          turnParallaxY = motion.headTurnY * 2.1 * scale;
+        } else if (isFrontHair || isHeadwear) {
+          turnParallaxX = motion.headTurnX * 4.2 * scale;
+          turnParallaxY = motion.headTurnY * 2.4 * scale;
+        } else if (isEar || isBackHair) {
+          turnParallaxX = -motion.headTurnX * 2.4 * scale;
+          turnParallaxY = -motion.headTurnY * 1.2 * scale;
+        }
+
+        let dx = offsetX + (layer.x + shiftX) * scale + turnParallaxX;
+        let dy = offsetY + (layer.y + shiftY) * scale + turnParallaxY;
         let dw = layer.width * scale;
         let dh = layer.height * scale;
 
         if (isHeadLayer) {
           dy += upperRiseY + motion.headY * scale;
-        } else {
+        } else if (!isFootwear) {
           dy += motion.bodyY * scale;
         }
 
+        const eyeClose = isLeft ? motion.blinkLeft : motion.blinkRight;
+
         if (isEyebrow) {
           dy += (isLeft ? motion.expression.browLeftY : motion.expression.browRightY) * faceHeight * scale;
-          dy += motion.blinkClose * faceHeight * 0.012 * scale;
+          dy += eyeClose * faceHeight * 0.014 * scale;
         }
 
         let drawAlpha = opacity;
-        let closedEyelidArc: { x: number; y: number; w: number; h: number; alpha: number } | null = null;
+        let closedEyelidArc: { x: number; y: number; w: number; h: number; alpha: number; happy: number } | null = null;
 
         if (isEye) {
           const openRatio = isLeft ? motion.expression.eyeLeftOpen : motion.expression.eyeRightOpen;
-          const close = Math.max(0, Math.min(1, motion.blinkClose));
+          const close = Math.max(0, Math.min(1, eyeClose));
           const origDy = dy;
           const origDh = dh;
 
@@ -385,24 +434,25 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
             dh = origDh * lidScale;
             dy = anchorY - dh * 0.62;
             if (isIris) {
-              dx += motion.gaze.x * Math.min(dw * 0.068, 2.0 * scale);
-              dy += motion.gaze.y * Math.min(dh * 0.06, 1.1 * scale);
+              dx += motion.gaze.x * Math.min(dw * 0.085, 2.5 * scale);
+              dy += motion.gaze.y * Math.min(dh * 0.075, 1.4 * scale);
             }
           } else if (isEyelash) {
             // Lower lash gently toward natural closed line, crossfading into a crisp curved lash arc.
-            drawAlpha = opacity * (1 - smoothstep(0.68, 0.94, close));
+            drawAlpha = opacity * (1 - smoothstep(0.66, 0.92, close));
             const lashScale = Math.max(0.38, openRatio * (1 - close * 0.56));
             const anchorY = origDy + origDh * 0.68;
             dh = origDh * lashScale;
             dy = anchorY - dh * 0.52;
-            const arcAlpha = smoothstep(0.56, 0.90, close) * opacity;
+            const arcAlpha = smoothstep(0.54, 0.88, close) * opacity;
             if (arcAlpha > 0.01) {
               closedEyelidArc = {
                 x: dx,
-                y: origDy + origDh * 0.66,
+                y: origDy + origDh * 0.64,
                 w: dw,
-                h: Math.max(2 * scale, origDh * 0.20),
+                h: Math.max(2.2 * scale, origDh * 0.24),
                 alpha: arcAlpha,
+                happy: motion.happyEyeArc,
               };
             }
           }
@@ -415,24 +465,54 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
         renderedLayersRef.current.push({ name: layer.name, filename: layer.filename, dx, dy, dw, dh });
 
         ctx.save();
-        // 1. Feet-anchored gentle body sway + organic torso breathing.
+        // 1. Feet-anchored gentle body sway + organic torso breathing (shoes stay grounded).
         ctx.translate(feetPivotX, feetPivotY);
-        ctx.rotate(motion.bodyAngle);
-        if (isBodyLayer) {
+        if (!isFootwear) {
+          ctx.rotate(motion.bodyAngle);
+        }
+        if (isBodyLayer && !isFootwear) {
           ctx.scale(breathScaleX, breathScaleY);
         }
         ctx.translate(-feetPivotX, -feetPivotY);
 
-        // 2. Neck-pivoted unified head rotation (zero head/neck detachment).
+        // 2. Shoulder-pivoted asymmetric arm/hand gestures (seamless at shoulder joint).
+        if (isArm) {
+          const shoulderX = isLeft ? dx + dw * 0.18 : dx + dw * 0.82;
+          const shoulderY = dy + dh * 0.09;
+          ctx.translate(shoulderX, shoulderY);
+          ctx.rotate(isLeft ? motion.armLeftAngle : motion.armRightAngle);
+          ctx.translate(-shoulderX, -shoulderY);
+        }
+
+        // 3. Waist-anchored skirt spring sway + soft hem shear.
+        if (isSkirt) {
+          const waistX = dx + dw * 0.5;
+          const waistY = dy + dh * 0.08;
+          ctx.translate(waistX, waistY);
+          ctx.rotate(motion.skirtSway * 0.55);
+          ctx.transform(1, 0, motion.skirtSway * 0.62, 1, 0, 0);
+          ctx.translate(-waistX, -waistY);
+        }
+
+        // 4. Held props/objects gentle pendulum follow-through.
+        if (isObject) {
+          const propPivotX = dx + dw * 0.5;
+          const propPivotY = dy + dh * 0.12;
+          ctx.translate(propPivotX, propPivotY);
+          ctx.rotate(motion.objectAngle);
+          ctx.translate(-propPivotX, -propPivotY);
+        }
+
+        // 5. Neck-pivoted unified head rotation (zero head/neck detachment).
         if (isHeadLayer) {
           ctx.translate(neckPivotX, neckPivotY);
           ctx.rotate(motion.headAngle);
           ctx.translate(-neckPivotX, -neckPivotY);
         }
 
-        // 3. Second-order spring hair secondary sway anchored at hair root.
-        if (isHair) {
-          const shx = isFrontHair ? motion.hairSwayFront : motion.hairSwayBack;
+        // 6. Second-order spring hair & headwear secondary sway anchored at crown.
+        if (isHair || isHeadwear) {
+          const shx = isFrontHair || isHeadwear ? motion.hairSwayFront : motion.hairSwayBack;
           const anchorX = dx + dw / 2;
           const anchorY = dy;
           ctx.translate(anchorX, anchorY);
@@ -457,18 +537,22 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, mood =
           ctx.globalAlpha = closedEyelidArc.alpha;
           ctx.globalCompositeOperation = "source-over";
           ctx.strokeStyle = "#3a2e38";
-          ctx.lineWidth = Math.max(1.6, 2.2 * scale);
+          ctx.lineWidth = Math.max(1.6, 2.25 * scale);
           ctx.lineCap = "round";
           ctx.beginPath();
           const startX = closedEyelidArc.x + closedEyelidArc.w * 0.12;
           const endX = closedEyelidArc.x + closedEyelidArc.w * 0.88;
           const midX = (startX + endX) / 2;
-          ctx.moveTo(startX, closedEyelidArc.y - closedEyelidArc.h * 0.15);
+          // Blend cleanly between gentle calm downward arc and cheerful upward smile-eye arc.
+          const happyFactor = closedEyelidArc.happy;
+          const edgeOffset = (-0.15 * (1 - happyFactor) + 0.35 * happyFactor) * closedEyelidArc.h;
+          const ctrlOffset = (0.72 * (1 - happyFactor) - 0.88 * happyFactor) * closedEyelidArc.h;
+          ctx.moveTo(startX, closedEyelidArc.y + edgeOffset);
           ctx.quadraticCurveTo(
             midX,
-            closedEyelidArc.y + closedEyelidArc.h * 0.72,
+            closedEyelidArc.y + ctrlOffset,
             endX,
-            closedEyelidArc.y - closedEyelidArc.h * 0.15,
+            closedEyelidArc.y + edgeOffset,
           );
           ctx.stroke();
         }

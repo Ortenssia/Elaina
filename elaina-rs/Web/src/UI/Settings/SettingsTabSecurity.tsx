@@ -116,7 +116,7 @@ export const SettingsTabSecurity: React.FC<SettingsTabSecurityProps> = ({
       </div>
 
       {/* Explanation Banner to answer user's question about read-only audit log */}
-      <div className="rounded-xl border border-purple-500/20 bg-purple-950/20 p-3.5 leading-relaxed text-[11px] text-zinc-300 flex flex-col gap-1.5 shadow-[inset_0_0_12px_rgba(168,85,247,0.05)]">
+      <div className="rounded-xl border border-[#3B6CC4]/30 bg-[#1E2738] p-3.5 leading-relaxed text-[11px] text-slate-200 flex flex-col gap-1.5">
         <div className="font-bold text-xs text-[var(--elaina-gold)] flex items-center gap-1.5">
           <span>🛡️</span>
           <span>安全审计账本说明 / Security Audit Ledger Guide</span>

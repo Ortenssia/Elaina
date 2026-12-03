@@ -7,27 +7,27 @@
    Primitives in UI/ui/ are built only from these; a new radius, shadow or
    easing name must also be added to `cn` in UI/ui/cn.ts. */
 @theme {
-  --color-surface: #1d1b18;
-  --color-surface-raised: #262420;
-  --color-field: rgb(24 22 19 / 0.82);
-  --color-line: rgb(245 242 235 / 0.10);
-  --color-line-strong: rgb(201 100 66 / 0.42);
-  --color-accent: #c96442;
-  --color-accent-soft: rgb(201 100 66 / 0.15);
-  --color-accent-deep: #ae5132;
-  --color-gold: #df9e69;
-  --color-ink: #f5f2eb;
-  --color-ink-muted: #aba49a;
-  --color-ink-subtle: #7c756c;
+  --color-surface: #161a24;
+  --color-surface-raised: #1e2432;
+  --color-field: #121620;
+  --color-line: rgb(226 234 246 / 0.11);
+  --color-line-strong: rgb(78 127 209 / 0.45);
+  --color-accent: #3b6cc4;
+  --color-accent-soft: rgb(59 108 196 / 0.18);
+  --color-accent-deep: #2c57a6;
+  --color-gold: #7aa6ec;
+  --color-ink: #edf1f8;
+  --color-ink-muted: #98a6bc;
+  --color-ink-subtle: #6e7d96;
   --font-sans: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
   --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
-  --color-danger: #d94c4c;
-  --color-warning: #d9822b;
+  --color-danger: #d94c5a;
+  --color-warning: #d98b34;
   --radius-control: 0.5rem;
   --radius-panel: 0.75rem;
-  --shadow-glow: 0 1px 2px rgb(28 24 20 / 0.2), 0 0 0 1px rgb(201 100 66 / 0.28);
-  --shadow-popover: 0 14px 36px rgb(28 24 20 / 0.22), 0 0 0 1px rgb(35 32 29 / 0.08);
+  --shadow-glow: 0 1px 2px rgb(10 16 28 / 0.35), 0 0 0 1px rgb(78 127 209 / 0.32);
+  --shadow-popover: 0 14px 36px rgb(8 14 26 / 0.42), 0 0 0 1px rgb(78 127 209 / 0.18);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -147,19 +147,20 @@ html, body, #root {
   animation: fadeInUp 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
-/* Warm Charcoal Editorial Dark scope for SettingsPanel so all dark-surface controls remain crisp. */
+/* Opaque Slate-Ash & Ruri-iro dark scope for SettingsPanel — zero bleed-through over desktop windows. */
 .elaina-settings {
   color-scheme: dark;
-  --elaina-bg-deep: #181715;
-  --elaina-bg-surface: #22201d;
-  --elaina-bg-glass: rgba(34, 32, 29, 0.96);
-  --elaina-border-glass: rgba(245, 242, 235, 0.11);
-  --elaina-primary: #c96442;
-  --elaina-primary-light: #e28b6b;
-  --elaina-gold: #e4a874;
-  --elaina-star-bright: #faf6ef;
-  --elaina-text-main: #f5f2eb;
-  --elaina-text-muted: #a9a298;
+  --elaina-bg-deep: #141821;
+  --elaina-bg-surface: #1a1f2b;
+  --elaina-bg-glass: #1a1f2b;
+  --elaina-border-glass: rgba(226, 234, 246, 0.12);
+  --elaina-primary: #3b6cc4;
+  --elaina-primary-light: #5c8de0;
+  --elaina-gold: #7aa6ec;
+  --elaina-gold-glow: rgba(59, 108, 196, 0.28);
+  --elaina-star-bright: #dce9fc;
+  --elaina-text-main: #edf1f8;
+  --elaina-text-muted: #95a3ba;
 }
 .elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .elaina-settings input[type="number"]::-webkit-inner-spin-button,
@@ -170,7 +171,7 @@ html, body, #root {
 .elaina-settings select:not([multiple]) {
   appearance: none;
   padding-right: 2rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%23f8d87a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%237aa6ec' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right .75rem center;
 }
@@ -190,9 +191,9 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(90deg, rgba(139, 92, 246, 0.4), rgba(245, 158, 11, 0.35));
-  border: 1px solid rgba(216, 180, 254, 0.2);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+  background: linear-gradient(90deg, rgba(59, 108, 196, 0.55), rgba(122, 166, 236, 0.45));
+  border: 1px solid rgba(122, 166, 236, 0.26);
+  box-shadow: inset 0 1px 2px rgba(8, 12, 22, 0.5);
 }
 input[type="range"]::-webkit-slider-thumb {
   appearance: none;
@@ -201,21 +202,21 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   width: 16px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #d8b4fe, #f59e0b);
-  border: 2px solid #ffffff;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.6), 0 2px 4px rgba(0, 0, 0, 0.4);
+  background: linear-gradient(135deg, #7aa6ec, #3b6cc4);
+  border: 2px solid #edf2fa;
+  box-shadow: 0 0 10px rgba(59, 108, 196, 0.48), 0 2px 4px rgba(0, 0, 0, 0.35);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 input[type="range"]:hover::-webkit-slider-thumb {
-  transform: scale(1.15);
-  box-shadow: 0 0 14px rgba(245, 158, 11, 0.8), 0 2px 6px rgba(0, 0, 0, 0.5);
+  transform: scale(1.12);
+  box-shadow: 0 0 14px rgba(122, 166, 236, 0.65), 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 input[type="range"]:active::-webkit-slider-thumb {
-  transform: scale(1.25);
-  box-shadow: 0 0 18px rgba(216, 180, 254, 1), 0 2px 8px rgba(0, 0, 0, 0.6);
+  transform: scale(1.2);
+  box-shadow: 0 0 16px rgba(122, 166, 236, 0.85), 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 input[type="range"]:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid #d8b4fe;
+  outline: 2px solid #7aa6ec;
   outline-offset: 2px;
 }
 input[type="range"]:disabled {
@@ -223,14 +224,14 @@ input[type="range"]:disabled {
   cursor: not-allowed;
 }
 
-/* Custom Crystal Checkboxes and Radios */
+/* Custom Ruri Checkboxes and Radios */
 input[type="checkbox"], input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   width: 1.125rem;
   height: 1.125rem;
-  border: 1px solid rgba(216, 180, 254, 0.3);
-  background-color: rgba(20, 11, 36, 0.65);
+  border: 1px solid rgba(122, 166, 236, 0.36);
+  background-color: #161c29;
   cursor: pointer;
   display: inline-grid;
   place-content: center;
@@ -247,14 +248,14 @@ input[type="radio"] {
   border-radius: 9999px;
 }
 input[type="checkbox"]:hover, input[type="radio"]:hover {
-  border-color: rgba(216, 180, 254, 0.6);
-  background-color: rgba(26, 14, 51, 0.85);
-  box-shadow: 0 0 8px rgba(168, 85, 247, 0.35);
+  border-color: rgba(122, 166, 236, 0.65);
+  background-color: #1e283b;
+  box-shadow: 0 0 8px rgba(59, 108, 196, 0.3);
 }
 input[type="checkbox"]:checked {
-  background: linear-gradient(135deg, #8b5cf6, #d97706);
-  border-color: #f59e0b;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.4), inset 0 0 4px rgba(255, 255, 255, 0.3);
+  background: linear-gradient(135deg, #3b6cc4, #5c8de0);
+  border-color: #7aa6ec;
+  box-shadow: 0 0 10px rgba(59, 108, 196, 0.4), inset 0 0 4px rgba(255, 255, 255, 0.25);
 }
 input[type="checkbox"]:checked::after {
   content: "";
@@ -265,15 +266,15 @@ input[type="checkbox"]:checked::after {
   transform: rotate(45deg) translate(-0.5px, -1px);
 }
 input[type="radio"]:checked {
-  border-color: #f59e0b;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);
+  border-color: #7aa6ec;
+  box-shadow: 0 0 10px rgba(59, 108, 196, 0.4);
 }
 input[type="radio"]:checked::after {
   content: "";
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #a855f7, #f59e0b);
+  background: linear-gradient(135deg, #5c8de0, #7aa6ec);
 }
 input[type="checkbox"]:disabled, input[type="radio"]:disabled {
   opacity: 0.35;

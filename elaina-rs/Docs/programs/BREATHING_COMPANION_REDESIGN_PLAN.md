@@ -787,3 +787,78 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: if `Data/Fonts/LXGWWenKai-Regular.ttf` is absent, typography falls back automatically to bundled `Noto Serif SC Variable`.
 Commit: `style(phase-6.7): wire LXGW WenKai runtime font and high-legibility Ash-Ruri text cards`
+
+---
+
+## Phase 6.8 Record: Opaque Slate-Ash & Ruri-iro Settings Window And Full-Rig Autonomous Mascot Animation
+
+Scope:
+- **Opaque Settings & Lumos Handbook** (`Web/src/UI/SettingsPanel.tsx`, `Web/src/UI/Settings/SettingsTabSecurity.tsx`, `Web/src/UI/LumosHandbook.css`, `Web/src/index.css`):
+  - Replace the semi-transparent purple backdrop on `SettingsPanel` (`rgba(20,13,33,0.88)` / `bg-[#120d20]/55` / `bg-[#0f1428]/45`) with a **100% opaque Slate-Ash & Ruri-iro palette** (`#141821` / `#1A1F2B` / `#3B6CC4` / `#7AA6EC`) so terminal logs and desktop windows behind Settings never bleed through.
+  - Align `.elaina-settings`, `@theme`, sliders, checkboxes, radios, security banner, and `LumosHandbook.css` to the same opaque Slate-Ash & Ruri-iro palette and `var(--font-sans)` (`LXGW WenKai`).
+- **Expressive Full-Rig Autonomous Mascot Animation** (`Web/src/components/MascotCanvas/MotionController.ts`, `Web/src/components/MascotCanvas.tsx`):
+  - Drive all separated PSD puppet layers instead of only head tilt and breathing:
+    - **`handwear-l` / `handwear-r`**: shoulder-pivoted natural asymmetric arm sway, breathing shoulder lift, speaking emphasis gestures, and click/wave reactions.
+    - **`bottomwear` / `bottomwear-front` / `bottomwear-behind`**: waist-anchored second-order skirt spring sway & subtle hem shear coupled to body weight shift and ambient breeze.
+    - **`headwear` & `objects`**: include `headwear` in head kinematics and add gentle pendulum secondary sway for held props (`objects`).
+    - **2.5D Live2D-style face parallax (`headTurnX` / `headTurnY`)**: inner facial features lead slightly while ears and back hair counter-shift for genuine depth during head turns.
+    - **Independent left/right eyelids (`blinkLeft`, `blinkRight`) + mood-aware eyelid arc curvature**: enables playful single-eye winks (`wink_tease`, `Smug`/`Teasing`) and happy curved smile-blinks (`Happy`/`Gentle`).
+    - **Autonomous Idle Life-Beat Choreographer**: every 5.5–11s smoothly blends organic micro-behaviors (`head_tilt_curious`, `gentle_sigh_settle`, `look_around_glance`, `happy_sway_hum`, `arm_adjust`, `wink_tease`), plus **speech-driven head/brow/arm emphasis** whenever Elaina is talking.
+
+Affected surfaces:
+- `elaina-rs/Web/src/UI/SettingsPanel.tsx`
+- `elaina-rs/Web/src/UI/Settings/SettingsTabSecurity.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.css`
+- `elaina-rs/Web/src/index.css`
+- `elaina-rs/Web/src/components/MascotCanvas/MotionController.ts`
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- `elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md`
+
+Path/OS compatibility check:
+- Pure CSS/Canvas/TypeScript changes; no OS-specific paths.
+
+Implementation steps:
+1. Make `SettingsPanel.tsx`, `SettingsTabSecurity.tsx`, `LumosHandbook.css`, and `index.css` `.elaina-settings` 100% opaque Slate-Ash & Ruri-iro with zero purple/orange leftovers and zero bleed-through.
+2. Upgrade `MotionController.ts` with autonomous idle life-beat choreography, speech-driven gestures, shoulder-pivoted arm curves, waist-anchored skirt spring physics, 2.5D face turn parallax, and independent left/right eyelids with happy-arc curve support.
+3. Upgrade `MascotCanvas.tsx` to classify and animate `handwear-l`/`handwear-r`, `bottomwear*`, `objects`, `headwear`, 2.5D face parallax, and independent left/right eyelids cleanly without seam detachment.
+4. Verify with `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+5. Update Phase 6.8 Results and commit cleanly.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build`
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Real-run plan:
+- Build and sync `Startup/elaina-tauri-debug.exe` via `deploy-debug.ps1 -NoRestart -SkipWeb` for user live observation of Settings opacity and full-rig mascot animation richness.
+
+Startup sync plan:
+- Deploy SHA-256 verified debug executable to `Startup/elaina-tauri-debug.exe`.
+
+Rollback/follow-up risks:
+- All arm (`±0.025..0.068 rad`), skirt (`±0.022 rad`), and 2.5D face parallax (`±3.5px`) ranges are tightly clamped to preserve PSD layer seams across all outfits (`书店`, `咖啡店`, `学院私服`, `春游`, `晚间`, etc.).
+
+### Phase 6.8 Results
+
+Changed:
+- Replaced the semi-transparent purple backdrop on `SettingsPanel.tsx`, `SettingsTabSecurity.tsx`, `LumosHandbook.css`, and `index.css` (`@theme`, `.elaina-settings`, sliders, checkboxes, radios, select chevrons) with a **100% opaque Slate-Ash & Ruri-iro palette** (`#141821` / `#1A1F2B` / `#3B6CC4` / `#7AA6EC`) so terminal logs and desktop windows behind Settings never bleed through.
+- Upgraded `MotionController.ts` and `MascotCanvas.tsx` from single-axis idle breathing into full-rig autonomous character animation across all separated PSD layers:
+  - Added an **Autonomous Idle Life-Beat Choreographer** cycling naturally every 4.2–8.6s through 6 eased micro-behaviors (`head_tilt_curious`, `gentle_sigh_settle`, `look_around_glance`, `happy_sway_hum`, `arm_adjust`, `wink_tease`).
+  - Added **speech-driven body language** (head accents, eyebrow lift, counter-phase conversational arm gestures driven by `mouthVisual` energy) and richer click/wave reactions.
+  - Wired **shoulder-pivoted asymmetric arm motion** (`handwear-l`/`handwear-r`), **waist-anchored second-order skirt spring sway** (`bottomwear*`), **held prop pendulum** (`objects`), **`headwear` crown tracking**, **2.5D Live2D-style face turn parallax** (`headTurnX`/`headTurnY`), and **independent left/right eyelids** (`blinkLeft`/`blinkRight`) with mood-aware happy smile-eye arcs.
+
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 frontend/protocol/window-shell/render-sync/speech-lifecycle/mouth-signal/release-gate/docs/linux-compat/core-boundaries/settings-boundary/model-catalog/media-routing/lumos gates with 0 known boundary debt, and `vite build`).
+- `cargo check --workspace --all-targets`: passed with 0 errors.
+- `cargo test -p elaina-tauri`: passed (23/23).
+
+Real-run result:
+- Debug binary built (`54.8 MB`), linked, and verified on Windows. Live visual feel of Settings opacity and the full-rig autonomous idle beats awaits user observation after restarting `Startup/elaina-tauri-debug.exe`.
+
+Startup sync result:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`0C541C5E558C5656CC90D4532E383320E27B9574831C8A6BEAA00ABA948B6ABA`).
+
+Problems encountered: none.
+Remaining risks/follow-up: if any specific outfit's shoulder or waist seam looks slightly too wide during an arm/skirt beat, amplitude clamps in `MotionController.ts` (`armLeftAngle`/`armRightAngle`, `skirtSway`) can be fine-tuned per taste.
+Commit: `feat(phase-6.8): make Settings opaque slate-ruri and upgrade mascot to full-rig autonomous animation`

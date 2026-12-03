@@ -3,44 +3,36 @@
    Layout follows the panel's own width (container queries), so resizing the
    panel changes the layout, not only the viewport. */
 .lumos-handbook {
-  --lh-ink: #ece6f3;
-  --lh-muted: #aba2ba;
-  --lh-faint: #857c95;
-  --lh-gold: #d9bd84;
-  --lh-gold-bright: #f3dca5;
-  --lh-lilac: #c6b1e6;
-  --lh-bg: #1f1a2a;
-  --lh-raised: #2a2437;
-  --lh-raised-2: #332c42;
-  --lh-line: #ffffff14;
-  --lh-line-strong: #ffffff24;
+  --lh-ink: #edf1f8;
+  --lh-muted: #98a6bc;
+  --lh-faint: #6f7e96;
+  --lh-gold: #7aa6ec;
+  --lh-gold-bright: #a4c4f7;
+  --lh-lilac: #8fb4eb;
+  --lh-bg: #171c27;
+  --lh-raised: #1e2534;
+  --lh-raised-2: #252e40;
+  --lh-line: rgba(226, 234, 246, 0.11);
+  --lh-line-strong: rgba(122, 166, 236, 0.28);
   position: fixed;
   z-index: 1200;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   color: var(--lh-ink);
-  background:
-    radial-gradient(1px 1px at 18% 12%, #fff6d655 50%, transparent 51%),
-    radial-gradient(1px 1px at 72% 7%, #fff6d644 50%, transparent 51%),
-    radial-gradient(1.4px 1.4px at 88% 22%, #fff6d633 50%, transparent 51%),
-    radial-gradient(120% 60% at 100% 0%, #6b4f9a33, transparent 60%),
-    radial-gradient(90% 50% at 0% 100%, #d9bd8412, transparent 60%),
-    linear-gradient(165deg, #2a2338, var(--lh-bg) 45%, #1a1624);
-  border: 1px solid #8a7aa35c;
+  background: linear-gradient(165deg, #1b2230 0%, var(--lh-bg) 52%, #141822 100%);
+  border: 1px solid #303d55;
   border-radius: 18px;
   box-shadow:
-    0 28px 80px #07050d80,
-    0 2px 0 #f3dca514 inset,
-    0 0 0 4px #1a1624 inset,
-    0 0 0 5px #d9bd8421 inset;
-  font: 13px/1.65 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    0 24px 64px rgba(6, 10, 18, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  font: 13px/1.65 var(--font-sans);
   overflow: hidden;
   text-align: left;
   isolation: isolate;
   outline: none;
 }
-.lumos-handbook.is-dragging { user-select: none; box-shadow: 0 34px 90px #07050d99, 0 0 0 1px #d9bd8455; }
+.lumos-handbook.is-dragging { user-select: none; box-shadow: 0 30px 76px rgba(6, 10, 18, 0.78), 0 0 0 1px rgba(122, 166, 236, 0.45); }
 .lumos-handbook * { box-sizing: border-box; }
 .lumos-handbook button, .lumos-handbook input, .lumos-handbook textarea, .lumos-handbook select { font: inherit; color: inherit; }
 .lumos-handbook button { border: 1px solid transparent; border-radius: 8px; padding: 5px 10px; background: #ffffff09; cursor: pointer; transition: background .15s ease, color .15s ease, border-color .15s ease; }
