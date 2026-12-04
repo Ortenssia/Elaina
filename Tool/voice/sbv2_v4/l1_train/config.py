@@ -103,10 +103,20 @@ class Phase2L1Config:
     log_interval: int = 20
     eval_every_epochs: int = 20
     keep_ckpts: int = 3
+    min_best_epoch: int = 0  # 0 = auto (round(0.4 * epochs) when epochs >= 40, else 1)
+    val_eval_seed: int = 12345
     eval_sdp_ratio: float = 0.2
     eval_noise_scale: float = 0.6
     eval_noise_scale_w: float = 0.8
     eval_length_scale: float = 1.0
+
+    def effective_min_best_epoch(self) -> int:
+        """Minimum epoch eligible to become best_ema, guarding against underfit early epochs."""
+        if self.min_best_epoch > 0:
+            return min(int(self.min_best_epoch), max(1, int(self.epochs)))
+        if self.epochs >= 40:
+            return max(1, int(round(self.epochs * 0.4)))
+        return 1
 
     def ensure_dirs(self) -> dict[str, Path]:
         dirs = {

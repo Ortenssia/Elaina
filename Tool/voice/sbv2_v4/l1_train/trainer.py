@@ -1062,6 +1062,7 @@ def run_l1_training(
                 segment_size=config.segment_size,
                 hop_length=config.hop_length,
                 device=device,
+                eval_seed=config.val_eval_seed,
             )
 
             eval_out_dir = dirs["eval"] / f"epoch_{epoch:04d}_s{global_step}"
@@ -1074,6 +1075,7 @@ def run_l1_training(
                         segment_size=config.segment_size,
                         hop_length=config.hop_length,
                         device=device,
+                        eval_seed=config.val_eval_seed,
                     )
                     eval30_rep = synthesize_eval30(
                         net_g=net_g,
@@ -1108,7 +1110,9 @@ def run_l1_training(
                 st_path = dirs["assets"] / f"{config.model_name}_e{epoch}_s{global_step}.safetensors"
                 save_safetensors(net_g, epoch, st_path, for_infer=True)
 
-            is_best = primary_val_mel < best_val_mel
+            min_best_ep = config.effective_min_best_epoch()
+            best_eligible = (epoch >= min_best_ep) or (epoch == config.epochs and best_epoch == 0)
+            is_best = best_eligible and (primary_val_mel < best_val_mel)
             if is_best:
                 best_val_mel = primary_val_mel
                 best_epoch = epoch
@@ -1146,6 +1150,8 @@ def run_l1_training(
                 "raw_val": raw_val,
                 "ema_val": ema_val,
                 "eval30": eval30_rep,
+                "best_eligible": best_eligible,
+                "min_best_epoch": min_best_ep,
                 "is_best": is_best,
                 "safetensors": str(st_path),
             }
@@ -1154,7 +1160,7 @@ def run_l1_training(
                 f"[EVAL E{epoch:03d}] raw_val_mel={raw_val['val_ms_mel_l1']:.5f} "
                 f"ema_val_mel={ema_val['val_ms_mel_l1']:.5f} "
                 f"eval30_dur_ratio={eval30_rep['median_dur_ratio']:.3f} "
-                f"best={is_best} -> {st_path.name}",
+                f"eligible={best_eligible} best={is_best} -> {st_path.name}",
                 flush=True,
             )
 

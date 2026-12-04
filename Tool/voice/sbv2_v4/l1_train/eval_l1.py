@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import os
@@ -32,8 +33,9 @@ def evaluate_validation_mel(
     segment_size: int,
     hop_length: int,
     device: torch.device,
+    eval_seed: int | None = 12345,
 ) -> dict[str, float]:
-    """Compute FP32 multi-scale validation Mel L1 using posterior reconstruction."""
+    """Compute FP32 multi-scale validation Mel L1 using deterministic posterior reconstruction."""
     from style_bert_vits2_rp.models import commons
 
     raw_g = net_g.module if hasattr(net_g, "module") else net_g
@@ -44,41 +46,52 @@ def evaluate_validation_mel(
     per_scale_acc: dict[str, float] = {}
     n_batches = 0
 
-    for batch in val_loader:
-        (
-            x,
-            x_lengths,
-            spec,
-            spec_lengths,
-            y,
-            _y_lengths,
-            speakers,
-            tone,
-            language,
-            bert,
-            style_vec,
-        ) = [t.to(device, non_blocking=True) for t in batch]
+    rng_ctx = (
+        torch.random.fork_rng(devices=[device] if device.type == "cuda" else [])
+        if eval_seed is not None
+        else contextlib.nullcontext()
+    )
+    with rng_ctx:
+        if eval_seed is not None:
+            torch.manual_seed(int(eval_seed))
+            if device.type == "cuda":
+                torch.cuda.manual_seed_all(int(eval_seed))
 
-        outputs = raw_g(
-            x,
-            x_lengths,
-            spec,
-            spec_lengths,
-            speakers,
-            tone,
-            language,
-            bert,
-            style_vec,
-        )
-        y_hat = outputs[0]
-        ids_slice = outputs[3]
-        y_slice = commons.slice_segments(y, ids_slice * hop_length, segment_size)
+        for batch in val_loader:
+            (
+                x,
+                x_lengths,
+                spec,
+                spec_lengths,
+                y,
+                _y_lengths,
+                speakers,
+                tone,
+                language,
+                bert,
+                style_vec,
+            ) = [t.to(device, non_blocking=True) for t in batch]
 
-        mel_val, scale_dict = mel_loss_fn(y_slice, y_hat)
-        total_mel += float(mel_val.item())
-        for k, v in scale_dict.items():
-            per_scale_acc[k] = per_scale_acc.get(k, 0.0) + float(v)
-        n_batches += 1
+            outputs = raw_g(
+                x,
+                x_lengths,
+                spec,
+                spec_lengths,
+                speakers,
+                tone,
+                language,
+                bert,
+                style_vec,
+            )
+            y_hat = outputs[0]
+            ids_slice = outputs[3]
+            y_slice = commons.slice_segments(y, ids_slice * hop_length, segment_size)
+
+            mel_val, scale_dict = mel_loss_fn(y_slice, y_hat)
+            total_mel += float(mel_val.item())
+            for k, v in scale_dict.items():
+                per_scale_acc[k] = per_scale_acc.get(k, 0.0) + float(v)
+            n_batches += 1
 
     if was_training:
         raw_g.train()

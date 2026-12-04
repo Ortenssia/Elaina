@@ -324,6 +324,67 @@ class Phase2L1ModulesTests(unittest.TestCase):
         self.assertIsNotNone(yhat32.grad)
         self.assertTrue(torch.isfinite(yhat32.grad).all())
 
+    def test_deterministic_val_eval_rng_and_min_best_epoch_guard(self) -> None:
+        import torch
+        from Tool.voice.sbv2_v4.l1_train.config import DEFAULT_ENGINE_ROOT, Phase2L1Config
+        from Tool.voice.sbv2_v4.l1_train.eval_l1 import evaluate_validation_mel
+        from Tool.voice.sbv2_v4.l1_train.losses_l1 import MultiScaleMelLoss
+        from Tool.voice.sbv2_v4.l1_train.prepare_dataset import ensure_sbv2_rp_on_path
+        from torch import nn
+
+        ensure_sbv2_rp_on_path(DEFAULT_ENGINE_ROOT)
+
+        # min_best_epoch guard rules
+        self.assertEqual(48, Phase2L1Config(epochs=120).effective_min_best_epoch())
+        self.assertEqual(64, Phase2L1Config(epochs=160).effective_min_best_epoch())
+        self.assertEqual(1, Phase2L1Config(epochs=10).effective_min_best_epoch())
+        self.assertEqual(80, Phase2L1Config(epochs=120, min_best_epoch=80).effective_min_best_epoch())
+        self.assertEqual(50, Phase2L1Config(epochs=50, min_best_epoch=99).effective_min_best_epoch())
+
+        # Deterministic validation slice RNG without mutating outer training RNG
+        class StochasticSliceGen(nn.Module):
+            def forward(self, x, x_len, spec, spec_len, spk, tone, lang, bert, style):
+                bsz = y_total.shape[0]
+                ids = torch.randint(0, 16, (bsz,), device=spec.device)
+                noise = 0.05 * torch.randn(bsz, 1, 4096, device=spec.device)
+                return (noise, None, None, ids)
+
+        y_total = 0.2 * torch.randn(2, 1, 16384)
+        dummy = torch.zeros(2, 1)
+        batch = (dummy, dummy, dummy, dummy, y_total, dummy, dummy, dummy, dummy, dummy, dummy)
+        mel = MultiScaleMelLoss(sample_rate=44100)
+        gen = StochasticSliceGen()
+
+        # Baseline outer RNG sequence
+        torch.manual_seed(999)
+        expected_outer = torch.rand(5)
+
+        torch.manual_seed(999)
+        r1 = evaluate_validation_mel(
+            net_g=gen,
+            val_loader=[batch],
+            mel_loss_fn=mel,
+            segment_size=4096,
+            hop_length=512,
+            device=torch.device("cpu"),
+            eval_seed=12345,
+        )
+        outer_after = torch.rand(5)
+        self.assertTrue(torch.allclose(expected_outer, outer_after))
+
+        # Advance outer RNG wildly; eval_seed=12345 still yields identical Mel L1
+        _ = torch.randn(500)
+        r2 = evaluate_validation_mel(
+            net_g=gen,
+            val_loader=[batch],
+            mel_loss_fn=mel,
+            segment_size=4096,
+            hop_length=512,
+            device=torch.device("cpu"),
+            eval_seed=12345,
+        )
+        self.assertEqual(r1, r2)
+
 
 if __name__ == "__main__":
     unittest.main()
