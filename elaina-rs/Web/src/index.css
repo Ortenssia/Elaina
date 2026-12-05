@@ -1,57 +1,68 @@
 /* The UI typeface ships with the app (unicode-range subsets load on demand). */
 @import "@fontsource-variable/noto-serif-sc";
 @import "tailwindcss";
+@import "./styles/elaina_settei_tokens.css";
 
-/* Workbench design tokens: the dark mystical palette as Tailwind utilities
-   (bg-surface, border-line, text-ink, rounded-control, shadow-popover, ...).
-   Primitives in UI/ui/ are built only from these; a new radius, shadow or
-   easing name must also be added to `cn` in UI/ui/cn.ts. */
+/* Workbench & Shell design tokens: Wandering Witch 65:20:10:5 aesthetic system
+   (65% Linen Parchment / Warm Obsidian Robe, 20% Ashen Silver & Walnut Ink,
+    10% Antique Brooch Gold & Starlight Mauve, 5% Crimson Ribbon & Ruri-iro focus). */
 @theme {
-  --color-surface: #161a24;
-  --color-surface-raised: #1e2432;
-  --color-field: #121620;
-  --color-line: rgb(226 234 246 / 0.11);
-  --color-line-strong: rgb(78 127 209 / 0.45);
-  --color-accent: #3b6cc4;
-  --color-accent-soft: rgb(59 108 196 / 0.18);
-  --color-accent-deep: #2c57a6;
-  --color-gold: #7aa6ec;
-  --color-ink: #edf1f8;
-  --color-ink-muted: #98a6bc;
-  --color-ink-subtle: #6e7d96;
-  --font-sans: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --color-surface: #1e1a22;
+  --color-surface-raised: #27222d;
+  --color-field: #17141b;
+  --color-line: rgb(196 162 101 / 0.22);
+  --color-line-strong: rgb(196 162 101 / 0.48);
+  --color-accent: #3b66b8;
+  --color-accent-soft: rgb(59 102 184 / 0.20);
+  --color-accent-deep: #2a4c8c;
+  --color-gold: #c4a265;
+  --color-mauve: #8e526b;
+  --color-crimson: #9e3b49;
+  --color-parchment: #f5f0e8;
+  --color-ivory: #faf7f2;
+  --color-ink: #f5f0e8;
+  --color-ink-muted: #c8c4ce;
+  --color-ink-subtle: #968c9a;
+  /* Crisp geometric sans for UI chrome; literary serif strictly for Elaina's dialogue & diary prose. */
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
   --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
   --font-display: "ZCOOL XiaoWei", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
   --font-grimoire: "Cinzel Decorative", "ZCOOL XiaoWei", "LXGW WenKai", Georgia, serif;
   --font-calligraphy: "Ma Shan Zheng", "ZCOOL XiaoWei", "LXGW WenKai", cursive;
   --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
-  --color-danger: #d94c5a;
-  --color-warning: #d98b34;
+  --color-danger: #9e3b49;
+  --color-warning: #c48745;
   --radius-control: 0.5rem;
   --radius-panel: 0.75rem;
-  --shadow-glow: 0 1px 2px rgb(10 16 28 / 0.35), 0 0 0 1px rgb(78 127 209 / 0.32);
-  --shadow-popover: 0 14px 36px rgb(8 14 26 / 0.42), 0 0 0 1px rgb(78 127 209 / 0.18);
+  --shadow-glow: 0 1px 2px rgb(16 12 20 / 0.42), 0 0 0 1px rgb(196 162 101 / 0.34);
+  --shadow-popover: 0 14px 36px rgb(12 10 16 / 0.52), 0 0 0 1px rgb(196 162 101 / 0.24);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
 :root {
-  /* Elaina Signature Ashen Silver-Grey & Ruri-iro (Lapis Glass) Theme */
-  --elaina-bg-deep: #dfe5ef;
-  --elaina-bg-surface: #f2f5fa;
-  --elaina-bg-glass: rgba(242, 245, 250, 0.96);
-  --elaina-border-glass: rgba(59, 108, 196, 0.22);
+  /* Official Wandering Witch 65:20:10:5 Light Parchment & Obsidian Tokens */
+  --elaina-bg-deep: #ebe3d5;
+  --elaina-bg-surface: #f5f0e8;
+  --elaina-bg-glass: rgba(250, 247, 242, 0.96);
+  --elaina-border-glass: rgba(196, 162, 101, 0.38);
 
-  --elaina-primary: #3b6cc4;
-  --elaina-primary-light: #5c8de0;
-  --elaina-gold: #4e7fd1;
-  --elaina-gold-glow: rgba(59, 108, 196, 0.24);
-  --elaina-purple-glow: rgba(78, 127, 209, 0.20);
-  --elaina-indigo-glow: rgba(39, 53, 80, 0.14);
-  --elaina-rose-glow: rgba(201, 74, 90, 0.22);
-  --elaina-star-bright: #4e7fd1;
+  --elaina-obsidian: #231f27;
+  --elaina-ashen: #c8c4ce;
+  --elaina-mauve: #8e526b;
+  --elaina-crimson: #9e3b49;
 
-  --elaina-text-main: #1b2230;
-  --elaina-text-muted: #556072;
+  --elaina-primary: #3b66b8;
+  --elaina-primary-light: #7cc2f0;
+  --elaina-gold: #c4a265;
+  --elaina-gold-bright: #dfc086;
+  --elaina-gold-glow: rgba(196, 162, 101, 0.32);
+  --elaina-purple-glow: rgba(142, 82, 107, 0.24);
+  --elaina-indigo-glow: rgba(35, 31, 39, 0.16);
+  --elaina-rose-glow: rgba(158, 59, 73, 0.26);
+  --elaina-star-bright: #dfc086;
+
+  --elaina-text-main: #261f1d;
+  --elaina-text-muted: #665b56;
 }
 
 html, body, #root {
@@ -77,15 +88,15 @@ html, body, #root {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
-  background: rgba(85, 96, 114, 0.30);
+  background: rgba(102, 91, 86, 0.32);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover {
-  background: rgba(59, 108, 196, 0.56);
+  background: rgba(196, 162, 101, 0.62);
 }
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(85, 96, 114, 0.30) transparent;
+  scrollbar-color: rgba(102, 91, 86, 0.32) transparent;
 }
 
 @keyframes scaleUp {
@@ -150,20 +161,20 @@ html, body, #root {
   animation: fadeInUp 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
-/* Opaque Slate-Ash & Ruri-iro dark scope for SettingsPanel — zero bleed-through over desktop windows. */
+/* Opaque Warm Obsidian Robe & Antique Gold scope for SettingsPanel — zero bleed-through over desktop windows. */
 .elaina-settings {
   color-scheme: dark;
-  --elaina-bg-deep: #141821;
-  --elaina-bg-surface: #1a1f2b;
-  --elaina-bg-glass: #1a1f2b;
-  --elaina-border-glass: rgba(226, 234, 246, 0.12);
-  --elaina-primary: #3b6cc4;
-  --elaina-primary-light: #5c8de0;
-  --elaina-gold: #7aa6ec;
-  --elaina-gold-glow: rgba(59, 108, 196, 0.28);
-  --elaina-star-bright: #dce9fc;
-  --elaina-text-main: #edf1f8;
-  --elaina-text-muted: #95a3ba;
+  --elaina-bg-deep: #1e1a22;
+  --elaina-bg-surface: #25202a;
+  --elaina-bg-glass: #25202a;
+  --elaina-border-glass: rgba(196, 162, 101, 0.24);
+  --elaina-primary: #3b66b8;
+  --elaina-primary-light: #7cc2f0;
+  --elaina-gold: #c4a265;
+  --elaina-gold-glow: rgba(196, 162, 101, 0.30);
+  --elaina-star-bright: #dfc086;
+  --elaina-text-main: #f5f0e8;
+  --elaina-text-muted: #c8c4ce;
 }
 .elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .elaina-settings input[type="number"]::-webkit-inner-spin-button,
@@ -174,7 +185,7 @@ html, body, #root {
 .elaina-settings select:not([multiple]) {
   appearance: none;
   padding-right: 2rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%237aa6ec' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m2 2 4 4 4-4' fill='none' stroke='%23c4a265' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right .75rem center;
 }
@@ -194,9 +205,9 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(90deg, rgba(59, 108, 196, 0.55), rgba(122, 166, 236, 0.45));
-  border: 1px solid rgba(122, 166, 236, 0.26);
-  box-shadow: inset 0 1px 2px rgba(8, 12, 22, 0.5);
+  background: linear-gradient(90deg, rgba(196, 162, 101, 0.55), rgba(142, 82, 107, 0.45));
+  border: 1px solid rgba(196, 162, 101, 0.30);
+  box-shadow: inset 0 1px 2px rgba(14, 10, 18, 0.55);
 }
 input[type="range"]::-webkit-slider-thumb {
   appearance: none;
@@ -205,21 +216,21 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   width: 16px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #7aa6ec, #3b6cc4);
-  border: 2px solid #edf2fa;
-  box-shadow: 0 0 10px rgba(59, 108, 196, 0.48), 0 2px 4px rgba(0, 0, 0, 0.35);
+  background: linear-gradient(135deg, #dfc086, #c4a265);
+  border: 2px solid #f5f0e8;
+  box-shadow: 0 0 10px rgba(196, 162, 101, 0.48), 0 2px 4px rgba(0, 0, 0, 0.38);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 input[type="range"]:hover::-webkit-slider-thumb {
   transform: scale(1.12);
-  box-shadow: 0 0 14px rgba(122, 166, 236, 0.65), 0 2px 6px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 14px rgba(223, 192, 134, 0.65), 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 input[type="range"]:active::-webkit-slider-thumb {
   transform: scale(1.2);
-  box-shadow: 0 0 16px rgba(122, 166, 236, 0.85), 0 2px 8px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 16px rgba(223, 192, 134, 0.85), 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 input[type="range"]:focus-visible::-webkit-slider-thumb {
-  outline: 2px solid #7aa6ec;
+  outline: 2px solid #c4a265;
   outline-offset: 2px;
 }
 input[type="range"]:disabled {
@@ -227,14 +238,14 @@ input[type="range"]:disabled {
   cursor: not-allowed;
 }
 
-/* Custom Ruri Checkboxes and Radios */
+/* Custom Star-Brooch Gold & Ruri Checkboxes and Radios */
 input[type="checkbox"], input[type="radio"] {
   appearance: none;
   -webkit-appearance: none;
   width: 1.125rem;
   height: 1.125rem;
-  border: 1px solid rgba(122, 166, 236, 0.36);
-  background-color: #161c29;
+  border: 1px solid rgba(196, 162, 101, 0.42);
+  background-color: #17141b;
   cursor: pointer;
   display: inline-grid;
   place-content: center;
@@ -251,33 +262,33 @@ input[type="radio"] {
   border-radius: 9999px;
 }
 input[type="checkbox"]:hover, input[type="radio"]:hover {
-  border-color: rgba(122, 166, 236, 0.65);
-  background-color: #1e283b;
-  box-shadow: 0 0 8px rgba(59, 108, 196, 0.3);
+  border-color: rgba(223, 192, 134, 0.72);
+  background-color: #27222d;
+  box-shadow: 0 0 8px rgba(196, 162, 101, 0.30);
 }
 input[type="checkbox"]:checked {
-  background: linear-gradient(135deg, #3b6cc4, #5c8de0);
-  border-color: #7aa6ec;
-  box-shadow: 0 0 10px rgba(59, 108, 196, 0.4), inset 0 0 4px rgba(255, 255, 255, 0.25);
+  background: linear-gradient(135deg, #3b66b8, #5584d8);
+  border-color: #c4a265;
+  box-shadow: 0 0 10px rgba(59, 102, 184, 0.40), inset 0 0 4px rgba(255, 255, 255, 0.22);
 }
 input[type="checkbox"]:checked::after {
   content: "";
   width: 0.35rem;
   height: 0.55rem;
-  border: solid #ffffff;
+  border: solid #f5f0e8;
   border-width: 0 2px 2px 0;
   transform: rotate(45deg) translate(-0.5px, -1px);
 }
 input[type="radio"]:checked {
-  border-color: #7aa6ec;
-  box-shadow: 0 0 10px rgba(59, 108, 196, 0.4);
+  border-color: #c4a265;
+  box-shadow: 0 0 10px rgba(196, 162, 101, 0.42);
 }
 input[type="radio"]:checked::after {
   content: "";
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #5c8de0, #7aa6ec);
+  background: linear-gradient(135deg, #dfc086, #c4a265);
 }
 input[type="checkbox"]:disabled, input[type="radio"]:disabled {
   opacity: 0.35;

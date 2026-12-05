@@ -102,6 +102,21 @@ pub async fn dispatch_app_command(
 }
 
 #[tauri::command]
+pub async fn prewarm_tts(state: State<'_, ManagedAppState>) -> Result<(), String> {
+    let tts_service = {
+        let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
+        state_guard
+            .app_context
+            .as_ref()
+            .map(|ctx| ctx.tts_service.clone())
+    };
+    if let Some(tts) = tts_service {
+        tts.prewarm_native_tts_async();
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn dispatch_mobile_command(
     state: State<'_, ManagedAppState>,
     envelope: MobileCommandEnvelope,

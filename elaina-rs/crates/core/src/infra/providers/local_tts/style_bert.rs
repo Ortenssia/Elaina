@@ -28,6 +28,7 @@ pub async fn synthesize_style_bert(
         speed: outfit_speed,
         style_weight: outfit_style_weight,
         style_bert_tuning: outfit_tuning,
+        assist_text,
         ..
     } = ctx;
     let requested_style = style_from_mood(mood).to_string();
@@ -101,6 +102,10 @@ pub async fn synthesize_style_bert(
             ("noisew", duration_noise.as_str()),
             ("auto_split", "false"),
         ];
+        if let Some(assist) = assist_text.map(str::trim).filter(|value| !value.is_empty()) {
+            query.push(("assist_text", assist));
+            query.push(("assist_text_weight", "0.35"));
+        }
 
         let model_name_str: String;
         let speaker_name_str: String;

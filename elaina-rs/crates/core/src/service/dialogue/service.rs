@@ -1009,6 +1009,9 @@ impl LumosDialogueService {
                 );
                 let mut on_content = |text: &str| {
                     let items = parser.push(text)?;
+                    if let Some(early) = parser.poll_early_speech() {
+                        stream_emitter.publish_early_speech(&early)?;
+                    }
                     stream_emitter.publish(&items)?;
                     Ok(())
                 };
@@ -1132,6 +1135,9 @@ impl LumosDialogueService {
                                 );
                             }
                             let items = parser.push(&text)?;
+                            if let Some(early) = parser.poll_early_speech() {
+                                stream_emitter.publish_early_speech(&early)?;
+                            }
                             stream_emitter.publish(&items)?;
                         }
                         Err(error) => {
@@ -1255,6 +1261,7 @@ struct DialogueTurnStreamEmitter {
     turn_id: String,
     voice_language: String,
     life_state: Option<CompanionStateSnapshot>,
+    early_dispatched_sequences: std::collections::HashSet<u64>,
 }
 impl DialogueTurnStreamEmitter {
     fn new(
@@ -1282,16 +1289,36 @@ impl DialogueTurnStreamEmitter {
             turn_id,
             voice_language,
             life_state: None,
+            early_dispatched_sequences: std::collections::HashSet::new(),
         }
     }
     fn with_life_state(mut self, state: Option<CompanionStateSnapshot>) -> Self {
         self.life_state = state;
         self
     }
+    fn publish_early_speech(
+        &mut self,
+        early: &crate::service::dialogue::companion_stream::EarlySpeechBeat,
+    ) -> Result<()> {
+        if early.speech_language != self.voice_language {
+            return Ok(());
+        }
+        if self.speech.append_early_speech(
+            &early.speech,
+            &early.emotion,
+            early.assist_text.as_deref(),
+            early.prosody_anchor.as_deref(),
+            early.style_weight,
+        )? {
+            self.early_dispatched_sequences.insert(early.sequence);
+        }
+        Ok(())
+    }
     fn publish(&mut self, beats: &[CompanionBeat]) -> Result<()> {
         for beat in beats {
             let prepared =
                 validated_stream_speech(&beat.speech, &beat.speech_language, &self.voice_language);
+            let already_dispatched = self.early_dispatched_sequences.contains(&beat.sequence);
             self.event_bus
                 .emit(AppEvent::Dialogue(BusDialogueEvent::CompanionBeat {
                     beat: CompanionBeatEvent {
@@ -1305,6 +1332,10 @@ impl DialogueTurnStreamEmitter {
                         emotion: beat.emotion.clone(),
                         motion: beat.motion.clone(),
                         pause_after_ms: beat.pause_after_ms,
+                        assist_text: beat.assist_text.clone(),
+                        prosody_anchor: beat.prosody_anchor.clone(),
+                        style_weight: beat.style_weight,
+                        camera: beat.camera.clone(),
                         final_beat: beat.final_beat,
                         life_state: self
                             .life_state
@@ -1312,13 +1343,17 @@ impl DialogueTurnStreamEmitter {
                             .map(|state| serde_json::json!(state)),
                     },
                 }));
-            self.speech.publish_performance(
+            self.speech.publish_performance_with_prosody(
                 &beat.emotion,
                 &beat.motion,
                 beat.sequence,
                 &beat.spoken_zh,
                 prepared,
                 beat.pause_after_ms,
+                beat.assist_text.as_deref(),
+                beat.prosody_anchor.as_deref(),
+                beat.style_weight,
+                already_dispatched,
             )?;
         }
         Ok(())
@@ -2179,6 +2214,10 @@ mod tests {
                 emotion: "Happy".into(),
                 motion: "smile_proud".into(),
                 pause_after_ms: 120,
+                assist_text: None,
+                prosody_anchor: None,
+                style_weight: None,
+                camera: None,
                 final_beat: true,
             }])
             .unwrap();

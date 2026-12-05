@@ -73,6 +73,8 @@ mod soak_tests {
                 speed: None,
                 style_weight: None,
                 style_bert_tuning: None,
+                assist_text: None,
+                prosody_anchor: None,
             },
         )
         .await

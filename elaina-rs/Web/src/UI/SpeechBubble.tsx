@@ -189,18 +189,40 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
   return (
     <div
       ref={bubbleRef}
-      className={`relative w-full max-h-[304px] flex flex-col rounded-2xl bg-[linear-gradient(160deg,rgba(245,247,252,0.97),rgba(234,240,248,0.96))] border border-[#3B6CC4]/24 px-5 pt-3.5 pb-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.92),0_12px_32px_rgba(18,28,48,0.20),0_2px_6px_rgba(18,28,48,0.08)] transition-all duration-300 ${
+      className={`relative w-full max-h-[304px] flex flex-col rounded-r-2xl bg-[linear-gradient(90deg,rgba(24,20,30,0.92)_0%,rgba(35,31,39,0.84)_78%,rgba(35,31,39,0.22)_100%)] pl-7 pr-5 pt-3.5 pb-4 shadow-[0_14px_38px_rgba(8,6,12,0.42)] transition-all duration-300 ${
         bubbleVisible ? "opacity-100 scale-100 translate-y-0 pointer-events-auto" : "opacity-0 scale-[0.97] -translate-y-2 pointer-events-none"
       }`}
     >
-      {/* Clean header: speaker name + compact non-overlapping controls */}
-      <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2 border-b border-[#273550]/10 pb-1.5 font-sans">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] leading-none text-[#3B6CC4]">✦</span>
-          <span style={{ fontFamily: "var(--font-display)" }} className="text-[13px] tracking-[0.08em] text-[#263652]">伊蕾娜</span>
+      {/* Left Eyecatch vertical Crescent & Star-Track SVG filigree */}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 24 120"
+        fill="none"
+        className="pointer-events-none absolute left-1 top-2.5 bottom-2.5 w-4 h-[calc(100%-20px)] text-[#C4A265]"
+      >
+        <line x1="12" y1="4" x2="12" y2="42" stroke="currentColor" strokeWidth="1" strokeOpacity="0.55" />
+        <path d="M16 48 A 9 9 0 1 0 16 72 A 7 7 0 1 1 16 48 Z" fill="currentColor" />
+        <circle cx="15" cy="60" r="1.6" fill="#7CC2F0" />
+        <polygon points="12,80 15,85 12,90 9,85" stroke="currentColor" strokeWidth="1" fill="none" />
+        <line x1="12" y1="94" x2="12" y2="116" stroke="currentColor" strokeWidth="1" strokeOpacity="0.55" />
+      </svg>
+
+      {/* Clean floating speaker header: gold name + mauve mood seal + ruri voice wave */}
+      <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 pb-1 font-sans">
+        <div className="flex items-center gap-2">
+          <span style={{ fontFamily: "var(--font-display)" }} className="text-[14px] font-semibold tracking-[0.1em] text-[#DFC086]">
+            伊蕾娜
+          </span>
           {actionLabel && (
-            <span className="rounded-full bg-[#3B6CC4]/13 px-2 py-0.5 text-[10.5px] font-medium text-[#2A539E]">
+            <span className="rounded-sm bg-[#8E526B]/38 border border-[#C4A265]/40 px-2 py-0.5 text-[10.5px] font-medium text-[#F5F0E8]">
               {actionLabel}
+            </span>
+          )}
+          {hasActiveAudio && (
+            <span className="inline-flex items-center gap-0.5 h-3 px-1" aria-hidden="true">
+              <span className="w-0.5 h-2 bg-[#7CC2F0] rounded-full animate-pulse" />
+              <span className="w-0.5 h-3 bg-[#7CC2F0] rounded-full animate-pulse" />
+              <span className="w-0.5 h-1.5 bg-[#7CC2F0] rounded-full animate-pulse" />
             </span>
           )}
         </div>
@@ -214,9 +236,9 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
               }}
               title="婉拒 (停止当前语音及动画)"
               aria-label="婉拒并停止当前语音"
-              className={`flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#C94A5A]/14 hover:text-[#A32E3C] transition-colors ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
+              className={`flex h-6 w-6 items-center justify-center rounded-full text-[#DDD6DF]/75 hover:bg-[#9E3B49]/35 hover:text-[#F5F0E8] transition-colors ${!hasActiveAudio ? "opacity-0 pointer-events-none" : "opacity-100 pointer-events-auto"}`}
             >
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
             </button>
           )}
           {onHide && (
@@ -228,7 +250,7 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
               }}
               title="收起气泡 (语音继续播放)"
               aria-label="隐藏当前气泡，语音继续播放"
-              className="flex h-6 w-6 items-center justify-center rounded-md text-[#4E5A6E] hover:bg-[#3B6CC4]/13 hover:text-[#161E2E] transition-colors"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-[#DDD6DF]/70 hover:bg-[#C4A265]/22 hover:text-[#DFC086] transition-colors"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
                 <path d="M6 12h12" />
@@ -238,30 +260,27 @@ export default function SpeechBubble(props: SpeechBubbleProps) {
         </div>
       </div>
 
-      {/* Primary Chinese zone: dedicated scroll area never displaced by JP subtitle */}
-      <div
-        ref={primaryScrollRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5"
-      >
-        <p className="whitespace-pre-wrap break-words font-serif text-[15px] font-normal leading-[1.82] text-[#161E2E] tracking-[0.015em]">
-          {displayedPrimary}
-        </p>
-      </div>
-
-      {/* Secondary JP subtitle zone: fixed-cap independent scroll area below divider */}
+      {/* Secondary JP subtitle whisper right under speaker header (Eyecatch pairing) */}
       {normalizedSubtitle && (
         <div
           ref={subtitleScrollRef}
-          className="mt-2 shrink-0 max-h-[68px] overflow-y-auto overscroll-contain border-t border-[#273550]/10 pt-2 pr-1.5"
+          className="mb-1.5 shrink-0 max-h-[54px] overflow-y-auto overscroll-contain pr-1.5"
         >
-          <p className="whitespace-pre-wrap break-words font-serif text-[12.5px] font-normal leading-[1.64] text-[#3E4E68]">
+          <p className="whitespace-pre-wrap break-words font-serif italic text-[12px] leading-[1.58] text-[#DDD6DF]/82 tracking-wide">
             {displayedSubtitle}
           </p>
         </div>
       )}
 
-      {/* Subtle frosted ash-silver pointer toward Elaina */}
-      <div className="pointer-events-none absolute top-[34px] -right-[6px] h-3 w-3 rotate-45 border-t border-r border-[#3B6CC4]/24 bg-[rgba(239,243,250,0.97)]" />
+      {/* Primary Chinese zone: dedicated scroll area never displaced by JP subtitle */}
+      <div
+        ref={primaryScrollRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1.5"
+      >
+        <p className="whitespace-pre-wrap break-words font-serif text-[15.5px] font-normal leading-[1.82] text-[#F5F0E8] tracking-[0.015em]">
+          {displayedPrimary}
+        </p>
+      </div>
     </div>
   );
 }

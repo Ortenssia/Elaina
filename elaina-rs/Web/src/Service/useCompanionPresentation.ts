@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { safeListen } from "./eventBus";
 import { useCompanionInput } from "./useCompanionInput";
 import { useManagedWindowController } from "./useManagedWindowController";
 import { useWindowLayerCoordinator } from "./useWindowLayerCoordinator";
@@ -76,9 +77,32 @@ export const useCompanionPresentation = ({
 
     const timer = window.setTimeout(() => {
       setDelayedHovered(false);
-    }, 800);
+    }, 450);
     return () => clearTimeout(timer);
   }, [windowHovered, controlBarHovered]);
+
+  // Clear stuck hover state immediately when Rust transitions back to click-through
+  // or when the desktop overlay loses OS window focus.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const clearHover = () => {
+      setWindowHovered(false);
+      setControlBarHovered(false);
+    };
+    window.addEventListener("blur", clearHover);
+    void safeListen("companion-pointer-left", clearHover)
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      window.removeEventListener("blur", clearHover);
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     return () => clearSystemNoticeTimer();

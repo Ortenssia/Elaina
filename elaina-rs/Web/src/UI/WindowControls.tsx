@@ -32,7 +32,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
     catch (reason) { if (alive.current) setError(`${label}失败：${String(reason)}`); }
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
-  const buttonClass = "flex h-7 w-7 items-center justify-center rounded-full text-[#465166] transition-colors hover:bg-[#3B6CC4]/13 hover:text-[#1A2130] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3B6CC4] disabled:cursor-not-allowed disabled:opacity-35";
+  const buttonClass = "flex h-7 w-7 items-center justify-center rounded-full text-[#DDD6DF]/78 transition-colors hover:bg-[#C4A265]/18 hover:text-[#DFC086] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7CC2F0] disabled:cursor-not-allowed disabled:opacity-35";
 
   return (
     <div
@@ -65,7 +65,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
       </button>
       <button
         type="button"
-        className={`${buttonClass} hover:bg-[#D94C4C]/15 hover:text-[#B83232]`}
+        className={`${buttonClass} hover:bg-[#9E3B49]/40 hover:text-[#F5F0E8]`}
         title={closeTitle}
         aria-label={closeLabel}
         data-conversation-navigation={closeNavigation}
@@ -74,7 +74,7 @@ export default function WindowControls({ onQuit, closeDisabled = false, closeLab
       >
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>
-      {error && <p data-window-control-error role="status" aria-live="polite" className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-white/45 ring-1 ring-[#C94A5A]/25 bg-[rgba(236,240,247,0.88)] backdrop-blur-xl p-3 text-xs leading-6 text-[#9E2A38] shadow-lg">{error}</p>}
+      {error && <p data-window-control-error role="status" aria-live="polite" className="absolute right-0 top-full z-40 mt-2 w-72 rounded-xl border border-[#9E3B49]/50 bg-[rgba(29,25,34,0.96)] p-3 text-xs leading-6 text-[#F5C2CA] shadow-lg">{error}</p>}
     </div>
   );
 }

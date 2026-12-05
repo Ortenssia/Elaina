@@ -112,6 +112,7 @@ interface CompanionEventBridgeOptions {
   setSubmissionLocked: (disabled: boolean) => void;
   setMascotMood: (mood: string) => void;
   setMascotMotionGroup: (motionGroup: string) => void;
+  setMascotCameraCue?: (camera: "center" | "focus_speaker" | "close_up" | "wide" | "shake") => void;
   setMediaBusy: (busy: boolean) => void;
   setStatusText: (statusText: string) => void;
   showSystemNotice: (text: string, durationMs?: number) => void;
@@ -152,6 +153,7 @@ export const useCompanionEventBridge = ({
   setSubmissionLocked,
   setMascotMood,
   setMascotMotionGroup,
+  setMascotCameraCue,
   setMediaBusy,
   setStatusText,
   showSystemNotice,
@@ -551,6 +553,7 @@ export const useCompanionEventBridge = ({
       audio.stopAudio("replacement", "companion");
       resetVoiceTextGate();
       streamOpenRef.current = true;
+      setMascotCameraCue?.("center");
       dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);
       waitingSpeechRef.current?.begin(effect.operationId);
     }
@@ -592,6 +595,9 @@ export const useCompanionEventBridge = ({
     }
     if (effect.action) {
       dialogueStream.setAction(effect.action);
+    }
+    if (effect.cameraCue) {
+      setMascotCameraCue?.(effect.cameraCue);
     }
     if (effect.mood && effect.role === "dialogue") {
       dialogueStream.setMood(effect.mood);

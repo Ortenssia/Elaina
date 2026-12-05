@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
-import { MascotLayout, drawAnimeMouth, resolveMouthVariantKey } from "./MascotCanvas/MascotDrawing";
+import {
+  MascotLayout,
+  type StageCameraCue,
+  drawAnimeMouth,
+  drawCheekBlush,
+  drawManpuEffect,
+  drawProceduralEyeAccent,
+  resolveMouthVariantKey,
+} from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion, type AmbientPosture } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
 import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
@@ -16,12 +24,14 @@ const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
 interface MascotCanvasProps {
   mouthSignal?: MouthSignal;
   speechText?: string;
-  mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Sad", "Depressed"
-  motionGroup?: string; // "Idle", "Tap", "Flick"
+  mood?: string; // e.g. "Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud", "Smug", "Deadpan", "Sigh", "Embarrassed", "Curious", "Excited"
+  motionGroup?: string; // "Idle", "Tap", "Flick", or "action_*"
   ambientPosture?: AmbientPosture;
+  cameraCue?: StageCameraCue;
   renderScale?: number;
   displayScale?: number;
   interactionEnabled?: boolean;
+  syncRender?: boolean;
   onZoomBy?: (pixels: number) => void;
   onDragBy?: (dx: number, dy: number) => void;
   onDialogueTrigger?: (text: string) => void;
@@ -40,7 +50,7 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
-export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", renderScale = 2, displayScale = 1, interactionEnabled = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", cameraCue = "center", renderScale = 2, displayScale = 1, interactionEnabled = true, syncRender = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [layout, setLayout] = useState<MascotLayout | null>(null);
@@ -50,7 +60,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const [renderActive, setRenderActive] = useState(!document.hidden);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
 
-  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText);
+  const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText, cameraCue);
 
   // Ref to track drawn coordinates of each layer for hit testing
   const renderedLayersRef = useRef<RenderedLayer[]>([]);
@@ -110,13 +120,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const loadedImages: Record<string, HTMLImageElement> = {};
     const pending: HTMLImageElement[] = [];
     const layers = layout.layers.filter(layer => layer.visible !== false && (layer.opacity ?? 1) > 0);
-    const variantFiles = Array.from(
-      new Set(
-        Object.values(layout.mouth_variants ?? {}).filter(
-          (name): name is string => typeof name === "string" && name.length > 0,
-        ),
-      ),
+    const mouthVariantFiles = Object.values(layout.mouth_variants ?? {}).filter(
+      (name): name is string => typeof name === "string" && name.length > 0,
     );
+    const eyeVariantFiles = Object.values(layout.eye_variants ?? {}).flatMap((pair) =>
+      pair ? [pair.left, pair.right].filter((n): n is string => typeof n === "string" && n.length > 0) : [],
+    );
+    const variantFiles = Array.from(new Set([...mouthVariantFiles, ...eyeVariantFiles]));
     const filenamesToLoad = Array.from(
       new Set([...layers.map((layer) => layer.filename), ...variantFiles]),
     );
@@ -391,6 +401,28 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       // Clear layers info ref
       renderedLayersRef.current = [];
 
+      const poseGroups = layout.pose_groups ?? null;
+      const allPoseLayerNames = poseGroups
+        ? new Set(Object.values(poseGroups).flat())
+        : null;
+      const activePoseLayerNames = poseGroups
+        ? new Set(poseGroups[motion.activePoseGroup] ?? poseGroups.default ?? [])
+        : null;
+
+      ctx.save();
+      if (Math.abs(motion.stageZoom - 1) > 0.002 || Math.abs(motion.stageShakeX) > 0.1 || Math.abs(motion.stageShakeY) > 0.1) {
+        const camPivotX = neckPivotX;
+        const camPivotY = faceLayer
+          ? offsetY + (faceLayer.y + faceLayer.height * 0.65) * scale
+          : height * 0.38;
+        ctx.translate(camPivotX + motion.stageShakeX * scale, camPivotY + motion.stageShakeY * scale);
+        ctx.scale(motion.stageZoom, motion.stageZoom);
+        ctx.translate(-camPivotX, -camPivotY);
+      }
+
+      const nowSec = frameTime * 0.001;
+      let headAnchorRect: { x: number; y: number; w: number; h: number } | null = null;
+
       preparedLayers.forEach((prepared) => {
         const {
           layer,
@@ -413,10 +445,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           isEyelash,
           isLeft,
           isEye,
+          isExactFace,
           shiftDepth,
           opacity,
           blendMode,
         } = prepared;
+        if (allPoseLayerNames?.has(layer.name) && !activePoseLayerNames?.has(layer.name)) {
+          return;
+        }
         const img = images[layer.filename];
         if (!img) return;
 
@@ -621,8 +657,38 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         if (drawAlpha > 0.005) {
           ctx.globalAlpha = drawAlpha;
           ctx.globalCompositeOperation = blendMode;
-          const drawSource = mipmaps.get(img, dw, dh);
+          let drawImg: HTMLImageElement = img;
+          if (isEye && !isEyeWhite && !isEyelash && motion.eyeVariant !== "normal") {
+            const pair = layout.eye_variants?.[motion.eyeVariant];
+            const eyeFile = pair ? (isLeft ? pair.left : pair.right) : undefined;
+            if (eyeFile && images[eyeFile]) {
+              drawImg = images[eyeFile];
+            }
+          }
+          const drawSource = mipmaps.get(drawImg, dw, dh);
           ctx.drawImage(drawSource, dx, dy, dw, dh);
+          if (isIris && motion.eyeVariant !== "normal") {
+            const pair = layout.eye_variants?.[motion.eyeVariant];
+            const eyeFile = pair ? (isLeft ? pair.left : pair.right) : undefined;
+            if (!eyeFile || !images[eyeFile]) {
+              drawProceduralEyeAccent(ctx, motion.eyeVariant, dx, dy, dw, dh, drawAlpha, nowSec);
+            }
+          }
+          if (isExactFace) {
+            headAnchorRect = { x: dx, y: dy, w: dw, h: dh };
+            if (motion.blushIntensity > 0.01) {
+              drawCheekBlush(
+                ctx,
+                dx,
+                dy,
+                dw,
+                dh,
+                motion.blushIntensity,
+                faceRestRoll,
+                layout.effects,
+              );
+            }
+          }
         }
 
         if (mouthOverlay && mouthOverlay.alpha > 0.005) {
@@ -686,6 +752,34 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         }
         ctx.restore();
       });
+
+      if (motion.manpu.kind !== "none" && motion.manpu.alpha > 0.01 && (headAnchorRect || faceLayer)) {
+        const anchor = headAnchorRect ?? {
+          x: offsetX + (faceLayer!.x) * scale,
+          y: offsetY + (faceLayer!.y) * scale,
+          w: faceLayer!.width * scale,
+          h: faceLayer!.height * scale,
+        };
+        ctx.save();
+        ctx.translate(feetPivotX, feetPivotY);
+        ctx.rotate(motion.bodyAngle);
+        ctx.translate(-feetPivotX, -feetPivotY);
+        ctx.translate(neckPivotX, neckPivotY);
+        ctx.rotate(motion.headAngle);
+        ctx.translate(-neckPivotX, -neckPivotY);
+        drawManpuEffect(
+          ctx,
+          motion.manpu.kind,
+          anchor.x + anchor.w * 0.5,
+          anchor.y + anchor.h * 0.42,
+          Math.max(anchor.h, 24),
+          motion.manpu.progress,
+          nowSec,
+          motion.manpu.alpha,
+        );
+        ctx.restore();
+      }
+      ctx.restore();
       renderedLayersRef.current.reverse();
 
       animId = requestAnimationFrame(render);
@@ -727,7 +821,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
   // Sync mascot bounds and hit regions to backend compositor
   useEffect(() => {
-    if (loading || !renderActive || !layout || Object.keys(images).length === 0) return;
+    if (!syncRender || loading || !renderActive || !layout || Object.keys(images).length === 0) return;
 
     const sample = document.createElement("canvas");
     const syncInterval = setInterval(() => {
@@ -753,7 +847,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       sample.height = 1;
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
-  }, [loading, renderActive, layout, images, interactionEnabled]);
+  }, [syncRender, loading, renderActive, layout, images, interactionEnabled]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

@@ -47,6 +47,7 @@ export interface ObjectRuntimeEffect {
   jaText?: string;
   enText?: string;
   companionBeat?: ParsedCompanionBeatEvent;
+  cameraCue?: "center" | "focus_speaker" | "close_up" | "wide" | "shake";
   action?: string;
   mood?: string;
   intimacy?: number | null;
@@ -219,6 +220,7 @@ export const applyObjectRuntimeEvent = (
           enText: beat.speechLanguage === "en" && beat.speech.trim() ? beat.speech : undefined,
           mood: beat.emotion,
           action: beat.motion,
+          ...(beat.camera ? { cameraCue: beat.camera } : {}),
           statusText: "responding",
         };
       }

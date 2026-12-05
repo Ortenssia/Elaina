@@ -50,6 +50,7 @@ new_clothing_layers.json
 /logs/
 Data/Logs/
 Data/Runtime/
+Data/Theater/
 # Managed coding worker installations (pinned npm packages, about 1.3 GB).
 Plugins/HubWorkers/
 Data/Models/
@@ -90,6 +91,15 @@ Characters/Elaina/Clothing/*/*
 !Characters/Elaina/Voice/
 Characters/Elaina/Voice/*
 !Characters/Elaina/Voice/voice.yaml
+!Characters/Elaina/Settei/
+Characters/Elaina/Settei/*
+!Characters/Elaina/Settei/settei.yaml
+!Characters/Elaina/Settei/palettes/
+Characters/Elaina/Settei/palettes/*
+!Characters/Elaina/Settei/palettes/*.json
+!Characters/Elaina/Settei/refs/
+Characters/Elaina/Settei/refs/*
+!Characters/Elaina/Settei/refs/SLOT_MANIFEST.md
 weight.json
 
 # ── Vision training data ──────────────────────────────────────────

@@ -1671,9 +1671,30 @@ export const commandBus = {
     dispatchProtocolPayload<{ cached: { index: number; wav_path: string }[] }>(
       "service.tts", "speech_synthesize", { candidates, language, cache_only: true }),
 
-  prepareCachedSpeech: (text: string, mood: string, language: string) =>
+  prepareCachedSpeech: (
+    text: string,
+    mood: string,
+    language: string,
+    options?: {
+      provider?: string;
+      model?: string;
+      refAudioPath?: string;
+      style?: string;
+    },
+  ) =>
     dispatchProtocolPayload<{ wav_path: string }>(
-      "service.tts", "speech_synthesize", { text, mood, language }),
+      "service.tts",
+      "speech_synthesize",
+      {
+        text,
+        mood,
+        language,
+        ...(options?.provider ? { provider: options.provider } : {}),
+        ...(options?.model ? { model: options.model } : {}),
+        ...(options?.refAudioPath ? { ref_audio_path: options.refAudioPath } : {}),
+        ...(options?.style ? { style: options.style } : {}),
+      },
+    ),
 
   cancelSpeech: (speechId: string, turnId?: string) =>
     dispatchProtocolCommand("engine.multimodal", "speech_cancel", {
@@ -1950,12 +1971,45 @@ export const commandBus = {
       card_id: cardId,
     }),
 
-  createTheaterSession: <T = unknown>(cardId: string, title?: string) =>
+  createTheaterSession: <T = unknown>(
+    cardId: string,
+    title?: string,
+    greetingIndex?: number,
+  ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_create_session",
       card_id: cardId,
       ...(title ? { title } : {}),
+      ...(typeof greetingIndex === "number" ? { greeting_index: greetingIndex } : {}),
     }),
+
+  updateTheaterCardVoice: <T = unknown>(
+    cardId: string,
+    voiceBinding: {
+      provider?: string | null;
+      model: string;
+      language: string;
+      speaker?: string | null;
+      style?: string | null;
+      refAudioPath?: string | null;
+    } | null,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_card_voice",
+      card_id: cardId,
+      voice_binding: voiceBinding,
+    }),
+
+  manageTheaterAudioLease: (mode: "acquire" | "release", token?: number) =>
+    dispatchProtocolPayload<{ token?: number; released?: boolean; activeSurface?: string | null }>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "theater_audio_lease",
+        mode,
+        ...(typeof token === "number" ? { token } : {}),
+      },
+    ),
 
   deleteTheaterSession: (sessionId: string) =>
     dispatchProtocolPayload<{ deleted: boolean }>("runtime.elaina", "settings_write", {
@@ -1994,4 +2048,6 @@ export const commandBus = {
       session_id: sessionId,
       turn_id: turnId,
     }),
+
+  prewarmTts: () => invoke<void>("prewarm_tts").catch(() => {}),
 };

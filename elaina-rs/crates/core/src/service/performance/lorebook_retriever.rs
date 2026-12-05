@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::domain::memory::semantic::cosine_similarity;
 use crate::domain::stage::{
-    match_lorebook_entries, LorebookBudget, LorebookEntry, LorebookMatch,
+    match_lorebook_entries_with_turns, LorebookBudget, LorebookEntry, LorebookMatch,
 };
 use crate::infra::embedding::local_e5::LocalE5Embedder;
 
@@ -32,16 +32,40 @@ impl HybridLorebookRetriever {
         context_text: &str,
         budget: LorebookBudget,
     ) -> Vec<LorebookMatch> {
+        self.retrieve_with_turns(entries, &[], context_text, budget)
+            .await
+    }
+
+    pub async fn retrieve_with_turns(
+        &self,
+        entries: &[LorebookEntry],
+        turn_texts: &[String],
+        current_user_text: &str,
+        budget: LorebookBudget,
+    ) -> Vec<LorebookMatch> {
+        let mut query_parts = Vec::with_capacity(turn_texts.len() + 1);
+        for part in turn_texts {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                query_parts.push(trimmed);
+            }
+        }
+        let user_trimmed = current_user_text.trim();
+        if !user_trimmed.is_empty() {
+            query_parts.push(user_trimmed);
+        }
+        let combined_query = query_parts.join("\n");
+
         let mut semantic_scores = HashMap::new();
         if let Some(embedder) = &self.local_e5 {
-            if embedder.is_ready() && !context_text.trim().is_empty() && !entries.is_empty() {
+            if embedder.is_ready() && !combined_query.is_empty() && !entries.is_empty() {
                 let active: Vec<&LorebookEntry> = entries
                     .iter()
                     .filter(|e| e.enabled && !e.content.trim().is_empty())
                     .collect();
                 if !active.is_empty() {
                     let mut texts = Vec::with_capacity(active.len() + 1);
-                    texts.push(format!("query: {}", context_text.trim()));
+                    texts.push(format!("query: {combined_query}"));
                     for entry in &active {
                         texts.push(format!("passage: {}", entry.content.trim()));
                     }
@@ -57,7 +81,13 @@ impl HybridLorebookRetriever {
                 }
             }
         }
-        match_lorebook_entries(entries, context_text, &semantic_scores, budget)
+        match_lorebook_entries_with_turns(
+            entries,
+            turn_texts,
+            current_user_text,
+            &semantic_scores,
+            budget,
+        )
     }
 }
 
@@ -77,6 +107,9 @@ mod tests {
             enabled: true,
             constant: false,
             selective: false,
+            use_regex: false,
+            scan_depth: None,
+            extensions: None,
         }];
         let matched = retriever
             .retrieve(&entries, "她低头整理了一下星尘胸针。", LorebookBudget::default())

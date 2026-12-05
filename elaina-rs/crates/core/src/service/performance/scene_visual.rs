@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use tokio::sync::Notify;
 
-use crate::domain::stage::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest};
+use crate::domain::stage::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, SceneVisualKind};
 use crate::infra::loader::config::RuntimeConfig;
+use crate::infra::loader::settei::{ElainaSetteiCompiler, SetteiRenderMode};
 use crate::infra::providers::image_generation::{
-    generate_for_route, DrawingOptions, DrawingRoute,
+    generate_with_references, DrawingOptions, DrawingRoute,
 };
 use crate::{AppError, Result};
 
@@ -35,6 +36,7 @@ pub struct SceneVisualResolution {
 }
 
 pub struct SceneVisualService {
+    runtime_root: PathBuf,
     cache_dir: PathBuf,
     manifest_lock: Mutex<()>,
     in_flight: Mutex<HashMap<String, Arc<Notify>>>,
@@ -43,6 +45,7 @@ pub struct SceneVisualService {
 impl SceneVisualService {
     pub fn new(runtime_root: &Path) -> Self {
         Self {
+            runtime_root: runtime_root.to_path_buf(),
             cache_dir: runtime_root.join("Data").join("Theater").join("SceneCache"),
             manifest_lock: Mutex::new(()),
             in_flight: Mutex::new(HashMap::new()),
@@ -147,7 +150,25 @@ impl SceneVisualService {
             provider: config.image_primary.provider.clone(),
             model: config.image_primary.model.clone(),
         };
-        let generated = generate_for_route(config, &route, options, prompt.trim()).await?;
+        let compiled = ElainaSetteiCompiler::try_load_from_root(&self.runtime_root)?.map(|compiler| {
+            let lighting =
+                ElainaSetteiCompiler::infer_lighting(Some(key.lighting.as_str()), prompt);
+            match key.kind {
+                SceneVisualKind::Background => {
+                    compiler.compile_empty_backdrop(prompt.trim(), lighting)
+                }
+                SceneVisualKind::EventCg => {
+                    compiler.compile_elaina_scene(None, SetteiRenderMode::EventCg, prompt.trim())
+                }
+            }
+        });
+        let (effective_prompt, references) = match compiled.as_ref() {
+            Some(spec) => (spec.compiled_prompt.as_str(), spec.references.as_slice()),
+            None => (prompt.trim(), &[][..]),
+        };
+        let generated =
+            generate_with_references(config, &route, options, effective_prompt, references)
+                .await?;
         std::fs::create_dir_all(&self.cache_dir)?;
 
         let file_name = format!("{digest}.{}", generated.extension);

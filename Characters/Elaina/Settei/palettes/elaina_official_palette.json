@@ -1,0 +1,176 @@
+{
+  "schema": "elaina.official-palette.v3",
+  "series": "魔女の旅々 (Wandering Witch: The Journey of Elaina)",
+  "credits": {
+    "original_creator": "白石定規 (Jougi Shiraishi)",
+    "original_character_design": "あずーる (Azure)",
+    "anime_character_design": "小田武士 (Takeshi Oda)",
+    "anime_color_design": "高木雅人 (Masato Takagi)",
+    "concept_design": "内尾和正 (Kazumasa Uchio)",
+    "art_director": "合六弘 (Hiroshi Gouroku)",
+    "prop_design": "水村良男 (Yoshio Mizumura)",
+    "studio": "C2C"
+  },
+  "sources": {
+    "azure_ln_gallery": "https://wandering-witch.fandom.com/wiki/Elaina/Image_Gallery",
+    "elaina_color_study": "https://wandering-witch.fandom.com/f/t/Elaina",
+    "c2c_001d_sheet": "https://ekizo.mandarake.co.jp/auction/item/itemInfoJa.html?index=673593",
+    "c2c_height_sheet": "https://ekizo.mandarake.co.jp/auction/item/itemInfoJa.html?index=732355",
+    "uchio_interview": "https://webnewtype.com/report/staff/247412.html",
+    "kubooka_interview": "https://webnewtype.com/report/staff/247238.html"
+  },
+  "characters": {
+    "elaina": {
+      "id": "elaina",
+      "name_zh": "伊蕾娜",
+      "name_ja": "イレイナ",
+      "witch_title_zh": "灰之魔女",
+      "witch_title_ja": "灰の魔女",
+      "height_cm": 150,
+      "birthday": "10-17",
+      "swatches": [
+        {
+          "token": "eye_iris_ruri",
+          "label": "琉璃紫靛瞳（主色）",
+          "hex": "#4D5193",
+          "region": "虹膜中部主体（严禁偏天蓝/青蓝）"
+        },
+        {
+          "token": "eye_pupil_upper",
+          "label": "琉璃瞳上缘深影",
+          "hex": "#353166",
+          "region": "上眼睑投射阴影与瞳孔核"
+        },
+        {
+          "token": "eye_highlight_lower",
+          "label": "琉璃瞳下缘反光",
+          "hex": "#9B92D8",
+          "region": "虹膜下弧清透紫蓝反光"
+        },
+        {
+          "token": "hair_ash_base",
+          "label": "灰白银长发（主色）",
+          "hex": "#EEF0F4",
+          "region": "及腰直发、头顶微弯呆毛与交错前发"
+        },
+        {
+          "token": "hair_ash_shadow",
+          "label": "冷紫灰发丝暗部",
+          "hex": "#C9C5D8",
+          "region": "耳后、后颈与发束穿插冷调暗面"
+        },
+        {
+          "token": "braid_ribbon_pink",
+          "label": "右肩细三股辫粉结",
+          "hex": "#F4AFBE",
+          "region": "角色右肩（观者左侧）细三股辫尾端蝴蝶结"
+        },
+        {
+          "token": "bundle_cuff_gold",
+          "label": "左肩束发金属环",
+          "hex": "#D4AF5A",
+          "region": "角色左肩（观者右侧）锁骨高度束发金环"
+        },
+        {
+          "token": "collar_bow_amber",
+          "label": "领口琥珀黄丝带结",
+          "hex": "#D29B4B",
+          "region": "无袖竖向荷叶褶白衬衣领口蝴蝶结"
+        },
+        {
+          "token": "blouse_ivory_white",
+          "label": "无袖荷叶褶白衬衣",
+          "hex": "#F8F7FA",
+          "region": "魔女袍内搭无袖立领荷叶褶衬衣（脱袍露臂）"
+        },
+        {
+          "token": "robe_pitch_dark",
+          "label": "魔女帽与敞怀黑袍",
+          "hex": "#231F27",
+          "region": "带三角缺口宽檐尖顶帽、敞怀宽袖袍与百褶短裙"
+        },
+        {
+          "token": "hat_lining_mauve",
+          "label": "帽檐暗粉紫内衬",
+          "hex": "#9B6B82",
+          "region": "宽檐魔女帽下侧内衬面"
+        },
+        {
+          "token": "robe_hem_rose",
+          "label": "袍底荷叶紫粉内摆",
+          "hex": "#C99BB0",
+          "region": "敞怀魔女袍下摆内侧多层荷叶边与短靴翻边"
+        },
+        {
+          "token": "robe_cuff_lavender",
+          "label": "宽袖浅紫灰菱纹边",
+          "hex": "#B8B2C8",
+          "region": "魔女袍宽大袖口滚边（配白色菱格细线）"
+        },
+        {
+          "token": "star_brooch_gold",
+          "label": "星型胸针与帽尖星章",
+          "hex": "#DFBE6F",
+          "region": "胸前六芒星半圆弧胸针与帽尖八芒星圆吊坠"
+        },
+        {
+          "token": "brooch_lapis_drop",
+          "label": "胸针三水滴蓝坠饰",
+          "hex": "#2D5DA1",
+          "region": "星型胸针下方三枚水滴形宝石坠"
+        }
+      ]
+    }
+  },
+  "world_uchio_style": {
+    "daylight_storybook": [
+      {
+        "token": "sky_cobalt_wash",
+        "label": "晴空钴蓝水彩渐变",
+        "hex": "#5B84B1"
+      },
+      {
+        "token": "cloud_parchment_warm",
+        "label": "暖羊皮纸云层高光",
+        "hex": "#F6F1E7"
+      },
+      {
+        "token": "stone_limestone_ochre",
+        "label": "中世纪石灰岩暖黄墙体",
+        "hex": "#DEC8A4"
+      },
+      {
+        "token": "roof_terracotta_muted",
+        "label": "低饱和赤陶红屋顶",
+        "hex": "#B56B56"
+      },
+      {
+        "token": "foliage_moss_olive",
+        "label": "山岳森林苔藓橄榄绿",
+        "hex": "#627A54"
+      }
+    ],
+    "twilight_nostalgic": [
+      {
+        "token": "dusk_violet_zenith",
+        "label": "薄暮紫罗兰天顶",
+        "hex": "#4A477A"
+      },
+      {
+        "token": "horizon_amber_glow",
+        "label": "地平线琥珀橘金余晖",
+        "hex": "#E39B5C"
+      },
+      {
+        "token": "mist_aerial_lavender",
+        "label": "山谷远景空气透视薄雾",
+        "hex": "#9A93B8"
+      },
+      {
+        "token": "lantern_warm_window",
+        "label": "街巷暖黄窗灯点缀",
+        "hex": "#F5C76B"
+      }
+    ]
+  }
+}

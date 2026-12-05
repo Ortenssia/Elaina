@@ -1,6 +1,7 @@
 //! Governed image generation with persisted World drawing artifacts.
 use crate::infra::loader::config::RuntimeConfig;
-use crate::infra::providers::image_generation::{generate, GeneratedImage};
+use crate::infra::loader::settei::{ElainaSetteiCompiler, SetteiRenderMode};
+use crate::infra::providers::image_generation::{generate_primary_with_references, GeneratedImage};
 use crate::interface::bus::EventBus;
 use crate::interface::{
     new_protocol_id, AppObject, Capability, CapabilityDescriptor, CapabilityInput, CapabilityKind,
@@ -30,6 +31,7 @@ impl ImageGenerationCapability {
                 name: "Generate Image".into(),
                 input_schema: json!({"type":"object","required":["prompt"],"properties":{
                     "prompt":{"type":"string","description":"A self-contained description of the requested image, without unrelated private conversation."},
+                    "wardrobe":{"type":"string","description":"Optional Elaina wardrobe key or outfit hint (e.g. 'travel_robed', 'indoor_hatless_sleeveless', or a desktop skin key like 'school_uniform')."},
                     "title":{"type":"string","description":"Short title for the drawing."}},"additionalProperties":false}),
                 output_schema: json!({"type":"object"}),
                 description: "Generate one image only when the user asks for a drawing or image. Uses the image model selected in 魔力回路. Returns a locally saved image and drawing record. Do not substitute a written drawing description or claim completion without success; do not retry automatically.".into(),
@@ -73,7 +75,19 @@ impl Capability for ImageGenerationCapability {
             } else {
                 title.trim()
             };
-            let image = generate(&config, prompt).await?;
+            let wardrobe = input.payload["wardrobe"].as_str();
+            let compiled = ElainaSetteiCompiler::try_load_default()?.map(|compiler| {
+                compiler.compile_elaina_scene(
+                    wardrobe,
+                    SetteiRenderMode::CharacterIllustration,
+                    prompt,
+                )
+            });
+            let (effective_prompt, references) = match compiled.as_ref() {
+                Some(spec) => (spec.compiled_prompt.as_str(), spec.references.as_slice()),
+                None => (prompt, &[][..]),
+            };
+            let image = generate_primary_with_references(&config, effective_prompt, references).await?;
             let mut payload = persist(
                 &crate::infra::loader::paths::get_elaina_world_dir(),
                 title,

@@ -560,105 +560,243 @@ where
     }
 }
 
+const CLICK_THROUGH_POLL_MS: u64 = 8;
+const CLICK_THROUGH_PREWAKE_MAX_PX: f64 = 28.0;
+const CLICK_THROUGH_IDLE_REFRESH_TICKS: u32 = 15;
+
+fn compute_prewake_point(
+    prev: Option<(f64, f64)>,
+    current: (f64, f64),
+    max_lead_px: f64,
+) -> Option<(f64, f64)> {
+    let prev = prev?;
+    let dx = current.0 - prev.0;
+    let dy = current.1 - prev.1;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if !dist.is_finite() || dist < 0.5 || max_lead_px <= 0.0 {
+        return None;
+    }
+    let projected = dist * 0.65;
+    let scale = if projected > max_lead_px {
+        max_lead_px / dist
+    } else {
+        0.65
+    };
+    Some((current.0 + dx * scale, current.1 + dy * scale))
+}
+
 #[cfg(target_os = "windows")]
 fn collect_system_stats_windows() -> String {
+    use std::collections::{HashMap, HashSet};
     use std::os::windows::process::CommandExt;
     use std::process::Command;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, GetSystemTimes, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
 
-    let script = r#"
-            $cpuCounter = Get-Counter '\Processor Information(_Total)\% Processor Utility' -ErrorAction SilentlyContinue;
-            if ($cpuCounter) {
-                $cpu = [Math]::Round($cpuCounter.CounterSamples[0].CookedValue);
-                if ($cpu -gt 100) { $cpu = 100 }
-            } else {
-                $cpu = (Get-CimInstance Win32_Processor).LoadPercentage;
-                if ($cpu -eq $null) { $cpu = 0 }
+    static PREV_CPU_TIMES: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+
+    #[inline]
+    fn filetime_to_u64(ft: FILETIME) -> u64 {
+        ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
+    }
+
+    fn sample_system_times() -> Option<(u64, u64, u64)> {
+        let mut idle = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut kernel = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut user = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        if ok == 0 {
+            None
+        } else {
+            Some((
+                filetime_to_u64(idle),
+                filetime_to_u64(kernel),
+                filetime_to_u64(user),
+            ))
+        }
+    }
+
+    fn compute_cpu_usage(prev: (u64, u64, u64), curr: (u64, u64, u64)) -> f64 {
+        let idle_delta = curr.0.saturating_sub(prev.0);
+        let kernel_delta = curr.1.saturating_sub(prev.1);
+        let user_delta = curr.2.saturating_sub(prev.2);
+        let total = kernel_delta.saturating_add(user_delta);
+        if total == 0 {
+            return 0.0;
+        }
+        let busy = total.saturating_sub(idle_delta);
+        ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+    }
+
+    // 1. CPU utilization via native Win32 GetSystemTimes delta.
+    let cpu = {
+        let mut guard = PREV_CPU_TIMES.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = match *guard {
+            Some(prev) => Some(prev),
+            None => {
+                let first = sample_system_times();
+                if first.is_some() {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
+                first
             }
-            $os = Get-CimInstance Win32_OperatingSystem;
-            $memTotal = $os.TotalVisibleMemorySize;
-            $memFree = $os.FreePhysicalMemory;
-            $memPercent = [Math]::Round((($memTotal - $memFree) / $memTotal) * 100);
-            $appMemBytes = (Get-Process -Name "elaina-tauri" -ErrorAction SilentlyContinue | Measure-Object -Property WorkingSet64 -Sum).Sum;
-            if ($appMemBytes -eq $null) { $appMemBytes = 0 }
-            $appMemMB = [Math]::Round($appMemBytes / 1MB);
-            
-            $cpuTemp = 0;
-            $thermal = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue;
-            if ($thermal) {
-                $first = $thermal | Select-Object -First 1;
-                $cpuTemp = $first.Temperature - 273;
-                if ($cpuTemp -lt 0 -or $cpuTemp -gt 150) { $cpuTemp = 0 }
+        };
+        let curr = sample_system_times();
+        match (prev, curr) {
+            (Some(p), Some(c)) => {
+                *guard = Some(c);
+                compute_cpu_usage(p, c)
             }
-            
-            $gpu = 0;
-            $gpuTemp = 0;
-            $gpuAdapters = @();
-            $videoControllers = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue);
-            if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
-                $gpuStats = nvidia-smi --query-gpu=utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>$null;
-                if ($gpuStats) {
-                    $parts = $gpuStats.Split(",");
-                    if ($parts.Length -eq 2) {
-                        $gpu = [int]($parts[0].Trim());
-                        $gpuTemp = [int]($parts[1].Trim());
+            (None, Some(c)) => {
+                *guard = Some(c);
+                0.0
+            }
+            _ => 0.0,
+        }
+    };
+
+    // 2. Physical memory utilization via GlobalMemoryStatusEx.
+    let mut mem_status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    mem_status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    let mem_percent = if unsafe { GlobalMemoryStatusEx(&mut mem_status) } != 0 {
+        f64::from(mem_status.dwMemoryLoad)
+    } else {
+        0.0
+    };
+
+    // 3. Process tree WorkingSetSize (includes WebView2 subprocesses).
+    let root_pid = unsafe { GetCurrentProcessId() };
+    let mut tree_pids: HashSet<u32> = HashSet::new();
+    tree_pids.insert(root_pid);
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot != -1isize as _ && !snapshot.is_null() {
+        let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+            loop {
+                children_map
+                    .entry(entry.th32ParentProcessID)
+                    .or_default()
+                    .push(entry.th32ProcessID);
+                if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe {
+            CloseHandle(snapshot);
+        }
+
+        let mut stack = vec![root_pid];
+        while let Some(pid) = stack.pop() {
+            if let Some(children) = children_map.get(&pid) {
+                for &child in children {
+                    if tree_pids.insert(child) {
+                        stack.push(child);
                     }
                 }
             }
-            foreach ($controller in $videoControllers) {
-                $name = [string]$controller.Name;
-                if ([string]::IsNullOrWhiteSpace($name)) { continue }
-                $kind = "unknown";
-                if ($name -match "Intel|Iris|UHD|Radeon\(TM\) Graphics|AMD Radeon Graphics") { $kind = "integrated" }
-                if ($name -match "NVIDIA|GeForce|RTX|GTX|Quadro|Radeon RX|Arc") { $kind = "dedicated" }
-                $util = 0;
-                $temp = 0;
-                if ($name -match "NVIDIA" -and $gpu -gt 0) {
-                    $util = $gpu;
-                    $temp = $gpuTemp;
-                }
-                $gpuAdapters += [PSCustomObject]@{
-                    name = $name;
-                    kind = $kind;
-                    utilization = $util;
-                    temperature = $temp;
-                };
-            }
-            if ($gpuAdapters.Count -eq 0 -and ($gpu -gt 0 -or $gpuTemp -gt 0)) {
-                $gpuAdapters += [PSCustomObject]@{
-                    name = "NVIDIA GPU";
-                    kind = "dedicated";
-                    utilization = $gpu;
-                    temperature = $gpuTemp;
-                };
-            }
-            $gpuJson = ($gpuAdapters | ConvertTo-Json -Compress);
-            if ([string]::IsNullOrWhiteSpace($gpuJson)) { $gpuJson = "[]" }
-            Write-Output "$cpu|$memPercent|$appMemMB|$cpuTemp|$gpu|$gpuTemp|$gpuJson"
-        "#;
+        }
+    }
 
-    let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-Command", script]);
-
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-
-    if let Ok(output) = cmd.output() {
-        if output.status.success() {
-            let out_str = String::from_utf8_lossy(&output.stdout);
-            let trimmed = out_str.trim().to_string();
-            if !trimmed.is_empty() {
-                return trimmed;
+    let mut total_ws_bytes: usize = 0;
+    for pid in tree_pids {
+        let handle = if pid == root_pid {
+            unsafe { GetCurrentProcess() }
+        } else {
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) }
+        };
+        if handle.is_null() {
+            continue;
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        if unsafe { K32GetProcessMemoryInfo(handle, &mut pmc, pmc.cb) } != 0 {
+            total_ws_bytes = total_ws_bytes.saturating_add(pmc.WorkingSetSize);
+        }
+        if pid != root_pid {
+            unsafe {
+                CloseHandle(handle);
             }
         }
     }
-    SYSTEM_STATS_FALLBACK.to_string()
+    let app_mem_mb = (total_ws_bytes as f64) / (1024.0 * 1024.0);
+
+    // 4. Optional NVIDIA telemetry via direct executable (no PowerShell spawn).
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let mut gpu_util: u32 = 0;
+    let mut gpu_temp: u32 = 0;
+    let mut gpu_adapters: Vec<serde_json::Value> = Vec::new();
+    if let Ok(output) = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,utilization.gpu,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+                if parts.len() >= 3 {
+                    let name = if parts[0].is_empty() {
+                        "NVIDIA GPU"
+                    } else {
+                        parts[0]
+                    };
+                    let util = parts[1].parse::<u32>().unwrap_or(0);
+                    let temp = parts[2].parse::<u32>().unwrap_or(0);
+                    if gpu_adapters.is_empty() {
+                        gpu_util = util;
+                        gpu_temp = temp;
+                    }
+                    gpu_adapters.push(serde_json::json!({
+                        "name": name,
+                        "kind": "dedicated",
+                        "utilization": util,
+                        "temperature": temp,
+                    }));
+                }
+            }
+        }
+    }
+
+    let gpu_json = serde_json::to_string(&gpu_adapters).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        "{:.1}|{:.1}|{:.0}|0|{}|{}|{}",
+        cpu, mem_percent, app_mem_mb, gpu_util, gpu_temp, gpu_json
+    )
 }
 
 #[cfg(test)]
 mod system_stats_collector_tests {
     use super::{
-        low_memory_discovery_state_ready, run_system_stats_collector,
-        SYSTEM_STATS_FALLBACK,
+        compute_prewake_point, low_memory_discovery_state_ready, run_system_stats_collector,
+        CLICK_THROUGH_POLL_MS, CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
     };
     use elaina_core::domain::life::time_awareness::TimePhase;
 
@@ -666,6 +804,39 @@ mod system_stats_collector_tests {
     async fn system_stats_collector_join_failure_uses_fallback() {
         let stats = run_system_stats_collector(|| panic!("collector failure")).await;
         assert_eq!(stats, SYSTEM_STATS_FALLBACK);
+    }
+
+    #[test]
+    fn prewake_point_ignores_stationary_and_clamps_fast_motion() {
+        assert_eq!(CLICK_THROUGH_POLL_MS, 8);
+        assert_eq!(compute_prewake_point(None, (100.0, 100.0), CLICK_THROUGH_PREWAKE_MAX_PX), None);
+        assert_eq!(
+            compute_prewake_point(Some((100.0, 100.0)), (100.2, 100.1), CLICK_THROUGH_PREWAKE_MAX_PX),
+            None
+        );
+        let projected =
+            compute_prewake_point(Some((100.0, 100.0)), (120.0, 100.0), CLICK_THROUGH_PREWAKE_MAX_PX)
+                .unwrap();
+        assert!((projected.0 - 133.0).abs() < 1e-6);
+        assert!((projected.1 - 100.0).abs() < 1e-6);
+
+        let clamped =
+            compute_prewake_point(Some((0.0, 0.0)), (100.0, 0.0), CLICK_THROUGH_PREWAKE_MAX_PX)
+                .unwrap();
+        assert!((clamped.0 - 128.0).abs() < 1e-6);
+        assert!((clamped.1 - 0.0).abs() < 1e-6);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_native_system_stats_returns_seven_fields_without_powershell() {
+        let stats = super::collect_system_stats_windows();
+        let parts: Vec<&str> = stats.split('|').collect();
+        assert_eq!(parts.len(), 7, "expected 7 pipe-separated fields, got: {stats}");
+        assert!(parts[0].parse::<f64>().is_ok(), "cpu field invalid: {stats}");
+        assert!(parts[1].parse::<f64>().is_ok(), "mem field invalid: {stats}");
+        assert!(parts[2].parse::<f64>().is_ok(), "app_mem field invalid: {stats}");
+        assert!(serde_json::from_str::<serde_json::Value>(parts[6]).is_ok());
     }
 }
 
@@ -861,87 +1032,199 @@ pub fn run() {
                             }
 
                             // Keep the Web control shell interactive while
-                            // transparent empty space remains click-through.
+                            // transparent empty space remains click-through (120Hz lock-free polling + pre-wake).
+                            #[cfg(target_os = "windows")]
+                            fn read_window_client_rect(
+                                window: &tauri::WebviewWindow,
+                            ) -> Option<((i32, i32), (u32, u32))> {
+                                #[repr(C)]
+                                struct RECT {
+                                    left: i32,
+                                    top: i32,
+                                    right: i32,
+                                    bottom: i32,
+                                }
+                                #[repr(C)]
+                                struct POINT {
+                                    x: i32,
+                                    y: i32,
+                                }
+                                #[link(name = "user32")]
+                                extern "system" {
+                                    fn GetClientRect(hwnd: isize, lp_rect: *mut RECT) -> i32;
+                                    fn ClientToScreen(hwnd: isize, lp_point: *mut POINT) -> i32;
+                                }
+                                let hwnd = window.hwnd().ok()?.0 as isize;
+                                let mut rect = RECT {
+                                    left: 0,
+                                    top: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                };
+                                let mut origin = POINT { x: 0, y: 0 };
+                                unsafe {
+                                    if GetClientRect(hwnd, &mut rect) == 0
+                                        || ClientToScreen(hwnd, &mut origin) == 0
+                                    {
+                                        return None;
+                                    }
+                                }
+                                let width = (rect.right - rect.left).max(0) as u32;
+                                let height = (rect.bottom - rect.top).max(0) as u32;
+                                Some(((origin.x, origin.y), (width, height)))
+                            }
+
+                            #[cfg(not(target_os = "windows"))]
+                            fn read_window_client_rect(
+                                window: &tauri::WebviewWindow,
+                            ) -> Option<((i32, i32), (u32, u32))> {
+                                let pos = window.inner_position().ok()?;
+                                let size = window.inner_size().ok()?;
+                                Some(((pos.x, pos.y), (size.width, size.height)))
+                            }
+
                             let app_handle_for_loop = app_handle.clone();
                             tauri::async_runtime::spawn(async move {
                                 let mut capture = pointer_capture::PointerCaptureLatch::default();
+                                let mut last_cursor_pos: Option<(i32, i32)> = None;
+                                let mut last_rel_point: Option<(f64, f64)> = None;
+                                let mut last_button_down: Option<bool> = None;
+                                let mut last_ignore: Option<bool> = None;
+                                let mut idle_ticks: u32 = 0;
+                                let mut cached_app_ctx: Option<Arc<AppContext>> = None;
+                                let mut cached_scale_factor: Option<f64> = None;
+
                                 loop {
                                     let Some(window) =
                                         app_handle_for_loop.get_webview_window("main")
                                     else {
+                                        last_cursor_pos = None;
+                                        last_rel_point = None;
+                                        last_ignore = None;
+                                        cached_scale_factor = None;
+                                        idle_ticks = 0;
                                         tokio::time::sleep(std::time::Duration::from_millis(250))
                                             .await;
                                         continue;
                                     };
-                                    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        CLICK_THROUGH_POLL_MS,
+                                    ))
+                                    .await;
 
-                                        let (cx, cy) =
-                                            match crate::commands::window::read_global_cursor_position()
-                                            {
-                                                Ok(pos) => pos,
-                                                Err(_) => continue,
-                                            };
-
-                                        if let Ok(mut s) = app_handle_for_loop
-                                            .state::<ManagedAppState>()
-                                            .lock()
+                                    let (cx, cy) =
+                                        match crate::commands::window::read_global_cursor_position()
                                         {
-                                            let current = Some((cx, cy));
-                                            if s.last_pointer_position != current {
-                                                s.last_pointer_position = current;
+                                            Ok(pos) => pos,
+                                            Err(_) => continue,
+                                        };
+                                    let primary_down = pointer_capture::primary_button_down();
+                                    let cursor_moved = last_cursor_pos != Some((cx, cy));
+                                    let button_changed = last_button_down != primary_down;
+
+                                    if !cursor_moved
+                                        && !button_changed
+                                        && idle_ticks < CLICK_THROUGH_IDLE_REFRESH_TICKS
+                                    {
+                                        idle_ticks += 1;
+                                        continue;
+                                    }
+                                    idle_ticks = 0;
+                                    last_cursor_pos = Some((cx, cy));
+                                    last_button_down = primary_down;
+
+                                    if cursor_moved || cached_app_ctx.is_none() || cached_scale_factor.is_none() {
+                                        if let Ok(mut s) =
+                                            app_handle_for_loop.state::<ManagedAppState>().lock()
+                                        {
+                                            if cursor_moved {
+                                                s.last_pointer_position = Some((cx, cy));
+                                            }
+                                            if cached_app_ctx.is_none() {
+                                                cached_app_ctx = s.app_context.clone();
+                                            }
+                                            if let Some(ratio) = s.webview_css_pixel_ratio {
+                                                cached_scale_factor = Some(ratio);
                                             }
                                         }
+                                    }
 
-                                        let pos = match window.inner_position() {
-                                            Ok(p) => p,
-                                            Err(_) => continue,
+                                    let ((client_x, client_y), (client_w, client_h)) =
+                                        match read_window_client_rect(&window) {
+                                            Some(rect) => rect,
+                                            None => continue,
                                         };
-                                        let size = match window.inner_size() {
-                                            Ok(s) => s,
-                                            Err(_) => continue,
-                                        };
-                                        let reported_scale = app_handle_for_loop.state::<ManagedAppState>()
-                                            .lock().ok().and_then(|s| s.webview_css_pixel_ratio);
-                                        let scale_factor = reported_scale.or_else(|| window.scale_factor().ok()).unwrap_or(1.0);
+                                    if cached_scale_factor.is_none() {
+                                        cached_scale_factor = window.scale_factor().ok();
+                                    }
+                                    let scale_factor = cached_scale_factor.unwrap_or(1.0);
 
-                                        let inside = cx >= pos.x
-                                            && cx <= pos.x + size.width as i32
-                                            && cy >= pos.y
-                                            && cy <= pos.y + size.height as i32;
-                                        let mut hit = false;
-                                        if inside {
-                                            let point = pointer_capture::css_pointer((cx, cy), (pos.x, pos.y), scale_factor);
-
-                                            let app_ctx = {
-                                                if let Ok(s) =
-                                                    app_handle_for_loop.state::<ManagedAppState>().lock()
-                                                {
-                                                    s.app_context.clone()
-                                                } else {
-                                                    None
+                                    let inside = client_w > 0
+                                        && client_h > 0
+                                        && cx >= client_x
+                                        && cx <= client_x + client_w as i32
+                                        && cy >= client_y
+                                        && cy <= client_y + client_h as i32;
+                                    let mut hit = false;
+                                    if inside {
+                                        let point = pointer_capture::css_pointer(
+                                            (cx, cy),
+                                            (client_x, client_y),
+                                            scale_factor,
+                                        );
+                                        let prewake_point = if primary_down != Some(true) {
+                                            compute_prewake_point(
+                                                last_rel_point,
+                                                (point.x, point.y),
+                                                CLICK_THROUGH_PREWAKE_MAX_PX,
+                                            )
+                                            .map(|(px, py)| {
+                                                elaina_core::interface::renderer::Point {
+                                                    x: px,
+                                                    y: py,
                                                 }
-                                            };
+                                            })
+                                        } else {
+                                            None
+                                        };
+                                        last_rel_point = Some((point.x, point.y));
 
-                                            if let Some(ctx) = app_ctx {
-                                                if let Ok(objects) = ctx.object_registry.list_objects() {
-                                                    for obj_meta in objects {
-                                                        if let Ok(Some(obj)) =
-                                                            ctx.object_registry.get_object(&obj_meta.id)
+                                        if let Some(ctx) = &cached_app_ctx {
+                                            if let Ok(objects) = ctx.object_registry.list_objects() {
+                                                for obj_meta in objects {
+                                                    if let Ok(Some(obj)) =
+                                                        ctx.object_registry.get_object(&obj_meta.id)
+                                                    {
+                                                        if let Some(hit_source) = obj.as_hit_test()
                                                         {
-                                                            if let Some(hit_source) = obj.as_hit_test() {
-                                                                if hit_source.hit_test(point).is_some() {
-                                                                    hit = true;
-                                                                    break;
-                                                                }
+                                                            if hit_source.hit_test(point).is_some()
+                                                                || prewake_point.is_some_and(|pw| {
+                                                                    hit_source
+                                                                        .hit_test(pw)
+                                                                        .is_some()
+                                                                })
+                                                            {
+                                                                hit = true;
+                                                                break;
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
-
                                         }
-                                        let interactive = capture.update(hit, pointer_capture::primary_button_down());
-                                        let _ = window.set_ignore_cursor_events(!interactive);
+                                    } else {
+                                        last_rel_point = None;
+                                    }
+                                    let interactive = capture.update(hit, primary_down);
+                                    let should_ignore = !interactive;
+                                    if last_ignore != Some(should_ignore) {
+                                        if window.set_ignore_cursor_events(should_ignore).is_ok() {
+                                            if last_ignore == Some(false) && should_ignore {
+                                                let _ = window.emit("companion-pointer-left", ());
+                                            }
+                                            last_ignore = Some(should_ignore);
+                                        }
+                                    }
                                 }
                             });
 
@@ -1015,6 +1298,7 @@ pub fn run() {
             get_my_label,
             commands::protocol::dispatch_app_command,
             commands::protocol::dispatch_mobile_command,
+            commands::protocol::prewarm_tts,
             commands::status::get_registered_objects,
             commands::status::get_registered_capabilities,
             commands::status::get_registered_providers,

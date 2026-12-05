@@ -23,7 +23,7 @@ use crate::{AppError, Result};
 const MAX_BEAT_BYTES: usize = 16 * 1024;
 const MAX_TEXT_CHARS: usize = 600;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionBeat {
     pub schema_id: String,
@@ -34,10 +34,29 @@ pub struct CompanionBeat {
     pub emotion: String,
     pub motion: String,
     pub pause_after_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assist_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prosody_anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
     pub final_beat: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct EarlySpeechBeat {
+    pub sequence: u64,
+    pub speech: String,
+    pub speech_language: String,
+    pub emotion: String,
+    pub assist_text: Option<String>,
+    pub prosody_anchor: Option<String>,
+    pub style_weight: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompanionStreamOutput {
     pub beats: Vec<CompanionBeat>,
     pub raw: String,
@@ -68,6 +87,7 @@ pub struct CompanionBeatStreamParser {
     raw: String,
     output: CompanionStreamOutput,
     next_sequence: u64,
+    early_emitted_sequence: u64,
     max_beats: usize,
     voice_language: String,
     terminal_seen: bool,
@@ -85,6 +105,7 @@ impl CompanionBeatStreamParser {
             raw: String::new(),
             output: CompanionStreamOutput::default(),
             next_sequence: 1,
+            early_emitted_sequence: 0,
             max_beats: max_beats.clamp(1, 6),
             voice_language: normalize_voice_language(voice_language)
                 .unwrap_or("ja")
@@ -190,6 +211,22 @@ impl CompanionBeatStreamParser {
             "pauseAfterMs",
             "finalBeat",
         ];
+        let allowed = [
+            "type",
+            "schemaId",
+            "sequence",
+            "spokenZh",
+            "speech",
+            "speechLanguage",
+            "emotion",
+            "motion",
+            "pauseAfterMs",
+            "assistText",
+            "prosodyAnchor",
+            "styleWeight",
+            "camera",
+            "finalBeat",
+        ];
         {
             let object = value
                 .as_object_mut()
@@ -209,7 +246,7 @@ impl CompanionBeatStreamParser {
                 );
                 object.insert("motion".into(), Value::String("none".into()));
             }
-            reject_unknown_fields(object.keys().map(String::as_str), &required)?;
+            reject_unknown_fields(object.keys().map(String::as_str), &allowed)?;
             require_fields(object, &required)?;
         }
         let mut beat: CompanionBeat = serde_json::from_value(value)?;
@@ -275,7 +312,22 @@ impl CompanionBeatStreamParser {
         }
         if !matches!(
             beat.emotion.as_str(),
-            "Normal" | "Happy" | "Teasing" | "Sulking" | "Angry" | "Proud"
+            "Normal"
+                | "Happy"
+                | "Teasing"
+                | "Sulking"
+                | "Angry"
+                | "Proud"
+                | "Smug"
+                | "Deadpan"
+                | "Annoyed"
+                | "Sad"
+                | "Embarrassed"
+                | "Curious"
+                | "Gentle"
+                | "Surprised"
+                | "Sigh"
+                | "Excited"
         ) || !valid_motion(&beat.motion)
             || beat.pause_after_ms > 1500
         {
@@ -283,11 +335,245 @@ impl CompanionBeatStreamParser {
                 "Companion beat contains an unsupported performance field".into(),
             ));
         }
+        if let Some(assist) = beat.assist_text.as_mut() {
+            let trimmed = assist.trim().to_string();
+            if trimmed.is_empty() {
+                beat.assist_text = None;
+            } else if trimmed.chars().count() > 120 {
+                return Err(AppError::Parse(
+                    "Companion assistText exceeded 120 characters".into(),
+                ));
+            } else {
+                *assist = trimmed;
+            }
+        }
+        if let Some(anchor) = beat.prosody_anchor.as_mut() {
+            let trimmed = anchor.trim().to_string();
+            if trimmed.is_empty() {
+                beat.prosody_anchor = None;
+            } else if trimmed.len() > 48
+                || !trimmed
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+            {
+                return Err(AppError::Parse(
+                    "Companion prosodyAnchor must be safe ASCII identifier".into(),
+                ));
+            } else {
+                *anchor = trimmed;
+            }
+        }
+        if let Some(weight) = beat.style_weight {
+            if !weight.is_finite() || !(0.0..=2.0).contains(&weight) {
+                return Err(AppError::Parse(
+                    "Companion styleWeight must be within 0.0..=2.0".into(),
+                ));
+            }
+        }
+        if let Some(camera) = beat.camera.as_mut() {
+            let trimmed = camera.trim().to_string();
+            if trimmed.is_empty() {
+                beat.camera = None;
+            } else if !matches!(
+                trimmed.as_str(),
+                "center" | "focus_speaker" | "close_up" | "wide" | "shake"
+            ) {
+                return Err(AppError::Parse(
+                    "Companion camera cue is not supported".into(),
+                ));
+            } else {
+                *camera = trimmed;
+            }
+        }
         if let Some(state) = &self.life_state {
             beat.motion = state.constrain_motion(&beat.motion, &mut self.motions_used).to_string();
         }
         Ok(())
     }
+
+    /// Incrementally scan an in-flight JSON object for a completed `"speech"` field
+    /// so speech-first beats can enter TTS synthesis before `"spokenZh"` finishes streaming.
+    pub fn poll_early_speech(&mut self) -> Option<EarlySpeechBeat> {
+        if self.terminal_seen || self.early_emitted_sequence >= self.next_sequence {
+            return None;
+        }
+        if self.next_sequence as usize > self.max_beats {
+            return None;
+        }
+        let trimmed = self.pending.trim_start();
+        if !trimmed.starts_with('{') {
+            return None;
+        }
+        let speech_raw = extract_completed_json_string(trimmed, "speech")?;
+        if let Some(lang) = extract_completed_json_string(trimmed, "speechLanguage") {
+            let normalized = normalize_voice_language(&lang)?;
+            if normalized != self.voice_language {
+                return None;
+            }
+        }
+        let VoiceTextValidationResult::Ready(cleaned_speech) =
+            validate_voice_text(&speech_raw, &self.voice_language)
+        else {
+            return None;
+        };
+        let emotion = extract_completed_json_string(trimmed, "emotion")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "Normal".to_string());
+        let assist_text = extract_completed_json_string(trimmed, "assistText")
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty() && value.chars().count() <= 120);
+        let prosody_anchor = extract_completed_json_string(trimmed, "prosodyAnchor")
+            .map(|value| value.trim().to_string())
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 48
+                    && value
+                        .chars()
+                        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
+            });
+        let style_weight = extract_completed_json_number(trimmed, "styleWeight")
+            .filter(|value| value.is_finite() && (0.0..=2.0).contains(value));
+
+        self.early_emitted_sequence = self.next_sequence;
+        Some(EarlySpeechBeat {
+            sequence: self.next_sequence,
+            speech: cleaned_speech,
+            speech_language: self.voice_language.clone(),
+            emotion,
+            assist_text,
+            prosody_anchor,
+            style_weight,
+        })
+    }
+}
+
+fn find_top_level_json_field_value_start(json_prefix: &str, key: &str) -> Option<usize> {
+    let bytes = json_prefix.as_bytes();
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        let ch = bytes[index];
+        if ch.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        if ch == b'{' {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if ch == b'}' {
+            depth = depth.saturating_sub(1);
+            index += 1;
+            continue;
+        }
+        if ch == b'"' {
+            let Some((parsed, end)) = parse_json_string_literal(&json_prefix[index..]) else {
+                return None;
+            };
+            let after_key = index + end;
+            let mut cursor = after_key;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if depth == 1 && cursor < bytes.len() && bytes[cursor] == b':' {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                    cursor += 1;
+                }
+                if parsed == key {
+                    return Some(cursor);
+                }
+                // Skip the value of this non-matching key cleanly.
+                index = skip_json_value_prefix(json_prefix, cursor)?;
+                continue;
+            }
+            index = after_key;
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
+fn parse_json_string_literal(slice: &str) -> Option<(String, usize)> {
+    if !slice.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (offset, ch) in slice[1..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            let literal = &slice[..1 + offset + 1];
+            let decoded: String = serde_json::from_str(literal).ok()?;
+            return Some((decoded, 1 + offset + 1));
+        }
+    }
+    None
+}
+
+fn skip_json_value_prefix(json_prefix: &str, start: usize) -> Option<usize> {
+    let rest = &json_prefix[start..];
+    let first = rest.as_bytes().first().copied()?;
+    if first == b'"' {
+        let (_, len) = parse_json_string_literal(rest)?;
+        return Some(start + len);
+    }
+    if first == b'{' || first == b'[' {
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (offset, ch) in rest.char_indices() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_string = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(start + offset + ch.len_utf8());
+                    }
+                }
+                _ => {}
+            }
+        }
+        return None;
+    }
+    for (offset, ch) in rest.char_indices() {
+        if matches!(ch, ',' | '}' | ']') {
+            return Some(start + offset);
+        }
+    }
+    None
+}
+
+fn extract_completed_json_string(json_prefix: &str, key: &str) -> Option<String> {
+    let start = find_top_level_json_field_value_start(json_prefix, key)?;
+    let (decoded, _) = parse_json_string_literal(&json_prefix[start..])?;
+    Some(decoded)
+}
+
+fn extract_completed_json_number(json_prefix: &str, key: &str) -> Option<f32> {
+    let start = find_top_level_json_field_value_start(json_prefix, key)?;
+    let rest = &json_prefix[start..];
+    let end = rest.find(|ch: char| matches!(ch, ',' | '}' | ' ' | '\t' | '\r' | '\n'))?;
+    rest[..end].parse::<f32>().ok()
 }
 
 #[cfg(test)]
@@ -471,6 +757,69 @@ mod tests {
             1
         );
         assert_eq!(complete.finish().unwrap().beats.len(), 1);
+    }
+
+    #[test]
+    fn poll_early_speech_dispatches_before_spoken_zh_completes_and_handles_escapes() {
+        let mut parser = CompanionBeatStreamParser::new(3, "ja");
+        let chunk1 = r#"{"type":"companion_beat","schemaId":"elaina.companion-beat.v1","sequence":1,"emotion":"Smug","motion":"action_puff_proud","assistText":"得意げに","prosodyAnchor":"smug_tease","styleWeight":0.85,"speechLanguage":"ja","speech":"ふふん、\"天才魔女\"の私に"#;
+        assert!(parser.push(chunk1).unwrap().is_empty());
+        assert!(parser.poll_early_speech().is_none());
+
+        let chunk2 = r#"お任せあれ！","spokenZh":"哼哼，交给我吧"#;
+        assert!(parser.push(chunk2).unwrap().is_empty());
+        let early = parser.poll_early_speech().expect("speech closed before spokenZh");
+        assert_eq!(early.sequence, 1);
+        assert_eq!(early.emotion, "Smug");
+        assert_eq!(early.assist_text.as_deref(), Some("得意げに"));
+        assert_eq!(early.prosody_anchor.as_deref(), Some("smug_tease"));
+        assert_eq!(early.style_weight, Some(0.85));
+        assert!(early.speech.contains("天才魔女"));
+        assert!(parser.poll_early_speech().is_none(), "must not emit duplicate early speech");
+
+        let chunk3 = r#"。","camera":"close_up","pauseAfterMs":0,"finalBeat":true}"#;
+        let beats = parser.push(chunk3).unwrap();
+        assert_eq!(beats.len(), 1);
+        assert_eq!(beats[0].camera.as_deref(), Some("close_up"));
+        assert_eq!(beats[0].emotion, "Smug");
+        assert!(parser.finish().is_ok());
+    }
+
+    #[test]
+    fn optional_prosody_fields_validate_bounds_and_reject_unknown_keys() {
+        let mut bad_weight = CompanionBeatStreamParser::new(1, "ja");
+        let raw_bad_weight = serde_json::json!({
+            "type": "companion_beat",
+            "schemaId": COMPANION_BEAT_SCHEMA_ID,
+            "sequence": 1,
+            "spokenZh": "测试。",
+            "speech": "テストです。",
+            "speechLanguage": "ja",
+            "emotion": "Deadpan",
+            "motion": "none",
+            "styleWeight": 4.5,
+            "pauseAfterMs": 0,
+            "finalBeat": true
+        })
+        .to_string();
+        assert!(bad_weight.push(&raw_bad_weight).is_err());
+
+        let mut bad_unknown = CompanionBeatStreamParser::new(1, "ja");
+        let raw_unknown = serde_json::json!({
+            "type": "companion_beat",
+            "schemaId": COMPANION_BEAT_SCHEMA_ID,
+            "sequence": 1,
+            "spokenZh": "测试。",
+            "speech": "テストです。",
+            "speechLanguage": "ja",
+            "emotion": "Deadpan",
+            "motion": "none",
+            "unexpectedKey": true,
+            "pauseAfterMs": 0,
+            "finalBeat": true
+        })
+        .to_string();
+        assert!(bad_unknown.push(&raw_unknown).is_err());
     }
 
 }

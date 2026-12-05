@@ -1,30 +1,34 @@
-/* Elaina Grimoire Chronicle — Centered Spacious Open-Book Spread
-   100% Opaque Light Ash-Silver Paper + Ruri-iro + 4-Tier SIL OFL Fantasy Typography. */
+/* Elaina Grimoire Chronicle — Wandering Witch Open-Book Parchment Spread
+   65% Linen Parchment + 20% Walnut Ink + 10% Brooch Gold & Mauve + 5% Crimson Wax & Ruri-iro. */
 
 .lumos-handbook {
-  --lh-ink: #172033;
-  --lh-ink-soft: #33415a;
-  --lh-muted: #5a6982;
-  --lh-faint: #7d8ba3;
-  --lh-ruri: #3b6cc4;
-  --lh-ruri-deep: #244b94;
-  --lh-ruri-soft: #e7effc;
-  --lh-bg: #f3f6fb;
-  --lh-spine: #e8eef7;
-  --lh-paper: #ffffff;
-  --lh-line: #d4deee;
-  --lh-line-strong: #b8c9e4;
+  --lh-ink: #261f1d;
+  --lh-ink-soft: #4a3f3a;
+  --lh-muted: #665b56;
+  --lh-faint: #8e8178;
+  --lh-gold: #c4a265;
+  --lh-gold-bright: #dfc086;
+  --lh-mauve: #8e526b;
+  --lh-crimson: #9e3b49;
+  --lh-ruri: #3b66b8;
+  --lh-ruri-deep: #294c8e;
+  --lh-ruri-soft: #e9eff9;
+  --lh-bg: #f5f0e8;
+  --lh-spine: #ece4d6;
+  --lh-paper: #faf7f2;
+  --lh-line: rgba(196, 162, 101, 0.36);
+  --lh-line-strong: rgba(196, 162, 101, 0.62);
   position: fixed;
   z-index: 1200;
   box-sizing: border-box;
   color: var(--lh-ink);
   background: var(--lh-bg);
-  border: 1px solid #bdcfe8;
-  border-radius: 22px;
+  border: 3px solid #4a3830;
+  border-radius: 16px;
   box-shadow:
-    0 28px 80px rgba(14, 24, 46, 0.34),
-    0 6px 18px rgba(14, 24, 46, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    0 30px 80px rgba(10, 8, 14, 0.60),
+    0 0 0 1px rgba(196, 162, 101, 0.45),
+    inset 0 0 42px rgba(138, 112, 76, 0.14);
   font: 13.5px/1.72 var(--font-sans);
   overflow: hidden;
   text-align: left;
@@ -34,7 +38,7 @@
 
 .lumos-handbook.is-dragging {
   user-select: none;
-  box-shadow: 0 32px 88px rgba(14, 24, 46, 0.42), 0 0 0 2px rgba(59, 108, 196, 0.40);
+  box-shadow: 0 32px 88px rgba(24, 18, 28, 0.48), 0 0 0 2px rgba(196, 162, 101, 0.55);
 }
 .lumos-handbook * { box-sizing: border-box; }
 .lumos-handbook button,
@@ -50,9 +54,9 @@
   transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .lumos-handbook button:hover {
-  background: var(--lh-ruri-soft);
+  background: rgba(196, 162, 101, 0.14);
   border-color: var(--lh-line-strong);
-  color: var(--lh-ruri-deep);
+  color: var(--lh-ink);
 }
 .lumos-handbook button:disabled { opacity: 0.45; cursor: default; }
 .lumos-handbook :focus-visible { outline: 2px solid var(--lh-ruri); outline-offset: 2px; }
@@ -77,16 +81,17 @@
   min-height: 0;
 }
 
-/* ===== LEFT SPINE ===== */
+/* ===== LEFT SPINE & TRAVELER'S TRUNK ===== */
 .lh-spine {
-  width: 222px;
+  width: 228px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 22px 14px 16px;
-  background: linear-gradient(180deg, #ecf1f9 0%, var(--lh-spine) 65%, #e1e8f4 100%);
+  background: linear-gradient(180deg, #f0e8da 0%, var(--lh-spine) 65%, #e4dac9 100%);
   border-right: 1px solid var(--lh-line);
+  box-shadow: inset -10px 0 18px -12px rgba(38, 31, 29, 0.14);
 }
 
 .lh-spine-head {
@@ -101,7 +106,7 @@
   font-family: var(--font-grimoire);
   font-size: 9px;
   letter-spacing: 0.24em;
-  color: var(--lh-ruri);
+  color: var(--lh-gold);
   text-transform: uppercase;
 }
 
@@ -117,17 +122,17 @@
 .lh-spine-head h1 span {
   font-size: 12px;
   margin-left: 6px;
-  color: var(--lh-ruri);
+  color: var(--lh-gold);
   vertical-align: middle;
 }
 
 /* Bond crest inside spine */
 .lh-bond-card {
   background: var(--lh-paper);
-  border: 1px solid #c6d6ee;
+  border: 1px solid var(--lh-line);
   border-radius: 14px;
   padding: 12px 13px;
-  box-shadow: 0 3px 10px rgba(24, 46, 86, 0.06);
+  box-shadow: 0 3px 10px rgba(38, 31, 29, 0.06);
 }
 .lh-bond-top {
   display: flex;
@@ -138,15 +143,15 @@
 }
 .lh-bond-top em {
   font-style: normal;
-  color: var(--lh-ruri-deep);
-  font-weight: 500;
+  color: var(--lh-mauve);
+  font-weight: 600;
 }
 .lh-bond-score {
   margin: 4px 0 7px;
   font-family: var(--font-grimoire);
   font-size: 24px;
   line-height: 1.1;
-  color: var(--lh-ruri-deep);
+  color: var(--lh-ink);
   font-variant-numeric: tabular-nums;
 }
 
@@ -170,22 +175,22 @@
   text-align: left;
 }
 .lh-nav button:hover {
-  background: rgba(255, 255, 255, 0.65);
+  background: rgba(250, 247, 242, 0.72);
   color: var(--lh-ink);
   border-color: transparent;
 }
 .lh-nav button[aria-current=page] {
   background: var(--lh-paper);
-  border-color: #c5d5ee;
-  color: var(--lh-ruri-deep);
-  box-shadow: inset 3px 0 0 var(--lh-ruri), 0 3px 10px rgba(24, 46, 86, 0.07);
+  border-color: var(--lh-line-strong);
+  color: var(--lh-ink);
+  box-shadow: inset 3px 0 0 var(--lh-gold), 0 3px 10px rgba(38, 31, 29, 0.07);
 }
 .lh-nav-numeral {
   width: 18px;
   text-align: center;
   font-family: var(--font-grimoire);
   font-size: 10px;
-  color: var(--lh-ruri);
+  color: var(--lh-gold);
 }
 .lh-nav-label {
   font-family: var(--font-display);
@@ -206,8 +211,8 @@
   border-radius: 999px;
   display: grid;
   place-items: center;
-  background: var(--lh-ruri);
-  color: #ffffff;
+  background: var(--lh-crimson);
+  color: #faf7f2;
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -215,9 +220,37 @@
 .lh-spine-foot {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding-top: 10px;
   border-top: 1px solid var(--lh-line);
+}
+.lh-trunk-seal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  font-size: 11.5px;
+  padding: 6px 10px !important;
+  border-radius: 10px !important;
+  background: rgba(250, 247, 242, 0.85) !important;
+}
+.lh-trunk-seal.is-active {
+  background: rgba(158, 59, 73, 0.12) !important;
+  border-color: rgba(158, 59, 73, 0.42) !important;
+  color: var(--lh-crimson) !important;
+}
+.lh-trunk-settings {
+  width: 100%;
+  font-size: 12px;
+  padding: 6px 10px !important;
+  background: #231f27 !important;
+  border-color: rgba(196, 162, 101, 0.55) !important;
+  color: #dfc086 !important;
+}
+.lh-trunk-settings:hover {
+  background: #312b36 !important;
+  color: #faf7f2 !important;
 }
 .lh-auto-pill {
   display: flex;
@@ -225,16 +258,16 @@
   gap: 7px;
   padding: 6px 9px;
   border-radius: 10px;
-  background: rgba(59, 108, 196, 0.09);
-  color: var(--lh-ruri-deep);
+  background: rgba(196, 162, 101, 0.14);
+  color: var(--lh-ink-soft);
   font-size: 11.5px;
 }
 .lh-auto-dot {
   width: 6.5px;
   height: 6.5px;
   border-radius: 50%;
-  background: #2f8c66;
-  box-shadow: 0 0 0 2px rgba(47, 140, 102, 0.22);
+  background: #3d7557;
+  box-shadow: 0 0 0 2px rgba(61, 117, 87, 0.22);
   flex: none;
 }
 .lh-sync-btn {
@@ -250,7 +283,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: linear-gradient(165deg, #f8fafd 0%, var(--lh-bg) 100%);
+  background: linear-gradient(165deg, #faf7f2 0%, var(--lh-bg) 100%);
 }
 
 .lh-page-head {
@@ -260,7 +293,7 @@
   gap: 14px;
   padding: 20px 28px 14px;
   border-bottom: 1px solid var(--lh-line);
-  background: #fafcff;
+  background: #faf7f2;
   cursor: grab;
   touch-action: none;
 }
@@ -294,7 +327,7 @@
   overflow-y: auto;
   padding: 22px 28px 28px;
   scrollbar-width: thin;
-  scrollbar-color: rgba(59, 108, 196, 0.28) transparent;
+  scrollbar-color: rgba(196, 162, 101, 0.36) transparent;
 }
 
 .lh-section-stack {
@@ -384,7 +417,7 @@
   gap: 8px;
   margin-top: auto;
   padding-top: 8px;
-  border-top: 1px solid #edf2fa;
+  border-top: 1px solid rgba(196, 162, 101, 0.22);
 }
 
 .lh-badge {
@@ -392,16 +425,16 @@
   align-items: center;
   padding: 2px 9px;
   border-radius: 999px;
-  background: var(--lh-ruri-soft);
-  color: var(--lh-ruri-deep);
+  background: rgba(142, 82, 107, 0.12);
+  color: #703d53;
   font-size: 11px;
   font-weight: 500;
 }
 .lh-qty {
   font-family: var(--font-grimoire);
   font-size: 13px;
-  color: var(--lh-ruri-deep);
-  background: #eff4fd;
+  color: var(--lh-ink);
+  background: rgba(196, 162, 101, 0.18);
   padding: 2px 8px;
   border-radius: 8px;
 }
@@ -417,62 +450,71 @@
 .lh-ghost-btn {
   font-size: 11.5px;
   padding: 3px 9px !important;
-  color: var(--lh-ruri-deep) !important;
+  color: var(--lh-ink-soft) !important;
 }
 .lumos-handbook .lh-primary {
-  background: linear-gradient(180deg, #4a7cd3 0%, #3563b8 100%);
-  color: #ffffff;
-  border-color: #2f59a8;
+  background: linear-gradient(180deg, #332c39 0%, #231f27 100%);
+  color: #dfc086;
+  border-color: rgba(196, 162, 101, 0.65);
   font-weight: 500;
 }
 .lumos-handbook .lh-primary:hover {
-  background: linear-gradient(180deg, #3f72cb 0%, #2a55a6 100%);
-  color: #ffffff;
+  background: linear-gradient(180deg, #3e3645 0%, #2b2630 100%);
+  color: #faf7f2;
 }
 .lh-pill-btn {
   font-size: 12px;
   padding: 5px 12px !important;
   border-radius: 999px !important;
-  color: var(--lh-ruri-deep) !important;
+  color: var(--lh-crimson) !important;
 }
 
 .lh-meter {
   display: block;
   height: 5px;
   border-radius: 999px;
-  background: #dfe8f6;
+  background: rgba(196, 162, 101, 0.22);
   overflow: hidden;
 }
 .lh-meter > span {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #5d8ee0, #2c5bb0);
+  background: linear-gradient(90deg, #c4a265, #9e3b49);
 }
 
 /* ===== CHAPTER I HERO ===== */
 .lh-hero {
   border-radius: 18px;
   padding: 20px 22px 18px;
-  border: 1px solid #c4d5ee;
-  background: linear-gradient(145deg, #ffffff 0%, #ebf2fc 58%, #dde8f9 100%);
-  box-shadow: 0 6px 20px rgba(28, 52, 96, 0.06), inset 0 1px 0 #ffffff;
+  border: 1px solid rgba(196, 162, 101, 0.48);
+  background: linear-gradient(145deg, #faf7f2 0%, #f4ede0 58%, #ebe0ce 100%);
+  box-shadow: 0 6px 20px rgba(38, 31, 29, 0.06), inset 0 1px 0 #ffffff;
 }
 .lh-hero[data-phase=Night] {
-  background: linear-gradient(145deg, #f4f7fc 0%, #e3ebf9 58%, #d4e0f4 100%);
+  background: linear-gradient(145deg, #2b2530 0%, #231f27 65%, #1a161e 100%);
+  border-color: rgba(196, 162, 101, 0.42);
+  color: #f5f0e8;
 }
+.lh-hero[data-phase=Night] .lh-epigraph,
+.lh-hero[data-phase=Night] .lh-hero-metrics strong { color: #f5f0e8; }
+.lh-hero[data-phase=Night] .lh-hero-metrics small,
+.lh-hero[data-phase=Night] .lh-time-zh { color: #c8c4ce; }
+.lh-hero[data-phase=Night] .lh-hero-top,
+.lh-hero[data-phase=Night] .lh-time-latin,
+.lh-hero[data-phase=Night] .lh-energy-row span { color: #dfc086; }
 .lh-hero-top {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 12px;
-  color: var(--lh-ruri-deep);
+  color: var(--lh-ink-soft);
 }
 .lh-time-latin {
   font-family: var(--font-grimoire);
   font-size: 10.5px;
   letter-spacing: 0.22em;
-  color: var(--lh-ruri);
+  color: var(--lh-gold);
 }
 .lh-epigraph {
   margin: 10px 0 16px;
@@ -486,7 +528,7 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   padding-top: 14px;
-  border-top: 1px solid rgba(59, 108, 196, 0.16);
+  border-top: 1px solid rgba(196, 162, 101, 0.26);
 }
 .lh-hero-metrics small { display: block; font-size: 11px; color: var(--lh-muted); margin-bottom: 3px; }
 .lh-hero-metrics strong { font-family: var(--font-display); font-size: 16.5px; color: var(--lh-ink); }
@@ -499,7 +541,7 @@
 .lh-energy-row span {
   font-family: var(--font-grimoire);
   font-size: 11px;
-  color: var(--lh-ruri-deep);
+  color: var(--lh-mauve);
 }
 
 .lh-reflection {
@@ -507,14 +549,14 @@
   padding: 14px 18px;
   background: var(--lh-paper);
   border: 1px solid var(--lh-line);
-  border-left: 3px solid var(--lh-ruri);
+  border-left: 3px solid var(--lh-gold);
   border-radius: 0 14px 14px 0;
 }
 .lh-reflection-tag {
   display: block;
   font-family: var(--font-display);
   font-size: 12px;
-  color: var(--lh-ruri);
+  color: var(--lh-gold);
   margin-bottom: 4px;
 }
 .lh-reflection p {
@@ -570,9 +612,9 @@
   color: var(--lh-muted) !important;
 }
 .lh-chip.is-active {
-  background: var(--lh-ruri) !important;
-  border-color: var(--lh-ruri-deep) !important;
-  color: #ffffff !important;
+  background: #231f27 !important;
+  border-color: var(--lh-gold) !important;
+  color: #dfc086 !important;
 }
 
 /* ===== CHAPTER IV STORIES ===== */
@@ -587,8 +629,8 @@
   display: inline-block;
   padding: 3px 10px;
   border-radius: 999px;
-  background: var(--lh-ruri-soft);
-  color: var(--lh-ruri-deep);
+  background: rgba(196, 162, 101, 0.18);
+  color: var(--lh-ink);
   font-size: 12px;
 }
 
@@ -617,10 +659,10 @@
   background: var(--lh-paper);
 }
 .lh-story-list button.is-selected {
-  border-color: var(--lh-ruri);
-  background: var(--lh-ruri-soft);
+  border-color: var(--lh-gold);
+  background: rgba(196, 162, 101, 0.14);
 }
-.lh-story-list small { color: var(--lh-ruri); font-size: 10.5px; }
+.lh-story-list small { color: var(--lh-mauve); font-size: 10.5px; }
 .lh-story-list strong {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -638,8 +680,8 @@
   border-radius: 50%;
   display: grid;
   place-items: center;
-  color: #ffffff;
-  background: var(--lh-ruri);
+  color: #faf7f2;
+  background: var(--lh-crimson);
 }
 .lh-seal .lh-glyph { width: 10px; height: 10px; fill: currentColor; stroke: none; }
 
@@ -660,13 +702,13 @@
 .lh-prose { margin: 0 0 14px; white-space: pre-wrap; line-height: 1.9; font-size: 14px; color: var(--lh-ink); }
 .lh-beats { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 10px; }
 .lh-beats li { display: grid; grid-template-columns: 48px 1fr; gap: 10px; align-items: baseline; }
-.lh-beats span { font-family: var(--font-display); color: var(--lh-ruri); font-size: 12.5px; }
+.lh-beats span { font-family: var(--font-display); color: var(--lh-mauve); font-size: 12.5px; }
 .lh-beats p { margin: 0; line-height: 1.85; font-size: 13.5px; }
 .lh-lingering {
   margin: 16px 0 16px;
   padding: 13px 16px;
-  border-left: 3px solid var(--lh-ruri);
-  background: #f2f6fd;
+  border-left: 3px solid var(--lh-gold);
+  background: rgba(196, 162, 101, 0.12);
   border-radius: 0 12px 12px 0;
   font-family: var(--font-calligraphy);
   font-size: 17px;

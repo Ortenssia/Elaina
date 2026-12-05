@@ -6,7 +6,19 @@ pub(super) fn style_bert_language_for_chunk(_chunk: &str) -> &'static str {
 
 pub(super) fn style_from_mood(mood: &str) -> &'static str {
     let mood = mood.to_lowercase();
-    if mood.contains("happy") || mood.contains("teasing") {
+    if mood.contains("teasing") {
+        "Teasing"
+    } else if mood.contains("smug") {
+        "Smug"
+    } else if mood.contains("deadpan") || mood.contains("jitome") {
+        "Deadpan"
+    } else if mood.contains("sigh") || mood.contains("tired") {
+        "Sigh"
+    } else if mood.contains("embarrassed") || mood.contains("flustered") {
+        "Embarrassed"
+    } else if mood.contains("curious") || mood.contains("excited") {
+        "Curious"
+    } else if mood.contains("happy") {
         "Happy"
     } else if mood.contains("angry") {
         "Angry"
@@ -20,7 +32,7 @@ pub(super) fn style_from_mood(mood: &str) -> &'static str {
         "Surprised"
     } else if mood.contains("gentle") {
         "Gentle"
-    } else if mood.contains("proud") || mood.contains("smug") {
+    } else if mood.contains("proud") {
         "Proud"
     } else {
         "Neutral"
@@ -29,11 +41,15 @@ pub(super) fn style_from_mood(mood: &str) -> &'static str {
 
 pub(super) fn speed_from_mood(mood: &str) -> &'static str {
     let mood = mood.to_lowercase();
-    if mood.contains("sad") || mood.contains("sulking") {
+    if mood.contains("sad") || mood.contains("sulking") || mood.contains("sigh") || mood.contains("tired") {
         "0.90"
     } else if mood.contains("angry") || mood.contains("surprised") {
         "1.08"
-    } else if mood.contains("happy") || mood.contains("teasing") {
+    } else if mood.contains("deadpan") || mood.contains("jitome") {
+        "1.06"
+    } else if mood.contains("embarrassed") || mood.contains("curious") || mood.contains("excited") {
+        "1.04"
+    } else if mood.contains("happy") || mood.contains("teasing") || mood.contains("smug") {
         "1.02"
     } else {
         "1.0"

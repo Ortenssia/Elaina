@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { classifyMouthVowel, type MouthSignal, type MouthVowel } from "../../Service/mouthSignal";
+import type { EyeVariantKey, ManpuKind, StageCameraCue } from "./MascotDrawing";
 
 export type AmbientPosture =
   | "idle_calm"
@@ -24,43 +25,49 @@ const NORMAL_POSE: ExpressionPose = {
   eyeLeftOpen: 1, eyeRightOpen: 1,
 };
 
-// Bounded expressive eyebrow & eye adjustments so authored illustration proportions stay clean.
+// Expressive eyebrow & eye adjustments calibrated for readable Galgame silhouettes.
 const EXPRESSIONS: Record<string, Partial<ExpressionPose>> = {
-  Happy: { browLeftY: -0.015, browRightY: -0.015, eyeLeftOpen: 0.94, eyeRightOpen: 0.94 },
-  Gentle: { browLeftY: -0.010, browRightY: -0.010, eyeLeftOpen: 0.94, eyeRightOpen: 0.94 },
-  Proud: { browLeftY: -0.015, browRightY: -0.004, browLeftTilt: -0.055, eyeLeftOpen: 0.94 },
-  Smug: { browLeftY: -0.016, browRightY: 0.004, browLeftTilt: -0.068, eyeLeftOpen: 0.90 },
-  Teasing: { browLeftY: -0.017, browRightY: 0.004, browLeftTilt: -0.072, eyeLeftOpen: 0.88 },
-  Angry: { browLeftY: 0.011, browRightY: 0.011, browLeftTilt: 0.105, browRightTilt: -0.105, eyeLeftOpen: 0.92, eyeRightOpen: 0.92 },
-  Annoyed: { browLeftY: 0.009, browRightY: 0.009, browLeftTilt: 0.065, browRightTilt: -0.065, eyeLeftOpen: 0.90, eyeRightOpen: 0.90 },
-  Sad: { browLeftY: -0.010, browRightY: -0.010, browLeftTilt: -0.085, browRightTilt: 0.085, eyeLeftOpen: 0.91, eyeRightOpen: 0.91 },
-  Depressed: { browLeftY: 0.008, browRightY: 0.008, eyeLeftOpen: 0.85, eyeRightOpen: 0.85 },
-  Sulking: { browLeftY: 0.008, browRightY: 0.008, eyeLeftOpen: 0.89, eyeRightOpen: 0.89 },
-  Surprised: { browLeftY: -0.026, browRightY: -0.026, eyeLeftOpen: 1.04, eyeRightOpen: 1.04 },
-  Embarrassed: { browLeftY: -0.006, browRightY: -0.006, eyeLeftOpen: 0.92, eyeRightOpen: 0.92 },
-  Confused: { browLeftY: -0.018, browRightY: 0.005, browLeftTilt: -0.065, eyeLeftOpen: 0.97, eyeRightOpen: 0.91 },
-  Curious: { browLeftY: -0.018, browRightY: -0.012, eyeLeftOpen: 1.03, eyeRightOpen: 1.03 },
-  Tired: { browLeftY: 0.009, browRightY: 0.009, eyeLeftOpen: 0.84, eyeRightOpen: 0.84 },
+  Happy: { browLeftY: -0.022, browRightY: -0.022, eyeLeftOpen: 0.94, eyeRightOpen: 0.94 },
+  Gentle: { browLeftY: -0.014, browRightY: -0.014, eyeLeftOpen: 0.92, eyeRightOpen: 0.92 },
+  Proud: { browLeftY: -0.024, browRightY: -0.006, browLeftTilt: -0.095, eyeLeftOpen: 0.90 },
+  Smug: { browLeftY: -0.028, browRightY: 0.008, browLeftTilt: -0.115, eyeLeftOpen: 0.82, eyeRightOpen: 0.86 },
+  Teasing: { browLeftY: -0.026, browRightY: 0.006, browLeftTilt: -0.105, eyeLeftOpen: 0.84 },
+  Deadpan: { browLeftY: 0.010, browRightY: 0.010, browLeftTilt: 0.032, browRightTilt: -0.032, eyeLeftOpen: 0.64, eyeRightOpen: 0.64 },
+  Angry: { browLeftY: 0.018, browRightY: 0.018, browLeftTilt: 0.145, browRightTilt: -0.145, eyeLeftOpen: 0.88, eyeRightOpen: 0.88 },
+  Annoyed: { browLeftY: 0.014, browRightY: 0.014, browLeftTilt: 0.095, browRightTilt: -0.095, eyeLeftOpen: 0.68, eyeRightOpen: 0.68 },
+  Sigh: { browLeftY: -0.010, browRightY: -0.010, browLeftTilt: -0.075, browRightTilt: 0.075, eyeLeftOpen: 0.58, eyeRightOpen: 0.58 },
+  Sad: { browLeftY: -0.014, browRightY: -0.014, browLeftTilt: -0.115, browRightTilt: 0.115, eyeLeftOpen: 0.86, eyeRightOpen: 0.86 },
+  Depressed: { browLeftY: 0.012, browRightY: 0.012, eyeLeftOpen: 0.76, eyeRightOpen: 0.76 },
+  Sulking: { browLeftY: 0.012, browRightY: 0.012, eyeLeftOpen: 0.78, eyeRightOpen: 0.78 },
+  Surprised: { browLeftY: -0.036, browRightY: -0.036, eyeLeftOpen: 1.06, eyeRightOpen: 1.06 },
+  Embarrassed: { browLeftY: -0.012, browRightY: -0.012, browLeftTilt: -0.110, browRightTilt: 0.110, eyeLeftOpen: 0.88, eyeRightOpen: 0.88 },
+  Confused: { browLeftY: -0.024, browRightY: 0.008, browLeftTilt: -0.090, eyeLeftOpen: 0.98, eyeRightOpen: 0.86 },
+  Curious: { browLeftY: -0.026, browRightY: -0.016, eyeLeftOpen: 1.05, eyeRightOpen: 1.05 },
+  Excited: { browLeftY: -0.030, browRightY: -0.030, eyeLeftOpen: 1.06, eyeRightOpen: 1.06 },
+  Tired: { browLeftY: 0.012, browRightY: 0.012, eyeLeftOpen: 0.74, eyeRightOpen: 0.74 },
 };
 const POSE_KEYS = Object.keys(NORMAL_POSE) as (keyof ExpressionPose)[];
 const EXPRESSION_POSES = Object.fromEntries(
   Object.entries(EXPRESSIONS).map(([name, change]) => [name, { ...NORMAL_POSE, ...change }]),
 ) as Record<string, ExpressionPose>;
 
-const HAPPY_MOODS = new Set(["Happy", "Gentle", "Proud", "Smug", "Teasing"]);
+const HAPPY_MOODS = new Set(["Happy", "Gentle", "Proud", "Smug", "Teasing", "Excited"]);
 
 const MOUTH_SMILE_BY_MOOD: Record<string, number> = {
   Happy: 0.84,
   Gentle: 0.78,
-  Proud: 0.72,
-  Smug: 0.74,
+  Proud: 0.74,
+  Smug: 0.78,
   Teasing: 0.76,
+  Excited: 0.86,
   Normal: 0.18,
-  Curious: 0.12,
+  Curious: 0.20,
   Surprised: -0.05,
-  Embarrassed: -0.12,
+  Embarrassed: -0.18,
   Confused: -0.18,
-  Tired: -0.20,
+  Sigh: -0.25,
+  Deadpan: -0.32,
+  Tired: -0.22,
   Sad: -0.58,
   Depressed: -0.62,
   Sulking: -0.56,
@@ -72,13 +79,197 @@ const MOUTH_FORM_BIAS_BY_MOOD: Record<string, number> = {
   Happy: 0.24,
   Gentle: 0.16,
   Proud: 0.18,
-  Smug: 0.26,
+  Smug: 0.28,
   Teasing: 0.22,
+  Excited: 0.26,
   Surprised: -0.48,
   Curious: -0.22,
+  Sigh: -0.24,
+  Deadpan: 0.08,
   Sulking: -0.30,
   Sad: -0.16,
 };
+
+export interface MoodInertiaState {
+  activeMood: string;
+  holdUntilSec: number;
+  residualBlush: number;
+  stageZoom: number;
+  activeManpu: ManpuKind;
+  manpuUntilSec: number;
+  manpuStartedSec: number;
+  lastIncomingMood: string;
+  lastMotionGroup: string;
+}
+
+export function createInitialMoodInertiaState(mood = "Normal"): MoodInertiaState {
+  return {
+    activeMood: mood,
+    holdUntilSec: 0,
+    residualBlush: mood === "Embarrassed" ? 0.75 : 0,
+    stageZoom: 1.0,
+    activeManpu: "none",
+    manpuUntilSec: 0,
+    manpuStartedSec: 0,
+    lastIncomingMood: mood,
+    lastMotionGroup: "Idle",
+  };
+}
+
+export function moodHoldDurationSec(mood: string): number {
+  switch (mood) {
+    case "Embarrassed":
+      return 35;
+    case "Deadpan":
+    case "Annoyed":
+      return 30;
+    case "Smug":
+    case "Proud":
+    case "Teasing":
+      return 25;
+    case "Normal":
+    case "":
+      return 0;
+    default:
+      return 20;
+  }
+}
+
+export function resolveEyeVariantForMood(mood: string): EyeVariantKey {
+  switch (mood) {
+    case "Deadpan":
+    case "Annoyed":
+    case "Sulking":
+      return "jitome";
+    case "Curious":
+    case "Excited":
+      return "starry";
+    case "Embarrassed":
+      return "avert";
+    case "Smug":
+      return "closed_smug";
+    default:
+      return "normal";
+  }
+}
+
+export function resolvePoseGroupForMood(mood: string): string {
+  switch (mood) {
+    case "Smug":
+    case "Proud":
+      return "hips";
+    case "Deadpan":
+    case "Annoyed":
+    case "Sulking":
+      return "crossed";
+    default:
+      return "default";
+  }
+}
+
+export function resolveManpuForMoodAndMotion(mood: string, motionGroup: string): ManpuKind {
+  if (motionGroup === "action_puff_proud" || motionGroup === "smile_proud") return "sparkle";
+  if (motionGroup === "action_sigh_sink" || motionGroup === "sigh") return "sweat_drop";
+  if (motionGroup === "action_head_tilt" || motionGroup === "deadpan_tilt") return "dark_lines";
+  switch (mood) {
+    case "Smug":
+    case "Proud":
+    case "Curious":
+    case "Excited":
+      return "sparkle";
+    case "Sigh":
+    case "Annoyed":
+    case "Embarrassed":
+      return "sweat_drop";
+    case "Deadpan":
+    case "Depressed":
+    case "Sulking":
+      return "dark_lines";
+    case "Angry":
+      return "anger_vein";
+    default:
+      return "none";
+  }
+}
+
+export function resolveCameraTargetZoom(cameraCue: StageCameraCue | undefined, mood: string): number {
+  switch (cameraCue) {
+    case "close_up":
+      return 1.16;
+    case "focus_speaker":
+      return 1.06;
+    case "wide":
+      return 0.94;
+    case "center":
+    case "shake":
+      return 1.0;
+    default:
+      return mood === "Curious" || mood === "Excited" ? 1.08 : 1.0;
+  }
+}
+
+export function stepMoodInertia(
+  state: MoodInertiaState,
+  incomingMood: string,
+  cameraCue: StageCameraCue | undefined,
+  motionGroup: string,
+  nowSec: number,
+  deltaSec: number,
+): MoodInertiaState {
+  const dt = Math.max(0.001, Math.min(1.0, deltaSec));
+  let activeMood = state.activeMood;
+  let holdUntilSec = state.holdUntilSec;
+
+  const normalizedIncoming = incomingMood || "Normal";
+  if (normalizedIncoming !== "Normal") {
+    activeMood = normalizedIncoming;
+    holdUntilSec = nowSec + moodHoldDurationSec(normalizedIncoming);
+  } else if (nowSec >= holdUntilSec) {
+    activeMood = "Normal";
+  }
+
+  let residualBlush = state.residualBlush * Math.exp(-dt / 22.0);
+  const blushTarget =
+    activeMood === "Embarrassed"
+      ? 0.75
+      : activeMood === "Happy" || activeMood === "Gentle" || activeMood === "Teasing"
+        ? 0.30
+        : 0;
+  if (blushTarget > residualBlush) {
+    residualBlush += (blushTarget - residualBlush) * (1 - Math.exp(-dt / 0.25));
+  }
+
+  const targetZoom = resolveCameraTargetZoom(cameraCue, activeMood);
+  const stageZoom = state.stageZoom + (targetZoom - state.stageZoom) * (1 - Math.exp(-dt / 0.28));
+
+  let activeManpu = state.activeManpu;
+  let manpuUntilSec = state.manpuUntilSec;
+  let manpuStartedSec = state.manpuStartedSec;
+  const moodChanged = normalizedIncoming !== state.lastIncomingMood && normalizedIncoming !== "Normal";
+  const motionChanged = motionGroup !== state.lastMotionGroup && motionGroup !== "Idle";
+  if (moodChanged || motionChanged) {
+    const nextManpu = resolveManpuForMoodAndMotion(activeMood, motionGroup);
+    if (nextManpu !== "none") {
+      activeManpu = nextManpu;
+      manpuStartedSec = nowSec;
+      manpuUntilSec = nowSec + (nextManpu === "dark_lines" ? 4.5 : 2.8);
+    }
+  } else if (nowSec >= manpuUntilSec) {
+    activeManpu = "none";
+  }
+
+  return {
+    activeMood,
+    holdUntilSec,
+    residualBlush,
+    stageZoom,
+    activeManpu,
+    manpuUntilSec,
+    manpuStartedSec,
+    lastIncomingMood: normalizedIncoming,
+    lastMotionGroup: motionGroup,
+  };
+}
 
 interface TextSyllable {
   open: number;
@@ -223,6 +414,7 @@ export function useMascotMotion(
   motionGroup: string,
   ambientPosture: AmbientPosture = "idle_calm",
   speechText = "",
+  cameraCue: StageCameraCue = "center",
 ) {
   const tiltRef = useRef({ x: 0, y: 0 });
   const targetTiltRef = useRef({ x: 0, y: 0 });
@@ -230,6 +422,9 @@ export function useMascotMotion(
   const gazeFixationRef = useRef({ x: 0, y: 0, nextAt: Date.now() / 1000 + 2.0 });
   const moodRef = useRef(mood);
   moodRef.current = mood;
+  const cameraCueRef = useRef<StageCameraCue>(cameraCue);
+  cameraCueRef.current = cameraCue;
+  const moodInertiaRef = useRef<MoodInertiaState>(createInitialMoodInertiaState(mood));
   const postureRef = useRef<AmbientPosture>(ambientPosture);
   postureRef.current = ambientPosture;
   const expressionRef = useRef<ExpressionPose>({ ...expressionPoseForMood(mood) });
@@ -346,7 +541,15 @@ export function useMascotMotion(
     lastFrameRef.current = now;
 
     const posture = postureRef.current;
-    const currentMood = moodRef.current;
+    moodInertiaRef.current = stepMoodInertia(
+      moodInertiaRef.current,
+      moodRef.current,
+      cameraCueRef.current,
+      activeMotionRef.current,
+      now,
+      delta,
+    );
+    const currentMood = moodInertiaRef.current.activeMood;
 
     // Smooth mouth amplitude, spectral vowel form & silent text-pace fallback
     const rawShape = mouthSignal.readShape?.();
@@ -571,19 +774,23 @@ export function useMascotMotion(
     const gazeTargetX =
       posture === "eyes_closed"
         ? 0
-        : isMouseOverMascotRef.current
-          ? tiltRef.current.x / 20
-          : beatActive && Math.abs(beatTurnX) > 0.05
-            ? clamp(beatTurnX * 1.12, -0.9, 0.9)
-            : gazeFixationRef.current.x;
+        : currentMood === "Embarrassed" && !isMouseOverMascotRef.current
+          ? 0.65
+          : isMouseOverMascotRef.current
+            ? tiltRef.current.x / 20
+            : beatActive && Math.abs(beatTurnX) > 0.05
+              ? clamp(beatTurnX * 1.12, -0.9, 0.9)
+              : gazeFixationRef.current.x;
     const gazeTargetY =
       posture === "eyes_closed"
         ? 0.14
-        : isMouseOverMascotRef.current
-          ? tiltRef.current.y / 16
-          : beatActive && Math.abs(beatTurnY) > 0.04
-            ? clamp(beatTurnY * 1.1, -0.6, 0.6)
-            : gazeFixationRef.current.y;
+        : currentMood === "Embarrassed" && !isMouseOverMascotRef.current
+          ? 0.24
+          : isMouseOverMascotRef.current
+            ? tiltRef.current.y / 16
+            : beatActive && Math.abs(beatTurnY) > 0.04
+              ? clamp(beatTurnY * 1.1, -0.6, 0.6)
+              : gazeFixationRef.current.y;
     const gazeBlend = 1 - Math.exp(-delta / 0.095);
     const gazeActive =
       Math.abs(gazeTargetX - gazeRef.current.x) > 0.015
@@ -656,6 +863,33 @@ export function useMascotMotion(
       } else if (mg.startsWith("action_nod")) {
         gestureHeadY = 3.6 * Math.sin(Math.PI * 2 * progress) * envelope;
         gestureHeadAngle = 0.028 * Math.sin(Math.PI * 2 * progress) * envelope;
+      } else if (mg === "action_puff_proud" || mg === "smile_proud") {
+        gestureHeadY = -9.0 * envelope;
+        gestureBodyY = -4.5 * envelope;
+        gestureHeadAngle = 0.070 * envelope;
+        gestureArmLeft = -0.072 * envelope;
+        gestureArmRight = 0.072 * envelope;
+        gestureHappySquint = 0.92 * envelope;
+      } else if (mg === "action_head_tilt" || mg === "deadpan_tilt") {
+        gestureHeadAngle = 0.148 * Math.sin(Math.PI * Math.min(1, progress * 1.1));
+        gestureBodyAngle = 0.020 * envelope;
+      } else if (mg === "action_sigh_sink" || mg === "sigh") {
+        const inhale = Math.sin(Math.PI * Math.min(1, progress * 2.2)) * (progress < 0.4 ? 1 : 0);
+        const sink = progress >= 0.3 ? Math.sin(Math.PI * ((progress - 0.3) / 0.7)) : 0;
+        gestureHeadY = -3.0 * inhale + 12.0 * sink;
+        gestureBodyY = -1.2 * inhale + 5.5 * sink;
+        gestureHeadAngle = 0.042 * sink;
+        gestureHappySquint = 0.65 * sink;
+      } else if (mg === "action_flinch" || mg === "flustered") {
+        const shudder = progress < 0.28 ? Math.sin(progress * Math.PI * 12) : 0;
+        gestureBodyY = 3.2 * envelope;
+        gestureHeadY = 4.0 * envelope;
+        gestureHeadAngle = 0.055 * shudder;
+        gestureArmLeft = 0.055 * envelope;
+        gestureArmRight = -0.055 * envelope;
+      } else if (mg === "action_closeup_lean" || mg === "curious_lean") {
+        gestureHeadY = -3.5 * envelope;
+        gestureHeadAngle = -0.055 * envelope;
       } else if (mg.startsWith("action_wave")) {
         gestureHeadAngle = 0.048 * Math.sin(Math.PI * 2 * progress) * envelope;
         gestureHeadY = -2.0 * envelope;
@@ -779,6 +1013,15 @@ export function useMascotMotion(
     const mouthSmile = mouthSmileRef.current;
     const mouthVowel: MouthVowel = classifyMouthVowel(mouthOpen, mouthForm);
     const mouthActive = targetMouthOpen > 0.02 || mouthOpen > 0.015;
+    const inertia = moodInertiaRef.current;
+    const manpuActive = inertia.activeManpu !== "none" && now < inertia.manpuUntilSec;
+    const manpuProgress = manpuActive
+      ? clamp((now - inertia.manpuStartedSec) / Math.max(0.1, inertia.manpuUntilSec - inertia.manpuStartedSec), 0, 1)
+      : 0;
+    const manpuAlpha = manpuActive ? smoothBell(manpuProgress, 0.14, 0.26) : 0;
+    const cameraShakeActive = cameraCueRef.current === "shake" && motionActive;
+    const stageShakeX = cameraShakeActive ? Math.sin(now * 58) * 4.5 : 0;
+    const stageShakeY = cameraShakeActive ? Math.cos(now * 47) * 3.0 : 0;
 
     return {
       tilt: tiltRef.current,
@@ -808,12 +1051,26 @@ export function useMascotMotion(
       mouthVowel,
       gaze: gazeRef.current,
       expression,
+      effectiveMood: currentMood,
+      eyeVariant: resolveEyeVariantForMood(currentMood),
+      activePoseGroup: resolvePoseGroupForMood(currentMood),
+      blushIntensity: inertia.residualBlush,
+      stageZoom: inertia.stageZoom,
+      stageShakeX,
+      stageShakeY,
+      manpu: {
+        kind: inertia.activeManpu,
+        alpha: manpuAlpha,
+        progress: manpuProgress,
+      },
       highFrequency:
         tiltActive
         || gazeActive
         || expressionActive
         || motionActive
         || beatActive
+        || manpuActive
+        || Math.abs(inertia.stageZoom - resolveCameraTargetZoom(cameraCueRef.current, currentMood)) > 0.003
         || speechEnergy > 0.02
         || blinkStartRef.current > 0
         || Math.abs(targetClosed - eyeCloseBlendRef.current) > 0.01

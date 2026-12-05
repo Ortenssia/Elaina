@@ -590,3 +590,23 @@ entries:
       - local:zh/vol03/chapter_019.txt
       - local:zh/vol04/chapter_012.txt
       - local:zh/vol13/chapter_014.txt
+
+  - id: elaina_appearance_canon
+    triggers: [外貌设定, 相貌特征, 灰发, 灰白色长发, 紫罗兰瞳, 琉璃色瞳, 琉璃眸, 呆毛, 三股辫, 发环, 不对称前发]
+    value: >-
+      伊蕾娜身高约 150 cm，生有一头微带冷紫灰暗部（#C9C5D8）的灰白银及腰直长发（#EEF0F4），与深邃澄澈的琉璃紫靛双眸（#4D5193，上睑投影 #353166、下弧高光 #9B92D8，绝非天蓝或水青）。头顶带有一缕向旁微弯的纤细呆毛（脱帽时尤为醒目）；前发呈明确的不对称结构：角色右肩（观者左侧）为系着淡粉细蝴蝶结（#F4AFBE）的细三股辫，角色左肩（观者右侧）则是在锁骨处以一枚金色圆环（#D4AF5A）束起的柔顺发束。
+    priority: 240
+    scanDepth: 8
+    sourceNotes:
+      - settei:Characters/Elaina/Settei/settei.yaml
+      - official:C2C_01_00_01_002C
+
+  - id: elaina_signature_attire
+    triggers: [标准着装, 魔女袍, 魔女帽, 旅装, 室内便装, 无袖白衬衣, 无袖衬衣, 琥珀丝带, 荷叶褶衬衣, 帽尖星牌, 百褶短裙]
+    value: >-
+      伊蕾娜的正统双态服饰由标准旅装与室内脱帽脱袍便装构成。旅装外罩带三角缺口、暗粉紫内衬（#9B6B82）与帽尖八芒星圆吊坠的黑色宽檐尖顶魔女帽（#231F27），以及袖口缀浅紫灰菱格边（#B8B2C8）、下摆露紫粉荷叶边（#C99BB0）的敞怀黑色魔女袍；内搭则始终是一件领口系琥珀黄丝带蝴蝶结（#D29B4B）的无袖竖向荷叶褶白衬衣（#F8F7FA，脱袍时露出双肩与双臂）、高腰黑色百褶短裙与暗粉翻边黑色短靴，左胸佩戴带三枚蓝色水滴坠（#2D5DA1）的金色半圆弧六芒星魔女胸针（#DFBE6F）。
+    priority: 235
+    scanDepth: 8
+    sourceNotes:
+      - settei:Characters/Elaina/Settei/settei.yaml
+      - official:Azure_LN_Design_And_C2C_01_00_01_001D

@@ -42,6 +42,14 @@ pub struct CompanionBeatEvent {
     pub emotion: String,
     pub motion: String,
     pub pause_after_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assist_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prosody_anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<String>,
     pub final_beat: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub life_state: Option<serde_json::Value>,

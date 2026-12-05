@@ -12,6 +12,7 @@ interface ControlBarProps {
   closeEyes?: boolean;
   theaterOpen?: boolean;
   showSettings: boolean;
+  minimalWindowShell?: boolean;
   ttsServices?: TtsServiceStatus[];
   activeTtsProvider?: string;
   onSelectTtsProvider?: (provider: string) => void;
@@ -52,7 +53,7 @@ const SettingsIcon = () => (
 export default function ControlBar(props: ControlBarProps) {
   const {
     panelRef, isControlsVisible, keyboardOpen, voiceEnabled, micActive, cameraOpen,
-    closeEyes = false, theaterOpen = false, showSettings, ttsServices = [], activeTtsProvider, onSelectTtsProvider,
+    closeEyes = false, theaterOpen = false, showSettings, minimalWindowShell = false, ttsServices = [], activeTtsProvider, onSelectTtsProvider,
     onToggleKeyboard, onToggleVoice, onToggleMic,
     onToggleCamera, onToggleCloseEyes, onToggleTheater, onToggleSettings, onQuit, onMouseDown, onHoverChange,
   } = props;
@@ -77,121 +78,130 @@ export default function ControlBar(props: ControlBarProps) {
     return serviceId;
   };
 
-  // Compact 32x32 Ashen-Grey + Ruri-iro translucent glass buttons — zero scale-bloat, zero overflow.
-  const baseBtn = "flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-all duration-150 relative";
-  const inactiveBtn = `${baseBtn} text-[#465166] hover:text-[#1A2130] hover:bg-[#3B6CC4]/13`;
-  const activeBtn = `${baseBtn} bg-[#3B6CC4]/88 text-[#F4F7FC] shadow-[inset_0_1px_0_rgba(255,255,255,0.32),0_3px_10px_rgba(59,108,196,0.34)]`;
-  const subtleActiveBtn = `${baseBtn} bg-[#2E384B]/82 text-[#EFF3F9] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]`;
+  // Compact 28x28 Warm Obsidian & Antique Gold filigree dock buttons — zero backdrop-blur bloat, strict 340px fit.
+  const baseBtn = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all duration-150 relative";
+  const inactiveBtn = `${baseBtn} text-[#DDD6DF]/78 hover:text-[#DFC086] hover:bg-[#C4A265]/16`;
+  const activeBtn = `${baseBtn} bg-[#3B66B8] text-[#FAF7F2] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_3px_10px_rgba(59,102,184,0.38)]`;
+  const subtleActiveBtn = `${baseBtn} bg-[#8E526B]/65 text-[#F5F0E8] border border-[#DFC086]/48 shadow-[inset_0_1px_0_rgba(223,192,134,0.22)]`;
 
   return (
     <div
       ref={panelRef}
+      data-control-bar-hit={isControlsVisible ? "" : undefined}
       inert={!isControlsVisible}
       aria-hidden={!isControlsVisible}
-      title="按住控制栏空白处拖动窗口"
+      title={minimalWindowShell ? "窗口控制" : "按住控制栏空白处拖动窗口"}
       onMouseDown={onMouseDown}
       onMouseEnter={() => onHoverChange?.(true)}
       onMouseLeave={() => onHoverChange?.(false)}
-      className={`mx-auto w-max max-w-full bg-[linear-gradient(155deg,rgba(240,244,250,0.88),rgba(228,235,245,0.85))] backdrop-blur-xl border border-white/60 ring-1 ring-[#3B6CC4]/18 px-2.5 py-1.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.75),0_10px_28px_rgba(18,28,48,0.18),0_2px_6px_rgba(18,28,48,0.08)] flex items-center gap-1 z-50 transition-all duration-300 cursor-move font-sans ${
+      className={`mx-auto w-max max-w-full bg-[linear-gradient(155deg,rgba(31,27,36,0.94),rgba(24,20,28,0.92))] border border-[#C4A265]/48 ${
+        minimalWindowShell ? "px-1.5 py-0.5" : "px-2 py-1"
+      } rounded-full shadow-[inset_0_1px_0_rgba(223,192,134,0.14),0_10px_28px_rgba(8,6,12,0.42)] flex items-center gap-0.5 z-50 transition-all duration-200 ease-out ${
+        minimalWindowShell ? "cursor-default" : "cursor-move"
+      } font-sans ${
         isControlsVisible
           ? "opacity-100 translate-y-0 scale-100 pointer-events-auto"
-          : "opacity-0 translate-y-3 scale-95 pointer-events-none"
+          : "opacity-0 translate-y-1.5 scale-95 pointer-events-none"
       }`}
     >
-      <button type="button" onClick={onToggleKeyboard} className={keyboardOpen ? activeBtn : inactiveBtn} title="文字对话">
-        <SpellbookIcon />
-      </button>
+      {!minimalWindowShell && (
+        <>
+          <button type="button" onClick={onToggleKeyboard} className={keyboardOpen ? activeBtn : inactiveBtn} title="文字对话">
+            <SpellbookIcon />
+          </button>
 
-      <div className="relative shrink-0">
-        <button
-          type="button"
-          onClick={onToggleVoice}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setShowVoiceMenu((prev) => !prev);
-          }}
-          className={voiceEnabled ? activeBtn : inactiveBtn}
-          title="语音朗读 (左键开关，右键切换引擎)"
-        >
-          <VoiceIcon />
-        </button>
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={onToggleVoice}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setShowVoiceMenu((prev) => !prev);
+              }}
+              className={voiceEnabled ? activeBtn : inactiveBtn}
+              title="语音朗读 (左键开关，右键切换引擎)"
+            >
+              <VoiceIcon />
+            </button>
 
-        {showVoiceMenu && (
-          <div
-            ref={menuRef}
-            className="absolute bottom-[46px] left-1/2 -translate-x-1/2 w-[196px] bg-[linear-gradient(160deg,rgba(244,247,252,0.97),rgba(234,240,248,0.96))] border border-[#3B6CC4]/22 rounded-2xl p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_14px_36px_rgba(18,28,48,0.22)] flex flex-col gap-1 z-50 text-left font-sans"
-            data-no-drag
-          >
-            <div className="text-[11px] text-[#556072] px-2 py-1 border-b border-[#273550]/10 font-medium mb-0.5">
-              选择语音合成引擎
-            </div>
-            {ttsServices.length === 0 ? (
-              <div className="text-[11px] text-[#6B768A] px-2 py-1">
-                无可用语音服务
+            {showVoiceMenu && (
+              <div
+                ref={menuRef}
+                className="absolute bottom-[44px] left-1/2 -translate-x-1/2 w-[196px] bg-[linear-gradient(160deg,rgba(31,27,36,0.98),rgba(23,19,27,0.98))] border border-[#C4A265]/46 rounded-2xl p-2 shadow-[0_14px_36px_rgba(8,6,12,0.55)] flex flex-col gap-1 z-50 text-left font-sans"
+                data-no-drag
+              >
+                <div className="text-[11px] text-[#DFC086] px-2 py-1 border-b border-[#C4A265]/26 font-medium mb-0.5">
+                  选择语音合成引擎
+                </div>
+                {ttsServices.length === 0 ? (
+                  <div className="text-[11px] text-[#DDD6DF]/65 px-2 py-1">
+                    无可用语音服务
+                  </div>
+                ) : (
+                  ttsServices.map((service) => {
+                    const isCurrent = service.service === ttsServiceIdForProvider(activeTtsProvider ?? "");
+                    return (
+                      <button
+                        key={service.service}
+                        type="button"
+                        onClick={() => {
+                          onSelectTtsProvider?.(getProviderNameForService(service.service));
+                          setShowVoiceMenu(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors flex items-center justify-between ${
+                          isCurrent
+                            ? "bg-[#3B66B8]/32 text-[#7CC2F0]"
+                            : "text-[#F5F0E8] hover:bg-[#C4A265]/18"
+                        }`}
+                      >
+                        <div className="flex flex-col">
+                          <span>{service.label}</span>
+                          <span className="text-[10px] text-[#DDD6DF]/68">
+                            {service.online ? "● 运行中" : "○ 未监听"}
+                          </span>
+                        </div>
+                        {isCurrent && <span className="text-[11px] font-bold">✓</span>}
+                      </button>
+                    );
+                  })
+                )}
               </div>
-            ) : (
-              ttsServices.map((service) => {
-                const isCurrent = service.service === ttsServiceIdForProvider(activeTtsProvider ?? "");
-                return (
-                  <button
-                    key={service.service}
-                    type="button"
-                    onClick={() => {
-                      onSelectTtsProvider?.(getProviderNameForService(service.service));
-                      setShowVoiceMenu(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-medium transition-colors flex items-center justify-between ${
-                      isCurrent
-                        ? "bg-[#3B6CC4]/15 text-[#274F99]"
-                        : "text-[#1B2230] hover:bg-[#3B6CC4]/10"
-                    }`}
-                  >
-                    <div className="flex flex-col">
-                      <span>{service.label}</span>
-                      <span className="text-[10px] text-[#5F6B80]">
-                        {service.online ? "● 运行中" : "○ 未监听"}
-                      </span>
-                    </div>
-                    {isCurrent && <span className="text-[11px] font-bold">✓</span>}
-                  </button>
-                );
-              })
             )}
           </div>
-        )}
-      </div>
 
-      <button type="button" onClick={onToggleMic} className={micActive ? `${baseBtn} bg-[#2F7D57] text-[#FAF8F4]` : inactiveBtn} title="语音输入 (麦克风)">
-        <MicIcon />
-      </button>
-      <button type="button" onClick={onToggleCamera} className={cameraOpen ? subtleActiveBtn : inactiveBtn} title="摄像头">
-        <CameraIcon />
-      </button>
-      {onToggleCloseEyes && (
-        <button
-          type="button"
-          onClick={onToggleCloseEyes}
-          className={closeEyes ? subtleActiveBtn : inactiveBtn}
-          title={closeEyes ? "闭眼回避中 (点击恢复桌面感知)" : "闭眼回避 (暂停桌面感知)"}
-        >
-          <CloseEyesIcon />
-        </button>
-      )}
-      {onToggleTheater && (
-        <button
-          type="button"
-          onClick={onToggleTheater}
-          className={theaterOpen ? activeBtn : inactiveBtn}
-          title="妮可冒险谭 (互动冒险物语)"
-        >
-          <ChronicleBookIcon />
-        </button>
-      )}
-      <button type="button" onClick={onToggleSettings} className={showSettings ? subtleActiveBtn : inactiveBtn} title="设置">
-        <SettingsIcon />
-      </button>
+          <button type="button" onClick={onToggleMic} className={micActive ? `${baseBtn} bg-[#9E3B49] text-[#FAF7F2] shadow-[0_3px_10px_rgba(158,59,73,0.45)]` : inactiveBtn} title="语音输入 (麦克风)">
+            <MicIcon />
+          </button>
+          <button type="button" onClick={onToggleCamera} className={cameraOpen ? subtleActiveBtn : inactiveBtn} title="摄像头">
+            <CameraIcon />
+          </button>
+          {onToggleCloseEyes && (
+            <button
+              type="button"
+              onClick={onToggleCloseEyes}
+              className={closeEyes ? subtleActiveBtn : inactiveBtn}
+              title={closeEyes ? "闭眼回避中 (点击恢复桌面感知)" : "闭眼回避 (暂停桌面感知)"}
+            >
+              <CloseEyesIcon />
+            </button>
+          )}
+          {onToggleTheater && (
+            <button
+              type="button"
+              onClick={onToggleTheater}
+              className={theaterOpen ? activeBtn : inactiveBtn}
+              title="妮可冒险谭 (互动冒险物语)"
+            >
+              <ChronicleBookIcon />
+            </button>
+          )}
+          <button type="button" onClick={onToggleSettings} className={showSettings ? subtleActiveBtn : inactiveBtn} title="设置">
+            <SettingsIcon />
+          </button>
 
-      <div className="mx-1 h-4 w-px shrink-0 bg-[#273550]/14" aria-hidden="true" />
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-[#C4A265]/32" aria-hidden="true" />
+        </>
+      )}
       <WindowControls onQuit={onQuit} />
     </div>
   );

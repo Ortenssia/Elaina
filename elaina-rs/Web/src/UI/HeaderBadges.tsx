@@ -15,6 +15,7 @@ interface HeaderBadgesProps {
   onToggleLayoutEditable: () => void;
   onResetLayout: () => void;
   onOpenHandbook?: () => void;
+  onHoverChange?: (hovered: boolean) => void;
   unreadJourneyCount?: number;
 }
 
@@ -90,7 +91,7 @@ interface GpuStat {
 }
 
 export default function HeaderBadges(props: HeaderBadgesProps) {
-  const { panelRef, isVisible, intimacy, statusText, micActive, isLayoutEditable, onToggleLayoutEditable, onResetLayout } = props;
+  const { panelRef, isVisible, intimacy, statusText, micActive, isLayoutEditable, onToggleLayoutEditable, onResetLayout, onHoverChange } = props;
 
   const steps = props.preparationSteps ?? [];
   const failed = steps.find(step => step.status === "error");
@@ -113,6 +114,10 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
   const [hoverTelemetry, setHoverTelemetry] = useState<boolean>(false);
   const isTelemetryVisible = pinTelemetry || hoverTelemetry;
   const isTelemetryActive = isVisible && isTelemetryVisible;
+
+  useEffect(() => {
+    if (!isVisible) setHoverTelemetry(false);
+  }, [isVisible]);
 
   useEffect(() => {
     if (!isTelemetryActive) return;
@@ -197,11 +202,19 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
   return (
     <div
       ref={panelRef}
-      className={`w-full flex justify-center items-center pointer-events-none transition-all duration-500 ${
-        isVisible ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-4"
-      }`}
+      className="w-full flex justify-center items-center pointer-events-none"
     >
-      <div className="lumos-bar pointer-events-auto" data-state={displayState}>
+      <div
+        className={`lumos-bar transition-all duration-200 ease-out ${
+          isVisible
+            ? "pointer-events-auto opacity-100 translate-y-0 scale-100"
+            : "pointer-events-none opacity-0 -translate-y-1.5 scale-95"
+        }`}
+        aria-hidden={!isVisible}
+        data-state={displayState}
+        onMouseEnter={() => onHoverChange?.(true)}
+        onMouseLeave={() => onHoverChange?.(false)}
+      >
         <div className="lumos-bar__seg lumos-bar__bond" title={`旅程羁绊 ${intimacy.toFixed(1)} / 100`}>
           <BondRing value={intimacy} />
           <span className="lumos-bar__label">旅程羁绊</span>
@@ -268,7 +281,7 @@ export default function HeaderBadges(props: HeaderBadgesProps) {
               <TelemetryIcon />
             </button>
 
-            {isTelemetryVisible && (
+            {isTelemetryActive && (
               <div className="lumos-telemetry animate-scaleUp">
                 <div className="lumos-telemetry__head">
                   <span className="lumos-telemetry__title">性能监控</span>

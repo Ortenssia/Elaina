@@ -999,6 +999,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "crc32fast",
+ "elaina-tts-native",
  "flate2",
  "futures",
  "image",
@@ -1041,6 +1042,15 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.61.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "elaina-tts-native"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

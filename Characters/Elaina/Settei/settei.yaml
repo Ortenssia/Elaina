@@ -1,0 +1,310 @@
+schema: elaina.visual-settei.v4
+character_id: elaina
+canonical_names:
+  zh: 伊蕾娜
+  ja: イレイナ
+  en: Elaina
+  witch_title: 灰の魔女 (Ashen Witch)
+official_sources:
+  official_site: https://majotabi.jp/
+  c2c_standing_visual: https://majotabi.jp/assets/character/c1.png
+  uchio_key_visuals: https://majotabi.jp/images/top-main/
+reference_slots:
+  face_expression_anchor:
+    path: Characters/Elaina/Settei/refs/official_c2c_expressions.jpg
+    official_doc_id: majotabi.jp C2C 决定稿多表情拼图 (伊蕾娜单人特写)
+    role: locks #4D5193 ruri-iro iris gradient, crown curved ahoge arc, and asymmetric front side-locks
+    attach_in_modes:
+      - CharacterIllustration
+      - EventCg
+      - PortraitSprite
+  robed_standing_anchor:
+    path: Characters/Elaina/Settei/refs/official_c2c_robed_standing.png
+    official_doc_id: majotabi.jp C2C 公式全身立绘 (assets/character/c1.png)
+    role: locks wide V-notched black witch hat, hanging 8-rayed gold star medallion at hat tip, open flared black robe, lavender diamond cuffs, and dusty rose ruffled inner hem
+    attach_in_modes:
+      - CharacterIllustration
+      - EventCg
+    when_wardrobe:
+      - travel_robed
+  wardrobe_props_anchor:
+    path: Characters/Elaina/Settei/refs/official_elaina_wardrobe_details.jpg
+    official_doc_id: majotabi.jp 伊蕾娜服饰与饰品局部细节拼图
+    role: locks sleeveless vertically-ruffled white blouse (ノースリーブ), warm amber-gold collar bow, 3-teardrop Star Brooch, and hatless crown ahoge silhouette
+    attach_in_modes:
+      - CharacterIllustration
+      - EventCg
+      - PortraitSprite
+    when_wardrobe:
+      - indoor_hatless_sleeveless
+      - travel_robed
+immutable_anatomy_locks:
+  eyes: deep violet-indigo lapis lazuli eyes (瑠璃色の瞳, exact hex #4D5193 with #353166 upper shadow and #9B92D8 lower periwinkle highlight), NEVER cyan or sky-blue
+  hair_base: luminous pale ash-silver-white straight waist-length hair (#EEF0F4 with cool lavender-grey shadow #C9C5D8)
+  ahoge_rule: single delicate medium-height tapering curved ahoge springing from crown whenever hatless (ロンゲ→アホ毛)
+  asymmetric_front_locks:
+    character_right_viewer_left: thin 3-strand braid (三つ編み) tied near tip with tiny pale rose-pink ribbon (#F4AFBE)
+    character_left_viewer_right: fuller soft hair bundle gathered at collarbone height with small gold ring cuff (#D4AF5A)
+wardrobe_states:
+  travel_robed:
+    match_outfit_keywords:
+      - default
+      - witch
+      - robe
+      - travel
+      - 魔女袍
+      - 旅装
+      - 魔女服
+      - 斗篷
+    prompt_lock: >-
+      wearing her iconic wide-brimmed dark black pointed witch hat (#231F27) with a V-notch cutout,
+      dusty rose-mauve underside lining (#9B6B82), pale pink double ribbon band, and a round gold
+      star-engraved medallion hanging on a short chain from the curved hat tip; open black flared-sleeve
+      witch robe (#231F27) with pale lavender-grey diamond-patterned cuff trim (#B8B2C8) and dusty
+      rose-lavender ruffled inner hem (#C99BB0) over a sleeveless crisp white vertically-ruffled
+      blouse tied with a warm amber-gold ribbon bow (#D29B4B), golden hexagram Star Brooch with three
+      blue teardrop crystals (#2D5DA1) on chest, black pleated skirt, black ruffled ankle boots
+  indoor_hatless_sleeveless:
+    match_outfit_keywords:
+      - hatless
+      - indoor
+      - sleeveless
+      - room
+      - inn
+      - 室内
+      - 脱帽
+      - 脱袍
+      - 无袖
+      - 旅馆
+      - 房间
+    prompt_lock: >-
+      hatless indoors showing her delicate curved top ahoge springing from her crown, wearing her
+      canonical sleeveless crisp white vertically-ruffled collared blouse (#F8F7FA, bare shoulders and
+      arms, ノースリーブ) tied at the throat with a warm amber-gold ribbon bow (#D29B4B), golden
+      hexagram Star Brooch with three blue teardrop crystals (#2D5DA1) on chest, high-waisted black
+      pleated mini skirt (#231F27) with subtle white lace hem peek, and dark black ankle boots with
+      dusty rose folded cuffs
+desktop_skin_overlays:
+  school_uniform:
+    match_outfit_keywords:
+      - school_uniform
+      - 学院制服
+      - 校服
+      - 制服
+    prompt_lock: >-
+      wearing a tailored navy-and-cream academy blazer over a crisp pleated skirt, neck ribbon, and
+      leather loafers (hatless unless witch hat is explicitly requested)
+  spring_outing:
+    match_outfit_keywords:
+      - spring_outing
+      - 春游
+      - 春装
+    prompt_lock: >-
+      wearing a light pastel spring cardigan over a flowing pastel dress suited for sunlit travel
+      outings, paired with comfortable walking boots
+  sea_breeze:
+    match_outfit_keywords:
+      - sea_breeze
+      - 海风
+      - 海洋风
+    prompt_lock: >-
+      wearing a breezy white-and-cobalt seaside sundress with light sailor-inspired ribbon accents
+      and sandals
+  cafe:
+    match_outfit_keywords:
+      - cafe
+      - 咖啡店
+      - 咖啡馆
+      - 围裙
+    prompt_lock: >-
+      wearing a charming classic patisserie cafe dress with a crisp white ruffled apron and small
+      hair accessory
+  off_shoulder:
+    match_outfit_keywords:
+      - off_shoulder
+      - 露肩
+      - 一字肩
+    prompt_lock: >-
+      wearing an elegant off-shoulder soft pastel knit blouse paired with a high-waisted skirt and
+      delicate necklace
+  autumn_outing:
+    match_outfit_keywords:
+      - autumn_outing
+      - 秋游
+      - 秋装
+    prompt_lock: >-
+      wearing warm-toned autumn travel layers with a cozy sweater-coat, plaid skirt, and leather boots
+  bookstore:
+    match_outfit_keywords:
+      - bookstore
+      - 书店
+      - 书卷
+    prompt_lock: >-
+      wearing a neat vintage-inspired cardigan and long pleated skirt suited for quiet antiquarian
+      bookstores
+  casual:
+    match_outfit_keywords:
+      - casual
+      - 私服
+      - 便服
+    prompt_lock: >-
+      wearing relaxed contemporary casual town clothes tailored neatly without her heavy witch robe
+  evening:
+    match_outfit_keywords:
+      - evening
+      - 晚间
+      - 睡衣
+      - 睡裙
+    prompt_lock: >-
+      wearing soft moonlit-cream evening loungewear / sleepwear indoors with loose silver-ash hair and
+      visible curved ahoge
+  modern_city:
+    match_outfit_keywords:
+      - modern_city
+      - 现代都市
+      - 都市立绘
+    prompt_lock: >-
+      wearing stylish modern city trench coat and contemporary streetwear layers while keeping her
+      exact ash-silver hair, ahoge, asymmetric locks, and ruri-iro eyes
+  lavender:
+    match_outfit_keywords:
+      - lavender
+      - 薰衣草
+      - 薰衣草少女
+    prompt_lock: >-
+      wearing a soft dreamy lavender floral sundress harmonized with purple blossoms and gentle sunlight
+  swimsuit:
+    match_outfit_keywords:
+      - swimsuit
+      - 泳装
+      - 泳衣
+    prompt_lock: >-
+      wearing a tasteful summer seaside swimsuit with light pastel cover-up ribbon while preserving her
+      exact face, #4D5193 eyes, and asymmetric front locks
+color_tokens:
+  eye_iris_ruri:
+    label: 琉璃紫靛瞳（主色）
+    hex: '#4D5193'
+    rgb: [77, 81, 147]
+    region: 虹膜中部主体（严禁偏天蓝/青蓝）
+  eye_pupil_upper:
+    label: 琉璃瞳上缘深影
+    hex: '#353166'
+    rgb: [53, 49, 102]
+    region: 上眼睑投射阴影与瞳孔核
+  eye_highlight_lower:
+    label: 琉璃瞳下缘反光
+    hex: '#9B92D8'
+    rgb: [155, 146, 216]
+    region: 虹膜下弧清透紫蓝反光
+  hair_ash_base:
+    label: 灰白银长发（主色）
+    hex: '#EEF0F4'
+    rgb: [238, 240, 244]
+    region: 及腰直发、头顶微弯呆毛与交错前发
+  hair_ash_shadow:
+    label: 冷紫灰发丝暗部
+    hex: '#C9C5D8'
+    rgb: [201, 197, 216]
+    region: 耳后、后颈与发束穿插冷调暗面
+  braid_ribbon_pink:
+    label: 右肩细三股辫粉结
+    hex: '#F4AFBE'
+    rgb: [244, 175, 190]
+    region: 角色右肩（观者左侧）细三股辫尾端蝴蝶结
+  bundle_cuff_gold:
+    label: 左肩束发金属环
+    hex: '#D4AF5A'
+    rgb: [212, 175, 90]
+    region: 角色左肩（观者右侧）锁骨高度束发金环
+  collar_bow_amber:
+    label: 领口琥珀黄丝带结
+    hex: '#D29B4B'
+    rgb: [210, 155, 75]
+    region: 无袖竖向荷叶褶白衬衣领口蝴蝶结
+  blouse_ivory_white:
+    label: 无袖荷叶褶白衬衣
+    hex: '#F8F7FA'
+    rgb: [248, 247, 250]
+    region: 魔女袍内搭无袖立领荷叶褶衬衣（脱袍露臂）
+  robe_pitch_dark:
+    label: 魔女帽与敞怀黑袍
+    hex: '#231F27'
+    rgb: [35, 31, 39]
+    region: 带三角缺口宽檐尖顶帽、敞怀宽袖袍与百褶短裙
+  hat_lining_mauve:
+    label: 帽檐暗粉紫内衬
+    hex: '#9B6B82'
+    rgb: [155, 107, 130]
+    region: 宽檐魔女帽下侧内衬面
+  robe_hem_rose:
+    label: 袍底荷叶紫粉内摆
+    hex: '#C99BB0'
+    rgb: [201, 155, 176]
+    region: 敞怀魔女袍下摆内侧多层荷叶边与短靴翻边
+  robe_cuff_lavender:
+    label: 宽袖浅紫灰菱纹边
+    hex: '#B8B2C8'
+    rgb: [184, 178, 200]
+    region: 魔女袍宽大袖口滚边（配白色菱格细线）
+  star_brooch_gold:
+    label: 星型胸针与帽尖星章
+    hex: '#DFBE6F'
+    rgb: [223, 190, 111]
+    region: 胸前六芒星半圆弧胸针与帽尖八芒星圆吊坠
+  brooch_lapis_drop:
+    label: 胸针三水滴蓝坠饰
+    hex: '#2D5DA1'
+    rgb: [45, 93, 161]
+    region: 星型胸针下方三枚水滴形宝石坠
+negative_drift_guards:
+  - sky blue eyes, bright cyan eyes, aqua eyes, green eyes
+  - missing ahoge when hatless, twin symmetric braids, twin tails, hime cut
+  - red necktie, crimson bow tie, long-sleeved shirt when robe is off
+  - gothic horror dark witch, overly saturated neon anime colors, 3D CGI plastic skin
+world_style_profile:
+  concept_designer: 内尾和正 (Kazumasa Uchio)
+  art_director: 合六弘 (Hiroshi Gouroku)
+  color_designer: 高木雅人 (Masato Takagi)
+  source_interview: https://webnewtype.com/report/staff/247412.html
+  spatial_motifs:
+    - medieval European mountainous citadel or Mediterranean coastal town without rigid single-era architectural lock
+    - "witch-flight spatial details: rooftop directional signposts (屋根の上の道しるべ), open upper-floor balconies used as aerial entrances"
+    - warm sunlit storybook atmosphere rather than spooky gothic witch clichés
+    - hand-painted watercolor wash skies, soft aerial-perspective valley mist, luminous natural sunlight
+  empty_backdrop_slots:
+    daylight: Characters/Elaina/Settei/refs/official_uchio_daylight_backdrop.jpg
+    twilight: Characters/Elaina/Settei/refs/official_uchio_twilight_backdrop.jpg
+  empty_backdrop_hard_lock: >-
+    pure empty architectural or natural landscape background plate ONLY, uninhabited scenic stage,
+    NO characters, NO human figures, NO silhouettes, NO witches in foreground
+  palettes:
+    daylight_storybook:
+      - token: sky_cobalt_wash
+        label: 晴空钴蓝水彩渐变
+        hex: '#5B84B1'
+      - token: cloud_parchment_warm
+        label: 暖羊皮纸云层高光
+        hex: '#F6F1E7'
+      - token: stone_limestone_ochre
+        label: 中世纪石灰岩暖黄墙体
+        hex: '#DEC8A4'
+      - token: roof_terracotta_muted
+        label: 低饱和赤陶红屋顶
+        hex: '#B56B56'
+      - token: foliage_moss_olive
+        label: 山岳森林苔藓橄榄绿
+        hex: '#627A54'
+    twilight_nostalgic:
+      - token: dusk_violet_zenith
+        label: 薄暮紫罗兰天顶
+        hex: '#4A477A'
+      - token: horizon_amber_glow
+        label: 地平线琥珀橘金余晖
+        hex: '#E39B5C'
+      - token: mist_aerial_lavender
+        label: 山谷远景空气透视薄雾
+        hex: '#9A93B8'
+      - token: lantern_warm_window
+        label: 街巷暖黄窗灯点缀
+        hex: '#F5C76B'

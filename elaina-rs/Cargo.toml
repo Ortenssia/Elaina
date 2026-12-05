@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/tauri",
+    "crates/tts-native",
 ]
 
 # The single product version. Crates inherit it, Tauri reads it from the

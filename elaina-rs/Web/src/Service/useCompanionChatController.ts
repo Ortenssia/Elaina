@@ -131,6 +131,7 @@ export const useCompanionChatController = ({
       audio.stopAudio("replacement");
       setStatusText("thinking");
       if (presentation.showUserBubble !== false) bubbles.showUserBubble(promptText, 7000);
+      void commandBus.prewarmTts?.();
       await commandBus.sendDialogueText(promptText, nextOptions);
       scheduleDialogueIdleFinish(45000);
       return true;

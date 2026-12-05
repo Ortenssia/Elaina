@@ -31,6 +31,8 @@ pub struct VoiceBinding {
     pub speaker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_audio_path: Option<String>,
 }
 
 /// Memory Firewall boundary between Desktop Companion Memora state and RP Theater sessions.
@@ -66,6 +68,12 @@ pub struct LorebookEntry {
     pub constant: bool,
     #[serde(default)]
     pub selective: bool,
+    #[serde(default)]
+    pub use_regex: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<serde_json::Value>,
 }
 
 fn default_lore_priority() -> i32 {
@@ -95,6 +103,10 @@ pub struct CharacterCard {
     pub system_prompt: String,
     #[serde(default)]
     pub creator_notes: String,
+    #[serde(default)]
+    pub post_history_instructions: String,
+    #[serde(default)]
+    pub alternate_greetings: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]

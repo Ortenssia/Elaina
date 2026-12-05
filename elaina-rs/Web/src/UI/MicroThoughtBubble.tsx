@@ -19,7 +19,7 @@ export default function MicroThoughtBubble({
     return (
       <div
         aria-live="polite"
-        className="pointer-events-none select-none absolute -top-2 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[linear-gradient(160deg,rgba(244,247,252,0.96),rgba(234,240,248,0.95))] border border-[#3B6CC4]/22 font-sans text-[11.5px] font-medium text-[#3D4B63] shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_6px_18px_rgba(18,28,48,0.16)] whitespace-nowrap"
+        className="pointer-events-none select-none absolute -top-2 left-1/2 -translate-x-1/2 z-30 px-3 py-1 rounded-full bg-[rgba(29,25,34,0.94)] border border-[#9E3B49]/55 font-sans text-[11.5px] font-medium text-[#F5C2CA] shadow-[0_8px_20px_rgba(8,6,12,0.42)] whitespace-nowrap"
       >
         闭眼回避中 · 已暂停桌面感知
       </div>
@@ -31,7 +31,7 @@ export default function MicroThoughtBubble({
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none select-none absolute top-1 left-1/2 -translate-x-1/2 z-30 max-w-[260px] px-3.5 py-1.5 rounded-2xl bg-[linear-gradient(160deg,rgba(244,247,252,0.96),rgba(234,240,248,0.95))] border border-[#3B6CC4]/24 font-serif text-[13px] text-[#161E2E] shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_8px_22px_rgba(18,28,48,0.16)] text-center leading-snug animate-fadeInUp"
+      className="pointer-events-none select-none absolute top-1 left-1/2 -translate-x-1/2 z-30 max-w-[260px] px-3.5 py-1.5 rounded-2xl bg-[rgba(29,25,34,0.94)] border border-[#C4A265]/46 font-serif text-[13px] text-[#F5F0E8] shadow-[0_8px_22px_rgba(8,6,12,0.42)] text-center leading-snug animate-fadeInUp"
     >
       {text}
     </div>

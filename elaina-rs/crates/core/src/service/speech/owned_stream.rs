@@ -93,6 +93,9 @@ struct DeferredSpeechBeat {
     prepared: Option<String>,
     mood: String,
     pause_after_ms: u32,
+    assist_text: Option<String>,
+    prosody_anchor: Option<String>,
+    style_weight: Option<f32>,
 }
 
 pub fn validated_stream_speech(
@@ -159,6 +162,34 @@ impl OwnedSpeechStream {
         prepared: Option<String>,
         pause_after_ms: u32,
     ) -> Result<()> {
+        self.publish_performance_with_prosody(
+            emotion,
+            motion,
+            model_sequence,
+            source_zh,
+            prepared,
+            pause_after_ms,
+            None,
+            None,
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_performance_with_prosody(
+        &mut self,
+        emotion: &str,
+        motion: &str,
+        model_sequence: u64,
+        source_zh: &str,
+        prepared: Option<String>,
+        pause_after_ms: u32,
+        assist_text: Option<&str>,
+        prosody_anchor: Option<&str>,
+        style_weight: Option<f32>,
+        already_dispatched: bool,
+    ) -> Result<()> {
         self.mark_first_beat();
         self.event_bus
             .emit(AppEvent::Dialogue(BusDialogueEvent::MoodChanged {
@@ -170,6 +201,9 @@ impl OwnedSpeechStream {
                 .emit(AppEvent::Dialogue(BusDialogueEvent::ActionChanged {
                     action: motion.to_string(),
                 }));
+        }
+        if already_dispatched {
+            return Ok(());
         }
         if source_zh.trim().is_empty() {
             return Ok(());
@@ -187,20 +221,61 @@ impl OwnedSpeechStream {
                 prepared,
                 mood: emotion.to_string(),
                 pause_after_ms,
+                assist_text: assist_text.map(str::to_string),
+                prosody_anchor: prosody_anchor.map(str::to_string),
+                style_weight,
             });
             return Ok(());
         }
-        self.append_speech(
+        self.append_speech_with_prosody(
             &prepared.expect("validated speech is present"),
             emotion,
             pause_after_ms,
+            assist_text,
+            prosody_anchor,
+            style_weight,
         )
     }
+
+    pub fn append_early_speech(
+        &mut self,
+        speech: &str,
+        emotion: &str,
+        assist_text: Option<&str>,
+        prosody_anchor: Option<&str>,
+        style_weight: Option<f32>,
+    ) -> Result<bool> {
+        if self.speech_sink.is_none() || self.repair_attempted {
+            return Ok(false);
+        }
+        self.append_speech_with_prosody(
+            speech,
+            emotion,
+            0,
+            assist_text,
+            prosody_anchor,
+            style_weight,
+        )?;
+        Ok(true)
+    }
+
     pub fn append_speech(
         &mut self,
         speech: &str,
         emotion: &str,
         pause_after_ms: u32,
+    ) -> Result<()> {
+        self.append_speech_with_prosody(speech, emotion, pause_after_ms, None, None, None)
+    }
+
+    pub fn append_speech_with_prosody(
+        &mut self,
+        speech: &str,
+        emotion: &str,
+        pause_after_ms: u32,
+        assist_text: Option<&str>,
+        prosody_anchor: Option<&str>,
+        style_weight: Option<f32>,
     ) -> Result<()> {
         let Some(speech_sink) = &self.speech_sink else {
             return Ok(());
@@ -218,12 +293,15 @@ impl OwnedSpeechStream {
             )?;
             self.voice_started = true;
         }
-        speech_sink.append_beat(
+        speech_sink.append_beat_with_prosody(
             &self.speech_id,
             self.next_speech_sequence,
             speech,
             emotion,
             pause_after_ms,
+            assist_text,
+            prosody_anchor,
+            style_weight,
         )?;
         self.next_speech_sequence = self.next_speech_sequence.saturating_add(1);
         Ok(())
@@ -300,7 +378,14 @@ impl OwnedSpeechStream {
             let final_speech = speech.unwrap_or_default();
             repaired.push((beat.model_sequence, final_speech.clone()));
             if !final_speech.is_empty() {
-                self.append_speech(&final_speech, &beat.mood, beat.pause_after_ms)?;
+                self.append_speech_with_prosody(
+                    &final_speech,
+                    &beat.mood,
+                    beat.pause_after_ms,
+                    beat.assist_text.as_deref(),
+                    beat.prosody_anchor.as_deref(),
+                    beat.style_weight,
+                )?;
             }
         }
         Ok(repaired)

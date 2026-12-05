@@ -1944,3 +1944,55 @@ Startup sync result:
 Problems encountered: none.
 Remaining risks/follow-up: pristine `1280×1280` backup remains untouched under `scratch/backup_clothing_1280/` for instant rollback if needed.
 Commit: `feat(phase-6.23): add MascotCanvas mipmap pyramid and deploy V3 lineart-preserving 2560px caches`
+
+---
+
+### Phase 6.24 Plan — Elaina Single-Character Canon, Official Settei & Multi-Reference Image Pipeline
+
+Goal: Establish Elaina's single-character visual Settei (`Characters/Elaina/Settei/`), converge appearance/signature attire canon across `Characters/Elaina/Persona/elaina.yaml` and `Characters/Elaina/World/Canon/world_book.yaml`, add Elaina + world CSS design tokens to `elaina-rs/Web`, and wire multi-reference `/v1/images/edits` (with `/v1/images/generations` fallback) + Settei compilation into `elaina-core` (`infra/loader/settei.rs`, `infra/providers/image_generation.rs`, `service/performance/scene_visual.rs`, `service/agent/image_generation.rs`).
+
+Implementation scope:
+1. Official Assets (`Characters/Elaina/Settei/`):
+   - Extract `elaina_official_color_mapping_card.png` and Elaina/World palette JSON from `elaina-official-settei-suite.zip`.
+   - Download official open `majotabi.jp` visual assets (`c1.png`, `top-main/*/vis.jpg`, `top-main/*/chara-a.png`, `assets/story/*`), visually inspect via read-only `research` subagent, and assemble clean 5-slot Elaina + Kazumasa Uchio world backdrop sheets under `Characters/Elaina/Settei/refs/` alongside `SLOT_MANIFEST.md`.
+   - Author `Characters/Elaina/Settei/settei.yaml` (`elaina.visual-settei.v4`) covering canonical `travel_robed` & `indoor_hatless_sleeveless` states plus 12 on-demand `desktop_skin_overlays` matching `Characters/Elaina/Clothing/wardrobe.yaml`, excluding non-Elaina characters.
+2. Canon & Tokens:
+   - Add `# 外貌与随身衣装` into `Characters/Elaina/Persona/elaina.yaml`.
+   - Append `elaina_appearance_canon` and `elaina_signature_attire` into `Characters/Elaina/World/Canon/world_book.yaml` with globally unique case-insensitive triggers.
+   - Add `elaina-rs/Web/src/styles/elaina_settei_tokens.css` imported by `elaina-rs/Web/src/index.css`.
+3. Rust Integration (`elaina-core`):
+   - `infra/providers/image_generation.rs`: add `ReferenceImageInput`, `edits_endpoint`, `generate_with_references`, `generate_primary_with_references` with `b64_json` + `url` download (`MAX_IMAGE_BYTES`) and HTTP `404`/`405`/`501` fallback to `/v1/images/generations`, plus shared response parsing.
+   - `infra/loader/settei.rs` & `infra/loader/mod.rs`: implement `ElainaSetteiCompiler` with `try_load_from_root`, `try_load_default`, `compile_empty_backdrop`, pure-landscape guard (`纯风景`/`空镜`/`无人`/etc.), and dual-state + 12-skin routing.
+   - `service/performance/scene_visual.rs`: store `runtime_root`, branch by `SceneVisualKind::{Background, EventCg}` & lighting when `Settei/settei.yaml` exists, falling back cleanly otherwise.
+   - `service/agent/image_generation.rs`: add optional `wardrobe` input schema field and compile via `ElainaSetteiCompiler` + `generate_primary_with_references`.
+4. Verification & Artifact:
+   - Run `cargo test -p elaina-core --lib` for `settei`, `canonical_world_book`, `image_generation`, `scene_visual`, `character`, `cargo check --workspace --all-targets`, `npm --prefix elaina-rs/Web run build`, `check:docs`, `deploy-debug.ps1`, and present reviewable canon + visual artifact `elaina_canon_and_settei_spec.md`.
+
+### Phase 6.24 Results
+
+Status: Completed and verified (`Startup/elaina-tauri-debug.exe` deployed).
+
+Files added/modified:
+- Official Settei & Palettes:
+  - `Characters/Elaina/Settei/settei.yaml` (`elaina.visual-settei.v4`: canonical `travel_robed` & `indoor_hatless_sleeveless`, 12 on-demand `desktop_skin_overlays` matching `wardrobe.yaml`, 15 Elaina swatches, `world_style_profile` for Kazumasa Uchio backdrops).
+  - `Characters/Elaina/Settei/palettes/elaina_official_palette.json` (Elaina + world backdrop swatches only).
+  - `Characters/Elaina/Settei/refs/{official_c2c_robed_standing.png,official_c2c_expressions.jpg,official_elaina_wardrobe_details.jpg,official_uchio_daylight_backdrop.jpg,official_uchio_twilight_backdrop.jpg,elaina_official_color_mapping_card.png,SLOT_MANIFEST.md}`.
+- Canon & Frontend Tokens:
+  - `Characters/Elaina/Persona/elaina.yaml` (added `# 外貌与随身衣装`).
+  - `Characters/Elaina/World/Canon/world_book.yaml` (appended `elaina_appearance_canon` & `elaina_signature_attire`).
+  - `elaina-rs/Web/src/styles/elaina_settei_tokens.css` imported in `elaina-rs/Web/src/index.css`.
+- Rust Core (`elaina-core`):
+  - `crates/core/src/infra/loader/{mod.rs,settei.rs}` (`ElainaSetteiCompiler`).
+  - `crates/core/src/infra/providers/image_generation.rs` (`ReferenceImageInput`, `edits_endpoint`, `generate_with_references`, `generate_primary_with_references`, shared `parse_image_response`, HTTP `404`/`405`/`501` fallback to `/v1/images/generations`, and unit tests).
+  - `crates/core/src/service/performance/scene_visual.rs` & `crates/core/src/service/agent/image_generation.rs`.
+
+Verification results:
+- `cargo test -p elaina-core --lib` (`settei`, `canonical_world_book`, `image_generation`, `scene_visual`, `character`) + `cargo check --workspace --all-targets`: exited `0`.
+- `cmd /c "npm --prefix elaina-rs/Web run build"`: exited `0` (all protocol/boundary/UI gates including `check:core-boundaries` with `0` violations and `check:docs`).
+- Startup sync result: `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` succeeded and deployed SHA-256 verified `Startup/elaina-tauri-debug.exe` (`8825F00971A5248E1694E6F3132CBFAF31E7FBF80537CB06367CC92907493999`).
+
+Problems encountered & resolved:
+- `key.lighting` in `SceneCacheKey` is `String` rather than `Option<String>`; updated callsite to `Some(key.lighting.as_str())`.
+- Multi-sheet visual QA (`research` subagent) caught a cliff carving in `top_main_1_vis.jpg` (`x~0.87..0.96`) and Fran adjacency in `top_main_5_chara_a.png`; tightened crop bounds and verified zero non-Elaina figures remain in final sheets.
+Remaining risks/follow-up: multi-reference `/v1/images/edits` upload + 404 fallback was verified against a local TCP mock server; live upstream image gateway `/v1/images/edits` behavior awaits user runtime API key test.
+Commit: `feat(stage-ui-settei): add Galgame/Theater stage, Wandering Witch UI, native TTS crate, and Elaina visual settei`

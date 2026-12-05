@@ -1,0 +1,32 @@
+/* Official Elaina & World Visual Settei Tokens (Single-Character Canon) */
+/* Sampled from Azure LN Character Sheets, C2C 001D/002C Production Settei,
+   Masato Takagi Color Design & Kazumasa Uchio Concept Art */
+:root {
+  /* === 伊蕾娜 (イレイナ · 灰の魔女) === */
+  --settei-elaina-eye-iris-ruri: #4D5193; /* 琉璃紫靛瞳（主色） | rgb(77, 81, 147) */
+  --settei-elaina-eye-pupil-upper: #353166; /* 琉璃瞳上缘深影 | rgb(53, 49, 102) */
+  --settei-elaina-eye-highlight-lower: #9B92D8; /* 琉璃瞳下缘反光 | rgb(155, 146, 216) */
+  --settei-elaina-hair-ash-base: #EEF0F4; /* 灰白银长发（主色） | rgb(238, 240, 244) */
+  --settei-elaina-hair-ash-shadow: #C9C5D8; /* 冷紫灰发丝暗部 | rgb(201, 197, 216) */
+  --settei-elaina-braid-ribbon-pink: #F4AFBE; /* 右肩细三股辫粉结 | rgb(244, 175, 190) */
+  --settei-elaina-bundle-cuff-gold: #D4AF5A; /* 左肩束发金属环 | rgb(212, 175, 90) */
+  --settei-elaina-collar-bow-amber: #D29B4B; /* 领口琥珀黄丝带结 | rgb(210, 155, 75) */
+  --settei-elaina-blouse-ivory-white: #F8F7FA; /* 无袖荷叶褶白衬衣 | rgb(248, 247, 250) */
+  --settei-elaina-robe-pitch-dark: #231F27; /* 魔女帽与敞怀黑袍 | rgb(35, 31, 39) */
+  --settei-elaina-hat-lining-mauve: #9B6B82; /* 帽檐暗粉紫内衬 | rgb(155, 107, 130) */
+  --settei-elaina-robe-hem-rose: #C99BB0; /* 袍底荷叶紫粉内摆 | rgb(201, 155, 176) */
+  --settei-elaina-robe-cuff-lavender: #B8B2C8; /* 宽袖浅紫灰菱纹边 | rgb(184, 178, 200) */
+  --settei-elaina-star-brooch-gold: #DFBE6F; /* 星型胸针与帽尖星章 | rgb(223, 190, 111) */
+  --settei-elaina-brooch-lapis-drop: #2D5DA1; /* 胸针三水滴蓝坠饰 | rgb(45, 93, 161) */
+
+  /* === 内尾和正 × 合六弘 世界观背景标准色盘 === */
+  --settei-world-sky-cobalt-wash: #5B84B1; /* [daylight_storybook] 晴空钴蓝水彩渐变 */
+  --settei-world-cloud-parchment-warm: #F6F1E7; /* [daylight_storybook] 暖羊皮纸云层高光 */
+  --settei-world-stone-limestone-ochre: #DEC8A4; /* [daylight_storybook] 中世纪石灰岩暖黄墙体 */
+  --settei-world-roof-terracotta-muted: #B56B56; /* [daylight_storybook] 低饱和赤陶红屋顶 */
+  --settei-world-foliage-moss-olive: #627A54; /* [daylight_storybook] 山岳森林苔藓橄榄绿 */
+  --settei-world-dusk-violet-zenith: #4A477A; /* [twilight_nostalgic] 薄暮紫罗兰天顶 */
+  --settei-world-horizon-amber-glow: #E39B5C; /* [twilight_nostalgic] 地平线琥珀橘金余晖 */
+  --settei-world-mist-aerial-lavender: #9A93B8; /* [twilight_nostalgic] 山谷远景空气透视薄雾 */
+  --settei-world-lantern-warm-window: #F5C76B; /* [twilight_nostalgic] 街巷暖黄窗灯点缀 */
+}

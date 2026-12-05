@@ -31,7 +31,7 @@ pub struct LorebookMatch {
     pub constant: bool,
 }
 
-/// Rank and budget Lorebook entries using constant flags, keyword/selective keys,
+/// Rank and budget Lorebook entries using constant flags, keyword/regex/selective keys,
 /// and optional precomputed semantic similarity scores (`entry.id -> cosine score`).
 pub fn match_lorebook_entries(
     entries: &[LorebookEntry],
@@ -39,30 +39,49 @@ pub fn match_lorebook_entries(
     semantic_scores: &HashMap<String, f32>,
     budget: LorebookBudget,
 ) -> Vec<LorebookMatch> {
+    match_lorebook_entries_with_turns(entries, &[], haystack, semantic_scores, budget)
+}
+
+/// Rank and budget Lorebook entries while honoring each entry's optional `scan_depth`
+/// against ordered history turns plus the active turn text.
+pub fn match_lorebook_entries_with_turns(
+    entries: &[LorebookEntry],
+    turn_texts: &[String],
+    current_user_text: &str,
+    semantic_scores: &HashMap<String, f32>,
+    budget: LorebookBudget,
+) -> Vec<LorebookMatch> {
     if budget.max_entries == 0 || budget.max_chars == 0 || entries.is_empty() {
         return Vec::new();
     }
-    let lowered = haystack.to_lowercase();
+    let full_window = compose_scan_window(turn_texts, current_user_text, None);
+    let mut window_cache: HashMap<usize, (String, String)> = HashMap::new();
     let mut candidates = Vec::new();
 
     for entry in entries {
         if !entry.enabled || entry.content.trim().is_empty() {
             continue;
         }
+        let (window_raw, window_lower) = match entry.scan_depth.filter(|&d| d > 0) {
+            Some(depth) => window_cache
+                .entry(depth)
+                .or_insert_with(|| compose_scan_window(turn_texts, current_user_text, Some(depth))),
+            None => &full_window,
+        };
         let primary_hit = entry
             .keys
             .iter()
-            .map(|key| key.trim().to_lowercase())
+            .map(|key| key.trim())
             .filter(|key| !key.is_empty())
-            .any(|key| lowered.contains(&key));
+            .any(|key| key_matches(key, entry.use_regex, window_raw, window_lower));
         let secondary_ok = !entry.selective
             || entry.secondary_keys.is_empty()
             || entry
                 .secondary_keys
                 .iter()
-                .map(|key| key.trim().to_lowercase())
+                .map(|key| key.trim())
                 .filter(|key| !key.is_empty())
-                .any(|key| lowered.contains(&key));
+                .any(|key| key_matches(key, entry.use_regex, window_raw, window_lower));
         let keyword_hit = primary_hit && secondary_ok;
 
         let sem_score = semantic_scores.get(&entry.id).copied().unwrap_or(0.0);
@@ -111,6 +130,75 @@ pub fn match_lorebook_entries(
     selected
 }
 
+fn compose_scan_window(
+    turn_texts: &[String],
+    current_user_text: &str,
+    scan_depth: Option<usize>,
+) -> (String, String) {
+    let slice = match scan_depth {
+        Some(depth) if depth < turn_texts.len() => &turn_texts[turn_texts.len() - depth..],
+        _ => turn_texts,
+    };
+    let mut raw = String::new();
+    for part in slice {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !raw.is_empty() {
+            raw.push('\n');
+        }
+        raw.push_str(trimmed);
+    }
+    let user_trimmed = current_user_text.trim();
+    if !user_trimmed.is_empty() {
+        if !raw.is_empty() {
+            raw.push('\n');
+        }
+        raw.push_str(user_trimmed);
+    }
+    let lower = raw.to_lowercase();
+    (raw, lower)
+}
+
+fn key_matches(key: &str, force_regex: bool, haystack_raw: &str, haystack_lower: &str) -> bool {
+    if let Some((pattern, case_insensitive)) = parse_js_regex_literal(key) {
+        if let Ok(re) = regex::RegexBuilder::new(pattern)
+            .size_limit(64 * 1024)
+            .case_insensitive(case_insensitive)
+            .build()
+        {
+            return re.is_match(haystack_raw);
+        }
+    } else if force_regex {
+        if let Ok(re) = regex::RegexBuilder::new(key)
+            .size_limit(64 * 1024)
+            .case_insensitive(true)
+            .build()
+        {
+            return re.is_match(haystack_raw);
+        }
+    }
+    haystack_lower.contains(&key.to_lowercase())
+}
+
+fn parse_js_regex_literal(key: &str) -> Option<(&str, bool)> {
+    let after_first = key.strip_prefix('/')?;
+    let last_slash = after_first.rfind('/')?;
+    if last_slash == 0 {
+        return None;
+    }
+    let pattern = &after_first[..last_slash];
+    let flags = &after_first[last_slash + 1..];
+    if !flags.bytes().all(|b| matches!(b, b'i' | b'g' | b'm' | b'u' | b's')) {
+        return None;
+    }
+    // Tavern regex keys without explicit `i` or with `i` default to case-insensitive unless lowercase/uppercase specificity requested?
+    // Per JS regex semantics: `/pat/i` -> case-insensitive; `/pat/` -> case-sensitive unless `i` flag set.
+    let case_insensitive = flags.contains('i');
+    Some((pattern, case_insensitive))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +213,9 @@ mod tests {
             enabled: true,
             constant: false,
             selective: false,
+            use_regex: false,
+            scan_depth: None,
+            extensions: None,
         }
     }
 
@@ -177,5 +268,40 @@ mod tests {
         );
         let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "c"]);
+    }
+
+    #[test]
+    fn supports_regex_keys_and_scan_depth_windows() {
+        let mut regex_entry = entry("dragon", &[r"/ancient\s+wyrm/i"], "Wyrms sleep beneath ash.", 30);
+        regex_entry.use_regex = true;
+        regex_entry.scan_depth = Some(1);
+
+        let deep_entry = entry("old_lore", &["brooch"], "The stardust brooch glows near witches.", 10);
+
+        let turns = vec![
+            "She pinned on the stardust brooch.".to_string(),
+            "We crossed the quiet bridge.".to_string(),
+        ];
+        let matched = match_lorebook_entries_with_turns(
+            &[regex_entry, deep_entry],
+            &turns,
+            "An ANCIENT   WYRM stirred in the crater.",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["dragon", "old_lore"]);
+
+        let shallow_only = entry("shallow", &["brooch"], "Shallow scan should miss older turn.", 20);
+        let mut shallow_limited = shallow_only;
+        shallow_limited.scan_depth = Some(1);
+        let missed = match_lorebook_entries_with_turns(
+            &[shallow_limited],
+            &turns,
+            "Nothing here.",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        assert!(missed.is_empty());
     }
 }

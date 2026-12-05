@@ -49,6 +49,9 @@ pub enum MultimodalCommand {
         text: String,
         mood: String,
         pause_after_ms: u32,
+        assist_text: Option<String>,
+        prosody_anchor: Option<String>,
+        style_weight: Option<f32>,
     },
     CommitSpeechStream {
         speech_id: String,
@@ -179,6 +182,9 @@ struct PendingSpeechBeat {
     text: String,
     mood: String,
     pause_after_ms: u32,
+    assist_text: Option<String>,
+    prosody_anchor: Option<String>,
+    style_weight: Option<f32>,
 }
 
 impl ActiveSpeechStream {
@@ -842,6 +848,9 @@ impl MultimodalEngine {
                                 text,
                                 mood,
                                 pause_after_ms,
+                                assist_text,
+                                prosody_anchor,
+                                style_weight,
                             } => {
                                 let Some(active) = active_streams.get_mut(&speech_id) else {
                                     tracing::warn!(
@@ -867,6 +876,9 @@ impl MultimodalEngine {
                                     text,
                                     mood,
                                     pause_after_ms: pause_after_ms.min(1500),
+                                    assist_text,
+                                    prosody_anchor,
+                                    style_weight,
                                 };
                                 active.pending = active.pending.saturating_add(1);
                                 if active.handles.len() < active.lookahead {
@@ -1043,12 +1055,39 @@ impl MultimodalEngine {
         mood: &str,
         pause_after_ms: u32,
     ) -> crate::Result<()> {
+        self.append_speech_beat_with_prosody(
+            speech_id,
+            sequence,
+            text,
+            mood,
+            pause_after_ms,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_speech_beat_with_prosody(
+        &self,
+        speech_id: &str,
+        sequence: u64,
+        text: &str,
+        mood: &str,
+        pause_after_ms: u32,
+        assist_text: Option<&str>,
+        prosody_anchor: Option<&str>,
+        style_weight: Option<f32>,
+    ) -> crate::Result<()> {
         self.enqueue(MultimodalCommand::AppendSpeechBeat {
             speech_id: speech_id.to_string(),
             sequence,
             text: text.to_string(),
             mood: mood.to_string(),
             pause_after_ms,
+            assist_text: assist_text.map(str::to_string),
+            prosody_anchor: prosody_anchor.map(str::to_string),
+            style_weight,
         })
     }
 
@@ -1146,6 +1185,30 @@ impl crate::interface::SpeechStreamSink for MultimodalEngine {
         pause_after_ms: u32,
     ) -> crate::Result<()> {
         MultimodalEngine::append_speech_beat(self, speech_id, sequence, text, mood, pause_after_ms)
+    }
+
+    fn append_beat_with_prosody(
+        &self,
+        speech_id: &str,
+        sequence: u64,
+        text: &str,
+        mood: &str,
+        pause_after_ms: u32,
+        assist_text: Option<&str>,
+        prosody_anchor: Option<&str>,
+        style_weight: Option<f32>,
+    ) -> crate::Result<()> {
+        MultimodalEngine::append_speech_beat_with_prosody(
+            self,
+            speech_id,
+            sequence,
+            text,
+            mood,
+            pause_after_ms,
+            assist_text,
+            prosody_anchor,
+            style_weight,
+        )
     }
 
     fn commit_stream(&self, speech_id: &str) -> crate::Result<()> {
@@ -1536,7 +1599,24 @@ fn spawn_stream_segment(
     pending: PendingSpeechBeat,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let params = Some(serde_json::json!({ "language": voice_language }));
+        let mut param_obj = serde_json::Map::new();
+        param_obj.insert("language".into(), serde_json::Value::String(voice_language));
+        if let Some(assist) = pending.assist_text.as_deref() {
+            param_obj.insert(
+                "assist_text".into(),
+                serde_json::Value::String(assist.to_string()),
+            );
+        }
+        if let Some(anchor) = pending.prosody_anchor.as_deref() {
+            param_obj.insert(
+                "prosody_anchor".into(),
+                serde_json::Value::String(anchor.to_string()),
+            );
+        }
+        if let Some(weight) = pending.style_weight {
+            param_obj.insert("style_weight".into(), serde_json::json!(weight));
+        }
+        let params = Some(serde_json::Value::Object(param_obj));
         let result = tts
             .synthesize(&pending.text, &pending.mood, params, Some(cancel_flag))
             .await;

@@ -249,6 +249,9 @@ export default function LumosHandbook({
   onClose,
   request,
   intimacy,
+  closeEyes = false,
+  onToggleCloseEyes,
+  onOpenSettings,
   onAskAbout,
 }: {
   open: boolean;
@@ -256,6 +259,9 @@ export default function LumosHandbook({
   anchor?: { left: number; right: number; top: number };
   request?: { page?: string; journeyId?: string; seq: number };
   intimacy?: number;
+  closeEyes?: boolean;
+  onToggleCloseEyes?: () => void;
+  onOpenSettings?: () => void;
   onAskAbout?: (prompt: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<HandbookSnapshot | null>(null);
@@ -646,6 +652,29 @@ export default function LumosHandbook({
                 <span className="lh-auto-dot" aria-hidden="true" />
                 <span>对话后自动记录</span>
               </div>
+              {onToggleCloseEyes && (
+                <button
+                  type="button"
+                  className={`lh-trunk-seal ${closeEyes ? "is-active" : ""}`}
+                  onClick={onToggleCloseEyes}
+                  title="切换闭眼回避（暂停桌面视觉与主动微思）"
+                >
+                  <span>{closeEyes ? "✕ 闭眼回避中" : "● 桌面感知开启"}</span>
+                  <span>{closeEyes ? "恢复" : "回避"}</span>
+                </button>
+              )}
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  className="lh-trunk-settings"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings();
+                  }}
+                >
+                  ✦ 打开星相仪设定
+                </button>
+              )}
               <button
                 type="button"
                 className="lh-sync-btn"

@@ -33,6 +33,14 @@ export const WAITING_PHRASES: readonly WaitingPhrase[] = [
 
 /** Earliest start of the n-th cue, measured from the start of the turn. */
 export const WAITING_CUE_EARLIEST_MS = [1500, 4500, 9000] as const;
+/** Faster micro-breath cue schedule opted in when low-latency native TTS is active. */
+export const FAST_NATIVE_CUE_EARLIEST_MS = [450, 3200, 7500] as const;
+/** Curated micro-breath cues for sub-second native TTS turn cushioning. */
+export const MICRO_BREATH_PHRASES: readonly WaitingPhrase[] = [
+  { id: "breath_fufu", phase: "thinking", zh: "呵呵……", ja: "ふふっ……。", en: "Hehe..." },
+  { id: "breath_haa", phase: "thinking", zh: "呼……", ja: "はぁ……。", en: "Sigh..." },
+  { id: "breath_soudesu", phase: "thinking", zh: "这个嘛……", ja: "そうですねぇ……。", en: "Well..." },
+];
 /** Silence kept between the end of one cue and the start of the next. */
 export const WAITING_CUE_GAP_MS = 2500;
 /** After this, no new cue starts in the turn. */
@@ -66,6 +74,7 @@ interface WaitingSpeechPorts {
   cancelPlayback: (finishStarted: boolean) => void;
   show: (phrase: WaitingPhrase) => void;
   clear: () => void;
+  earliestCueMs?: readonly number[];
 }
 
 type TurnStage = "thinking" | "voice_pending" | "synthesizing";
@@ -168,8 +177,9 @@ export function createWaitingSpeech(ports: WaitingSpeechPorts) {
     clearTimer(cueTimer);
     cueTimer = null;
     const active = turn;
-    if (!active || active.playing || active.cues >= WAITING_CUE_EARLIEST_MS.length) return;
-    const due = Math.max(active.startedAt + WAITING_CUE_EARLIEST_MS[active.cues],
+    const cueSchedule = ports.earliestCueMs ?? WAITING_CUE_EARLIEST_MS;
+    if (!active || active.playing || active.cues >= cueSchedule.length) return;
+    const due = Math.max(active.startedAt + cueSchedule[active.cues],
       active.lastEndedAt + WAITING_CUE_GAP_MS);
     if (due - active.startedAt > WAITING_HORIZON_MS) return;
     const scheduledRevision = revision;

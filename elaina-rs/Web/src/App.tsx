@@ -211,6 +211,7 @@ function MainWindow() {
 
   const [mascotMood, setMascotMood] = useState("Normal");
   const [motionGroup, setMotionGroup] = useState("Idle");
+  const [cameraCue, setCameraCue] = useState<"center" | "focus_speaker" | "close_up" | "wide" | "shake">("center");
   const [ambientPosture, setAmbientPosture] = useState<AmbientPosture>("idle_calm");
   const [closeEyes, setCloseEyes] = useState(false);
   const [microThought, setMicroThought] = useState<string | null>(null);
@@ -451,6 +452,7 @@ function MainWindow() {
     setSubmissionLocked,
     setMascotMood,
     setMascotMotionGroup: setMotionGroup,
+    setMascotCameraCue: setCameraCue,
     setMediaBusy,
     setStatusText,
     showSystemNotice,
@@ -551,6 +553,7 @@ function MainWindow() {
       keyboardOpen,
       mascotMood,
       ambientPosture,
+      cameraCue,
       microThought,
       closeEyes,
       theaterOpen: theaterWindowOpen,

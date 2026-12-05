@@ -45,7 +45,7 @@ function Item({ option }: { option: SelectOption }) {
   return (
     <SelectPrimitive.Item value={encode(option.value)} disabled={option.disabled} data-value={option.value} className={itemClass}>
       <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
-      <SelectPrimitive.ItemIndicator className="text-[10px] text-violet-300">✓</SelectPrimitive.ItemIndicator>
+      <SelectPrimitive.ItemIndicator className="text-[10px] text-[#DFC086]">✓</SelectPrimitive.ItemIndicator>
     </SelectPrimitive.Item>
   );
 }

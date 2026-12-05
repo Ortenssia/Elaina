@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import { desktopGeometryChanging, expandToDesktop, rebaseDesktopScene, layoutVisibleAreas } from "../Service/desktopLayout";
 import MascotCanvas from "../components/MascotCanvas";
+import type { StageCameraCue } from "../components/MascotCanvas/MascotDrawing";
 import type { AmbientPosture } from "../components/MascotCanvas/MotionController";
 import MicroThoughtBubble from "./MicroThoughtBubble";
 import CameraPreview from "./CameraPreview";
@@ -11,6 +12,8 @@ import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
 import LumosHandbook from "./LumosHandbook";
+import StarBroochArc from "./StarBroochArc";
+import { useDirectGpuDrag } from "./useDirectGpuDrag";
 import { listenForMainHandbookRequests, onHandbookRequest } from "../Service/lumosHandbook";
 import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
 import SpeechBubble from "./SpeechBubble";
@@ -39,6 +42,7 @@ export interface CompanionStageModel {
   keyboardOpen: boolean;
   mascotMood: string;
   ambientPosture?: AmbientPosture;
+  cameraCue?: StageCameraCue;
   microThought?: string | null;
   closeEyes?: boolean;
   theaterOpen?: boolean;
@@ -233,53 +237,22 @@ function DraggableWrapper({
   interactionQuery,
 }: DraggableWrapperProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    startOffsetX: number;
-    startOffsetY: number;
-  } | null>(null);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isEditable) return;
-    if (e.button !== 0) return;
-    
-    e.preventDefault();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    
-    dragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      startOffsetX: offset.x,
-      startOffsetY: offset.y,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    
-    e.stopPropagation();
-    const dx = (e.clientX - drag.startX) / coordinateScale;
-    const dy = (e.clientY - drag.startY) / coordinateScale;
-    
-    onOffsetChange(id, {
-      x: drag.startOffsetX + dx,
-      y: drag.startOffsetY + dy,
-    });
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    
-    e.stopPropagation();
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-    dragRef.current = null;
-  };
+  const {
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerCancel,
+    handleLostPointerCapture,
+  } = useDirectGpuDrag({
+    elementRef: wrapperRef,
+    enabled: isEditable,
+    offsetX: offset.x,
+    offsetY: offset.y,
+    coordinateScale,
+    onCommit: (nextX, nextY) => {
+      onOffsetChange(id, { ...offset, x: nextX, y: nextY });
+    },
+  });
 
   const currentScale = normalizeLayoutScale(offset.scale);
   const [targetRect, setTargetRect] = useState<LayoutRect | null>(null);
@@ -343,20 +316,20 @@ function DraggableWrapper({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onLostPointerCapture={() => { dragRef.current = null; }}
+          onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
           style={targetRect ? {
             left: `${targetRect.left}px`,
             top: `${targetRect.top}px`,
             width: `${targetRect.width}px`,
             height: `${targetRect.height}px`,
           } : undefined}
-          className={`absolute ${targetRect ? "" : "inset-0 "}bg-[#2B4E8F]/22 backdrop-blur-[2px] border-2 border-dashed border-[#5B8DE0]/80 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_16px_rgba(59,108,196,0.28)] animate-pulse`}
+          className={`absolute ${targetRect ? "" : "inset-0 "}bg-[#231F27]/30 border-2 border-dashed border-[#C4A265]/85 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_16px_rgba(196,162,101,0.30)] animate-pulse`}
         >
-          <span className="text-[10px] font-bold text-[#F4F7FC] bg-[#3B6CC4]/90 px-2 py-0.5 rounded-lg shadow-md font-sans tracking-wider select-none">
+          <span className="text-[10px] font-bold text-[#231F27] bg-[#DFC086]/95 px-2 py-0.5 rounded-lg shadow-md font-sans tracking-wider select-none">
             {label}
           </span>
-          <span className={`text-[8px] text-[#DCE7FA] ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
+          <span className={`text-[8px] text-[#FAF7F2] ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
             拖动以移动位置
           </span>
         </div>
@@ -455,6 +428,37 @@ export default function CompanionStage(props: CompanionStageProps) {
   } = actions;
 
   const [isLayoutEditable, setIsLayoutEditable] = useState(false);
+  const [broochOpen, setBroochOpen] = useState(false);
+  const broochRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isControlsVisible || isLayoutEditable) {
+      setBroochOpen(false);
+    }
+  }, [isControlsVisible, isLayoutEditable]);
+
+  useEffect(() => {
+    if (!broochOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (broochRef.current?.contains(target)) return;
+      if (headerBadgesRef?.current?.contains(target)) return;
+      if (controlBarRef?.current?.contains(target)) return;
+      setBroochOpen(false);
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setBroochOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [broochOpen, headerBadgesRef, controlBarRef]);
   const [layoutPreparing, setLayoutPreparing] = useState(false);
   const layoutTransition = useRef(false);
   const [layoutNotice, setLayoutNotice] = useState("");
@@ -724,12 +728,13 @@ export default function CompanionStage(props: CompanionStageProps) {
     className: "z-50",
   });
 
-  return companionCaptureSuppressed ? null : (
+  const chromeExpanded = broochOpen || isLayoutEditable;
+
+  return (companionCaptureSuppressed || theaterOpen) ? null : (
     <InteractiveSurface
       regionId="companion_window"
       elementRef={stageRef}
       active={false}
-      onMouseMove={() => { if (!mascotOnlyCapture) onControlBarHoverChange(true); }}
       onMouseLeave={() => onControlBarHoverChange(false)}
       className="absolute inset-0"
     >
@@ -776,12 +781,12 @@ export default function CompanionStage(props: CompanionStageProps) {
       {!mascotOnlyCapture && (
       <DraggableWrapper
         {...draggableProps("badges", "顶部徽章")}
-        activeInteraction={isControlsVisible || preparationSteps?.some(step => step.status !== "done")}
+        activeInteraction={broochOpen}
         interactionQuery=".pointer-events-auto"
       >
         <HeaderBadges
           panelRef={headerBadgesRef}
-          isVisible={isControlsVisible || isLayoutEditable || !!preparationSteps?.some(step => step.status !== "done")}
+          isVisible={chromeExpanded}
           intimacy={intimacy}
           statusText={statusText}
           preparationSteps={preparationSteps}
@@ -791,6 +796,7 @@ export default function CompanionStage(props: CompanionStageProps) {
           onToggleLayoutEditable={() => { if (isLayoutEditable) setIsLayoutEditable(false); else void enterLayout(); }}
           onResetLayout={handleResetLayout}
           onOpenHandbook={() => setHandbookOpen(true)}
+          onHoverChange={onControlBarHoverChange}
           unreadJourneyCount={model.unreadJourneyCount}
         />
       </DraggableWrapper>
@@ -826,7 +832,7 @@ export default function CompanionStage(props: CompanionStageProps) {
       )}
 
       {!mascotOnlyCapture && systemNotice ? (
-        <div className="absolute right-[20px] top-[74px] max-w-[400px] px-3.5 py-2 text-xs font-medium text-[#161E2E] bg-[linear-gradient(160deg,rgba(244,247,251,0.97),rgba(235,240,247,0.96))] border border-[#3B6CC4]/22 rounded-xl shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_10px_24px_rgba(18,28,48,0.16)] z-50 pointer-events-none font-sans">
+        <div className="absolute right-[20px] top-[74px] max-w-[400px] px-3.5 py-2 text-xs font-medium text-[#F5F0E8] bg-[rgba(29,25,34,0.94)] border border-[#C4A265]/46 rounded-xl shadow-[0_10px_24px_rgba(8,6,12,0.42)] z-50 pointer-events-none font-sans">
           {systemNotice}
         </div>
       ) : null}
@@ -837,12 +843,46 @@ export default function CompanionStage(props: CompanionStageProps) {
           className="z-10"
           activeInteraction={false}
         >
-          <div className="relative w-full h-full" data-no-drag title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，进入布局模式后可缩放"}>
+          <div
+            className="relative w-full h-full"
+            data-no-drag
+            onContextMenu={(e) => {
+              if (!isLayoutEditable && !mascotOnlyCapture) {
+                e.preventDefault();
+                onControlBarHoverChange(true);
+                setBroochOpen((prev) => !prev);
+              }
+            }}
+            title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，右键展开星辰胸针菜单"}
+          >
             {!mascotOnlyCapture && (
               <MicroThoughtBubble
                 text={microThought}
                 closeEyes={closeEyes}
                 suppressed={bubbleVisible}
+              />
+            )}
+            {!mascotOnlyCapture && (
+              <StarBroochArc
+                visible={isControlsVisible && !isLayoutEditable}
+                open={broochOpen}
+                onOpenChange={setBroochOpen}
+                containerRef={broochRef}
+                micActive={micActive}
+                keyboardOpen={keyboardOpen}
+                voiceEnabled={voiceEnabled}
+                closeEyes={closeEyes}
+                theaterOpen={theaterOpen}
+                mediaBusy={mediaBusy}
+                onHoverChange={onControlBarHoverChange}
+                onToggleMic={onToggleMic}
+                onToggleKeyboard={onToggleKeyboard}
+                onToggleVoice={onToggleVoice}
+                onToggleCloseEyes={onToggleCloseEyes}
+                onOpenHandbook={() => setHandbookOpen(true)}
+                onToggleTheater={onToggleTheater}
+                onDesktopVision={onDesktopVision}
+                onToggleSettings={onToggleSettings}
               />
             )}
             <MascotCanvas
@@ -852,6 +892,7 @@ export default function CompanionStage(props: CompanionStageProps) {
               mood={mascotMood}
               motionGroup={motionGroup}
               ambientPosture={ambientPosture}
+              cameraCue={model.cameraCue}
               renderScale={mascotRenderScale}
               displayScale={sceneScale}
               interactionEnabled={!mascotOnlyCapture}
@@ -912,10 +953,12 @@ export default function CompanionStage(props: CompanionStageProps) {
       <DraggableWrapper
         {...draggableProps("controlBar", "控制栏")}
         activeInteraction={isControlsVisible}
+        interactionQuery="[data-control-bar-hit]"
       >
         <ControlBar
           panelRef={controlBarRef}
-          isControlsVisible={isControlsVisible || isLayoutEditable}
+          isControlsVisible={chromeExpanded}
+          minimalWindowShell
           keyboardOpen={keyboardOpen}
           voiceEnabled={voiceEnabled}
           micActive={micActive}
@@ -956,6 +999,9 @@ export default function CompanionStage(props: CompanionStageProps) {
       <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
         request={handbookRequest}
         intimacy={intimacy}
+        closeEyes={closeEyes}
+        onToggleCloseEyes={onToggleCloseEyes}
+        onOpenSettings={onToggleSettings}
         onAskAbout={actions.onAskAboutJournal}
         onClose={() => setHandbookOpen(false)} anchor={{
           left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,

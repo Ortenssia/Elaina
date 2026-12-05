@@ -13,7 +13,9 @@ pub use beat::{
 pub use character::{
     CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope, VoiceBinding,
 };
-pub use lorebook::{match_lorebook_entries, LorebookBudget, LorebookMatch};
+pub use lorebook::{
+    match_lorebook_entries, match_lorebook_entries_with_turns, LorebookBudget, LorebookMatch,
+};
 pub use memory_firewall::{
     can_flow_back_to_companion, can_read_companion_memory, resolve_memory_write_target,
     MemoryWriteTarget,

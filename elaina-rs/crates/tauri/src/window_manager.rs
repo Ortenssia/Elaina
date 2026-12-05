@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -46,9 +46,38 @@ impl WindowDescriptor {
     }
 }
 
+pub fn is_cloak_reusable(id: &str) -> bool {
+    id == "theater"
+}
+
+#[cfg(target_os = "windows")]
+fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let flag: i32 = if cloaked { 1 } else { 0 };
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd.0 as _),
+            DWMWA_CLOAK,
+            (&flag as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_window_cloaked(_window: &tauri::WebviewWindow, _cloaked: bool) -> bool {
+    false
+}
+
 pub struct WindowManager {
     app_handle: AppHandle,
     managed_windows: Mutex<HashMap<String, bool>>,
+    cloaked_windows: Mutex<HashSet<String>>,
 }
 
 impl WindowManager {
@@ -56,6 +85,7 @@ impl WindowManager {
         Self {
             app_handle,
             managed_windows: Mutex::new(HashMap::new()),
+            cloaked_windows: Mutex::new(HashSet::new()),
         }
     }
 
@@ -70,14 +100,18 @@ impl WindowManager {
     ) -> Result<()> {
         let is_browser = descriptor.is_elaina_browser_window();
 
-        // If already open, focus app windows. The dedicated browser is reopened
-        // so a new requested URL replaces the current page while preserving the
-        // isolated profile directory.
+        // If already open, focus app windows (uncloaking recyclable ones in <2ms).
+        // The dedicated browser is reopened so a new requested URL replaces the
+        // current page while preserving the isolated profile directory.
         if let Some(window) = self.app_handle.get_webview_window(&descriptor.id) {
             if is_browser {
                 let _ = window.close();
                 std::thread::sleep(std::time::Duration::from_millis(120));
             } else {
+                if let Ok(mut cloaked) = self.cloaked_windows.lock() {
+                    cloaked.remove(&descriptor.id);
+                }
+                let _ = set_window_cloaked(&window, false);
                 present_existing(&window, visible)?;
                 return Ok(());
             }
@@ -174,8 +208,27 @@ impl WindowManager {
     }
 
     pub fn close_window(&self, id: &str) -> Result<()> {
+        if is_cloak_reusable(id) {
+            if let Some(window) = self.app_handle.get_webview_window(id) {
+                if set_window_cloaked(&window, true) {
+                    let _ = window.hide();
+                    if let Ok(mut cloaked) = self.cloaked_windows.lock() {
+                        cloaked.insert(id.to_string());
+                    }
+                    let _ = self.app_handle.emit_to(
+                        "main",
+                        "managed-window-closed",
+                        serde_json::json!({ "id": id }),
+                    );
+                    return Ok(());
+                }
+            }
+        }
         if let Some(window) = self.app_handle.get_webview_window(id) {
             let _ = window.close();
+        }
+        if let Ok(mut cloaked) = self.cloaked_windows.lock() {
+            cloaked.remove(id);
         }
         let mut managed = self.managed_windows.lock().unwrap();
         managed.remove(id);
@@ -183,13 +236,22 @@ impl WindowManager {
     }
 
     pub fn close_all_windows(&self) {
-        let ids = self
+        let mut ids: HashSet<String> = self
             .managed_windows
             .lock()
-            .map(|managed| managed.keys().cloned().collect::<Vec<_>>())
+            .map(|managed| managed.keys().cloned().collect())
             .unwrap_or_default();
+        if let Ok(mut cloaked) = self.cloaked_windows.lock() {
+            ids.extend(cloaked.drain());
+        }
+        if let Ok(mut managed) = self.managed_windows.lock() {
+            managed.clear();
+        }
         for id in ids {
-            let _ = self.close_window(&id);
+            if let Some(window) = self.app_handle.get_webview_window(&id) {
+                let _ = set_window_cloaked(&window, false);
+                let _ = window.destroy();
+            }
         }
     }
 }
@@ -244,6 +306,14 @@ mod tests {
         assert!(descriptor("settings").uses_native_shadow());
         assert!(descriptor("provider_setup").uses_native_shadow());
         assert!(descriptor("main").uses_native_shadow());
+    }
+
+    #[test]
+    fn theater_window_is_cloak_reusable_while_settings_remains_terminal() {
+        assert!(is_cloak_reusable("theater"));
+        assert!(!is_cloak_reusable("settings"));
+        assert!(!is_cloak_reusable("provider_setup"));
+        assert!(!is_cloak_reusable("browser.elaina"));
     }
 
     #[test]

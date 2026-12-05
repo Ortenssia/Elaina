@@ -37,6 +37,7 @@ impl Provider for ConfiguredProvider {
 pub fn build_provider_catalog(config: &RuntimeConfig) -> Vec<Arc<dyn Provider>> {
     let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
 
+    providers.push(Arc::new(super::tts_elaina_native::TtsElainaNative::new()));
     providers.push(Arc::new(super::tts_style_bert::TtsStyleBert::new()));
     providers.push(Arc::new(super::tts_gpt_sovits::TtsGptSovits::new(
         "gpt-sovits-v5dev",

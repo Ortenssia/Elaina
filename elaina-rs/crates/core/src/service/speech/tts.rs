@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::tts_preflight::{validate_voice_text, VoiceTextValidationResult};
 use crate::infra::providers::local_tts::{
     assets::resolve_ref_audio,
-    identity::normalize_tts_provider,
+    identity::{is_native_tts_provider, normalize_tts_provider},
     runtime_mode::{self, VoiceRuntimeMode, VoiceRuntimeModeStatus, STYLE_BERT_SERVICE},
 };
 
@@ -91,6 +91,43 @@ fn effective_skin_from_reader(
     } else {
         skin
     }
+}
+
+fn resolve_scoped_ref_audio_override(root: &std::path::Path, raw: &str) -> Result<PathBuf> {
+    let candidate = std::path::Path::new(raw);
+    let joined = if candidate.is_relative() {
+        root.join(candidate)
+    } else {
+        candidate.to_path_buf()
+    };
+    let canonical = std::fs::canonicalize(&joined).map_err(|_| {
+        crate::AppError::NotFound(format!(
+            "Reference audio override not found at {}",
+            joined.display()
+        ))
+    })?;
+    let ext = canonical
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "wav" | "mp3" | "flac" | "ogg") {
+        return Err(crate::AppError::Parse(
+            "Reference audio override must be .wav, .mp3, .flac, or .ogg".into(),
+        ));
+    }
+    let allowed_roots = [root.join("Data"), root.join("Characters"), root.join("Voice")];
+    let within_allowed = allowed_roots.iter().any(|allowed| {
+        std::fs::canonicalize(allowed)
+            .map(|canon_root| canonical.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !within_allowed {
+        return Err(crate::AppError::PermissionDenied(
+            "Reference audio override must reside within project Data/, Characters/, or Voice/".into(),
+        ));
+    }
+    Ok(canonical)
 }
 
 fn resolve_outfit_delivery(
@@ -355,6 +392,9 @@ impl TtsService {
     }
 
     async fn ensure_provider_ready(&self, provider: &str) -> Result<()> {
+        if is_native_tts_provider(provider) {
+            return Ok(());
+        }
         let spec = TTS_SERVICES
             .iter()
             .find(|spec| spec.id == provider)
@@ -465,7 +505,7 @@ impl TtsService {
         };
 
         let supported_langs = match provider {
-            "style-bert-vits2-jpextra" => vec!["ja"],
+            "style-bert-vits2-jpextra" | "elaina-native-tts" => vec!["ja"],
             "gpt-sovits-v5dev" | "gpt-sovits-v5turbo" => vec!["zh", "en", "ja"],
             _ => vec![],
         };
@@ -532,11 +572,42 @@ impl TtsService {
             )
         };
 
+        let assist_text = params
+            .as_ref()
+            .and_then(|p| p.get("assist_text"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let prosody_anchor = params
+            .as_ref()
+            .and_then(|p| p.get("prosody_anchor"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let param_style_weight = params
+            .as_ref()
+            .and_then(|p| p.get("style_weight"))
+            .and_then(Value::as_f64)
+            .filter(|w| w.is_finite() && (0.0..=2.0).contains(w));
+        let effective_style_weight = param_style_weight.or(outfit_style_weight);
+
         let synthesis_speed = requested_speed.or(outfit_speed);
 
-        // Resolve ref_audio using effective_mood (which may include outfit default)
+        let explicit_ref_audio = params
+            .as_ref()
+            .and_then(|p| p.get("ref_audio_path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        // Resolve ref_audio: explicit Theater/card override (strictly confined under
+        // project Data/Characters/Voice), else VoiceDescriptor, else active companion map.
         let effective_ref_mood = effective_mood.as_str();
-        let ref_audio = if let Some(ref desc) = self.voice_desc {
+        let ref_audio = if let Some(override_raw) = explicit_ref_audio {
+            resolve_scoped_ref_audio_override(&root, override_raw)?
+        } else if let Some(ref desc) = self.voice_desc {
             if let Some(path) = desc.ref_audio_map.get(effective_ref_mood) {
                 let abs_path = if path.is_relative() {
                     root.join(path)
@@ -571,13 +642,14 @@ impl TtsService {
         }
 
         let ext = "wav";
-        let effective_style_bert_tuning = if provider == "style-bert-vits2-jpextra" {
-            outfit_style_bert_tuning
-        } else {
-            None
-        };
+        let effective_style_bert_tuning =
+            if provider == "style-bert-vits2-jpextra" || is_native_tts_provider(provider) {
+                outfit_style_bert_tuning
+            } else {
+                None
+            };
         let cache_tuning = effective_style_bert_tuning.unwrap_or_default();
-        let cache_seed = format!(
+        let mut cache_seed = format!(
             "{}|{}|{}|{}|{}|{}|{:.4}|{:.2}|{:.2}|{:.2}|{:.2}{}",
             provider,
             model_identity,
@@ -586,12 +658,18 @@ impl TtsService {
             effective_mood,
             ref_audio.to_string_lossy(),
             synthesis_speed.unwrap_or(1.0),
-            outfit_style_weight.unwrap_or(1.2),
+            effective_style_weight.unwrap_or(1.2),
             cache_tuning.rhythm_variation,
             cache_tuning.voice_variation,
             cache_tuning.pause_variation,
             outfit_identity.unwrap_or_default(),
         );
+        if let Some(ref assist) = assist_text {
+            cache_seed.push_str(&format!("|assist={assist}"));
+        }
+        if let Some(ref anchor) = prosody_anchor {
+            cache_seed.push_str(&format!("|anchor={anchor}"));
+        }
         // Cadence and punctuation affect acoustics. Earlier SBV cached WAVs
         // may contain fragmented clauses or repeated decorative phones.
         let cache_seed = if provider == "style-bert-vits2-jpextra" {
@@ -671,8 +749,10 @@ impl TtsService {
                     voice_descriptor: self.voice_desc.as_ref(),
                     cancellation_flag: cancellation_flag.clone(),
                     speed: synthesis_speed,
-                    style_weight: outfit_style_weight,
+                    style_weight: effective_style_weight,
                     style_bert_tuning: effective_style_bert_tuning,
+                    assist_text: assist_text.as_deref(),
+                    prosody_anchor: prosody_anchor.as_deref(),
                 };
                 tts_prov.synthesize(ctx).await
             } else {
@@ -768,8 +848,10 @@ impl TtsService {
                                     voice_descriptor: self.voice_desc.as_ref(),
                                     cancellation_flag: cancellation_flag.clone(),
                                     speed: synthesis_speed,
-                                    style_weight: outfit_style_weight,
+                                    style_weight: effective_style_weight,
                                     style_bert_tuning: effective_style_bert_tuning,
+                                    assist_text: assist_text.as_deref(),
+                                    prosody_anchor: prosody_anchor.as_deref(),
                                 };
                                 tts_prov.synthesize(ctx).await
                             } else {
@@ -861,8 +943,56 @@ impl TtsService {
         true
     }
 
+    pub fn prewarm_native_tts_async(&self) {
+        if !self.is_enabled() {
+            return;
+        }
+        let Ok(config) = self.config.read() else {
+            return;
+        };
+        if normalize_tts_provider(&config.tts_primary.provider).ok() == Some("elaina-native-tts") {
+            crate::infra::providers::tts_elaina_native::shared_native_tts_actor().prewarm_async();
+        }
+    }
+
     pub async fn get_tts_provider_matrix(&self) -> Vec<TtsProviderMatrixEntry> {
         let mut entries = Vec::new();
+        if let Ok(native_status) =
+            crate::infra::providers::tts_elaina_native::shared_native_tts_actor().status()
+        {
+            let online = native_status.bundle_ready
+                && native_status.capability.status
+                    != elaina_tts_native::CapabilityStatus::Unsupported;
+            entries.push(TtsProviderMatrixEntry {
+                capability: TtsProviderCapability {
+                    id: "elaina-native-tts".into(),
+                    label: "Elaina-Native-TTS (In-Process Split-Graph)".into(),
+                    supported_languages: vec!["ja".into()],
+                    default_language: "ja".into(),
+                    normal_ui_languages: vec!["ja".into()],
+                    supports_mixed_voice_output: false,
+                    required_inputs: vec![],
+                    output_audio_contract: "wav".into(),
+                    load_policy: "lazy".into(),
+                    supports_cancellation: true,
+                },
+                status: TtsProviderRuntimeStatus {
+                    id: "elaina-native-tts".into(),
+                    online,
+                    process_status: format!("{:?}", native_status.power_state).to_ascii_lowercase(),
+                    model_status: if online {
+                        "ready".into()
+                    } else {
+                        "unloaded".into()
+                    },
+                    last_error: if online {
+                        None
+                    } else {
+                        Some(native_status.capability.reason)
+                    },
+                },
+            });
+        }
 
         for spec in TTS_SERVICES {
             let online = is_port_online(spec.port);
@@ -1022,6 +1152,11 @@ impl TtsService {
 
     async fn start_tts_service_unleased(&self, service: &str) -> std::result::Result<(), String> {
         ensure_tts_enabled(self.is_enabled()).map_err(|error| error.to_string())?;
+        if is_native_tts_provider(service) {
+            return crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
+                .prewarm()
+                .map_err(|error| error.to_string());
+        }
         let spec = TTS_SERVICES
             .iter()
             .find(|spec| spec.id == service)
@@ -1058,6 +1193,11 @@ impl TtsService {
         let config = self.config.read().unwrap().clone();
         let provider = normalize_tts_provider(&config.tts_primary.provider)
             .map_err(|error| error.to_string())?;
+        if is_native_tts_provider(provider) {
+            return crate::infra::providers::tts_elaina_native::shared_native_tts_actor()
+                .prewarm()
+                .map_err(|error| error.to_string());
+        }
         let language = match config.companion.tts_speech_language.as_str() {
             "zh" => "zh",
             "en" => "en",

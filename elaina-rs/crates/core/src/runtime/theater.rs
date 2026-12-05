@@ -10,29 +10,33 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use chrono::Utc;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::stage::{
     can_read_companion_memory, resolve_memory_write_target, CharacterCard, CharacterVisualKind,
     LorebookBudget, MemoryScope, MemoryWriteTarget, PresenceLevel, SceneCacheKey, SceneVisualKind,
-    StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
+    StageBeat, StageSurface, VoiceBinding, STAGE_BEAT_SCHEMA_ID,
 };
 use crate::infra::database::MemoryRepo;
 use crate::infra::embedding::local_e5::LocalE5Embedder;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::client_factory::build_clients;
 use crate::infra::providers::image_generation::DrawingOptions;
+use crate::interface::bus::EventBus;
 use crate::interface::command::AppCommand;
-use crate::interface::new_protocol_id;
+use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
+use crate::service::ndjson::complete_json_object_len;
 use crate::service::performance::{
-    parse_chara_card_bytes, AudioSurfaceLease, HybridLorebookRetriever, SceneVisualService,
+    clean_opening_speech_text, compile_empty_stage_backdrop_prompt, expand_cbs_macros,
+    infer_weather_from_context, parse_imported_card_bytes, resolve_scene_transition,
+    AudioSurfaceLease, CbsContext, HybridLorebookRetriever, SceneVisualService,
     SceneVisualStatus, StageBeatStreamParser,
 };
 use crate::{AppError, Result};
 
 const BUILTIN_ELAINA_CARD_ID: &str = "companion.elaina";
-const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +145,8 @@ impl TheaterManager {
                 mes_example: String::new(),
                 system_prompt: String::new(),
                 creator_notes: "《妮可冒险谭》内置伴侣篇章。可按需开启与主伴侣共享记忆。".into(),
+                post_history_instructions: String::new(),
+                alternate_greetings: Vec::new(),
                 tags: vec!["伴侣预设".into(), "魔女之旅".into(), "妮可冒险谭".into()],
                 visual_kind: CharacterVisualKind::LayeredRig,
                 avatar_path: None,
@@ -195,13 +201,25 @@ impl TheaterManager {
     }
 
     pub fn import_card_bytes(&self, bytes: &[u8]) -> Result<CharacterCard> {
-        let mut card = parse_chara_card_bytes(bytes, None)?;
-        if bytes.starts_with(PNG_MAGIC) {
+        let parsed = parse_imported_card_bytes(bytes)?;
+        let mut card = parsed.card;
+        if let Some((ext, avatar_bytes)) = parsed.avatar_bytes {
             let avatars_dir = self.theater_dir.join("Avatars");
             std::fs::create_dir_all(&avatars_dir)?;
-            let avatar_file = avatars_dir.join(format!("{}.png", card.id));
-            std::fs::write(&avatar_file, bytes)?;
+            let avatar_file = avatars_dir.join(format!("{}.{ext}", card.id));
+            std::fs::write(&avatar_file, avatar_bytes)?;
             card.avatar_path = Some(avatar_file.to_string_lossy().to_string());
+        }
+        if !parsed.expression_assets.is_empty() {
+            let assets_dir = self.theater_dir.join("Assets").join(&card.id);
+            std::fs::create_dir_all(&assets_dir)?;
+            for (emotion, ext, data) in parsed.expression_assets {
+                let sprite_file = assets_dir.join(format!("{emotion}.{ext}"));
+                std::fs::write(&sprite_file, data)?;
+                card.expression_sprites
+                    .insert(emotion, sprite_file.to_string_lossy().to_string());
+            }
+            card.visual_kind = CharacterVisualKind::PortraitSprites;
         }
         let mut catalog = self
             .catalog
@@ -214,6 +232,36 @@ impl TheaterManager {
         }
         self.save_catalog(&catalog)?;
         Ok(card)
+    }
+
+    pub fn update_card_voice_binding(
+        &self,
+        card_id: &str,
+        voice_binding: Option<VoiceBinding>,
+    ) -> Result<CharacterCard> {
+        let mut catalog = self
+            .catalog
+            .lock()
+            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let updated = {
+            let card = catalog
+                .cards
+                .iter_mut()
+                .find(|c| c.id == card_id)
+                .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
+            card.voice_binding = voice_binding;
+            card.clone()
+        };
+        self.save_catalog(&catalog)?;
+        Ok(updated)
+    }
+
+    pub fn acquire_audio_lease(&self) -> u64 {
+        self.audio_lease.acquire(StageSurface::Theater)
+    }
+
+    pub fn release_audio_lease(&self, token: u64) -> bool {
+        self.audio_lease.release(StageSurface::Theater, token)
     }
 
     pub fn delete_card(&self, card_id: &str) -> Result<bool> {
@@ -235,7 +283,12 @@ impl TheaterManager {
         Ok(removed)
     }
 
-    pub fn create_session(&self, card_id: &str, custom_title: Option<&str>) -> Result<TheaterSession> {
+    pub fn create_session(
+        &self,
+        card_id: &str,
+        custom_title: Option<&str>,
+        greeting_index: Option<usize>,
+    ) -> Result<TheaterSession> {
         let mut catalog = self
             .catalog
             .lock()
@@ -248,14 +301,38 @@ impl TheaterManager {
             .ok_or_else(|| AppError::NotFound(format!("Theater card '{card_id}' not found")))?;
 
         let now = Utc::now().to_rfc3339();
+        let session_id = new_protocol_id("theater");
         let title = custom_title
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("{} · 冒险谭新篇", card.name));
 
+        let raw_greeting = match greeting_index {
+            Some(idx) if idx > 0 => card
+                .alternate_greetings
+                .get(idx - 1)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&card.first_mes),
+            _ => &card.first_mes,
+        };
+
         let mut turns = Vec::new();
-        if !card.first_mes.trim().is_empty() {
+        if !raw_greeting.trim().is_empty() {
+            let cbs_ctx = CbsContext {
+                char_name: &card.name,
+                user_name: "旅人",
+                session_id: &session_id,
+                turn_index: 0,
+            };
+            let expanded_greeting = expand_cbs_macros(raw_greeting, &cbs_ctx);
+            let opening_speech = clean_opening_speech_text(&expanded_greeting);
+            let voice_lang = card
+                .voice_binding
+                .as_ref()
+                .map(|b| b.language.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "ja".into());
             turns.push(TheaterTurn {
                 id: new_protocol_id("turn"),
                 role: "stage".into(),
@@ -265,9 +342,9 @@ impl TheaterManager {
                     sequence: 1,
                     surface: StageSurface::Theater,
                     speaker_id: card.name.clone(),
-                    display_text: card.first_mes.clone(),
-                    speech_text: String::new(),
-                    speech_language: "ja".into(),
+                    display_text: expanded_greeting,
+                    speech_text: opening_speech,
+                    speech_language: voice_lang,
                     emotion: "gentle".into(),
                     motion: "none".into(),
                     posture: None,
@@ -289,7 +366,7 @@ impl TheaterManager {
         }
 
         let session = TheaterSession {
-            id: new_protocol_id("theater"),
+            id: session_id,
             title,
             card_id: card.id.clone(),
             memory_scope: card.memory_scope,
@@ -388,12 +465,13 @@ impl TheaterManager {
     }
 
     pub async fn send_turn(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         user_text: &str,
         config: &RuntimeConfig,
         local_e5: LocalE5Embedder,
         repo: &Arc<dyn MemoryRepo>,
+        event_bus: &EventBus,
     ) -> Result<Value> {
         let user_text = user_text.trim();
         if user_text.is_empty() {
@@ -422,6 +500,27 @@ impl TheaterManager {
             (session, card)
         };
 
+        let turn_id = new_protocol_id("turn");
+        let turn_index = session.turns.len();
+        let cbs_ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: &session.id,
+            turn_index,
+        };
+
+        emit_theater_event(
+            event_bus,
+            EventKind::OutputStarted,
+            OperationStatus::Started,
+            json!({
+                "domain": "theater",
+                "event": "turn_started",
+                "sessionId": &session.id,
+                "turnId": &turn_id,
+            }),
+        );
+
         // 1. Memory Firewall read check.
         let companion_facts = if can_read_companion_memory(StageSurface::Theater, session.memory_scope)
         {
@@ -435,100 +534,194 @@ impl TheaterManager {
             Vec::new()
         };
 
-        // 2. Hybrid Lorebook retrieval (keyword + local E5 when ready).
+        // 2. Hybrid Lorebook retrieval with scan_depth turn windows.
+        let turn_texts = build_turn_text_windows(&session.turns, 24);
         let recent_history_text = build_recent_transcript(&session.turns, 10);
-        let lore_query = format!("{recent_history_text}\n{user_text}");
         let retriever = HybridLorebookRetriever::with_local_e5(local_e5);
         let lore_hits = retriever
-            .retrieve(&card.lorebook, &lore_query, LorebookBudget::default())
+            .retrieve_with_turns(&card.lorebook, &turn_texts, user_text, LorebookBudget::default())
             .await;
+        let expanded_lore: Vec<String> = lore_hits
+            .iter()
+            .map(|m| expand_cbs_macros(&m.content, &cbs_ctx))
+            .collect();
 
-        // 3. Build VN Director prompt for unified StageBeat NDJSON output.
-        let voice_lang = config.companion.tts_speech_language.as_str();
+        // 3. Build VN Director prompt (static prefix first for cloud cache hit) & user payload.
+        let voice_lang = card
+            .voice_binding
+            .as_ref()
+            .map(|b| b.language.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(config.companion.tts_speech_language.as_str());
+        let lore_refs: Vec<&str> = expanded_lore.iter().map(String::as_str).collect();
         let system_prompt = build_theater_director_prompt(
             &card,
             &session,
             &companion_facts,
-            &lore_hits
-                .iter()
-                .map(|m| m.content.as_str())
-                .collect::<Vec<_>>(),
+            &lore_refs,
             voice_lang,
+            &cbs_ctx,
         );
-        let user_payload = if recent_history_text.is_empty() {
-            format!("【玩家行动/对话】\n{user_text}")
-        } else {
-            format!("【近期剧情回顾】\n{recent_history_text}\n\n【玩家行动/对话】\n{user_text}")
-        };
+        let user_payload = build_theater_user_payload(
+            &recent_history_text,
+            user_text,
+            &card.post_history_instructions,
+            &cbs_ctx,
+        );
 
         let clients = build_clients(config);
         let client = clients
             .get(&config.reason_primary.provider)
             .ok_or_else(|| AppError::Config("请先在设置中配置主推理模型后再启动剧场对话。".into()))?;
 
-        let raw = client
-            .chat_with_thinking(
-                &config.reason_primary.model,
-                &system_prompt,
-                &user_payload,
-                config.reason_primary.effective_thinking_mode(),
-            )
-            .await?;
-
-        let (beats, suggested_actions) = parse_theater_output(&raw, &card.name, voice_lang);
-
-        // 4. Non-blocking scene background resolution on scene transitions.
+        // 4. Stream beats incrementally via EventBus + decouple empty-stage backdrop generation.
         let mut next_scene_tag = session.current_scene_tag.clone();
         let mut next_lighting = session.current_lighting.clone();
         let mut next_bgm_mood = session.current_bgm_mood.clone();
         let mut next_bg_path = session.current_background_path.clone();
-        let mut scene_status = None;
+        let mut scene_status: Option<String> = None;
+        let mut scene_task_triggered = false;
 
-        if let Some(directive) = beats.iter().rev().find_map(|b| b.scene_directive.as_ref()) {
-            let tag_changed = next_scene_tag.as_deref() != Some(directive.scene_tag.as_str());
-            next_scene_tag = Some(directive.scene_tag.clone());
-            if directive.lighting.is_some() {
-                next_lighting = directive.lighting.clone();
-            }
-            if directive.bgm_mood.is_some() {
-                next_bgm_mood = directive.bgm_mood.clone();
-            }
-            if tag_changed || next_bg_path.is_none() {
-                let key = SceneCacheKey::new(
-                    SceneVisualKind::Background,
-                    &directive.scene_tag,
-                    next_lighting.as_deref(),
-                    Some("anime_vn"),
-                );
-                let bg_prompt = directive
-                    .prompt_hint
-                    .clone()
-                    .filter(|p| !p.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        format!(
-                            "Anime visual novel background art, no characters, {}, lighting: {}, atmospheric, detailed",
-                            directive.scene_tag,
-                            next_lighting.as_deref().unwrap_or("cinematic")
-                        )
-                    });
-                match self
-                    .scene_visuals
-                    .resolve_or_generate(config, &key, &bg_prompt, &DrawingOptions::default())
-                    .await
-                {
-                    Ok(res) => {
-                        scene_status = Some(format!("{:?}", res.status));
-                        if let Some(path) = res.image_path {
-                            next_bg_path = Some(path.to_string_lossy().to_string());
+        let mut parser = StageBeatStreamParser::new(StageSurface::Theater, &card.name, 8, voice_lang);
+        let mut sparks: Vec<String> = Vec::new();
+        let mut emitted_beats: Vec<StageBeat> = Vec::new();
+        let mut pending = String::new();
+        let mut full_raw = String::new();
+
+        let messages = [json!({ "role": "user", "content": user_payload })];
+        let stream_res = client
+            .chat_agent_stream_with_thinking(
+                &config.reason_primary.model,
+                &system_prompt,
+                &messages,
+                config.reason_primary.effective_thinking_mode(),
+            )
+            .await;
+
+        let forbidden_owned = forbidden_name_tokens(&card.name);
+        let forbidden_refs: Vec<&str> = forbidden_owned.iter().map(String::as_str).collect();
+
+        if let Ok(mut stream) = stream_res {
+            while let Some(chunk_res) = stream.next().await {
+                let chunk = match chunk_res {
+                    Ok(c) => c,
+                    Err(err) => {
+                        tracing::warn!("Theater stream chunk error: {err}");
+                        break;
+                    }
+                };
+                full_raw.push_str(&chunk);
+                pending.push_str(&chunk);
+
+                while let Some(item) = take_next_ndjson_object(&mut pending) {
+                    if let Ok(val) = serde_json::from_str::<Value>(&item) {
+                        if val.get("type").and_then(Value::as_str) == Some("sparks") {
+                            extract_sparks_from_value(&val, &mut sparks);
+                            continue;
                         }
                     }
-                    Err(err) => {
-                        tracing::warn!("Theater scene background generation skipped: {err}");
-                        scene_status = Some("DegradedError".into());
+                    if let Ok(new_beats) = parser.push(&item) {
+                        for beat in new_beats {
+                            emit_theater_event(
+                                event_bus,
+                                EventKind::OutputDelta,
+                                OperationStatus::Delta,
+                                json!({
+                                    "domain": "theater",
+                                    "event": "stage_beat",
+                                    "sessionId": &session.id,
+                                    "turnId": &turn_id,
+                                    "beat": &beat,
+                                }),
+                            );
+                            if !scene_task_triggered {
+                                if let Some(spec) = resolve_scene_transition(
+                                    user_text,
+                                    &beat,
+                                    next_scene_tag.as_deref(),
+                                    next_lighting.as_deref(),
+                                    next_bgm_mood.as_deref(),
+                                    next_bg_path.is_some(),
+                                ) {
+                                    scene_task_triggered = true;
+                                    self.dispatch_async_backdrop(
+                                        &session.id,
+                                        &turn_id,
+                                        config,
+                                        event_bus,
+                                        &spec,
+                                        &forbidden_refs,
+                                        &mut next_scene_tag,
+                                        &mut next_lighting,
+                                        &mut next_bgm_mood,
+                                        &mut next_bg_path,
+                                        &mut scene_status,
+                                    );
+                                }
+                            }
+                            emitted_beats.push(beat);
+                        }
                     }
                 }
             }
+        } else if let Err(stream_err) = stream_res {
+            // Fallback to single-shot completion if the provider endpoint refuses SSE.
+            tracing::warn!("Streaming theater call fell back to non-streaming: {stream_err}");
+            full_raw = client
+                .chat_with_thinking(
+                    &config.reason_primary.model,
+                    &system_prompt,
+                    &user_payload,
+                    config.reason_primary.effective_thinking_mode(),
+                )
+                .await?;
         }
+
+        let (beats, suggested_actions) = if !emitted_beats.is_empty() {
+            (emitted_beats, default_sparks(sparks))
+        } else {
+            let (fallback_beats, fallback_sparks) = parse_theater_output(&full_raw, &card.name, voice_lang);
+            for beat in &fallback_beats {
+                emit_theater_event(
+                    event_bus,
+                    EventKind::OutputDelta,
+                    OperationStatus::Delta,
+                    json!({
+                        "domain": "theater",
+                        "event": "stage_beat",
+                        "sessionId": &session.id,
+                        "turnId": &turn_id,
+                        "beat": beat,
+                    }),
+                );
+                if !scene_task_triggered {
+                    if let Some(spec) = resolve_scene_transition(
+                        user_text,
+                        beat,
+                        next_scene_tag.as_deref(),
+                        next_lighting.as_deref(),
+                        next_bgm_mood.as_deref(),
+                        next_bg_path.is_some(),
+                    ) {
+                        scene_task_triggered = true;
+                        self.dispatch_async_backdrop(
+                            &session.id,
+                            &turn_id,
+                            config,
+                            event_bus,
+                            &spec,
+                            &forbidden_refs,
+                            &mut next_scene_tag,
+                            &mut next_lighting,
+                            &mut next_bgm_mood,
+                            &mut next_bg_path,
+                            &mut scene_status,
+                        );
+                    }
+                }
+            }
+            (fallback_beats, fallback_sparks)
+        };
 
         // 5. Memory Firewall write target check.
         let write_target = resolve_memory_write_target(
@@ -552,7 +745,7 @@ impl TheaterManager {
             );
         }
 
-        // 6. Append turns and persist session.
+        // 6. Append turns and persist session immediately (without waiting for async image gen).
         let now = Utc::now().to_rfc3339();
         let user_turn = TheaterTurn {
             id: new_protocol_id("turn"),
@@ -565,11 +758,11 @@ impl TheaterManager {
             created_at: now.clone(),
         };
         let stage_turn = TheaterTurn {
-            id: new_protocol_id("turn"),
+            id: turn_id.clone(),
             role: "stage".into(),
             user_input: None,
             beats,
-            suggested_actions,
+            suggested_actions: suggested_actions.clone(),
             background_path: next_bg_path.clone(),
             cg_path: None,
             created_at: now.clone(),
@@ -599,6 +792,20 @@ impl TheaterManager {
             cloned
         };
 
+        emit_theater_event(
+            event_bus,
+            EventKind::OutputFinished,
+            OperationStatus::Finished,
+            json!({
+                "domain": "theater",
+                "event": "turn_finished",
+                "sessionId": &session.id,
+                "turnId": &turn_id,
+                "suggestedActions": suggested_actions,
+                "loreMatched": lore_hits.len(),
+            }),
+        );
+
         Ok(json!({
             "session": updated_session,
             "latestTurn": stage_turn,
@@ -609,6 +816,145 @@ impl TheaterManager {
                 MemoryWriteTarget::TheaterSessionOnly { .. } => "theater_isolated",
             },
         }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_async_backdrop(
+        self: &Arc<Self>,
+        session_id: &str,
+        turn_id: &str,
+        config: &RuntimeConfig,
+        event_bus: &EventBus,
+        spec: &crate::service::performance::SceneTransitionSpec,
+        forbidden_names: &[&str],
+        next_scene_tag: &mut Option<String>,
+        next_lighting: &mut Option<String>,
+        next_bgm_mood: &mut Option<String>,
+        next_bg_path: &mut Option<String>,
+        scene_status: &mut Option<String>,
+    ) {
+        *next_scene_tag = Some(spec.scene_tag.clone());
+        if spec.lighting.is_some() {
+            *next_lighting = spec.lighting.clone();
+        }
+        if spec.bgm_mood.is_some() {
+            *next_bgm_mood = spec.bgm_mood.clone();
+        }
+
+        // Track B: 0 ms instant lighting/weather atmosphere update.
+        emit_theater_event(
+            event_bus,
+            EventKind::StateChanged,
+            OperationStatus::Delta,
+            json!({
+                "domain": "theater",
+                "event": "atmosphere_changed",
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "sceneTag": &spec.scene_tag,
+                "lighting": &*next_lighting,
+                "bgmMood": &*next_bgm_mood,
+                "weather": &spec.weather,
+            }),
+        );
+
+        if !spec.tag_changed && next_bg_path.is_some() {
+            return;
+        }
+
+        let key = SceneCacheKey::new(
+            SceneVisualKind::Background,
+            &spec.scene_tag,
+            next_lighting.as_deref(),
+            Some("anime_vn"),
+        );
+
+        // Fast synchronous disk cache check first.
+        if let Some(cached) = self.scene_visuals.lookup_cached(&key) {
+            let path_str = cached.to_string_lossy().to_string();
+            *next_bg_path = Some(path_str.clone());
+            *scene_status = Some("CacheHit".into());
+            emit_theater_event(
+                event_bus,
+                EventKind::StateChanged,
+                OperationStatus::Delta,
+                json!({
+                    "domain": "theater",
+                    "event": "backdrop_ready",
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "sceneTag": &spec.scene_tag,
+                    "lighting": &*next_lighting,
+                    "backgroundPath": path_str,
+                    "status": "cache_hit",
+                }),
+            );
+            return;
+        }
+
+        if !config.image_primary.is_enabled() {
+            *scene_status = Some("DegradedUnconfigured".into());
+            return;
+        }
+
+        // Track C: spawn non-blocking background empty-stage illustration task.
+        *scene_status = Some("GeneratingAsync".into());
+        let bg_prompt = compile_empty_stage_backdrop_prompt(
+            &spec.scene_tag,
+            next_lighting.as_deref(),
+            Some(&spec.prompt_hint),
+            forbidden_names,
+        );
+        let mgr = Arc::clone(self);
+        let cfg = config.clone();
+        let bus = event_bus.clone();
+        let sid = session_id.to_string();
+        let tid = turn_id.to_string();
+        let stag = spec.scene_tag.clone();
+        let lighting_copy = next_lighting.clone();
+        let opts = DrawingOptions {
+            size: Some("1344x768".into()),
+            quality: None,
+        };
+
+        tokio::spawn(async move {
+            match mgr.scene_visuals.resolve_or_generate(&cfg, &key, &bg_prompt, &opts).await {
+                Ok(res) => {
+                    let Some(path) = res.image_path else {
+                        return;
+                    };
+                    let path_str = path.to_string_lossy().to_string();
+                    if let Ok(mut catalog) = mgr.catalog.lock() {
+                        if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == sid) {
+                            target.current_background_path = Some(path_str.clone());
+                            if let Some(turn) = target.turns.iter_mut().find(|t| t.id == tid) {
+                                turn.background_path = Some(path_str.clone());
+                            }
+                            target.updated_at = Utc::now().to_rfc3339();
+                        }
+                        let _ = mgr.save_catalog(&catalog);
+                    }
+                    emit_theater_event(
+                        &bus,
+                        EventKind::StateChanged,
+                        OperationStatus::Delta,
+                        json!({
+                            "domain": "theater",
+                            "event": "backdrop_ready",
+                            "sessionId": sid,
+                            "turnId": tid,
+                            "sceneTag": stag,
+                            "lighting": lighting_copy,
+                            "backgroundPath": path_str,
+                            "status": if res.status == SceneVisualStatus::CacheHit { "cache_hit" } else { "generated" },
+                        }),
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!("Theater async background generation skipped: {err}");
+                }
+            }
+        });
     }
 
     pub async fn generate_cg_for_turn(
@@ -703,11 +1049,24 @@ impl TheaterManager {
     }
 }
 
-fn build_recent_transcript(turns: &[TheaterTurn], limit: usize) -> String {
+fn emit_theater_event(
+    event_bus: &EventBus,
+    kind: EventKind,
+    status: OperationStatus,
+    payload: Value,
+) {
+    event_bus.emit_object(
+        ObjectEvent::new(new_protocol_id("evt"), "runtime.theater", kind)
+            .with_status(status)
+            .with_payload(payload),
+    );
+}
+
+fn build_turn_text_windows(turns: &[TheaterTurn], max_turns: usize) -> Vec<String> {
     turns
         .iter()
         .rev()
-        .take(limit)
+        .take(max_turns)
         .rev()
         .map(|turn| {
             if let Some(input) = &turn.user_input {
@@ -720,8 +1079,71 @@ fn build_recent_transcript(turns: &[TheaterTurn], limit: usize) -> String {
                     .join("\n")
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
+}
+
+fn forbidden_name_tokens(name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+    }
+    for part in trimmed.split(['(', ')', '（', '）', '·', ' ']) {
+        let p = part.trim();
+        if p.chars().count() >= 2 && !out.iter().any(|existing| existing == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+fn take_next_ndjson_object(pending: &mut String) -> Option<String> {
+    loop {
+        let trimmed_len = pending.len() - pending.trim_start().len();
+        if trimmed_len > 0 {
+            pending.drain(..trimmed_len);
+        }
+        if pending.is_empty() {
+            return None;
+        }
+        if pending.starts_with("```") {
+            if let Some(nl) = pending.find('\n') {
+                pending.drain(..=nl);
+                continue;
+            }
+            return None;
+        }
+        if !pending.starts_with('{') {
+            if let Some(next_brace) = pending.find('{') {
+                pending.drain(..next_brace);
+                continue;
+            }
+            pending.clear();
+            return None;
+        }
+        let Ok(Some(len)) = complete_json_object_len(pending) else {
+            return None;
+        };
+        let obj = pending[..len].to_string();
+        pending.drain(..len);
+        return Some(obj);
+    }
+}
+
+fn extract_sparks_from_value(val: &Value, sparks: &mut Vec<String>) {
+    if let Some(arr) = val.get("actions").and_then(Value::as_array) {
+        *sparks = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .take(3)
+            .collect();
+    }
+}
+
+fn build_recent_transcript(turns: &[TheaterTurn], limit: usize) -> String {
+    build_turn_text_windows(turns, limit).join("\n")
 }
 
 fn build_theater_director_prompt(
@@ -730,21 +1152,40 @@ fn build_theater_director_prompt(
     companion_facts: &[String],
     lore_entries: &[&str],
     voice_lang: &str,
+    cbs_ctx: &CbsContext<'_>,
 ) -> String {
+    // Keep static schema + persona + mes_example first for cloud Prompt Prefix Caching.
+    let desc = expand_cbs_macros(&card.description, cbs_ctx);
+    let personality = expand_cbs_macros(&card.personality, cbs_ctx);
+    let scenario = expand_cbs_macros(&card.scenario, cbs_ctx);
+    let sys_extra = expand_cbs_macros(&card.system_prompt, cbs_ctx);
+    let mes_example = expand_cbs_macros(&card.mes_example, cbs_ctx);
+
     let mut prompt = format!(
         "你是多模态视觉小说剧场的演出导演与角色扮演引擎。\n\
+         # 输出协议 (NDJSON)\n\
+         请输出 1 到 4 行纯 JSON 对象（每行一个对象，不要 Markdown 代码块）：\n\
+         1. 演出节拍对象（按顺序 sequence=1..N，最后一个 finalBeat=true）：\n\
+         {{\"type\":\"stage_beat\",\"schemaId\":\"{STAGE_BEAT_SCHEMA_ID}\",\"sequence\":1,\"surface\":\"theater\",\"speakerId\":\"{}\",\"displayText\":\"中文对白或精炼描写\",\"speechText\":\"适合{voice_lang}语音朗读的纯台词（旁白请留空）\",\"speechLanguage\":\"{voice_lang}\",\"emotion\":\"gentle|happy|surprised|shy|sad|angry|calm|teasing\",\"motion\":\"none\",\"pauseAfterMs\":280,\"camera\":\"focus_speaker|wide|close_up|center\",\"finalBeat\":true}}\n\
+         - 仅当场景或光影发生明显切换时，在第一个节拍加入 \"sceneDirective\":{{\"sceneTag\":\"english_snake_tag\",\"lighting\":\"warm_lamp\",\"bgmMood\":\"soft_rain\",\"promptHint\":\"empty uninhabited architectural anime background, no people, no characters, ...\",\"generateCg\":false}}。\n\
+         2. 可选最后附带一行行动灵感：\n\
+         {{\"type\":\"sparks\",\"actions\":[\"选项一\",\"选项二\",\"选项三\"]}}\n\n\
          # 当前主角设定\n\
          - 名称: {}\n\
          - 外观与背景: {}\n\
          - 性格: {}\n\
          - 初始场景: {}\n",
-        card.name, card.description, card.personality, card.scenario
+        card.name, card.name, desc, personality, scenario
     );
-    if !card.system_prompt.is_empty() {
-        prompt.push_str(&format!("- 卡片补充设定: {}\n", card.system_prompt));
+    if !sys_extra.trim().is_empty() {
+        prompt.push_str(&format!("- 卡片补充设定: {}\n", sys_extra.trim()));
     }
+    if !mes_example.trim().is_empty() {
+        prompt.push_str(&format!("\n# 对话文风与口癖范例 (Example Dialogue)\n{}\n", mes_example.trim()));
+    }
+    prompt.push_str("\n<!-- DYNAMIC_THEATER_TURN_CONTEXT -->\n");
     if !companion_facts.is_empty() {
-        prompt.push_str("\n# 与主伴侣共享的长期记忆参考\n");
+        prompt.push_str("# 与主伴侣共享的长期记忆参考\n");
         for fact in companion_facts {
             prompt.push_str(&format!("- {fact}\n"));
         }
@@ -755,21 +1196,33 @@ fn build_theater_director_prompt(
             prompt.push_str(&format!("- {entry}\n"));
         }
     }
+    let scene_tag = session.current_scene_tag.as_deref().unwrap_or("opening_scene");
+    let lighting = session.current_lighting.as_deref().unwrap_or("warm_dusk");
+    let bgm_mood = session.current_bgm_mood.as_deref().unwrap_or("gentle_ambient");
+    let weather = infer_weather_from_context(Some(scene_tag), Some(lighting), Some(bgm_mood), "");
     prompt.push_str(&format!(
-        "\n# 当前舞台状态\n- sceneTag: {}\n- lighting: {}\n- bgmMood: {}\n\n\
-         # 输出协议 (NDJSON)\n\
-         请输出 1 到 4 行纯 JSON 对象（每行一个对象，不要 Markdown 代码块）：\n\
-         1. 演出节拍对象（按顺序 sequence=1..N，最后一个 finalBeat=true）：\n\
-         {{\"type\":\"stage_beat\",\"schemaId\":\"{STAGE_BEAT_SCHEMA_ID}\",\"sequence\":1,\"surface\":\"theater\",\"speakerId\":\"{}\",\"displayText\":\"中文对白或精炼描写\",\"speechText\":\"适合{voice_lang}语音朗读的纯台词（旁白可留空）\",\"speechLanguage\":\"{voice_lang}\",\"emotion\":\"gentle|happy|surprised|shy|sad|angry|calm|teasing\",\"motion\":\"none\",\"pauseAfterMs\":280,\"camera\":\"focus_speaker|wide|close_up|center\",\"finalBeat\":true}}\n\
-         - 仅当场景真正发生切换时，在第一个节拍加入 \"sceneDirective\":{{\"sceneTag\":\"english_snake_tag\",\"lighting\":\"warm_lamp\",\"bgmMood\":\"soft_rain\",\"promptHint\":\"anime visual novel background, no characters, ...\",\"generateCg\":false}}。\n\
-         2. 可选最后附带一行行动灵感：\n\
-         {{\"type\":\"sparks\",\"actions\":[\"选项一\",\"选项二\",\"选项三\"]}}\n",
-        session.current_scene_tag.as_deref().unwrap_or("opening_scene"),
-        session.current_lighting.as_deref().unwrap_or("warm_dusk"),
-        session.current_bgm_mood.as_deref().unwrap_or("gentle_ambient"),
-        card.name,
+        "\n# 当前舞台状态\n- sceneTag: {scene_tag}\n- lighting: {lighting}\n- bgmMood: {bgm_mood}\n- weather: {weather}\n"
     ));
     prompt
+}
+
+fn build_theater_user_payload(
+    recent_history_text: &str,
+    user_text: &str,
+    post_history_instructions: &str,
+    cbs_ctx: &CbsContext<'_>,
+) -> String {
+    let mut payload = if recent_history_text.is_empty() {
+        format!("【玩家行动/对话】\n{user_text}")
+    } else {
+        format!("【近期剧情回顾】\n{recent_history_text}\n\n【玩家行动/对话】\n{user_text}")
+    };
+    let post = expand_cbs_macros(post_history_instructions, cbs_ctx);
+    if !post.trim().is_empty() {
+        payload.push_str("\n\n【导演强约束 (Post-History Instructions)】\n");
+        payload.push_str(post.trim());
+    }
+    payload
 }
 
 fn parse_theater_output(
@@ -940,11 +1393,57 @@ impl super::AppRuntime {
                     .and_then(Value::as_str)
                     .unwrap_or(BUILTIN_ELAINA_CARD_ID);
                 let title = command.payload.get("title").and_then(Value::as_str);
+                let greeting_index = command
+                    .payload
+                    .get("greeting_index")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
                 Some(
                     self.theater
-                        .create_session(card_id, title)
+                        .create_session(card_id, title, greeting_index)
                         .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
                 )
+            }
+            "theater_update_card_voice" => {
+                let card_id = command
+                    .payload
+                    .get("card_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let voice_binding = command
+                    .payload
+                    .get("voice_binding")
+                    .filter(|v| !v.is_null())
+                    .map(|v| serde_json::from_value::<VoiceBinding>(v.clone()))
+                    .transpose()
+                    .map_err(|e| AppError::Parse(format!("Invalid voice_binding payload: {e}")));
+                match voice_binding {
+                    Ok(binding) => Some(
+                        self.theater
+                            .update_card_voice_binding(card_id, binding)
+                            .and_then(|card| serde_json::to_value(card).map_err(AppError::from)),
+                    ),
+                    Err(e) => Some(Err(e)),
+                }
+            }
+            "theater_audio_lease" => {
+                let mode = command
+                    .payload
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("acquire");
+                if mode == "release" {
+                    let token = command
+                        .payload
+                        .get("token")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let released = self.theater.release_audio_lease(token);
+                    Some(Ok(json!({ "released": released, "activeSurface": self.theater.audio_lease.active_surface() })))
+                } else {
+                    let token = self.theater.acquire_audio_lease();
+                    Some(Ok(json!({ "token": token, "activeSurface": self.theater.audio_lease.active_surface() })))
+                }
             }
             "theater_delete_session" => {
                 let session_id = command
@@ -1016,6 +1515,7 @@ impl super::AppRuntime {
                             &config,
                             self.local_embedder.clone(),
                             &self.repo,
+                            &self.event_bus,
                         )
                         .await,
                 )
@@ -1059,22 +1559,61 @@ mod tests {
         let snap = mgr.snapshot().unwrap();
         assert_eq!(snap["cards"][0]["id"], BUILTIN_ELAINA_CARD_ID);
 
-        // Import an external JSON Chara Card v2 -> strictly Isolated by default.
+        // Import an external JSON Chara Card v2/v3 with CBS macros + alternate greetings -> strictly Isolated.
         let card_json = serde_json::json!({
-            "spec": "chara_card_v2",
+            "spec": "chara_card_v3",
             "data": {
                 "name": "Fran",
-                "description": "Stardust Witch",
-                "first_mes": "好久不见，伊蕾娜。"
+                "description": "Stardust Witch guiding {{user}}.",
+                "first_mes": "*smiles softly* 好久不见，{{char}}一直在等{{user}}。",
+                "alternate_greetings": ["*waves gently* 第二条开场白，{{user}}。"],
+                "mes_example": "<START>\n{{char}}: 保持优雅。",
+                "post_history_instructions": "Keep {{char}} mentor-like for {{user}}."
             }
         })
         .to_string();
         let card = mgr.import_card_bytes(card_json.as_bytes()).unwrap();
         assert_eq!(card.memory_scope, MemoryScope::Isolated);
 
-        let session = mgr.create_session(&card.id, None).unwrap();
+        let session = mgr.create_session(&card.id, None, None).unwrap();
         assert_eq!(session.turns.len(), 1);
         assert_eq!(session.memory_scope, MemoryScope::Isolated);
+        let opening = &session.turns[0].beats[0];
+        assert!(opening.display_text.contains("Fran一直在等旅人"));
+        assert!(!opening.speech_text.contains('*'));
+        assert!(opening.speech_text.contains("好久不见"));
+
+        let alt_session = mgr.create_session(&card.id, None, Some(1)).unwrap();
+        assert!(alt_session.turns[0].beats[0].display_text.contains("第二条开场白"));
+
+        let cbs = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: &session.id,
+            turn_index: 1,
+        };
+        let prompt = build_theater_director_prompt(&card, &session, &[], &[], "ja", &cbs);
+        assert!(prompt.contains("保持优雅"));
+        let user_payload = build_theater_user_payload("", "你好", &card.post_history_instructions, &cbs);
+        assert!(user_payload.contains("Keep Fran mentor-like for 旅人."));
+
+        let updated_card = mgr
+            .update_card_voice_binding(
+                &card.id,
+                Some(VoiceBinding {
+                    provider: Some("gpt-sovits-v5turbo".into()),
+                    model: "Fran".into(),
+                    language: "ja".into(),
+                    speaker: None,
+                    style: None,
+                    ref_audio_path: Some("Data/Theater/fran_ref.wav".into()),
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            updated_card.voice_binding.as_ref().unwrap().model,
+            "Fran"
+        );
 
         // Memory Firewall blocks sharing companion memory for external imported cards.
         let err = mgr

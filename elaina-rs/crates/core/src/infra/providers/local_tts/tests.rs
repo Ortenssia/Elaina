@@ -438,7 +438,7 @@ async fn assert_streamed_audio(input: &str, expected_text: Vec<String>, pause_va
             style_bert_tuning: Some(StyleBertVoiceTuning {
                 pause_variation,
                 ..Default::default()
-            }),
+            }), assist_text: None, prosody_anchor: None,
         },
     )
     .await
@@ -488,7 +488,7 @@ async fn real_style_bert_continuous_speech_smoke() {
             cancellation_flag: None,
             speed: None,
             style_weight: None,
-            style_bert_tuning: None,
+            style_bert_tuning: None, assist_text: None, prosody_anchor: None,
         },
     )
     .await
@@ -608,4 +608,16 @@ async fn partial_weight_transition_invalidates_previous_pair() {
     assert_eq!(requests.len(), 6);
     assert!(requests[4].contains("a.ckpt"));
     assert!(requests[5].contains("a.pth"));
+}
+
+#[test]
+fn style_from_mood_preserves_galgame_nuances() {
+    assert_eq!(style_from_mood("Smug"), "Smug");
+    assert_eq!(style_from_mood("Teasing"), "Teasing");
+    assert_eq!(style_from_mood("Deadpan"), "Deadpan");
+    assert_eq!(style_from_mood("Sigh"), "Sigh");
+    assert_eq!(style_from_mood("Embarrassed"), "Embarrassed");
+    assert_eq!(style_from_mood("Curious"), "Curious");
+    assert_eq!(normalize_tts_provider("elaina-native-tts").unwrap(), "elaina-native-tts");
+    assert_eq!(normalize_tts_provider("elaina-trt").unwrap(), "elaina-native-tts");
 }

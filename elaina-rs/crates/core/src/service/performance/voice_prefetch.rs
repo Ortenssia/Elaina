@@ -242,6 +242,7 @@ mod tests {
                 language: "ja".into(),
                 speaker: None,
                 style: None,
+                ref_audio_path: None,
             },
         );
         queue.bind_speaker_voice(
@@ -252,6 +253,7 @@ mod tests {
                 language: "ja".into(),
                 speaker: None,
                 style: None,
+                ref_audio_path: None,
             },
         );
 

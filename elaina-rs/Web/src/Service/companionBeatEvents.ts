@@ -1,15 +1,37 @@
 import type { ObjectEventEnvelope } from "./objectEvents.ts";
 import { parseCompanionLifeState, type CompanionLifeState } from "./lifeState.ts";
 
+export type CompanionEmotion =
+  | "Normal"
+  | "Happy"
+  | "Teasing"
+  | "Sulking"
+  | "Angry"
+  | "Proud"
+  | "Smug"
+  | "Deadpan"
+  | "Annoyed"
+  | "Sad"
+  | "Embarrassed"
+  | "Curious"
+  | "Gentle"
+  | "Surprised"
+  | "Sigh"
+  | "Excited";
+
 export interface CompanionBeat {
   schemaId: "elaina.companion-beat.v1";
   sequence: number;
   spokenZh: string;
   speech: string;
   speechLanguage: "zh" | "ja" | "en";
-  emotion: "Normal" | "Happy" | "Teasing" | "Sulking" | "Angry" | "Proud";
+  emotion: CompanionEmotion;
   motion: string;
   pauseAfterMs: number;
+  assistText?: string;
+  prosodyAnchor?: string;
+  styleWeight?: number;
+  camera?: "center" | "focus_speaker" | "close_up" | "wide" | "shake";
   finalBeat: boolean;
   lifeState?: CompanionLifeState;
 }
@@ -21,9 +43,28 @@ export interface ParsedCompanionBeatEvent {
 
 const canonicalRouteId = /^[A-Za-z0-9._:-]{1,128}$/;
 const safeMotionId = /^[a-z0-9_]{1,64}$/;
+const safeAnchorId = /^[a-z0-9_-]{1,48}$/;
 const languages = new Set(["zh", "ja", "en"]);
-const emotions = new Set(["Normal", "Happy", "Teasing", "Sulking", "Angry", "Proud"]);
-const wireFields = new Set([
+const emotions = new Set([
+  "Normal",
+  "Happy",
+  "Teasing",
+  "Sulking",
+  "Angry",
+  "Proud",
+  "Smug",
+  "Deadpan",
+  "Annoyed",
+  "Sad",
+  "Embarrassed",
+  "Curious",
+  "Gentle",
+  "Surprised",
+  "Sigh",
+  "Excited",
+]);
+const cameras = new Set(["center", "focus_speaker", "close_up", "wide", "shake"]);
+const requiredWireFields = new Set([
   "schemaId",
   "sequence",
   "sessionId",
@@ -35,6 +76,13 @@ const wireFields = new Set([
   "motion",
   "pauseAfterMs",
   "finalBeat",
+]);
+const optionalWireFields = new Set([
+  "lifeState",
+  "assistText",
+  "prosodyAnchor",
+  "styleWeight",
+  "camera",
 ]);
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -61,10 +109,17 @@ export const parseCompanionBeatEvent = (
     || payload.event !== "companion_beat"
     || payload.surface_mode !== "companion"
     || !raw
-    || Object.keys(raw).length !== wireFields.size + ("lifeState" in raw ? 1 : 0)
-    || Object.keys(raw).some((field) => !wireFields.has(field) && field !== "lifeState")
   ) {
     return null;
+  }
+  const rawKeys = Object.keys(raw);
+  for (const required of requiredWireFields) {
+    if (!(required in raw)) return null;
+  }
+  for (const field of rawKeys) {
+    if (!requiredWireFields.has(field) && !optionalWireFields.has(field)) {
+      return null;
+    }
   }
 
   const sessionId = routeId(raw.sessionId);
@@ -80,6 +135,20 @@ export const parseCompanionBeatEvent = (
   const pauseAfterMs = raw.pauseAfterMs;
   const finalBeat = raw.finalBeat;
   const lifeState = "lifeState" in raw ? parseCompanionLifeState(raw.lifeState) : undefined;
+
+  const assistText = raw.assistText;
+  const prosodyAnchor = raw.prosodyAnchor;
+  const styleWeight = raw.styleWeight;
+  const camera = raw.camera;
+  if (
+    (assistText !== undefined && (typeof assistText !== "string" || Array.from(assistText).length > 120))
+    || (prosodyAnchor !== undefined && (typeof prosodyAnchor !== "string" || !safeAnchorId.test(prosodyAnchor)))
+    || (styleWeight !== undefined && (typeof styleWeight !== "number" || !Number.isFinite(styleWeight) || styleWeight < 0 || styleWeight > 2))
+    || (camera !== undefined && (typeof camera !== "string" || !cameras.has(camera)))
+  ) {
+    return null;
+  }
+
   if (
     raw.schemaId !== "elaina.companion-beat.v1"
     || !sessionId
@@ -121,6 +190,10 @@ export const parseCompanionBeatEvent = (
       emotion: emotion as CompanionBeat["emotion"],
       motion,
       pauseAfterMs,
+      ...(typeof assistText === "string" && assistText.trim() ? { assistText: assistText.trim() } : {}),
+      ...(typeof prosodyAnchor === "string" ? { prosodyAnchor } : {}),
+      ...(typeof styleWeight === "number" ? { styleWeight } : {}),
+      ...(typeof camera === "string" ? { camera: camera as CompanionBeat["camera"] } : {}),
       finalBeat,
       ...(lifeState ? { lifeState } : {}),
     },

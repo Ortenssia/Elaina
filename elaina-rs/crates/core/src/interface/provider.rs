@@ -112,6 +112,10 @@ pub struct TtsSynthesisContext<'a> {
     pub style_weight: Option<f64>,
     /// Optional semantic Style-Bert voice detail controls.
     pub style_bert_tuning: Option<StyleBertVoiceTuning>,
+    /// Optional short Japanese acting cue for DeBERTa Assist Text steering.
+    pub assist_text: Option<&'a str>,
+    /// Optional curated prosody anchor ID (e.g. "smug_tease", "deadpan_cold").
+    pub prosody_anchor: Option<&'a str>,
 }
 
 pub trait TtsProvider: Provider {

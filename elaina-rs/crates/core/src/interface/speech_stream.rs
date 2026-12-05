@@ -26,6 +26,21 @@ pub trait SpeechStreamSink: Send + Sync {
         pause_after_ms: u32,
     ) -> Result<()>;
 
+    #[allow(clippy::too_many_arguments)]
+    fn append_beat_with_prosody(
+        &self,
+        speech_id: &str,
+        sequence: u64,
+        text: &str,
+        mood: &str,
+        pause_after_ms: u32,
+        _assist_text: Option<&str>,
+        _prosody_anchor: Option<&str>,
+        _style_weight: Option<f32>,
+    ) -> Result<()> {
+        self.append_beat(speech_id, sequence, text, mood, pause_after_ms)
+    }
+
     fn commit_stream(&self, speech_id: &str) -> Result<()>;
 
     fn cancel_stream(&self, speech_id: &str, turn_id: Option<String>);

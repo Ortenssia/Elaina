@@ -6,7 +6,16 @@ use base64::Engine;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{net::IpAddr, time::Duration};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceImageInput {
+    pub slot_id: String,
+    pub file_name: String,
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +54,20 @@ pub fn endpoint(base: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedImage> {
+/// Derive `/v1/images/edits` endpoint alongside `/v1/images/generations`.
+pub fn edits_endpoint(base: &str) -> Result<Url> {
+    let mut gen_url = endpoint(base)?;
+    let edit_path = gen_url
+        .path()
+        .trim_end_matches('/')
+        .strip_suffix("/images/generations")
+        .map(|prefix| format!("{prefix}/images/edits"))
+        .unwrap_or_else(|| "/v1/images/edits".to_string());
+    gen_url.set_path(&edit_path);
+    Ok(gen_url)
+}
+
+fn prepare_primary_snapshot(config: &RuntimeConfig) -> Result<(RuntimeConfig, DrawingRoute)> {
     let route = &config.image_primary;
     if !route.is_enabled() {
         return Err(AppError::Config(
@@ -64,14 +86,32 @@ pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedI
     if let Some(parameters) = provider.model_parameters.get_mut(&route.model) {
         parameters.timeout_seconds = Some(timeout);
     }
-    generate_for_route(
-        &snapshot,
-        &DrawingRoute {
+    Ok((
+        snapshot,
+        DrawingRoute {
             provider: route.provider.clone(),
             model: route.model.clone(),
         },
+    ))
+}
+
+pub async fn generate(config: &RuntimeConfig, prompt: &str) -> Result<GeneratedImage> {
+    let (snapshot, route) = prepare_primary_snapshot(config)?;
+    generate_for_route(&snapshot, &route, &DrawingOptions::default(), prompt.trim()).await
+}
+
+pub async fn generate_primary_with_references(
+    config: &RuntimeConfig,
+    prompt: &str,
+    references: &[ReferenceImageInput],
+) -> Result<GeneratedImage> {
+    let (snapshot, route) = prepare_primary_snapshot(config)?;
+    generate_with_references(
+        &snapshot,
+        &route,
         &DrawingOptions::default(),
         prompt.trim(),
+        references,
     )
     .await
 }
@@ -156,6 +196,56 @@ pub async fn generate_for_route(
         .send()
         .await
         .map_err(|_| AppError::Api("图片生成请求失败或超时，请检查接口后再试。".into()))?;
+    parse_image_response(&url, response).await
+}
+
+/// Generate with attached official Settei sheets via `/v1/images/edits` when supported;
+/// transparently falls back to `generate_for_route` if `references` is empty, the model does
+/// not accept image edits, or the gateway returns HTTP 404/405/501 for `/images/edits`.
+pub async fn generate_with_references(
+    config: &RuntimeConfig,
+    route: &DrawingRoute,
+    options: &DrawingOptions,
+    prompt: &str,
+    references: &[ReferenceImageInput],
+) -> Result<GeneratedImage> {
+    validate_request(config, route, options, prompt)?;
+    if references.is_empty() || !model_supports_reference_edits(&route.model) {
+        return generate_for_route(config, route, options, prompt).await;
+    }
+
+    let provider = config
+        .providers
+        .get(&route.provider)
+        .expect("validated provider");
+    let url = edits_endpoint(&provider.base_url)?;
+    let timeout = route_timeout(provider, &route.model);
+    let (content_type, body) = build_rfc7578_edits_multipart(&route.model, options, prompt, references);
+    let mut request = client(timeout.into())?
+        .post(url.clone())
+        .timeout(Duration::from_secs(timeout.into()))
+        .header(reqwest::header::CONTENT_TYPE, content_type)
+        .body(body);
+    if !provider.api_key.trim().is_empty() {
+        request = request.bearer_auth(&provider.api_key);
+    }
+
+    let response = request
+        .send()
+        .await
+        .map_err(|_| AppError::Api("多参考图生图请求失败或超时，请检查接口后再试。".into()))?;
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::NOT_FOUND
+            | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            | reqwest::StatusCode::NOT_IMPLEMENTED
+    ) {
+        return generate_for_route(config, route, options, prompt).await;
+    }
+    parse_image_response(&url, response).await
+}
+
+async fn parse_image_response(request_url: &Url, response: reqwest::Response) -> Result<GeneratedImage> {
     let raw = bounded_body(response, 24 * 1024 * 1024).await?;
     let value: Value = serde_json::from_slice(&raw)?;
     let item = value["data"]
@@ -170,7 +260,7 @@ pub async fn generate_for_route(
             .decode(encoded)
             .map_err(|_| AppError::Api("图片接口返回了无效的 Base64 图片".into()))?
     } else if let Some(raw_url) = item["url"].as_str() {
-        download(&url, raw_url).await?
+        download(request_url, raw_url).await?
     } else {
         return Err(AppError::Api(
             "图片接口需返回 data[].b64_json 或 data[].url".into(),
@@ -181,6 +271,67 @@ pub async fn generate_for_route(
     }
     let extension = raster_extension(&bytes)?;
     Ok(GeneratedImage { bytes, extension })
+}
+
+fn model_supports_reference_edits(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.contains("gpt-image")
+        || m.contains("kontext")
+        || m.contains("gemini")
+        || m.contains("seedream")
+        || m.contains("qwen-image")
+}
+
+/// Zero-dependency RFC 7578 multipart builder (`image[]` array for multi-reference edits).
+fn build_rfc7578_edits_multipart(
+    model: &str,
+    options: &DrawingOptions,
+    prompt: &str,
+    references: &[ReferenceImageInput],
+) -> (String, Vec<u8>) {
+    let mut seed = Sha256::new();
+    seed.update(model.as_bytes());
+    seed.update(prompt.as_bytes());
+    let boundary = format!("----ElainaSetteiBoundary{:x}", seed.finalize());
+    let mut buf = Vec::with_capacity(64 * 1024);
+
+    let push_text = |buf: &mut Vec<u8>, name: &str, val: &str| {
+        buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        buf.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes(),
+        );
+    };
+
+    push_text(&mut buf, "model", model);
+    push_text(&mut buf, "prompt", prompt);
+    push_text(&mut buf, "n", "1");
+    if let Some(size) = options.size.as_deref().filter(|v| *v != "auto") {
+        push_text(&mut buf, "size", size);
+    }
+    if let Some(quality) = options.quality.as_deref().filter(|v| *v != "auto") {
+        push_text(&mut buf, "quality", quality);
+    }
+
+    let field_name = if references.len() > 1 { "image[]" } else { "image" };
+    for r in references.iter().take(4) {
+        let safe_name: String = r
+            .file_name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .collect();
+        buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        buf.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{safe_name}\"\r\nContent-Type: {}\r\n\r\n",
+                r.mime_type
+            )
+            .as_bytes(),
+        );
+        buf.extend_from_slice(&r.bytes);
+        buf.extend_from_slice(b"\r\n");
+    }
+    buf.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), buf)
 }
 
 fn route_timeout(provider: &ProviderConfig, model: &str) -> u32 {
@@ -194,6 +345,101 @@ fn route_timeout(provider: &ProviderConfig, model: &str) -> u32 {
 #[cfg(test)]
 #[path = "image_generation_tests.rs"]
 mod route_tests;
+
+#[cfg(test)]
+mod settei_ext_tests {
+    use super::*;
+    use base64::Engine;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn derives_edits_endpoint_from_v1_base() {
+        assert_eq!(
+            edits_endpoint("https://api.example.com/v1").unwrap().as_str(),
+            "https://api.example.com/v1/images/edits"
+        );
+        assert_eq!(
+            edits_endpoint("https://api.example.com/proxy/v1/images/generations")
+                .unwrap()
+                .as_str(),
+            "https://api.example.com/proxy/v1/images/edits"
+        );
+    }
+
+    #[tokio::test]
+    async fn edits_endpoint_posts_multipart_and_falls_back_on_404() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut saw_edits = false;
+            let mut saw_generations = false;
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap();
+                req.extend_from_slice(&buf[..n]);
+                let head = String::from_utf8_lossy(&req);
+                let resp = if head.starts_with("POST /v1/images/edits") {
+                    saw_edits = true;
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    saw_generations = true;
+                    let body = serde_json::json!({
+                        "data": [{
+                            "b64_json": base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4")
+                        }]
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+            (saw_edits, saw_generations)
+        });
+
+        let mut config = RuntimeConfig::default();
+        config.providers.insert(
+            "fx".into(),
+            ProviderConfig {
+                base_url: format!("http://{addr}/v1"),
+                api_key: String::new(),
+                timeout_seconds: 5,
+                model_parameters: Default::default(),
+                api_type: ProviderApiType::OpenaiChat,
+                max_tokens: 1024,
+                temperature: 0.0,
+            },
+        );
+        let route = DrawingRoute {
+            provider: "fx".into(),
+            model: "gpt-image-1".into(),
+        };
+        let refs = vec![ReferenceImageInput {
+            slot_id: "face_expression_anchor".into(),
+            file_name: "ref.png".into(),
+            mime_type: "image/png",
+            bytes: b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec(),
+        }];
+        let out = generate_with_references(
+            &config,
+            &route,
+            &DrawingOptions::default(),
+            "elaina portrait",
+            &refs,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.extension, "png");
+        let (saw_edits, saw_generations) = server.await.unwrap();
+        assert!(saw_edits && saw_generations);
+    }
+}
 fn validate_options(options: &DrawingOptions) -> Result<()> {
     if options.size.as_deref().is_some_and(|value| {
         !matches!(
