@@ -32,7 +32,28 @@ from .separation import load_mono_float, sha256_file
 
 VALID_STYLES = ("Neutral", "Happy", "Angry", "Smug", "Sad", "Whisper")
 VALID_STATUSES = ("unreviewed", "kept", "rejected")
-DEFAULT_MIN_TRIMMED_SEC = 0.6
+DEFAULT_MIN_TRIMMED_SEC = 0.45
+DEFAULT_REF_TAGS: tuple[str, ...] = (
+    "自恋自问自答",
+    "得意轻笑",
+    "冷冽怒斥",
+    "气急反问",
+    "慌张吐槽",
+    "疑惑反问",
+    "认真严肃",
+    "温柔安慰",
+    "轻声耳语",
+    "慵懒毒舌",
+    "平静独白",
+)
+BGM_NOTE_MARKERS: tuple[str, ...] = (
+    "待去背景声",
+    "背景声偏大",
+    "背景音偏大",
+    "有背景声",
+    "含残余bgm",
+    "bgm",
+)
 
 
 def _is_ep12_clip(row: dict[str, Any]) -> bool:
@@ -53,6 +74,7 @@ def trim_and_condition_wav(
     target_peak_dbfs: float = -1.0,
     edge_fade_ms: float = 10.0,
     min_duration_sec: float = DEFAULT_MIN_TRIMMED_SEC,
+    preserve_dynamics: bool = False,
 ) -> dict[str, Any]:
     """Slice [trim_start_sec, trim_end_sec], apply smooth edge fades, and export 44.1 kHz PCM_16."""
     mono, sr = load_mono_float(src_wav)
@@ -95,7 +117,10 @@ def trim_and_condition_wav(
     peak = float(np.max(np.abs(sliced))) if sliced.size else 0.0
     ceiling = float(10.0 ** (target_peak_dbfs / 20.0))
     if peak > 1e-6:
-        gain = min(ceiling / peak, 4.0)
+        if preserve_dynamics:
+            gain = (ceiling / peak) if peak > ceiling else 1.0
+        else:
+            gain = min(ceiling / peak, 4.0)
         sliced = np.clip(sliced * gain, -ceiling, ceiling).astype(np.float32)
 
     dst_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -108,6 +133,7 @@ def trim_and_condition_wav(
         "trimmed": was_trimmed,
         "trim_start_sec": round(float(start_idx) / float(sr), 4),
         "trim_end_sec": round(float(end_idx) / float(sr), 4),
+        "preserve_dynamics": bool(preserve_dynamics),
     }
 
 
@@ -126,6 +152,7 @@ class CurationStore:
         edits_path: Path | None = None,
         output_dir: Path | None = None,
         single_style: bool = False,
+        preserve_dynamics: bool = False,
     ) -> None:
         self.bundle_dir = bundle_dir.resolve()
         self.edits_path = (edits_path or (self.bundle_dir / "curation_edits.json")).resolve()
@@ -133,6 +160,7 @@ class CurationStore:
             output_dir or (self.bundle_dir.parent / f"{self.bundle_dir.name}_curated")
         ).resolve()
         self.single_style = bool(single_style)
+        self.preserve_dynamics = bool(preserve_dynamics)
         self._lock = threading.Lock()
 
         meta_path = self.bundle_dir / "metadata.jsonl"
@@ -155,26 +183,56 @@ class CurationStore:
             if manifest_path.is_file()
             else {}
         )
+        self.custom_ref_tags: list[str] = []
         self.edits: dict[str, dict[str, Any]] = self._load_edits()
+
+    def _register_ref_tag_unlocked(self, tag: str) -> bool:
+        clean = str(tag or "").strip()
+        if not clean or clean in DEFAULT_REF_TAGS or clean in self.custom_ref_tags:
+            return False
+        self.custom_ref_tags.append(clean)
+        return True
 
     def _load_edits(self) -> dict[str, dict[str, Any]]:
         if not self.edits_path.is_file():
             return {}
         payload = json.loads(self.edits_path.read_text(encoding="utf-8"))
+        for t in payload.get("custom_ref_tags", []) or []:
+            self._register_ref_tag_unlocked(str(t))
         raw = payload.get("edits", {})
-        return raw if isinstance(raw, dict) else {}
+        edits = raw if isinstance(raw, dict) else {}
+        for ed in edits.values():
+            if not isinstance(ed, dict):
+                continue
+            self._register_ref_tag_unlocked(str(ed.get("ref_tag") or ""))
+            for seg in ed.get("segments") or []:
+                if isinstance(seg, dict):
+                    self._register_ref_tag_unlocked(str(seg.get("ref_tag") or ""))
+        return edits
 
     def _save_edits_unlocked(self) -> None:
         payload = {
             "schema_version": 1,
             "bundle_dir": str(self.bundle_dir),
             "updated_at_utc": datetime.now(UTC).isoformat(),
+            "custom_ref_tags": self.custom_ref_tags,
             "edits": self.edits,
         }
         self.edits_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.edits_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.edits_path)
+
+    def add_custom_ref_tag(self, tag: str) -> dict[str, Any]:
+        """Register a custom featured-utterance tag permanently without limit."""
+        clean = str(tag or "").strip()
+        if not clean:
+            raise ValueError("ref_tag cannot be empty")
+        with self._lock:
+            changed = self._register_ref_tag_unlocked(clean)
+            if changed or not self.edits_path.is_file():
+                self._save_edits_unlocked()
+        return {"tag": clean, "summary": self.list_items_and_stats()}
 
     def seed_initial_edits(
         self,
@@ -265,14 +323,21 @@ class CurationStore:
 
             txt_raw = raw.get("text")
             seg_text = str(txt_raw).strip() if txt_raw is not None and str(txt_raw).strip() else None
-            cleaned.append(
-                {
-                    "start": s,
-                    "end": e,
-                    "style": seg_style,
-                    "text": seg_text,
-                }
-            )
+            seg_tag = str(raw.get("ref_tag") or "").strip()
+            seg_starred = bool(raw.get("starred", False)) or bool(seg_tag)
+            if seg_tag:
+                self._register_ref_tag_unlocked(seg_tag)
+            seg_entry: dict[str, Any] = {
+                "start": s,
+                "end": e,
+                "style": seg_style,
+                "text": seg_text,
+            }
+            if seg_starred:
+                seg_entry["starred"] = True
+            if seg_tag:
+                seg_entry["ref_tag"] = seg_tag
+            cleaned.append(seg_entry)
 
         cleaned.sort(key=lambda seg: (seg["start"], seg["end"]))
         for prev, nxt in zip(cleaned, cleaned[1:], strict=False):
@@ -298,6 +363,7 @@ class CurationStore:
                 e = round(max(s, min(orig_dur, float(seg["end"]))), 4)
                 seg_text = seg.get("text")
                 has_custom_text = seg_text is not None and bool(str(seg_text).strip())
+                seg_tag = str(seg.get("ref_tag") or "").strip()
                 resolved.append(
                     {
                         "start": s,
@@ -305,6 +371,8 @@ class CurationStore:
                         "style": str(seg.get("style") or eff_style),
                         "text": str(seg_text).strip() if has_custom_text else "",
                         "has_custom_text": has_custom_text,
+                        "starred": bool(seg.get("starred", False)) or bool(seg_tag),
+                        "ref_tag": seg_tag,
                     }
                 )
             return resolved
@@ -320,8 +388,16 @@ class CurationStore:
                 "style": eff_style,
                 "text": eff_text,
                 "has_custom_text": ed.get("text") is not None,
+                "starred": bool(ed.get("starred", False)),
+                "ref_tag": str(ed.get("ref_tag") or "").strip(),
             }
         ]
+
+    def _has_bgm_hint(self, row: dict[str, Any], note: str) -> bool:
+        if bool(row.get("needs_bgm_cleanup", False)):
+            return True
+        low = str(note or "").lower()
+        return any(marker in low for marker in BGM_NOTE_MARKERS)
 
     def _merged_item(self, row: dict[str, Any]) -> dict[str, Any]:
         cid = str(row["clip_id"])
@@ -337,6 +413,19 @@ class CurationStore:
         is_trimmed = is_split or (
             (trim_s is not None and eff_start > 0.005)
             or (trim_e is not None and eff_end < orig_dur - 0.005)
+        )
+        note_str = str(ed.get("note", ""))
+        needs_bgm_cleanup = (
+            bool(ed["needs_bgm_cleanup"])
+            if "needs_bgm_cleanup" in ed and ed["needs_bgm_cleanup"] is not None
+            else self._has_bgm_hint(row, note_str)
+        )
+        any_seg_starred = is_split and any(bool(s.get("starred")) for s in segments)
+        starred = bool(ed.get("starred", False)) or any_seg_starred
+        starred_anchor_count = (
+            sum(1 for s in segments if s.get("starred"))
+            if any_seg_starred
+            else (len(segments) if bool(ed.get("starred", False)) else 0)
         )
         return {
             "clip_id": cid,
@@ -358,8 +447,10 @@ class CurationStore:
             "is_trimmed": is_trimmed,
             "status": str(ed.get("status", "unreviewed")),
             "reject_reason": str(ed.get("reject_reason", "")),
-            "note": str(ed.get("note", "")),
-            "starred": bool(ed.get("starred", False)),
+            "note": note_str,
+            "needs_bgm_cleanup": needs_bgm_cleanup,
+            "starred": starred,
+            "starred_anchor_count": starred_anchor_count,
             "ref_tag": str(ed.get("ref_tag", "")),
             "is_ep12": _is_ep12_clip(row),
             "wespeaker_sim": row.get("wespeaker_sim"),
@@ -373,6 +464,10 @@ class CurationStore:
     def list_items_and_stats(self) -> dict[str, Any]:
         with self._lock:
             items = [self._merged_item(row) for row in self.base_records]
+            ref_tags = list(DEFAULT_REF_TAGS)
+            for tag in self.custom_ref_tags:
+                if tag and tag not in ref_tags:
+                    ref_tags.append(tag)
 
         counts = {
             "total": len(items),
@@ -383,11 +478,14 @@ class CurationStore:
             "split": 0,
             "split_segments": 0,
             "starred": 0,
+            "starred_anchors": 0,
+            "bgm_cleanup": 0,
             "ep12": 0,
         }
         kept_or_pending_sec = 0.0
         bucket_secs: dict[str, float] = defaultdict(float)
         bucket_counts: dict[str, int] = defaultdict(int)
+        ref_tag_counts: dict[str, int] = defaultdict(int)
 
         for it in items:
             st = it["status"]
@@ -400,10 +498,32 @@ class CurationStore:
                 counts["split_segments"] += int(it["split_count"])
             if it["starred"]:
                 counts["starred"] += 1
+            if st != "rejected":
+                counts["starred_anchors"] += int(it["starred_anchor_count"])
+            if it["needs_bgm_cleanup"]:
+                counts["bgm_cleanup"] += 1
             if it["is_ep12"]:
                 counts["ep12"] += 1
+
+            clip_tag = str(it.get("ref_tag") or "").strip()
+            if clip_tag and clip_tag not in ref_tags:
+                ref_tags.append(clip_tag)
+            for seg in it["segments"]:
+                st_tag = str(seg.get("ref_tag") or "").strip()
+                if st_tag and st_tag not in ref_tags:
+                    ref_tags.append(st_tag)
+
             if st != "rejected":
                 kept_or_pending_sec += float(it["effective_duration_sec"])
+                if it["is_split"]:
+                    any_seg_star = any(bool(s.get("starred")) for s in it["segments"])
+                    for seg in it["segments"]:
+                        seg_star = bool(seg.get("starred")) if any_seg_star else bool(it["starred"])
+                        seg_tag = str(seg.get("ref_tag") or clip_tag or "").strip()
+                        if seg_star and seg_tag:
+                            ref_tag_counts[seg_tag] += 1
+                elif it["starred"] and clip_tag:
+                    ref_tag_counts[clip_tag] += 1
                 if it["split"] in {"train", "val"}:
                     for seg in it["segments"]:
                         seg_style = "Neutral" if self.single_style else str(seg["style"])
@@ -415,7 +535,10 @@ class CurationStore:
             "output_dir": str(self.output_dir),
             "edits_path": str(self.edits_path),
             "single_style": self.single_style,
+            "preserve_dynamics": self.preserve_dynamics,
             "styles": ["Neutral"] if self.single_style else list(VALID_STYLES),
+            "ref_tags": ref_tags,
+            "ref_tag_counts": dict(ref_tag_counts),
             "counts": counts,
             "active_total_minutes": round(kept_or_pending_sec / 60.0, 2),
             "buckets_train_val": {
@@ -446,6 +569,7 @@ class CurationStore:
                         "style": None,
                         "text": None,
                         "note": "",
+                        "needs_bgm_cleanup": None,
                         "starred": False,
                         "ref_tag": "",
                     },
@@ -454,6 +578,10 @@ class CurationStore:
             cur.setdefault("segments", None)
             cur.setdefault("starred", False)
             cur.setdefault("ref_tag", "")
+            cur.setdefault("needs_bgm_cleanup", None)
+
+            if "add_ref_tag" in patch:
+                self._register_ref_tag_unlocked(str(patch.get("add_ref_tag") or ""))
 
             if "status" in patch:
                 status = str(patch["status"])
@@ -480,6 +608,9 @@ class CurationStore:
                     cur["text"] = str(txt).strip()
             if "note" in patch:
                 cur["note"] = str(patch["note"] or "").strip()
+            if "needs_bgm_cleanup" in patch:
+                raw_bgm = patch["needs_bgm_cleanup"]
+                cur["needs_bgm_cleanup"] = None if raw_bgm is None else bool(raw_bgm)
             if "starred" in patch:
                 cur["starred"] = bool(patch["starred"])
             if "ref_tag" in patch:
@@ -487,6 +618,7 @@ class CurationStore:
                 cur["ref_tag"] = tag_str
                 if tag_str:
                     cur["starred"] = True
+                    self._register_ref_tag_unlocked(tag_str)
 
             if "segments" in patch:
                 raw_segs = patch["segments"]
@@ -509,6 +641,10 @@ class CurationStore:
                             cur["style"] = only["style"]
                         if only["text"] is not None and only["text"] != orig_text.strip():
                             cur["text"] = only["text"]
+                        if only.get("starred"):
+                            cur["starred"] = True
+                        if only.get("ref_tag"):
+                            cur["ref_tag"] = only["ref_tag"]
                     else:
                         cur["segments"] = norm_segs
                         cur["trim_start"] = None
@@ -538,6 +674,12 @@ class CurationStore:
                         f"(got {eff_e - eff_s:.2f}s)"
                     )
 
+            has_bgm_hint = self._has_bgm_hint(orig, cur["note"])
+            explicit_bgm = cur.get("needs_bgm_cleanup")
+            keep_bgm_field = (explicit_bgm is True) or (explicit_bgm is False and has_bgm_hint)
+            if not keep_bgm_field:
+                cur.pop("needs_bgm_cleanup", None)
+
             # Drop no-op edit records to keep curation_edits.json tidy
             is_default = (
                 cur["status"] == "unreviewed"
@@ -548,6 +690,7 @@ class CurationStore:
                 and cur["style"] is None
                 and cur["text"] is None
                 and not cur["note"]
+                and not keep_bgm_field
                 and not cur["starred"]
                 and not cur["ref_tag"]
             )
@@ -594,6 +737,7 @@ class CurationStore:
         exported_records: list[dict[str, Any]] = []
         rejected_records: list[dict[str, Any]] = []
         reference_anchors: list[dict[str, Any]] = []
+        bgm_cleanup_clips: list[dict[str, Any]] = []
         embeddings_by_clip_id: dict[str, np.ndarray] = {}
         trimmed_count = 0
         split_parent_count = 0
@@ -622,6 +766,7 @@ class CurationStore:
             if merged["is_split"]:
                 split_parent_count += 1
                 segs = merged["segments"]
+                any_seg_star = any(bool(s.get("starred")) for s in segs)
                 for seg_idx, seg in enumerate(segs, start=1):
                     seg_cid = f"{cid}_p{seg_idx:02d}"
                     seg_style = "Neutral" if self.single_style else str(seg["style"])
@@ -636,6 +781,7 @@ class CurationStore:
                         trim_start_sec=float(seg["start"]),
                         trim_end_sec=float(seg["end"]),
                         target_sr=target_sr,
+                        preserve_dynamics=self.preserve_dynamics,
                     )
                     trimmed_count += 1
                     split_clip_count += 1
@@ -666,13 +812,28 @@ class CurationStore:
                     out_row["needs_retranscribe"] = not has_custom_text
                     if merged["note"]:
                         out_row["curation_note"] = merged["note"]
-                    if merged["starred"]:
+                    if merged["needs_bgm_cleanup"]:
+                        out_row["needs_bgm_cleanup"] = True
+                        bgm_cleanup_clips.append(
+                            {
+                                "clip_id": seg_cid,
+                                "parent_clip_id": cid,
+                                "bundle_wav": f"wavs/{rel_posix}",
+                                "text": seg_text,
+                                "note": merged["note"],
+                                "duration_sec": cond["duration_sec"],
+                                "split": split_name,
+                            }
+                        )
+                    seg_is_starred = bool(seg.get("starred")) if any_seg_star else bool(merged["starred"])
+                    if seg_is_starred:
+                        seg_tag = str(seg.get("ref_tag") or merged["ref_tag"] or "untagged")
                         out_row["l2_ref_starred"] = True
-                        out_row["l2_ref_tag"] = merged["ref_tag"] or "untagged"
+                        out_row["l2_ref_tag"] = seg_tag
                         reference_anchors.append(
                             {
                                 "clip_id": seg_cid,
-                                "tag": merged["ref_tag"] or "untagged",
+                                "tag": seg_tag,
                                 "bundle_wav": f"wavs/{rel_posix}",
                                 "text": seg_text,
                                 "duration_sec": cond["duration_sec"],
@@ -691,6 +852,7 @@ class CurationStore:
                 trim_start_sec=merged["trim_start"],
                 trim_end_sec=merged["trim_end"],
                 target_sr=target_sr,
+                preserve_dynamics=self.preserve_dynamics,
             )
             if cond["trimmed"]:
                 trimmed_count += 1
@@ -717,13 +879,27 @@ class CurationStore:
                 out_row["needs_style_reembed"] = True
             if merged["note"]:
                 out_row["curation_note"] = merged["note"]
+            if merged["needs_bgm_cleanup"]:
+                out_row["needs_bgm_cleanup"] = True
+                bgm_cleanup_clips.append(
+                    {
+                        "clip_id": cid,
+                        "parent_clip_id": None,
+                        "bundle_wav": f"wavs/{rel_posix}",
+                        "text": merged["text"],
+                        "note": merged["note"],
+                        "duration_sec": cond["duration_sec"],
+                        "split": split_name,
+                    }
+                )
             if merged["starred"]:
+                clip_tag = str(merged["ref_tag"] or "untagged")
                 out_row["l2_ref_starred"] = True
-                out_row["l2_ref_tag"] = merged["ref_tag"] or "untagged"
+                out_row["l2_ref_tag"] = clip_tag
                 reference_anchors.append(
                     {
                         "clip_id": cid,
-                        "tag": merged["ref_tag"] or "untagged",
+                        "tag": clip_tag,
                         "bundle_wav": f"wavs/{rel_posix}",
                         "text": merged["text"],
                         "duration_sec": cond["duration_sec"],
@@ -811,6 +987,19 @@ class CurationStore:
             ),
             encoding="utf-8",
         )
+        (out_dir / "needs_bgm_cleanup.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "speaker": speaker,
+                    "count": len(bgm_cleanup_clips),
+                    "clips": bgm_cleanup_clips,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         bucket_stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"clips": 0, "seconds": 0.0})
         for row in train_val_rows:
@@ -827,6 +1016,7 @@ class CurationStore:
                 "curated_at_utc": datetime.now(UTC).isoformat(),
                 "source_bundle_dir": str(self.bundle_dir),
                 "single_style": self.single_style,
+                "preserve_dynamics": self.preserve_dynamics,
                 "speaker": speaker,
                 "sample_rate": target_sr,
                 "counts": {
@@ -838,6 +1028,7 @@ class CurationStore:
                     "manual_split_parents": split_parent_count,
                     "manual_split_clips": split_clip_count,
                     "reference_anchors": len(reference_anchors),
+                    "needs_bgm_cleanup": len(bgm_cleanup_clips),
                     "quarantine": len(orig_q_lines) + len(rejected_records),
                     "rejected_total": sum(rej_summary.values()),
                 },
@@ -916,11 +1107,16 @@ WORKBENCH_HTML = r"""<!doctype html>
   button.cyan { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; font-weight: 600; }
   button.cyan:hover { background: #075985; }
   button.star-on { background: #713f12; border-color: #facc15; color: #fef08a; font-weight: 600; }
+  button.bgm-on { background: #155e75; border-color: #22d3ee; color: #ecfeff; font-weight: 600; }
+  button.good-warn { background: #0f766e; border-color: #2dd4bf; color: #f0fdfa; font-weight: 600; }
+  button.good-warn:hover { background: #115e59; }
   button.punct-btn { padding: 2px 8px; font-size: 12.5px; font-weight: 600; }
   button.chip { padding: 2px 8px; font-size: 11.5px; border-radius: 99px; color: #cbd5e1; }
   .pill.star { background: #422006; color: #fde047; }
+  .pill.bgm { background: #164e63; color: #67e8f9; border: 1px solid #0891b2; font-weight: 600; }
   .punct-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
-  .ref-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .note-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+  .ref-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; max-height: 156px; overflow-y: auto; padding: 2px 0; }
   button.active { background: #1e3a8a; border-color: var(--accent); color: #fff; }
   select, input[type="text"], textarea {
     background: #0d1118; color: var(--text); border: 1px solid var(--border);
@@ -1037,7 +1233,8 @@ WORKBENCH_HTML = r"""<!doctype html>
           <option value="rejected">已剔除</option>
           <option value="trimmed">已裁切</option>
           <option value="split">已拆分 (多段)</option>
-          <option value="starred">★ 标杆参考音</option>
+          <option value="starred">★ 精选标杆语句</option>
+          <option value="bgm_cleanup">🔊 待去背景声</option>
           <option value="ep12">⚠️ EP12 异变复核</option>
         </select>
         <select id="styleFilter">
@@ -1131,8 +1328,12 @@ WORKBENCH_HTML = r"""<!doctype html>
         </div>
         <textarea id="transcript"></textarea>
         <div style="margin-top:10px;">
-          <label class="field-label" for="noteInput">备注（可选）</label>
-          <input type="text" id="noteInput" placeholder="例如：伊蕾娜-路人-伊蕾娜已拆成两段 / 背景音偏大...">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <label class="field-label" for="noteInput" style="margin:0;">备注 / 后续处理标注（失焦或按 Enter 保存）</label>
+            <button type="button" id="btnBgmFlag" title="标记/取消待去背景声（不自动翻页，快捷键 G）">🔊 待去背景声 <span class="kbd">G</span></button>
+          </div>
+          <div class="note-chips" id="notePresets"></div>
+          <input type="text" id="noteInput" placeholder="例如：伊蕾娜-路人-伊蕾娜已拆成两段 / 背景声偏大待后续去噪...">
         </div>
       </div>
 
@@ -1143,10 +1344,14 @@ WORKBENCH_HTML = r"""<!doctype html>
         </div>
 
         <div id="refAnchorSection" style="margin-top:4px;">
-          <div class="field-label">L2 标杆参考音（可选，95% 日常句无需标记；听到极佳演技按 <span class="kbd">F</span> 收藏）</div>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <button id="btnStarRef">☆ 收藏为标杆参考音 <span class="kbd">F</span></button>
-            <input type="text" id="refTagInput" style="flex:1;" placeholder="自由填写任意细粒度语气，如：疑惑反问 / 得意轻笑 / 轻声耳语">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px;">
+            <div class="field-label" style="margin:0;">L2 精选标杆语句（已收藏 <b id="starredCountLbl">0</b> 条 · 标签与条数均无上限；按 <span class="kbd">F</span> 收藏）</div>
+            <button type="button" class="chip" id="btnFilterStarred" title="切换仅查看已收藏的精选语句">仅看精选</button>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="btnStarRef">☆ 收藏为精选语句 <span class="kbd">F</span></button>
+            <input type="text" id="refTagInput" style="flex:1;" placeholder="输入任意语气标签按 Enter 或点『+添加』，无数量上限">
+            <button type="button" class="cyan" id="btnAddRefTag">+ 添加并收藏</button>
           </div>
           <div class="ref-chips" id="refChips"></div>
         </div>
@@ -1154,6 +1359,7 @@ WORKBENCH_HTML = r"""<!doctype html>
         <div class="field-label" style="margin-top:14px;">审核决策</div>
         <div class="decision-bar">
           <button class="good" id="btnKeep">✓ 保留并下一条 <span class="kbd">A</span></button>
+          <button class="good-warn" id="btnKeepBgm" title="保留本条并标注「待去背景声」，自动跳到下一条（快捷键 B）">✓🔊 保留(待去背景声) <span class="kbd">B</span></button>
           <button class="danger" id="btnReject">✕ 剔除并下一条 <span class="kbd">D</span></button>
         </div>
         <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
@@ -1183,8 +1389,11 @@ WORKBENCH_HTML = r"""<!doctype html>
       <span class="kbd">[</span>/<span class="kbd">]</span> 设起点/终点 ·
       <span class="kbd">-</span> 尾裁 0.2s ·
       <span class="kbd">A</span> 保留下一条 ·
+      <span class="kbd">B</span> 保留并标「待去背景声」下一条 ·
+      <span class="kbd">G</span> 仅标/消「待去背景声」 ·
+      <span class="kbd">F</span> 收藏精选（自定义标签按 Enter 无限添加）·
       <span class="kbd">D</span> 剔除下一条 ·
-      <span class="kbd">↑</span>/<span class="kbd">↓</span> 切换片段。导出时多段会自动生成 <code>_p01.wav</code>、<code>_p02.wav</code> 并继承原划分防泄漏。
+      <span class="kbd">↑</span>/<span class="kbd">↓</span> 切换片段。分段最短支持 0.45s，导出自动生成 <code>_p01.wav</code>、<code>_p02.wav</code> 及 <code>needs_bgm_cleanup.json</code>。
     </div>
   </main>
 </div>
@@ -1193,9 +1402,19 @@ WORKBENCH_HTML = r"""<!doctype html>
 
 <script>
 const STYLES = ["Neutral", "Happy", "Angry", "Smug", "Sad", "Whisper"];
-const REF_TAG_EXAMPLES = ["疑惑反问", "得意轻笑", "慌张吐槽", "认真严肃", "温柔安慰", "轻声耳语", "平静独白"];
-const MIN_SEG_SEC = 0.65;
+const DEFAULT_REF_TAGS = ["自恋自问自答", "得意轻笑", "冷冽怒斥", "气急反问", "慌张吐槽", "疑惑反问", "认真严肃", "温柔安慰", "轻声耳语", "慵懒毒舌", "平静独白"];
+const NOTE_PRESETS = [
+  { text: "待去背景声（后续去噪）", bgm: true },
+  { text: "含残余BGM", bgm: true },
+  { text: "含动作/环境音效", bgm: true },
+  { text: "呼吸/叹气明显", bgm: false },
+  { text: "首尾微瑕待复查", bgm: false },
+  { text: "台词待核对", bgm: false }
+];
+const MIN_SEG_SEC = 0.45;
 let singleStyleMode = false;
+let availableRefTags = [...DEFAULT_REF_TAGS];
+let refTagCounts = {};
 let allItems = [];
 let filteredItems = [];
 let currentClipId = null;
@@ -1259,22 +1478,47 @@ function cloneSegmentsForPayload(segs) {
     end: Number(s.end.toFixed(4)),
     style: s.style || null,
     text: (s.text && String(s.text).trim()) ? String(s.text).trim() : null,
+    starred: Boolean(s.starred),
+    ref_tag: (s.ref_tag && String(s.ref_tag).trim()) ? String(s.ref_tag).trim() : "",
   }));
 }
 
+function syncTagState(summary) {
+  const seen = new Set();
+  const merged = [];
+  const push = (t) => {
+    const clean = String(t || "").trim();
+    if (clean && !seen.has(clean)) { seen.add(clean); merged.push(clean); }
+  };
+  DEFAULT_REF_TAGS.forEach(push);
+  (availableRefTags || []).forEach(push);
+  if (summary && Array.isArray(summary.ref_tags)) summary.ref_tags.forEach(push);
+  allItems.forEach((it) => {
+    push(it.ref_tag);
+    getSegments(it).forEach((s) => push(s.ref_tag));
+  });
+  availableRefTags = merged;
+  if (summary && summary.ref_tag_counts) refTagCounts = summary.ref_tag_counts;
+}
+
 function renderStats(data) {
+  syncTagState(data);
   const c = data.counts;
   const buckets = singleStyleMode
     ? `单桶模式（无粗分桶）`
     : Object.entries(data.buckets_train_val || {})
         .map(([k, v]) => `${k}: ${v.clips}条(${v.minutes}m)`).join(" · ");
   const splitTxt = c.split ? ` · 已拆分 <b class="spl">${c.split}→${c.split_segments}段</b>` : "";
-  const starTxt = c.starred ? ` · ★标杆 <b class="star">${c.starred}</b>` : "";
+  const starTotal = c.starred_anchors != null ? c.starred_anchors : (c.starred || 0);
+  const starTxt = starTotal ? ` · ★精选 <b class="star">${starTotal}</b>` : "";
+  const bgmTxt = c.bgm_cleanup ? ` · 🔊待去噪 <b class="spl">${c.bgm_cleanup}</b>` : "";
   const ep12Txt = c.ep12 ? ` · <span class="pill ep12">⚠EP12:${c.ep12}</span>` : "";
   document.getElementById("statsBar").innerHTML =
     `总计 <b>${c.total}</b> · 已保留 <b class="ok">${c.kept}</b> · 未审 <b>${c.unreviewed}</b> · ` +
-    `已剔除 <b class="rej">${c.rejected}</b> · 已裁切 <b class="trm">${c.trimmed}</b>${splitTxt}${starTxt}${ep12Txt} · ` +
+    `已剔除 <b class="rej">${c.rejected}</b> · 已裁切 <b class="trm">${c.trimmed}</b>${splitTxt}${starTxt}${bgmTxt}${ep12Txt} · ` +
     `有效时长 <b>${data.active_total_minutes} min</b> (${buckets})`;
+  const starLbl = document.getElementById("starredCountLbl");
+  if (starLbl) starLbl.textContent = String(starTotal);
 }
 
 function applyFilters(preserveSelection = true) {
@@ -1283,20 +1527,25 @@ function applyFilters(preserveSelection = true) {
   const styleF = document.getElementById("styleFilter").value;
   const splitF = document.getElementById("splitFilter").value;
   const sortMode = document.getElementById("sortSelect").value;
+  const SPECIAL_FILTERS = new Set(["all", "trimmed", "split", "starred", "ep12", "bgm_cleanup"]);
+
+  const fsBtn = document.getElementById("btnFilterStarred");
+  if (fsBtn) fsBtn.className = "chip" + (stF === "starred" ? " star-on" : "");
 
   filteredItems = allItems.filter(it => {
     if (stF === "trimmed" && !it.is_trimmed) return false;
     else if (stF === "split" && !it.is_split) return false;
     else if (stF === "starred" && !it.starred) return false;
+    else if (stF === "bgm_cleanup" && !it.needs_bgm_cleanup) return false;
     else if (stF === "ep12" && !it.is_ep12) return false;
-    else if (stF !== "all" && stF !== "trimmed" && stF !== "split" && stF !== "starred" && stF !== "ep12" && it.status !== stF) return false;
+    else if (!SPECIAL_FILTERS.has(stF) && it.status !== stF) return false;
     if (!singleStyleMode && styleF !== "all") {
       const segStyles = getSegments(it).map(s => s.style);
       if (it.style !== styleF && !segStyles.includes(styleF)) return false;
     }
     if (splitF !== "all" && it.split !== splitF) return false;
     if (q) {
-      const segTexts = getSegments(it).map(s => s.text || "").join(" ");
+      const segTexts = getSegments(it).map(s => `${s.text || ""} ${s.ref_tag || ""}`).join(" ");
       const hay = `${it.clip_id} ${it.text} ${segTexts} ${it.note} ${it.ref_tag || ""} ${it.reject_reason}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
@@ -1337,8 +1586,12 @@ function renderQueue() {
     const trimPill = it.is_split
       ? `<span class="pill split">⑂ ${it.split_count}段 ${it.effective_duration_sec.toFixed(2)}s</span>`
       : (it.is_trimmed ? `<span class="pill trim">✂ ${it.effective_duration_sec.toFixed(2)}s</span>` : "");
+    const segTags = getSegments(it).filter(s => s.starred && s.ref_tag).map(s => s.ref_tag);
+    const starLabel = it.ref_tag || segTags[0] || "精选";
+    const starCountSuffix = (it.is_split && it.starred_anchor_count > 1) ? ` ×${it.starred_anchor_count}` : "";
     const starPill = it.starred
-      ? `<span class="pill star">★ ${escapeHtml(it.ref_tag || "标杆")}</span>` : "";
+      ? `<span class="pill star">★ ${escapeHtml(starLabel)}${starCountSuffix}</span>` : "";
+    const bgmPill = it.needs_bgm_cleanup ? `<span class="pill bgm">🔊 待去背景声</span>` : "";
     const ep12Pill = it.is_ep12 ? `<span class="pill ep12">⚠ EP12</span>` : "";
     const stylePill = singleStyleMode ? "" : `<span class="pill style">${it.style}</span>`;
     div.innerHTML = `
@@ -1352,7 +1605,7 @@ function renderQueue() {
         ${ep12Pill}
         <span class="pill${riskCls}">WeSpk:${it.wespeaker_sim != null ? it.wespeaker_sim.toFixed(3) : "-"}</span>
         <span class="pill${riskCls}">${minSubTxt}</span>
-        ${trimPill}${starPill}${statusPill}
+        ${bgmPill}${trimPill}${starPill}${statusPill}
       </div>`;
     div.onclick = () => selectClip(it.clip_id);
     frag.appendChild(div);
@@ -1419,13 +1672,49 @@ function renderSegmentStrip(it) {
     const dur = Math.max(0, seg.end - seg.start);
     const btn = document.createElement("button");
     btn.className = "seg-pill" + (idx === activeSegIdx ? " active" : "");
+    const starPrefix = seg.starred ? "★ " : "";
     btn.textContent = singleStyleMode
-      ? `#${idx + 1} ${seg.start.toFixed(2)}–${seg.end.toFixed(2)}s (${dur.toFixed(2)}s)`
-      : `#${idx + 1} ${seg.start.toFixed(2)}–${seg.end.toFixed(2)}s (${dur.toFixed(2)}s · ${seg.style})`;
+      ? `${starPrefix}#${idx + 1} ${seg.start.toFixed(2)}–${seg.end.toFixed(2)}s (${dur.toFixed(2)}s)`
+      : `${starPrefix}#${idx + 1} ${seg.start.toFixed(2)}–${seg.end.toFixed(2)}s (${dur.toFixed(2)}s · ${seg.style})`;
     btn.onclick = () => selectSegment(idx);
     pillsEl.appendChild(btn);
   });
   document.getElementById("btnDelSegment").disabled = segs.length <= 1;
+}
+
+function toggleNotePreset(preset) {
+  const it = currentItem();
+  if (!it) return;
+  const parts = String(it.note || "").split(" / ").map(s => s.trim()).filter(Boolean);
+  const idx = parts.indexOf(preset.text);
+  const patch = {};
+  if (idx >= 0) {
+    parts.splice(idx, 1);
+  } else {
+    parts.push(preset.text);
+    if (preset.bgm) patch.needs_bgm_cleanup = true;
+  }
+  patch.note = parts.join(" / ");
+  savePatch(patch);
+}
+
+function starActiveTarget(nextStarred, nextTag) {
+  const it = currentItem();
+  if (!it) return;
+  const cleanTag = String(nextTag || "").trim();
+  const segs = clampActiveSegIdx(it);
+  if (segs.length >= 2) {
+    const nextSegs = cloneSegmentsForPayload(segs);
+    nextSegs[activeSegIdx].starred = Boolean(nextStarred || cleanTag);
+    nextSegs[activeSegIdx].ref_tag = nextSegs[activeSegIdx].starred ? cleanTag : "";
+    const patch = { segments: nextSegs };
+    if (cleanTag) patch.add_ref_tag = cleanTag;
+    return savePatch(patch, false, activeSegIdx);
+  }
+  return savePatch({
+    starred: Boolean(nextStarred || cleanTag),
+    ref_tag: Boolean(nextStarred || cleanTag) ? cleanTag : "",
+  });
 }
 
 function renderEditorMeta(it) {
@@ -1463,21 +1752,40 @@ function renderEditorMeta(it) {
   }
 
   document.getElementById("noteInput").value = it.note || "";
+  const bgmBtn = document.getElementById("btnBgmFlag");
+  bgmBtn.className = it.needs_bgm_cleanup ? "bgm-on" : "";
+  bgmBtn.innerHTML = (it.needs_bgm_cleanup ? "🔊 已标待去背景声" : "🔊 待去背景声") + ' <span class="kbd">G</span>';
+
+  const notePresetsEl = document.getElementById("notePresets");
+  notePresetsEl.innerHTML = "";
+  NOTE_PRESETS.forEach((p) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    const active = String(it.note || "").includes(p.text);
+    b.className = "chip" + (active ? (p.bgm ? " bgm-on" : " active") : "");
+    b.textContent = p.text;
+    b.onclick = () => toggleNotePreset(p);
+    notePresetsEl.appendChild(b);
+  });
+
   if (it.reject_reason) document.getElementById("rejectReason").value = it.reject_reason;
 
+  const targetStarred = isSplit ? (Boolean(seg.starred) || Boolean(it.starred && !segs.some(s => s.starred))) : Boolean(it.starred);
+  const targetTag = isSplit ? (seg.ref_tag || it.ref_tag || "") : (it.ref_tag || "");
   const starBtn = document.getElementById("btnStarRef");
-  starBtn.className = it.starred ? "star-on" : "";
-  starBtn.innerHTML = (it.starred ? "★ 已收藏为标杆参考音" : "☆ 收藏为标杆参考音") + ' <span class="kbd">F</span>';
-  document.getElementById("refTagInput").value = it.ref_tag || "";
+  starBtn.className = targetStarred ? "star-on" : "";
+  starBtn.innerHTML = (targetStarred ? (isSplit ? `★ 已收藏段 #${activeSegIdx + 1}` : "★ 已收藏为精选语句") : (isSplit ? `☆ 收藏段 #${activeSegIdx + 1}` : "☆ 收藏为精选语句")) + ' <span class="kbd">F</span>';
+  document.getElementById("refTagInput").value = targetTag;
 
   const chipsEl = document.getElementById("refChips");
   chipsEl.innerHTML = "";
-  REF_TAG_EXAMPLES.forEach((tag) => {
+  availableRefTags.forEach((tag) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "chip" + (it.ref_tag === tag ? " star-on" : "");
-    b.textContent = tag;
-    b.onclick = () => savePatch({ starred: true, ref_tag: tag });
+    const cnt = refTagCounts[tag] || 0;
+    b.className = "chip" + (targetStarred && targetTag === tag ? " star-on" : "");
+    b.textContent = cnt > 0 ? `${tag} (${cnt})` : tag;
+    b.onclick = () => starActiveTarget(true, tag);
     chipsEl.appendChild(b);
   });
 
@@ -1940,7 +2248,7 @@ function splitOrAddAtCursor() {
     addSegmentAtTime(it, gap.start, gap.end);
     return;
   }
-  toast("红线离端点太近（每段需 ≥0.65s），请先把红线移到要拆分的位置或先裁出空白区再按 X", 3600);
+  toast("红线离端点太近（每段需 ≥0.45s），请先把红线移到要拆分的位置或先裁出空白区再按 X", 3600);
 }
 
 function addSegmentInGap() {
@@ -1950,7 +2258,7 @@ function addSegmentInGap() {
   const segs = clampActiveSegIdx(it);
   const gap = findLargestGap(segs, dur);
   if (!gap) {
-    toast("当前没有 ≥0.65s 的空白区：请先拖动 E 缩回第一段，或把红线移到中间按 X 直接拆分", 3600);
+    toast("当前没有 ≥0.45s 的空白区：请先拖动 E 缩回第一段，或把红线移到中间按 X 直接拆分", 3600);
     return;
   }
   addSegmentAtTime(it, gap.start, gap.end);
@@ -2069,6 +2377,17 @@ document.getElementById("btnResetTrim").onclick = () => {
   savePatch({ segments: null, trim_start: null, trim_end: null }, false, 0);
 };
 document.getElementById("btnKeep").onclick = () => savePatch({ status: "kept" }, true);
+document.getElementById("btnKeepBgm").onclick = async () => {
+  await savePatch({ status: "kept", needs_bgm_cleanup: true }, true);
+  toast("✓🔊 已保留并标为「待去背景声」", 1800);
+};
+document.getElementById("btnBgmFlag").onclick = async () => {
+  const it = currentItem();
+  if (!it) return;
+  const nextBgm = !it.needs_bgm_cleanup;
+  await savePatch({ needs_bgm_cleanup: nextBgm });
+  toast(nextBgm ? "🔊 已标为「待去背景声」（后续可集中去噪）" : "已取消「待去背景声」标记", 2000);
+};
 document.getElementById("btnReject").onclick = () => savePatch({
   status: "rejected",
   reject_reason: document.getElementById("rejectReason").value,
@@ -2097,19 +2416,60 @@ document.querySelectorAll(".punct-btn").forEach((btn) => {
     box.setSelectionRange(pos + p.length, pos + p.length);
   };
 });
-document.getElementById("btnStarRef").onclick = () => {
+document.getElementById("btnStarRef").onclick = async () => {
   const it = currentItem();
   if (!it) return;
-  const nextStar = !it.starred;
-  savePatch({ starred: nextStar, ref_tag: nextStar ? it.ref_tag : "" });
-  toast(nextStar ? "★ 已收藏为 L2 标杆参考音" : "已取消标杆收藏");
+  const segs = clampActiveSegIdx(it);
+  const isSplit = segs.length >= 2;
+  const targetStar = isSplit ? (Boolean(segs[activeSegIdx].starred) || Boolean(it.starred && !segs.some(s => s.starred))) : Boolean(it.starred);
+  const targetTag = isSplit ? (segs[activeSegIdx].ref_tag || it.ref_tag || "") : (it.ref_tag || "");
+  const nextStar = !targetStar;
+  await starActiveTarget(nextStar, nextStar ? targetTag : "");
+  const totalStars = allItems.reduce((acc, x) => acc + (x.status !== "rejected" ? (x.starred_anchor_count || (x.starred ? 1 : 0)) : 0), 0);
+  toast(nextStar ? `★ 已加入精选语句（当前共 ${totalStars} 条，无上限）` : `已取消本条收藏（当前共 ${totalStars} 条）`);
 };
+async function submitRefTagFromInput() {
+  const inputEl = document.getElementById("refTagInput");
+  const val = inputEl.value.trim();
+  const it = currentItem();
+  if (!it) return;
+  if (!val) {
+    await starActiveTarget(true, "");
+    toast("★ 已收藏为精选语句（无标签）");
+    return;
+  }
+  await starActiveTarget(true, val);
+  const totalStars = allItems.reduce((acc, x) => acc + (x.status !== "rejected" ? (x.starred_anchor_count || (x.starred ? 1 : 0)) : 0), 0);
+  toast(`★ 已添加标签「${val}」并收藏（当前共 ${totalStars} 条 / ${availableRefTags.length} 个可用标签）`);
+}
+document.getElementById("btnAddRefTag").onclick = submitRefTagFromInput;
+document.getElementById("refTagInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitRefTagFromInput();
+  }
+});
 document.getElementById("refTagInput").addEventListener("blur", (e) => {
   const val = e.target.value.trim();
   const it = currentItem();
   if (!it) return;
-  if (val !== (it.ref_tag || "")) {
-    savePatch({ ref_tag: val, starred: val ? true : it.starred });
+  const segs = clampActiveSegIdx(it);
+  const curTag = segs.length >= 2 ? (segs[activeSegIdx].ref_tag || "") : (it.ref_tag || "");
+  const curStar = segs.length >= 2 ? Boolean(segs[activeSegIdx].starred) : Boolean(it.starred);
+  if (val !== curTag) {
+    starActiveTarget(val ? true : curStar, val);
+  }
+});
+document.getElementById("btnFilterStarred").onclick = () => {
+  const sf = document.getElementById("statusFilter");
+  sf.value = (sf.value === "starred") ? "all" : "starred";
+  applyFilters(true);
+};
+document.getElementById("noteInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    e.target.blur();
+    toast("备注已保存", 1600);
   }
 });
 document.getElementById("noteInput").addEventListener("blur", (e) => savePatch({ note: e.target.value }));
@@ -2130,7 +2490,13 @@ document.getElementById("btnExport").onclick = async () => {
     const splitSummary = data.counts.manual_split_parents
       ? `，拆分 ${data.counts.manual_split_parents}→${data.counts.manual_split_clips} 条`
       : "";
-    toast(`导出完成！共 ${data.counts.train + data.counts.val} 条训练/验证 (${data.total_train_val_minutes} min)，裁切 ${data.counts.manual_trimmed} 条${splitSummary}，剔除 ${data.counts.manual_rejected} 条 -> ${data.output_dir}`, 6500);
+    const bgmSummary = data.counts.needs_bgm_cleanup
+      ? `，待去背景声 ${data.counts.needs_bgm_cleanup} 条`
+      : "";
+    const starSummary = data.counts.reference_anchors
+      ? `，★精选 ${data.counts.reference_anchors} 条`
+      : "";
+    toast(`导出完成！共 ${data.counts.train + data.counts.val} 条训练/验证 (${data.total_train_val_minutes} min)，裁切 ${data.counts.manual_trimmed} 条${splitSummary}${bgmSummary}${starSummary}，剔除 ${data.counts.manual_rejected} 条 -> ${data.output_dir}`, 6500);
   } catch (err) {
     toast("导出失败: " + err, 5000);
   } finally {
@@ -2172,6 +2538,8 @@ window.addEventListener("keydown", (ev) => {
   else if (k === "-") { document.getElementById("btnCutTail200").click(); }
   else if (k === "u" || k === "U") { document.getElementById("btnResetTrim").click(); }
   else if (k === "a" || k === "A") { document.getElementById("btnKeep").click(); }
+  else if (k === "b" || k === "B") { ev.preventDefault(); document.getElementById("btnKeepBgm").click(); }
+  else if (k === "g" || k === "G") { ev.preventDefault(); document.getElementById("btnBgmFlag").click(); }
   else if (k === "d" || k === "D") { document.getElementById("btnReject").click(); }
   else if (k === "f" || k === "F") { ev.preventDefault(); document.getElementById("btnStarRef").click(); }
   else if (k === "ArrowUp") { ev.preventDefault(); stepClip(-1); }
@@ -2280,6 +2648,15 @@ def create_workbench_server(
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return
 
+            if path == "/api/ref_tags":
+                try:
+                    body = self._read_json_body()
+                    res = store.add_custom_ref_tag(str(body.get("tag", "")))
+                    self._send_json(res)
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+
             if path == "/api/export":
                 try:
                     body = self._read_json_body()
@@ -2318,6 +2695,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable coarse emotion bucketing (export single Neutral bucket + L2 starred reference_anchors.json)",
     )
+    parser.add_argument(
+        "--preserve-dynamics",
+        action="store_true",
+        help="Attenuate only peaks above -1.0 dBFS without boosting quiet whispers on export",
+    )
     return parser
 
 
@@ -2327,6 +2709,7 @@ def main(argv: list[str] | None = None) -> int:
         args.bundle_dir,
         output_dir=args.output_dir,
         single_style=bool(args.single_style),
+        preserve_dynamics=bool(args.preserve_dynamics),
     )
 
     reject_map: dict[str, str] = {}

@@ -11,6 +11,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from ..unified_train.model_unified import compute_durations_rounded
 from .chunk_vocoder import (
     ChunkVocoderReport,
     SlidingChunkVocoder,
@@ -40,16 +41,23 @@ class Phase5ExportReport:
 class Engine1LatentZ192(nn.Module):
     """Engine 1 (`TextEncoder192 + SDP/DP + Flow`) emitting exact-length latent `z`.
 
-    Consumes pre-fused 192-dim `ja_bert_192` (`[B, 192, T_p]`) directly, bypassing
-    `enc_p.bert_proj` after algebraic fusion, and accepts explicit external noise
-    tensors (`z_noise`) for deterministic CUDA-Graph / TRT execution.
+    Supports BOTH legacy L1 `SynthesizerTrn` and unified `SynthesizerTrnUnified`
+    (`prior_film`, un-detached `sdp_style_cond`/`dp_style_cond`, `flow_style_adapter`,
+    and blank-aware cumulative duration rounding) with an identical 11-input ONNX ABI.
     """
 
-    def __init__(self, net_g: nn.Module) -> None:
+    def __init__(self, net_g: nn.Module, *, use_cumulative_rounding: bool = True) -> None:
         super().__init__()
         self.net_g = net_g
+        self.use_cumulative_rounding = bool(use_cumulative_rounding)
 
-    def _encode_text_fused192(
+    @property
+    def is_unified(self) -> bool:
+        return hasattr(self.net_g, "encode_text_styled") and hasattr(
+            self.net_g, "flow_style_adapter"
+        )
+
+    def _encode_text_fused192_l1(
         self,
         x: torch.Tensor,
         x_lengths: torch.Tensor,
@@ -94,16 +102,39 @@ class Engine1LatentZ192(nn.Module):
         noise_scale_w: torch.Tensor,
         length_scale: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Emit `(z [B, 192, T_frame], g [B, 256, 1], y_lengths [B])`."""
-        g = self.net_g.emb_g(sid).unsqueeze(-1)
-        h, m_p, logs_p, x_mask = self._encode_text_fused192(
-            x, x_lengths, tone, language, ja_bert_192, style_vec, g=g
-        )
-
-        # Blend SDP and deterministic DP duration predictions
-        logw = self.net_g.sdp(
-            h, x_mask, g=g, reverse=True, noise_scale=noise_scale_w
-        ) * sdp_ratio + self.net_g.dp(h, x_mask, g=g) * (1.0 - sdp_ratio)
+        """Emit `(z [B, 192, T_frame], g_spk [B, gin, 1], y_lengths [B])`."""
+        if self.is_unified:
+            g_spk = self.net_g.base.emb_g(sid).unsqueeze(-1)
+            h, m_p, logs_p, x_mask = self.net_g.encode_text_styled(
+                x,
+                x_lengths,
+                tone,
+                language,
+                ja_bert_192,
+                style_vec,
+                g_spk,
+                pre_fused_192=True,
+            )
+            logw = self.net_g.forward_sdp_styled(
+                h,
+                x_mask,
+                g_spk=g_spk,
+                s_eff=style_vec,
+                reverse=True,
+                noise_scale=noise_scale_w,
+            ) * sdp_ratio + self.net_g.forward_dp_styled(h, x_mask, g_spk, style_vec) * (
+                1.0 - sdp_ratio
+            )
+            pause_pow = float(getattr(self.net_g, "pause_compress_power", 1.35))
+        else:
+            g_spk = self.net_g.emb_g(sid).unsqueeze(-1)
+            h, m_p, logs_p, x_mask = self._encode_text_fused192_l1(
+                x, x_lengths, tone, language, ja_bert_192, style_vec, g=g_spk
+            )
+            logw = self.net_g.sdp(
+                h, x_mask, g=g_spk, reverse=True, noise_scale=noise_scale_w
+            ) * sdp_ratio + self.net_g.dp(h, x_mask, g=g_spk) * (1.0 - sdp_ratio)
+            pause_pow = 1.35
 
         orig_dtype = h.dtype
         logw_fp32 = logw.float()
@@ -111,16 +142,26 @@ class Engine1LatentZ192(nn.Module):
         m_p_fp32 = m_p.float()
         logs_p_fp32 = logs_p.float()
 
-        w = torch.exp(logw_fp32) * x_mask_fp32 * length_scale.float()
-        w_ceil = torch.ceil(w)
-        y_lengths = torch.clamp_min(torch.sum(w_ceil, [1, 2]), 1).long()
+        w_raw = torch.exp(logw_fp32) * x_mask_fp32
+        if self.use_cumulative_rounding:
+            w_int = compute_durations_rounded(
+                w_raw,
+                x,
+                x_mask_fp32,
+                length_scale=length_scale.float(),
+                pause_compress_power=pause_pow,
+            )
+        else:
+            w_int = torch.ceil(w_raw * length_scale.float())
+
+        y_lengths = torch.clamp_min(torch.sum(w_int, [1, 2]), 1).long()
 
         max_y = y_lengths.max()
         y_seq = torch.arange(max_y, dtype=y_lengths.dtype, device=y_lengths.device)
         y_mask = (y_seq.unsqueeze(0) < y_lengths.unsqueeze(1)).unsqueeze(1).to(torch.float32)
 
-        # ONNX-friendly monotonic alignment path generation
-        cum_dur = torch.cumsum(w_ceil.squeeze(1), dim=1)  # [B, T_p]
+        # ONNX-friendly monotonic alignment path generation (supports 0-frame blank tokens)
+        cum_dur = torch.cumsum(w_int.squeeze(1), dim=1)  # [B, T_p]
         y_idx = y_seq.view(1, 1, -1).to(cum_dur.dtype)  # [1, 1, T_y]
         cum_prev = torch.cat(
             [torch.zeros_like(cum_dur[:, :1]), cum_dur[:, :-1]], dim=1
@@ -134,9 +175,15 @@ class Engine1LatentZ192(nn.Module):
         logs_p_exp = torch.matmul(attn.transpose(1, 2), logs_p_fp32.transpose(1, 2)).transpose(1, 2)
         z_p = m_p_exp + torch.randn_like(m_p_exp) * torch.exp(logs_p_exp) * noise_scale.float()
 
-        z = self.net_g.flow(z_p.to(orig_dtype), y_mask.to(orig_dtype), g=g, reverse=True)
+        if self.is_unified:
+            g_flow = self.net_g.compute_g_flow(g_spk, style_vec)
+            z = self.net_g.base.flow(
+                z_p.to(orig_dtype), y_mask.to(orig_dtype), g=g_flow.to(orig_dtype), reverse=True
+            )
+        else:
+            z = self.net_g.flow(z_p.to(orig_dtype), y_mask.to(orig_dtype), g=g_spk, reverse=True)
         z = (z * y_mask.to(orig_dtype)).to(orig_dtype)
-        return z, g, y_lengths
+        return z, g_spk, y_lengths
 
 
 def export_phase5_onnx_bundle(

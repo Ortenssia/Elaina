@@ -19,10 +19,17 @@ from Tool.voice.sbv2_v4.workbench import (
 )
 
 
-def _write_tone(path: Path, *, duration_sec: float = 2.4, freq_hz: float = 330.0, sr: int = 44100) -> Path:
+def _write_tone(
+    path: Path,
+    *,
+    duration_sec: float = 2.4,
+    freq_hz: float = 330.0,
+    sr: int = 44100,
+    amplitude: float = 0.3,
+) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     t = np.arange(int(round(duration_sec * sr)), dtype=np.float32) / float(sr)
-    wav = (0.3 * np.sin(2.0 * math.pi * freq_hz * t)).astype(np.float32)
+    wav = (amplitude * np.sin(2.0 * math.pi * freq_hz * t)).astype(np.float32)
     sf.write(str(path), wav, sr, subtype="PCM_16")
     return path
 
@@ -326,6 +333,176 @@ class WorkbenchTests(unittest.TestCase):
             by_id = {it["clip_id"]: it for it in stats["items"]}
             self.assertTrue(by_id["clip_train_1"]["is_ep12"])
             self.assertFalse(by_id["clip_train_2"]["is_ep12"])
+
+    def test_bgm_cleanup_flag_legacy_note_detection_and_export_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = _make_synthetic_bundle(root)
+            out_dir = root / "out_bgm"
+            store = CurationStore(bundle, output_dir=out_dir, single_style=True)
+
+            # 1) Direct BGM cleanup flag + kept status
+            res1 = store.update_edit(
+                "clip_train_1",
+                {"status": "kept", "needs_bgm_cleanup": True, "note": "待去背景声（后续去噪）"},
+            )
+            self.assertTrue(res1["item"]["needs_bgm_cleanup"])
+            self.assertEqual(1, res1["summary"]["counts"]["bgm_cleanup"])
+
+            # 2) Legacy Chinese note detection -> auto-flagged until explicitly toggled False
+            res2 = store.update_edit("clip_train_2", {"note": "有背景声"})
+            self.assertTrue(res2["item"]["needs_bgm_cleanup"])
+            self.assertEqual(2, res2["summary"]["counts"]["bgm_cleanup"])
+
+            res2_off = store.update_edit("clip_train_2", {"needs_bgm_cleanup": False})
+            self.assertFalse(res2_off["item"]["needs_bgm_cleanup"])
+            self.assertEqual(1, res2_off["summary"]["counts"]["bgm_cleanup"])
+
+            # Reload from disk and verify explicit False persists
+            reloaded = CurationStore(bundle, output_dir=out_dir, single_style=True)
+            by_id = {it["clip_id"]: it for it in reloaded.list_items_and_stats()["items"]}
+            self.assertTrue(by_id["clip_train_1"]["needs_bgm_cleanup"])
+            self.assertFalse(by_id["clip_train_2"]["needs_bgm_cleanup"])
+
+            exp = reloaded.export_curated_bundle()
+            self.assertEqual(1, exp["counts"]["needs_bgm_cleanup"])
+            cleanup_manifest = json.loads((out_dir / "needs_bgm_cleanup.json").read_text(encoding="utf-8"))
+            self.assertEqual(1, cleanup_manifest["count"])
+            self.assertEqual("clip_train_1", cleanup_manifest["clips"][0]["clip_id"])
+            meta_by_id = {
+                row["clip_id"]: row
+                for row in (
+                    json.loads(line)
+                    for line in (out_dir / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                )
+            }
+            self.assertTrue(meta_by_id["clip_train_1"].get("needs_bgm_cleanup"))
+            self.assertNotIn("needs_bgm_cleanup", meta_by_id["clip_train_2"])
+
+    def test_unlimited_featured_utterances_and_custom_ref_tags_beyond_eight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle = root / "bundle_many"
+            rows = []
+            for idx in range(12):
+                cid = f"clip_{idx:02d}"
+                split = "val" if idx == 11 else "train"
+                dur = 6.0 if idx == 0 else 2.2
+                rel = f"wavs/Neutral/{cid}.wav"
+                wav_p = _write_tone(bundle / rel, duration_sec=dur, freq_hz=260.0 + idx * 15.0)
+                vec = np.zeros(256, dtype=np.float32)
+                vec[idx % 4] = 1.0
+                np.save(f"{wav_p}.npy", vec)
+                rows.append(
+                    {
+                        "clip_id": cid,
+                        "split": split,
+                        "source_kind": "dramaCD",
+                        "episode_id": "cd01",
+                        "tier": "gold",
+                        "style": "Neutral",
+                        "text": f"台詞その{idx}",
+                        "duration_sec": dur,
+                        "bundle_wav": rel,
+                        "wespeaker_sim": 0.85,
+                    }
+                )
+            (bundle / "metadata.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                encoding="utf-8",
+            )
+            (bundle / "dataset_manifest.json").write_text(
+                json.dumps({"schema_version": 1, "speaker": "Elaina", "sample_rate": 44100}),
+                encoding="utf-8",
+            )
+
+            out_dir = root / "out_many"
+            store = CurationStore(bundle, output_dir=out_dir, single_style=True)
+            custom_tags = [f"自定义语气_{idx:02d}" for idx in range(12)]
+
+            server = create_workbench_server(store, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                # Add a standalone custom tag via POST /api/ref_tags
+                tag_req = urllib.request.Request(
+                    f"{base}/api/ref_tags",
+                    data=json.dumps({"tag": "额外预存标签"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                tag_resp = json.loads(urllib.request.urlopen(tag_req).read().decode("utf-8"))
+                self.assertIn("额外预存标签", tag_resp["summary"]["ref_tags"])
+
+                # Split clip_00 into 0.50s segments with per-segment starred tags (>=0.45s supported)
+                split_req = urllib.request.Request(
+                    f"{base}/api/edit/clip_00",
+                    data=json.dumps(
+                        {
+                            "status": "kept",
+                            "segments": [
+                                {"start": 0.1, "end": 0.6, "starred": True, "ref_tag": custom_tags[0]},
+                                {"start": 1.0, "end": 1.5, "starred": False, "ref_tag": ""},
+                                {"start": 2.0, "end": 2.6, "starred": True, "ref_tag": "段级精选额外标签"},
+                            ],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                split_resp = json.loads(urllib.request.urlopen(split_req).read().decode("utf-8"))
+                self.assertEqual(2, split_resp["item"]["starred_anchor_count"])
+
+                # Star remaining 11 clips with 11 more distinct custom tags (total > 8 starred & > 8 custom tags)
+                for idx in range(1, 12):
+                    req = urllib.request.Request(
+                        f"{base}/api/edit/clip_{idx:02d}",
+                        data=json.dumps(
+                            {"status": "kept", "starred": True, "ref_tag": custom_tags[idx]}
+                        ).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    urllib.request.urlopen(req).read()
+
+                items_resp = json.loads(urllib.request.urlopen(f"{base}/api/items").read().decode("utf-8"))
+                self.assertEqual(12, items_resp["counts"]["starred"])
+                self.assertEqual(13, items_resp["counts"]["starred_anchors"])
+                for tag in custom_tags + ["额外预存标签", "段级精选额外标签"]:
+                    self.assertIn(tag, items_resp["ref_tags"])
+
+                exp = store.export_curated_bundle()
+                self.assertEqual(13, exp["counts"]["reference_anchors"])
+                anchors = json.loads((out_dir / "reference_anchors.json").read_text(encoding="utf-8"))
+                self.assertEqual(13, anchors["count"])
+                exported_ids = {a["clip_id"] for a in anchors["anchors"]}
+                self.assertIn("clip_00_p01", exported_ids)
+                self.assertNotIn("clip_00_p02", exported_ids)
+                self.assertIn("clip_00_p03", exported_ids)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_preserve_dynamics_clamps_peaks_without_boosting_whispers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            whisper_src = _write_tone(root / "whisper.wav", duration_sec=1.5, amplitude=0.04)
+            shout_src = _write_tone(root / "shout.wav", duration_sec=1.5, amplitude=0.98)
+
+            whisper_dst = root / "whisper_preserved.wav"
+            shout_dst = root / "shout_preserved.wav"
+            trim_and_condition_wav(whisper_src, whisper_dst, preserve_dynamics=True)
+            trim_and_condition_wav(shout_src, shout_dst, preserve_dynamics=True)
+
+            w_audio, _ = sf.read(str(whisper_dst), dtype="float32")
+            s_audio, _ = sf.read(str(shout_dst), dtype="float32")
+            # Quiet whisper (~0.04) must remain un-boosted (<0.06), whereas peak 0.98 clamps to <=0.892 (-1 dBFS)
+            self.assertLess(float(np.max(np.abs(w_audio))), 0.06)
+            self.assertGreater(float(np.max(np.abs(w_audio))), 0.03)
+            self.assertLessEqual(float(np.max(np.abs(s_audio))), 0.895)
 
 
 if __name__ == "__main__":

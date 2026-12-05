@@ -98,6 +98,7 @@ class Phase2L1Config:
     # Optional dataset-level online quality filter (applied during prepare without re-running Phase 1)
     min_wespeaker_sim: float = 0.65
     exclude_clip_ids: tuple[str, ...] = ()
+    sanitize_ellipsis: bool = True
 
     # Logging, checkpointing, and periodic eval_30 synthesis
     log_interval: int = 20

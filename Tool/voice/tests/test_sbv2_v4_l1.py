@@ -259,11 +259,11 @@ class Phase2L1ModulesTests(unittest.TestCase):
         # enc_p.proj.weight -> 0.5x lr, with weight decay
         self.assertAlmostEqual(5e-5, by_param[id(model.enc_p["proj"].weight)][0], places=10)
         self.assertAlmostEqual(1e-4, by_param[id(model.enc_p["proj"].weight)][1], places=10)
-        # enc_p.emb / norm / bias / style_proj -> zero weight decay
+        # enc_p.emb / norm / bias -> zero weight decay; style_proj 2D Linear -> regularized
         self.assertEqual(0.0, by_param[id(model.enc_p["emb"].weight)][1])
         self.assertEqual(0.0, by_param[id(model.enc_p["norm"].weight)][1])
         self.assertEqual(0.0, by_param[id(model.enc_p["proj"].bias)][1])
-        self.assertEqual(0.0, by_param[id(model.style_proj.weight)][1])
+        self.assertAlmostEqual(1e-4, by_param[id(model.style_proj.weight)][1], places=10)
         # dec.weight -> 1.0x lr, with weight decay
         self.assertAlmostEqual(1e-4, by_param[id(model.dec.weight)][0], places=10)
         self.assertAlmostEqual(1e-4, by_param[id(model.dec.weight)][1], places=10)

@@ -135,8 +135,9 @@ class L1TextAudioDataset(Dataset):
             audio_np = audio_np.mean(axis=1)
         wav = torch.from_numpy(np.ascontiguousarray(audio_np, dtype=np.float32)).unsqueeze(0)
 
-        # Ensure minimum length >= segment_size so rand_slice_segments never underflows
-        min_samples = self.config.segment_size + self.config.hop_length
+        # Ensure minimum length >= segment_size + hop_length so rand_slice_segments never underflows
+        min_frames = self.config.segment_size // self.config.hop_length + 1
+        min_samples = min_frames * self.config.hop_length
         if wav.size(1) < min_samples:
             wav = F.pad(wav, (0, min_samples - wav.size(1)), mode="constant", value=0.0)
 
@@ -145,7 +146,11 @@ class L1TextAudioDataset(Dataset):
         if self.cache_spec and spec_path.is_file():
             try:
                 loaded = torch.load(spec_path, map_location="cpu", weights_only=True)
-                if loaded.dim() == 2 and loaded.size(0) == self.config.filter_length // 2 + 1:
+                if (
+                    loaded.dim() == 2
+                    and loaded.size(0) == self.config.filter_length // 2 + 1
+                    and loaded.size(1) >= min_frames
+                ):
                     spec = loaded.float()
             except Exception:
                 spec = None
@@ -158,10 +163,20 @@ class L1TextAudioDataset(Dataset):
                 win_length=self.config.win_length,
             )
             if self.cache_spec:
+                # Break any source hardlink before writing updated spectrogram cache
+                spec_path.unlink(missing_ok=True)
                 torch.save(spec, spec_path)
 
-        # Align wav & spec length to exact integer multiple of hop_length
+        # Align wav & spec length to exact integer multiple of hop_length (>= min_frames)
         max_frames = min(spec.size(1), wav.size(1) // self.config.hop_length)
+        if max_frames < min_frames:
+            pad_f = min_frames - spec.size(1)
+            if pad_f > 0:
+                spec = F.pad(spec, (0, pad_f), mode="constant", value=0.0)
+            target_s = min_frames * self.config.hop_length
+            if wav.size(1) < target_s:
+                wav = F.pad(wav, (0, target_s - wav.size(1)), mode="constant", value=0.0)
+            max_frames = min(spec.size(1), wav.size(1) // self.config.hop_length)
         spec = spec[:, :max_frames]
         wav = wav[:, : max_frames * self.config.hop_length]
         return spec, wav
@@ -315,6 +330,17 @@ class L1WavLMLoss(nn.Module):
             adv_loss = torch.mean((1.0 - y_d_g.float()) ** 2)
             return fm_loss, adv_loss
 
+    def feature_matching_only(self, y: torch.Tensor, y_hat: torch.Tensor) -> torch.Tensor:
+        """Compute perceptual multi-layer WavLM L1 feature matching loss without discriminator pass."""
+        with torch.amp.autocast(device_type=y.device.type, enabled=False):
+            with torch.no_grad():
+                r_states = self._hidden_states(y.detach().float())
+            g_states = self._hidden_states(y_hat.float())
+            fm_loss = torch.zeros((), device=y.device, dtype=torch.float32)
+            for er, eg in zip(r_states, g_states, strict=True):
+                fm_loss = fm_loss + torch.mean(torch.abs(er.detach() - eg))
+            return fm_loss
+
 
 def _load_safetensors_dict(path: Path) -> dict[str, torch.Tensor]:
     tensors: dict[str, torch.Tensor] = {}
@@ -396,7 +422,9 @@ def _is_no_decay_param(name: str, param: torch.Tensor) -> bool:
     if lname.endswith(".bias") or lname == "bias" or lname.endswith(".weight_g"):
         return True
     for seg in lname.split("."):
-        if "emb" in seg or "style" in seg or seg.startswith(("norm", "ln", "layer_norm", "group_norm")):
+        # Exempt embedding lookup tables and normalization parameters, but keep Linear weights
+        # in style/prosody adapters subject to AdamW weight decay to avoid noise memorization.
+        if "emb" in seg or seg.startswith(("norm", "ln", "layer_norm", "group_norm")):
             return True
     return False
 

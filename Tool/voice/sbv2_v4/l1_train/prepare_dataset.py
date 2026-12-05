@@ -158,6 +158,7 @@ def _clean_single_split(
     sim_by_clip_id: dict[str, float] | None = None,
     min_wespeaker_sim: float = 0.0,
     exclude_clip_ids: set[str] | None = None,
+    sanitize_ellipsis: bool = True,
 ) -> dict[str, Any]:
     """Run 3.0.0-RP-JP-Extra G2P and DeBERTa feature extraction preserving exact split membership."""
     from style_bert_vits2_rp.constants import Languages
@@ -167,6 +168,8 @@ def _clean_single_split(
         cleaned_text_to_sequence,
         extract_bert_feature,
     )
+
+    from ..text_hygiene import sanitize_training_transcript
 
     lines = [
         line.strip()
@@ -203,8 +206,12 @@ def _clean_single_split(
             continue
 
         try:
+            effective_raw_text = sanitize_training_transcript(raw_text) if sanitize_ellipsis else raw_text
+            if not effective_raw_text:
+                skipped.append({"line": line, "reason": "empty_after_ellipsis_sanitize"})
+                continue
             norm_text, phones, tones, word2ph, sep_text, _, _ = clean_text_with_given_phone_tone(
-                raw_text,
+                effective_raw_text,
                 Languages.JP,
                 raise_yomi_error=False,
             )
@@ -341,6 +348,7 @@ def prepare_l1_dataset(
             sim_by_clip_id=sim_by_clip_id,
             min_wespeaker_sim=config.min_wespeaker_sim if split_name != "eval_30" else 0.0,
             exclude_clip_ids=exclude_ids,
+            sanitize_ellipsis=bool(getattr(config, "sanitize_ellipsis", True)),
         )
         cleaned_paths[split_name] = dst_cleaned
 
