@@ -186,7 +186,7 @@ impl EmbeddedNativeStage {
         // Wait briefly (bounded) when loading/switching outfits so the caller receives
         // fresh silhouette hit_rects in the same IPC response without polling.
         if need_wait_for_outfit {
-            let deadline = Instant::now() + Duration::from_millis(1200);
+            let deadline = Instant::now() + Duration::from_millis(3500);
             while Instant::now() < deadline {
                 let ready = self
                     .shared
@@ -369,7 +369,6 @@ fn run_embedded_stage_loop(
     let mut stage_visible = false;
     let mut last_pos: Option<(i32, i32, u32, u32)> = None;
     let mut last_frame = Instant::now();
-    let frame_budget = Duration::from_secs_f64(1.0 / 60.0);
     let mut msg = MSG::default();
 
     while !stop.load(Ordering::Relaxed) {
@@ -608,9 +607,12 @@ fn run_embedded_stage_loop(
             let _ = ren.render_frame(outfit, &frame, None);
         }
 
-        let work = now.elapsed();
-        if work < frame_budget {
-            thread::sleep(frame_budget - work);
+        // DXGI swap_chain.Present(1, 0) already paces frames to the monitor's exact hardware
+        // VSync refresh rate (60/120/144/165Hz). Avoid calling Windows thread::sleep(~15.6ms
+        // default timer resolution) after VSync, which previously caused 30–44fps judder.
+        // Only yield briefly if Present returned unblocked (e.g. occluded surface).
+        if now.elapsed() < Duration::from_millis(2) {
+            thread::sleep(Duration::from_millis(4));
         }
     }
 

@@ -100,7 +100,7 @@ export const SettingsTabSystemCore = ({
                     </span>
                   </div>
                   <div className="mt-1 font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                    Trigger: <span className="text-sky-300">{job.trigger}</span> · {job.auto_execute ? "Auto" : "Queue"}
+                    Trigger: <span className="text-[#38487E] font-semibold">{job.trigger}</span> · {job.auto_execute ? "Auto" : "Queue"}
                   </div>
                   {developerMode && (
                     <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
@@ -137,7 +137,7 @@ export const SettingsTabSystemCore = ({
                   {Object.entries(platformCompatibility.tools).map(([name, status]: [string, any]) => (
                     <div key={name} className="flex items-center justify-between text-[11px]">
                       <span className="font-mono">{name}</span>
-                      <span className={`text-[10px] font-semibold ${status.available ? "text-[#B8DEC9]" : "text-[#EAB6BE]"}`}>
+                      <span className={`text-[10px] font-semibold ${status.available ? "text-[#2E6248]" : "text-[#9A3342]"}`}>
                         {status.available ? "可用" : "缺失"}
                       </span>
                     </div>
@@ -152,10 +152,10 @@ export const SettingsTabSystemCore = ({
                       <div className="flex items-center justify-between">
                         <span className="font-bold font-mono text-[10px]">{name}</span>
                         <span className={`rounded-full border px-2 py-0.5 text-[9px] font-semibold ${
-                          status.status === "supported" ? "border-[#8FBFA6]/32 bg-[#8FBFA6]/10 text-[#B8DEC9]" :
-                          status.status === "degraded" ? "border-[#DFC086]/36 bg-[#DFC086]/12 text-[#F0D8A6]" :
-                          status.status === "unsupported" ? "border-[#C87A86]/34 bg-[#9E3B49]/14 text-[#EAB6BE]" :
-                          "border-[#7CC2F0]/30 bg-[#464A87]/22 text-[#B8D7F0]"
+                          status.status === "supported" ? "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]" :
+                          status.status === "degraded" ? "border-[#B08A4E]/44 bg-[#C5A265]/14 text-[#7A5926]" :
+                          status.status === "unsupported" ? "border-[#A13E4C]/38 bg-[#A13E4C]/10 text-[#8E2F3D]" :
+                          "border-[#38487E]/30 bg-[#38487E]/10 text-[#38487E]"
                         }`}>
                           {status.status.toUpperCase()}
                         </span>
@@ -215,7 +215,7 @@ export const SettingsTabSystemCore = ({
           </button>
         </div>
         {memoryReleaseError && (
-          <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-950/30 p-3 text-rose-300">
+          <div className="mt-3 rounded-xl border border-[#A13E4C]/38 bg-[#A13E4C]/08 p-3 text-[#8E2F3D]">
             {memoryReleaseError}
           </div>
         )}

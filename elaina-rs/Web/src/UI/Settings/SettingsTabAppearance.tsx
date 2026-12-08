@@ -152,22 +152,22 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       case "previewing":
         return {
           text: wardrobeStatusText || "预览中",
-          className: "bg-[#464A87]/34 text-[#B8D7F0] border-[#7CC2F0]/36",
+          className: "bg-[#38487E]/12 text-[#2B3766] border-[#38487E]/34",
         };
       case "saving":
         return {
           text: "保存中...",
-          className: "bg-[#C4A265]/18 text-[#F0D8A6] border-[#DFC086]/36",
+          className: "bg-[#C5A265]/16 text-[#7A5926] border-[#B08A4E]/44",
         };
       case "conflict":
         return {
           text: wardrobeStatusText || "状态冲突",
-          className: "bg-[#9E3B49]/20 text-[#EAB6BE] border-[#C87A86]/38",
+          className: "bg-[#A13E4C]/12 text-[#8E2F3D] border-[#A13E4C]/38",
         };
       case "error":
         return {
           text: wardrobeStatusText || "切换失败",
-          className: "bg-[#9E3B49]/20 text-[#EAB6BE] border-[#C87A86]/38",
+          className: "bg-[#A13E4C]/12 text-[#8E2F3D] border-[#A13E4C]/38",
         };
       default:
         return selectedSkinPath === currentSkinPath
@@ -235,7 +235,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       </div>
 
       {skins.length > 0 && selectedSkinPath && (
-        <div className="w-full h-64 mt-1 rounded-2xl bg-[#1A1622] border border-[#C4A265]/22 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(223,192,134,0.10)] group">
+        <div className="w-full h-64 mt-1 rounded-2xl bg-[#F2EADD] border border-[#C5A265]/42 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] group">
           {!previewImgPath ? (
             <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
               <span className="text-2xl animate-spin">🔍</span>
@@ -275,7 +275,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
         {cacheRefreshing ? "正在更新缓存..." : "更新所选装扮缓存"}
       </button>
       {cacheRefreshError && (
-        <div className="text-[10px] text-red-300">缓存更新失败：{cacheRefreshError}</div>
+        <div className="text-[10px] text-[#9A3342]">缓存更新失败：{cacheRefreshError}</div>
       )}
 
       {/* ── Outfit Persona & Voice Profile Editor ───────────────────── */}

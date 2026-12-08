@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use super::codex::{LorebookPosition, PromptRole, RegexScript};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterVisualKind {
@@ -56,12 +58,22 @@ impl Default for MemoryScope {
 pub struct LorebookEntry {
     pub id: String,
     #[serde(default)]
+    pub name: String,
+    #[serde(default)]
     pub keys: Vec<String>,
     #[serde(default)]
     pub secondary_keys: Vec<String>,
     pub content: String,
     #[serde(default = "default_lore_priority")]
     pub priority: i32,
+    #[serde(default = "default_lore_order")]
+    pub order: i32,
+    #[serde(default)]
+    pub position: LorebookPosition,
+    #[serde(default = "default_lore_depth")]
+    pub depth: usize,
+    #[serde(default)]
+    pub role: PromptRole,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -70,6 +82,14 @@ pub struct LorebookEntry {
     pub selective: bool,
     #[serde(default)]
     pub use_regex: bool,
+    #[serde(default)]
+    pub recursive: bool,
+    #[serde(default)]
+    pub prevent_recursion: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub match_whole_words: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_depth: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +98,14 @@ pub struct LorebookEntry {
 
 fn default_lore_priority() -> i32 {
     10
+}
+
+fn default_lore_order() -> i32 {
+    100
+}
+
+fn default_lore_depth() -> usize {
+    4
 }
 
 fn default_true() -> bool {
@@ -121,6 +149,8 @@ pub struct CharacterCard {
     pub memory_scope: MemoryScope,
     #[serde(default)]
     pub lorebook: Vec<LorebookEntry>,
+    #[serde(default)]
+    pub regex_scripts: Vec<RegexScript>,
 }
 
 impl CharacterCard {

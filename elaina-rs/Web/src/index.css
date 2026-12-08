@@ -25,9 +25,9 @@
   /* Crisp geometric sans for UI chrome; literary serif strictly for Elaina's dialogue & diary prose. */
   --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
   --font-serif: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
-  --font-display: "ZCOOL XiaoWei", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
-  --font-grimoire: "Cinzel Decorative", "ZCOOL XiaoWei", "LXGW WenKai", Georgia, serif;
-  --font-calligraphy: "Ma Shan Zheng", "ZCOOL XiaoWei", "LXGW WenKai", cursive;
+  --font-display: "LXGW WenKai", "Noto Serif SC Variable", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  --font-grimoire: "Cinzel Decorative", "LXGW WenKai", "Noto Serif SC Variable", Georgia, serif;
+  --font-calligraphy: "Ma Shan Zheng", "LXGW WenKai", cursive;
   --font-mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --color-danger: #9e3b49;
   --color-warning: #c48745;
@@ -138,20 +138,104 @@ html, body, #root {
   animation: fadeInUp 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
-/* Opaque Warm Obsidian Robe & Antique Gold scope for SettingsPanel — zero bleed-through over desktop windows. */
+/* Sunlit Cotton-Rag Parchment Grimoire utilities (SettingsPanel & LoadingScreen). */
+.parchment-page {
+  background-color: #f9f4e8;
+  background-image:
+    radial-gradient(ellipse at 14% 8%, rgba(255, 253, 246, 0.72) 0%, transparent 56%),
+    radial-gradient(ellipse at 86% 92%, rgba(226, 211, 184, 0.34) 0%, transparent 54%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(148, 126, 98, 0.028) 0px,
+      rgba(148, 126, 98, 0.028) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(148, 126, 98, 0.024) 0px,
+      rgba(148, 126, 98, 0.024) 1px,
+      transparent 1px,
+      transparent 5px
+    );
+}
+
+.parchment-spine {
+  background-color: #efe7d6;
+  background-image:
+    linear-gradient(90deg, rgba(164, 141, 108, 0.06) 0%, transparent 18%, transparent 86%, rgba(114, 92, 68, 0.09) 100%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(140, 118, 90, 0.032) 0px,
+      rgba(140, 118, 90, 0.032) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+}
+
+.parchment-card {
+  background-color: #fbf7ee;
+  border: 1px solid rgba(182, 154, 108, 0.34);
+  box-shadow: 0 1px 0 rgba(255, 253, 248, 0.85) inset, 0 2px 8px rgba(72, 54, 34, 0.05);
+}
+
+/* Opaque Sunlit Cotton-Rag Parchment scope for SettingsPanel — zero bleed-through over desktop windows. */
 .elaina-settings {
-  color-scheme: dark;
-  --elaina-bg-deep: #18141f;
-  --elaina-bg-surface: #251f2e;
-  --elaina-bg-glass: #251f2e;
-  --elaina-border-glass: rgba(196, 162, 101, 0.22);
-  --elaina-primary: #464b89;
-  --elaina-primary-light: #7cc2f0;
-  --elaina-gold: #dfc086;
-  --elaina-gold-glow: rgba(196, 162, 101, 0.28);
-  --elaina-star-bright: #dfc086;
-  --elaina-text-main: #f5f0e8;
-  --elaina-text-muted: #b0a7ba;
+  color-scheme: light;
+  --elaina-bg-deep: #efe7d6;
+  --elaina-bg-surface: #f9f4e8;
+  --elaina-bg-glass: #fbf7ee;
+  --elaina-border-glass: rgba(182, 154, 108, 0.36);
+  --elaina-primary: #38487e;
+  --elaina-primary-light: #4e63a8;
+  --elaina-gold: #b08a4e;
+  --elaina-gold-bright: #c5a265;
+  --elaina-gold-glow: rgba(197, 162, 101, 0.24);
+  --elaina-star-bright: #b08a4e;
+  --elaina-text-main: #2f2722;
+  --elaina-text-muted: #6f6256;
+  --color-ink: #2f2722;
+  --color-ink-muted: #5c5045;
+  --color-ink-subtle: #847566;
+}
+.elaina-settings ::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(176, 138, 78, 0.36), rgba(56, 72, 126, 0.28));
+}
+.elaina-settings ::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, rgba(176, 138, 78, 0.62), rgba(56, 72, 126, 0.48));
+}
+.elaina-settings input[type="checkbox"],
+.elaina-settings input[type="radio"] {
+  border-color: rgba(164, 134, 88, 0.55);
+  background-color: #faf6ec;
+}
+.elaina-settings input[type="checkbox"]:hover,
+.elaina-settings input[type="radio"]:hover {
+  border-color: rgba(176, 138, 78, 0.85);
+  background-color: #f3ead8;
+  box-shadow: 0 0 6px rgba(176, 138, 78, 0.24);
+}
+.elaina-settings input[type="checkbox"]:checked {
+  background: linear-gradient(135deg, #38487e, #4b5fa0);
+  border-color: #38487e;
+  box-shadow: 0 1px 4px rgba(42, 54, 96, 0.26);
+}
+.elaina-settings input[type="radio"]:checked {
+  border-color: #38487e;
+  box-shadow: 0 0 6px rgba(56, 72, 126, 0.28);
+}
+.elaina-settings input[type="radio"]:checked::after {
+  background: linear-gradient(135deg, #38487e, #4f64a8);
+}
+.elaina-settings input[type="range"]::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, rgba(197, 162, 101, 0.42), rgba(56, 72, 126, 0.34));
+  border: 1px solid rgba(176, 138, 78, 0.36);
+  box-shadow: inset 0 1px 2px rgba(72, 54, 34, 0.14);
+}
+.elaina-settings input[type="range"]::-webkit-slider-thumb {
+  background: linear-gradient(135deg, #c5a265, #9c7740);
+  border: 2px solid #fbf7ee;
+  box-shadow: 0 1px 4px rgba(62, 46, 28, 0.26);
 }
 .elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .elaina-settings input[type="number"]::-webkit-inner-spin-button,

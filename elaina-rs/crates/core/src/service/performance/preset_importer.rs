@@ -1,0 +1,682 @@
+//! SillyTavern JSON importers & exporters for Chat Completion Presets and Worldbooks (World Info).
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use crate::domain::memory::semantic::stable_text_hash;
+use crate::domain::stage::{
+    InjectionPosition, LorebookEntry, LorebookPosition, OutputProtocolMode, PrefillMode,
+    PromptBlock, PromptRole, RoleMergeStrategy, SamplingParams, TheaterPreset, Worldbook,
+};
+use crate::service::performance::chara_card::{
+    extract_card_regex_scripts, parse_lore_position, parse_lore_role,
+};
+use crate::{AppError, Result};
+
+const MAX_IMPORT_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// Import a SillyTavern Chat Completion Preset JSON (or native Elaina `TheaterPreset` JSON).
+pub fn import_sillytavern_preset_json(
+    raw_json: &str,
+    fallback_name: Option<&str>,
+) -> Result<TheaterPreset> {
+    if raw_json.len() > MAX_IMPORT_JSON_BYTES {
+        return Err(AppError::Parse("预设 JSON 超过 4 MiB 大小限制".into()));
+    }
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|e| AppError::Parse(format!("预设 JSON 解析失败: {e}")))?;
+
+    // Fast path: native Elaina TheaterPreset export
+    if root.get("outputMode").is_some() && root.get("prompts").and_then(Value::as_array).is_some() {
+        if let Ok(mut native) = serde_json::from_value::<TheaterPreset>(root.clone()) {
+            if native.id.trim().is_empty() || native.builtin {
+                native.id = format!(
+                    "preset_{}",
+                    &stable_text_hash(&format!("{}|{}", native.name, raw_json.len()))[..10]
+                );
+                native.builtin = false;
+            }
+            if native.name.trim().is_empty() {
+                native.name = fallback_name.unwrap_or("导入预设").to_string();
+            }
+            return Ok(native);
+        }
+    }
+
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_name.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("导入的酒馆预设")
+        .to_string();
+
+    let temperature = root
+        .get("temperature")
+        .or_else(|| root.get("temp"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
+    let top_p = root.get("top_p").and_then(Value::as_f64).map(|v| v as f32);
+    let top_k = root
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| v as u32);
+    let frequency_penalty = root
+        .get("frequency_penalty")
+        .or_else(|| root.get("freq_pen"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
+    let presence_penalty = root
+        .get("presence_penalty")
+        .or_else(|| root.get("pres_pen"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
+    let max_tokens = root
+        .get("openai_max_tokens")
+        .or_else(|| root.get("max_tokens"))
+        .or_else(|| root.get("max_response_tokens"))
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| v as u32);
+    let context_budget_chars = root
+        .get("openai_max_context")
+        .or_else(|| root.get("max_context"))
+        .and_then(Value::as_u64)
+        .map(|tok| ((tok as usize).saturating_mul(3)).clamp(4_000, 240_000))
+        .unwrap_or(24_000);
+
+    let assistant_prefill = root
+        .get("assistant_prefill")
+        .or_else(|| root.get("continue_prefill"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prefill_mode = if assistant_prefill.trim().is_empty() {
+        PrefillMode::Disabled
+    } else {
+        PrefillMode::AssistantMessage
+    };
+
+    let role_merge = if root
+        .get("squash_system_messages")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        RoleMergeStrategy::StrictAlternating
+    } else {
+        RoleMergeStrategy::MergeConsecutive
+    };
+
+    // Parse SillyTavern `prompts` + `prompt_order` (character_id 100001 is ST global default order)
+    let mut prompt_map: HashMap<String, PromptBlock> = HashMap::new();
+    let mut raw_list: Vec<PromptBlock> = Vec::new();
+    if let Some(arr) = root.get("prompts").and_then(Value::as_array) {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(block) = parse_st_prompt_block(item, idx) else {
+                continue;
+            };
+            prompt_map.insert(block.identifier.clone(), block.clone());
+            raw_list.push(block);
+        }
+    }
+
+    let mut ordered_prompts: Vec<PromptBlock> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    if let Some(order_entries) = select_st_prompt_order(&root) {
+        for entry in order_entries {
+            let Some(ident) = entry.get("identifier").and_then(Value::as_str) else {
+                continue;
+            };
+            let normalized = normalize_st_identifier(ident);
+            if let Some(mut blk) = prompt_map
+                .get(&normalized)
+                .or_else(|| prompt_map.get(ident))
+                .cloned()
+            {
+                if let Some(enabled) = entry.get("enabled").and_then(Value::as_bool) {
+                    blk.enabled = enabled;
+                }
+                if seen_ids.insert(blk.identifier.clone()) {
+                    ordered_prompts.push(blk);
+                }
+            }
+        }
+    }
+    for blk in raw_list {
+        if seen_ids.insert(blk.identifier.clone()) {
+            ordered_prompts.push(blk);
+        }
+    }
+
+    // Fallback: if preset JSON had flat `system_prompt` / `jailbreak_prompt` fields instead of `prompts[]`
+    if ordered_prompts.is_empty() {
+        let mut fallback = crate::domain::stage::default_direct_narrative_preset();
+        if let Some(main_txt) = root
+            .get("main_prompt")
+            .or_else(|| root.get("system_prompt"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Some(main_blk) = fallback.prompts.iter_mut().find(|p| p.identifier == "main") {
+                main_blk.content = main_txt.to_string();
+            }
+        }
+        if let Some(tail_txt) = root
+            .get("jailbreak_prompt")
+            .or_else(|| root.get("post_history_instructions"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Some(tail_blk) = fallback
+                .prompts
+                .iter_mut()
+                .find(|p| p.identifier == "custom_tail_guard")
+            {
+                tail_blk.content = tail_txt.to_string();
+                tail_blk.enabled = true;
+            }
+        }
+        ordered_prompts = fallback.prompts;
+    }
+
+    // Ensure chatHistory marker exists so history is never silently lost.
+    if !ordered_prompts.iter().any(|p| p.identifier == "chatHistory") {
+        ordered_prompts.push(PromptBlock {
+            id: "blk_history".into(),
+            name: "历史对话记录 (Chat History)".into(),
+            identifier: "chatHistory".into(),
+            role: PromptRole::System,
+            content: String::new(),
+            enabled: true,
+            marker: true,
+            injection_position: InjectionPosition::Relative,
+            injection_depth: 0,
+            injection_order: 80,
+        });
+    }
+
+    let regex_scripts = extract_card_regex_scripts(&root);
+    let id = format!(
+        "preset_{}",
+        &stable_text_hash(&format!("{name}|{}", ordered_prompts.len()))[..10]
+    );
+
+    Ok(TheaterPreset {
+        id,
+        name,
+        description: "从 SillyTavern 预设 JSON 导入".to_string(),
+        builtin: false,
+        output_mode: OutputProtocolMode::DirectNarrative,
+        role_merge,
+        prefill_mode,
+        assistant_prefill,
+        sampling: SamplingParams {
+            temperature,
+            top_p,
+            top_k,
+            frequency_penalty,
+            presence_penalty,
+            max_tokens,
+            context_budget_chars,
+            stop: Vec::new(),
+            thinking_mode: None,
+        },
+        lorebook_max_entries: 12,
+        lorebook_max_chars: 4800,
+        lorebook_semantic_threshold: 0.42,
+        lorebook_recursive_depth: 2,
+        prompts: ordered_prompts,
+        regex_scripts,
+        updated_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+fn select_st_prompt_order(root: &Value) -> Option<&Vec<Value>> {
+    let arr = root.get("prompt_order")?.as_array()?;
+    // Prefer global character_id 100001, else take the last entry with an `order` array.
+    let preferred = arr.iter().find(|entry| {
+        entry
+            .get("character_id")
+            .and_then(Value::as_i64)
+            .is_some_and(|cid| cid == 100001)
+    });
+    let chosen = preferred.or_else(|| arr.last())?;
+    chosen.get("order")?.as_array()
+}
+
+fn parse_st_prompt_block(item: &Value, idx: usize) -> Option<PromptBlock> {
+    let raw_ident = item
+        .get("identifier")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let identifier = if raw_ident.is_empty() {
+        format!("custom_{idx}")
+    } else {
+        normalize_st_identifier(raw_ident)
+    };
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&identifier)
+        .to_string();
+    let role = match item
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("system")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "user" => PromptRole::User,
+        "assistant" => PromptRole::Assistant,
+        _ => PromptRole::System,
+    };
+    let content = item
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let marker = item
+        .get("marker")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| is_builtin_marker(&identifier));
+    let enabled = item
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let injection_position = match item.get("injection_position") {
+        Some(Value::Number(n)) if n.as_u64() == Some(1) => InjectionPosition::InChat,
+        Some(Value::String(s))
+            if matches!(s.trim().to_ascii_lowercase().as_str(), "in_chat" | "1") =>
+        {
+            InjectionPosition::InChat
+        }
+        _ => InjectionPosition::Relative,
+    };
+    let injection_depth = item
+        .get("injection_depth")
+        .and_then(Value::as_u64)
+        .unwrap_or(4) as usize;
+    let injection_order = item
+        .get("injection_order")
+        .and_then(Value::as_i64)
+        .unwrap_or(100) as i32;
+
+    Some(PromptBlock {
+        id: format!("blk_{}_{idx}", sanitize_slug(&identifier)),
+        name,
+        identifier,
+        role,
+        content,
+        enabled,
+        marker,
+        injection_position,
+        injection_depth,
+        injection_order,
+    })
+}
+
+fn normalize_st_identifier(raw: &str) -> String {
+    match raw.trim() {
+        "worldInfoBefore" | "world_info_before" => "worldInfoBefore".to_string(),
+        "worldInfoAfter" | "world_info_after" => "worldInfoAfter".to_string(),
+        "charDescription" | "char_description" => "charDescription".to_string(),
+        "charPersonality" | "char_personality" => "charPersonality".to_string(),
+        "scenario" => "scenario".to_string(),
+        "dialogueExamples" | "mesExamples" | "mes_example" => "dialogueExamples".to_string(),
+        "chatHistory" | "chat_history" => "chatHistory".to_string(),
+        "jailbreak" | "postHistory" | "post_history_instructions" => "postHistory".to_string(),
+        "personaDescription" | "persona_description" => "personaDescription".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn is_builtin_marker(ident: &str) -> bool {
+    matches!(
+        ident,
+        "worldInfoBefore"
+            | "worldInfoAfter"
+            | "charDescription"
+            | "charPersonality"
+            | "scenario"
+            | "dialogueExamples"
+            | "chatHistory"
+            | "personaDescription"
+    )
+}
+
+/// Import a SillyTavern World Info JSON (object-map `entries: {"0": {...}}` or array `entries: [...]`)
+/// or native Elaina `Worldbook` JSON.
+pub fn import_sillytavern_worldbook_json(
+    raw_json: &str,
+    fallback_name: Option<&str>,
+) -> Result<Worldbook> {
+    if raw_json.len() > MAX_IMPORT_JSON_BYTES {
+        return Err(AppError::Parse("世界书 JSON 超过 4 MiB 大小限制".into()));
+    }
+    let root: Value = serde_json::from_str(raw_json)
+        .map_err(|e| AppError::Parse(format!("世界书 JSON 解析失败: {e}")))?;
+
+    if root.get("enabledGlobally").is_some() && root.get("entries").and_then(Value::as_array).is_some() {
+        if let Ok(mut native) = serde_json::from_value::<Worldbook>(root.clone()) {
+            if native.id.trim().is_empty() {
+                native.id = format!(
+                    "wb_{}",
+                    &stable_text_hash(&format!("{}|{}", native.name, native.entries.len()))[..10]
+                );
+            }
+            return Ok(native);
+        }
+    }
+
+    let name = root
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_name.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("导入的世界书")
+        .to_string();
+    let description = root
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    let entries_val = root
+        .get("entries")
+        .or_else(|| root.get("character_book").and_then(|b| b.get("entries")))
+        .ok_or_else(|| AppError::Parse("世界书 JSON 缺少 entries 字段".into()))?;
+
+    let raw_items: Vec<&Value> = match entries_val {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(map) => {
+            let mut pairs: Vec<(&String, &Value)> = map.iter().collect();
+            pairs.sort_by(|(a, _), (b, _)| {
+                match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    _ => a.cmp(b),
+                }
+            });
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        _ => return Err(AppError::Parse("世界书 entries 字段格式无效".into())),
+    };
+
+    let entries: Vec<LorebookEntry> = raw_items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let content = item
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if content.is_empty() {
+                return None;
+            }
+            let id = item
+                .get("uid")
+                .or_else(|| item.get("id"))
+                .map(|v| match v {
+                    Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+                    Value::Number(n) => format!("wb_entry_{n}"),
+                    _ => format!("wb_entry_{idx}"),
+                })
+                .unwrap_or_else(|| format!("wb_entry_{idx}"));
+            let entry_name = item
+                .get("comment")
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let keys = parse_string_list(item.get("key").or_else(|| item.get("keys")));
+            let secondary_keys =
+                parse_string_list(item.get("keysecondary").or_else(|| item.get("secondary_keys")));
+            let priority = item
+                .get("priority")
+                .and_then(Value::as_i64)
+                .unwrap_or(10) as i32;
+            let order = item
+                .get("order")
+                .or_else(|| item.get("insertion_order"))
+                .and_then(Value::as_i64)
+                .unwrap_or(100) as i32;
+            let position = parse_lore_position(item);
+            let depth = item
+                .get("depth")
+                .and_then(Value::as_u64)
+                .unwrap_or(4) as usize;
+            let role = parse_lore_role(item);
+            let enabled = item
+                .get("disable")
+                .and_then(Value::as_bool)
+                .map(|d| !d)
+                .or_else(|| item.get("enabled").and_then(Value::as_bool))
+                .unwrap_or(true);
+            let constant = item.get("constant").and_then(Value::as_bool).unwrap_or(false);
+            let selective = item.get("selective").and_then(Value::as_bool).unwrap_or(false);
+            let use_regex = item
+                .get("use_regex")
+                .or_else(|| item.get("useRegex"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let prevent_recursion = item
+                .get("preventRecursion")
+                .or_else(|| item.get("excludeRecursion"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let case_sensitive = item
+                .get("caseSensitive")
+                .or_else(|| item.get("case_sensitive"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let match_whole_words = item
+                .get("matchWholeWords")
+                .or_else(|| item.get("match_whole_words"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let scan_depth = item
+                .get("scanDepth")
+                .or_else(|| item.get("scan_depth"))
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+                .map(|v| v as usize);
+
+            Some(LorebookEntry {
+                id,
+                name: if entry_name.is_empty() {
+                    keys.first().cloned().unwrap_or_else(|| format!("词条 #{}", idx + 1))
+                } else {
+                    entry_name
+                },
+                keys,
+                secondary_keys,
+                content,
+                priority,
+                order,
+                position,
+                depth,
+                role,
+                enabled,
+                constant,
+                selective,
+                use_regex,
+                recursive: !prevent_recursion,
+                prevent_recursion,
+                case_sensitive,
+                match_whole_words,
+                scan_depth,
+                extensions: item.get("extensions").cloned(),
+            })
+        })
+        .collect();
+
+    let id = format!(
+        "wb_{}",
+        &stable_text_hash(&format!("{name}|{}", entries.len()))[..10]
+    );
+    Ok(Worldbook {
+        id,
+        name,
+        description,
+        enabled_globally: false,
+        use_semantic: true,
+        scan_depth: 8,
+        max_entries: 12,
+        max_chars: 4800,
+        entries,
+        updated_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
+/// Export a `Worldbook` into standard SillyTavern World Info JSON format.
+pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
+    let mut map = serde_json::Map::new();
+    for (idx, entry) in wb.entries.iter().enumerate() {
+        let pos_num = match entry.position {
+            LorebookPosition::BeforeChar => 0,
+            LorebookPosition::AfterChar => 1,
+            LorebookPosition::AtDepth => 4,
+        };
+        let role_num = match entry.role {
+            PromptRole::System => 0,
+            PromptRole::User => 1,
+            PromptRole::Assistant => 2,
+        };
+        map.insert(
+            idx.to_string(),
+            json!({
+                "uid": idx,
+                "key": entry.keys,
+                "keysecondary": entry.secondary_keys,
+                "comment": entry.name,
+                "content": entry.content,
+                "constant": entry.constant,
+                "selective": entry.selective,
+                "order": entry.order,
+                "priority": entry.priority,
+                "position": pos_num,
+                "depth": entry.depth,
+                "role": role_num,
+                "disable": !entry.enabled,
+                "preventRecursion": entry.prevent_recursion,
+                "caseSensitive": entry.case_sensitive,
+                "matchWholeWords": entry.match_whole_words,
+                "scanDepth": entry.scan_depth,
+            }),
+        );
+    }
+    let doc = json!({
+        "name": wb.name,
+        "description": wb.description,
+        "entries": map,
+    });
+    serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
+}
+
+fn parse_string_list(val: Option<&Value>) -> Vec<String> {
+    match val {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn sanitize_slug(s: &str) -> String {
+    let slug: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(24)
+        .collect();
+    let trimmed = slug.trim_matches('_');
+    if trimmed.is_empty() {
+        "item".into()
+    } else {
+        trimmed.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_sillytavern_preset_and_worldbook_json() {
+        let preset_json = r#"{
+            "name": "Storyteller V3",
+            "temperature": 1.05,
+            "top_p": 0.92,
+            "openai_max_tokens": 2048,
+            "assistant_prefill": "（夜风微凉）",
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "Write vividly for {{char}}."},
+                {"identifier": "worldInfoBefore", "name": "WI Before", "marker": true},
+                {"identifier": "charDescription", "name": "Desc", "marker": true},
+                {"identifier": "chatHistory", "name": "History", "marker": true},
+                {"identifier": "tail_style", "name": "Style @D0", "role": "system", "content": "Keep status block.", "injection_position": 1, "injection_depth": 0}
+            ],
+            "prompt_order": [{
+                "character_id": 100001,
+                "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "worldInfoBefore", "enabled": true},
+                    {"identifier": "charDescription", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true},
+                    {"identifier": "tail_style", "enabled": true}
+                ]
+            }]
+        }"#;
+        let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
+        assert_eq!(preset.name, "Storyteller V3");
+        assert_eq!(preset.sampling.max_tokens, Some(2048));
+        assert_eq!(preset.prefill_mode, PrefillMode::AssistantMessage);
+        assert_eq!(preset.prompts.len(), 5);
+        assert_eq!(preset.prompts[4].injection_position, InjectionPosition::InChat);
+
+        let wb_json = r#"{
+            "name": "Academy Lore",
+            "entries": {
+                "0": {
+                    "uid": 0,
+                    "key": ["心理社", "活动室"],
+                    "comment": "心理社活动室",
+                    "content": "位于旧教学楼三层东侧。",
+                    "position": 4,
+                    "depth": 2,
+                    "role": 0,
+                    "order": 120,
+                    "disable": false
+                }
+            }
+        }"#;
+        let wb = import_sillytavern_worldbook_json(wb_json, None).expect("worldbook import");
+        assert_eq!(wb.name, "Academy Lore");
+        assert_eq!(wb.entries.len(), 1);
+        assert_eq!(wb.entries[0].position, LorebookPosition::AtDepth);
+        assert_eq!(wb.entries[0].depth, 2);
+
+        let exported = export_sillytavern_worldbook_json(&wb);
+        let reimported = import_sillytavern_worldbook_json(&exported, None).expect("roundtrip");
+        assert_eq!(reimported.entries[0].content, "位于旧教学楼三层东侧。");
+    }
+}

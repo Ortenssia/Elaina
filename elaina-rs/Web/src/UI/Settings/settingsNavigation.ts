@@ -63,6 +63,15 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
     subtitle: "管理世界书关键词注入规则、记忆库条数统计与清理范围。",
     visibility: "default",
   },
+  codex: {
+    key: "codex",
+    label: "剧场藏书阁",
+    hint: "预设、世界书与正则",
+    sigil: "✎",
+    title: "剧场藏书阁",
+    subtitle: "统一管理《妮可冒险谭》的叙事预设、深度注入槽位、酒馆世界书与正则脚本。",
+    visibility: "default",
+  },
   system: {
     key: "system",
     label: "系统核心",
@@ -88,8 +97,8 @@ export const TAB_DEFINITIONS: Record<SettingsTab, TabDefinition> = {
 export const DEFAULT_CHAPTERS: ChapterDefinition[] = [
   {
     title: "角色与旅程",
-    hint: "角色、外观与记忆",
-    tabs: ["life", "wardrobe", "memory"],
+    hint: "角色、外观、记忆与藏书阁",
+    tabs: ["life", "wardrobe", "memory", "codex"],
   },
   {
     title: "星仪与引擎",

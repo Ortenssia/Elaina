@@ -19,7 +19,7 @@ interface ModelRouteSelectProps {
   onChange: (route: Pick<ModelRoute, "provider" | "model">) => void;
 }
 
-const caption = "mb-1 block text-[10px] font-bold tracking-[0.12em] text-[var(--elaina-gold)]/80";
+const caption = "mb-1 block text-[10.5px] font-semibold tracking-[0.08em] text-[#7D6340]";
 
 // Encode both fields so identical model IDs at different providers stay distinct.
 export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
@@ -98,9 +98,9 @@ export const ModelRouteSelect: React.FC<ModelRouteSelectProps> = ({
       {!bound && optional ? (
         <span className="mt-1 block text-[10px] text-[var(--elaina-text-muted)]">{emptyHint}</span>
       ) : bound && !selected ? (
-        <span className="mt-1 block text-[10px] text-amber-200/85">当前绑定已保留，但当前接口列表中没有此模型。请刷新列表、重新选择，或在连接设置中添加手动模型。</span>
+        <span className="mt-1 block text-[10px] text-[#9E5B24]">当前绑定已保留，但当前接口列表中没有此模型。请刷新列表、重新选择，或在连接设置中添加手动模型。</span>
       ) : selected?.warning ? (
-        <span className="mt-1 block text-[10px] text-amber-200/85">⚠ {selected.warning}，请确认模型能力。</span>
+        <span className="mt-1 block text-[10px] text-[#9E5B24]">⚠ {selected.warning}，请确认模型能力。</span>
       ) : null}
     </label>
   );

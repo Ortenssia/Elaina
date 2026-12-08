@@ -96,22 +96,22 @@ function SettingsConfirmDialog({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/55 backdrop-blur-sm">
-      <div className="mx-4 w-full max-w-sm rounded-2xl border border-[var(--elaina-border-glass)] bg-[#1a1030] p-5 shadow-[0_16px_48px_rgba(0,0,0,0.7)]">
-        <p className="text-sm leading-relaxed text-[var(--elaina-text-main)]">{message}</p>
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-[#2C241E]/40">
+      <div className="parchment-page mx-4 w-full max-w-sm rounded-2xl border border-[#C5A265]/60 p-5 shadow-[0_18px_44px_rgba(52,38,24,0.26)]">
+        <p className="text-sm leading-relaxed text-[#2F2722]">{message}</p>
         <div className="mt-5 flex justify-end gap-3">
           <button
             onClick={onCancel}
-            className="rounded-lg border border-white/15 bg-white/5 px-4 py-1.5 text-xs font-bold text-[var(--elaina-text-muted)] transition-colors hover:bg-white/10"
+            className="rounded-lg border border-[#C5A265]/46 bg-[#FDFBF6] px-4 py-1.5 text-xs font-semibold text-[#5C4E42] transition-colors hover:bg-[#EFE7D6] cursor-pointer"
           >
             取消
           </button>
           <button
             onClick={onConfirm}
-            className={`rounded-lg px-4 py-1.5 text-xs font-bold text-white transition-colors ${
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-[#FBF7EE] transition-colors cursor-pointer ${
               danger
-                ? "bg-red-600/90 hover:bg-red-500 shadow-[0_2px_8px_rgba(220,38,38,0.3)]"
-                : "bg-emerald-600/90 hover:bg-emerald-500 shadow-[0_2px_8px_rgba(5,150,105,0.3)]"
+                ? "bg-[#A13E4C] hover:bg-[#8E2F3D]"
+                : "bg-[#38487E] hover:bg-[#2F3D6E]"
             }`}
           >
             {confirmLabel}

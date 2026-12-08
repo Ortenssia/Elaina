@@ -1,0 +1,339 @@
+import React, { useMemo, useState } from "react";
+import type { TheaterStoryNode } from "../../Service/theaterApi";
+import { theaterFoley } from "./theaterFoley";
+import { extractTheaterStatusBlocks } from "./theaterRichText";
+
+interface LayoutRow {
+  node: TheaterStoryNode;
+  row: number;
+  depth: number;
+  lane: number;
+  parentRow: number | null;
+  parentLane: number | null;
+  siblingIndex: number;
+  siblingCount: number;
+  onActivePath: boolean;
+  isCurrentPage: boolean;
+}
+
+function toRoman(n: number): string {
+  const map: [number, string][] = [
+    [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"],
+  ];
+  let rem = Math.max(1, Math.min(99, n));
+  let out = "";
+  for (const [val, sym] of map) {
+    while (rem >= val) {
+      out += sym;
+      rem -= val;
+    }
+  }
+  return out;
+}
+
+interface TheaterBranchTreeProps {
+  nodes: TheaterStoryNode[];
+  activeLeafId?: string | null;
+  currentPageNodeId?: string | null;
+  busy: boolean;
+  onSelectNode: (nodeId: string, followLatestDescendant: boolean) => void;
+  onDeleteNode: (nodeId: string) => void;
+}
+
+const ROW_HEIGHT = 82;
+const LANE_WIDTH = 18;
+const LEFT_PAD = 14;
+
+export const TheaterBranchTree = React.memo(function TheaterBranchTree({
+  nodes,
+  activeLeafId,
+  currentPageNodeId,
+  busy,
+  onSelectNode,
+  onDeleteNode,
+}: TheaterBranchTreeProps) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const { rows, maxLane } = useMemo(() => {
+    if (nodes.length === 0) return { rows: [] as LayoutRow[], maxLane: 0 };
+
+    const byId = new Map<string, TheaterStoryNode>();
+    const childrenMap = new Map<string | null, TheaterStoryNode[]>();
+    for (const n of nodes) {
+      byId.set(n.id, n);
+      const pid = n.parentId ?? null;
+      const list = childrenMap.get(pid) ?? [];
+      list.push(n);
+      childrenMap.set(pid, list);
+    }
+
+    // Trace active path from activeLeafId up to root
+    const activePathSet = new Set<string>();
+    let cursor: string | null = activeLeafId ?? nodes[nodes.length - 1]?.id ?? null;
+    while (cursor && !activePathSet.has(cursor)) {
+      activePathSet.add(cursor);
+      cursor = byId.get(cursor)?.parentId ?? null;
+    }
+
+    // DFS pre-order prioritizing the active branch on lane 0 so the main trunk stays straight
+    const ordered: LayoutRow[] = [];
+    const visited = new Set<string>();
+    let maxUsedLane = 0;
+
+    const visit = (
+      node: TheaterStoryNode,
+      depth: number,
+      lane: number,
+      parentRow: number | null,
+      parentLane: number | null,
+      siblingIndex: number,
+      siblingCount: number,
+    ) => {
+      if (visited.has(node.id)) return;
+      visited.add(node.id);
+      maxUsedLane = Math.max(maxUsedLane, lane);
+
+      const myRow = ordered.length;
+      ordered.push({
+        node,
+        row: myRow,
+        depth,
+        lane,
+        parentRow,
+        parentLane,
+        siblingIndex,
+        siblingCount,
+        onActivePath: activePathSet.has(node.id),
+        isCurrentPage: node.id === currentPageNodeId,
+      });
+
+      const rawChildren = childrenMap.get(node.id) ?? [];
+      // Put active-path child first so it continues straight along the same lane
+      const sortedChildren = [...rawChildren].sort((a, b) => {
+        const aAct = activePathSet.has(a.id) ? 0 : 1;
+        const bAct = activePathSet.has(b.id) ? 0 : 1;
+        return aAct - bAct;
+      });
+
+      sortedChildren.forEach((child, idx) => {
+        const origIdx = rawChildren.findIndex((c) => c.id === child.id);
+        const childLane = idx === 0 ? lane : maxUsedLane + 1;
+        visit(child, depth + 1, childLane, myRow, lane, origIdx, rawChildren.length);
+      });
+    };
+
+    const roots = childrenMap.get(null) ?? [];
+    const sortedRoots = [...roots].sort((a, b) => {
+      const aAct = activePathSet.has(a.id) ? 0 : 1;
+      const bAct = activePathSet.has(b.id) ? 0 : 1;
+      return aAct - bAct;
+    });
+    sortedRoots.forEach((root, idx) => {
+      const origIdx = roots.findIndex((r) => r.id === root.id);
+      const rootLane = idx === 0 ? 0 : maxUsedLane + 1;
+      visit(root, 0, rootLane, null, null, origIdx, roots.length);
+    });
+
+    // Include any orphaned nodes safely
+    for (const n of nodes) {
+      if (!visited.has(n.id)) {
+        visit(n, 0, maxUsedLane + 1, null, null, 0, 1);
+      }
+    }
+
+    return { rows: ordered, maxLane: maxUsedLane };
+  }, [nodes, activeLeafId, currentPageNodeId]);
+
+  if (rows.length === 0) {
+    return (
+      <div className="py-10 text-center font-serif text-xs text-[#7A6A5B]">
+        尚无旅途分支节点
+      </div>
+    );
+  }
+
+  const graphWidth = LEFT_PAD * 2 + Math.min(maxLane, 6) * LANE_WIDTH + 10;
+  const totalHeight = rows.length * ROW_HEIGHT;
+
+  return (
+    <div className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1">
+      <div className="relative" style={{ minHeight: `${totalHeight}px` }}>
+        {/* SVG Botanical Branch Connectors */}
+        <svg
+          aria-hidden="true"
+          width={graphWidth}
+          height={totalHeight}
+          className="pointer-events-none absolute left-0 top-0"
+        >
+          {rows.map((item) => {
+            if (item.parentRow === null || item.parentLane === null) return null;
+            const x1 = LEFT_PAD + Math.min(item.parentLane, 6) * LANE_WIDTH;
+            const y1 = item.parentRow * ROW_HEIGHT + ROW_HEIGHT * 0.5;
+            const x2 = LEFT_PAD + Math.min(item.lane, 6) * LANE_WIDTH;
+            const y2 = item.row * ROW_HEIGHT + ROW_HEIGHT * 0.5;
+            const midY = y1 + (y2 - y1) * 0.55;
+            const d = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+            return (
+              <path
+                key={`edge-${item.node.id}`}
+                d={d}
+                fill="none"
+                stroke={item.onActivePath ? "#9E3B49" : "rgba(176, 138, 78, 0.52)"}
+                strokeWidth={item.onActivePath ? 2 : 1.35}
+                strokeDasharray={item.onActivePath ? undefined : "3 3"}
+              />
+            );
+          })}
+
+          {rows.map((item) => {
+            const cx = LEFT_PAD + Math.min(item.lane, 6) * LANE_WIDTH;
+            const cy = item.row * ROW_HEIGHT + ROW_HEIGHT * 0.5;
+            if (item.isCurrentPage) {
+              return (
+                <g key={`dot-${item.node.id}`}>
+                  <circle cx={cx} cy={cy} r={6.5} fill="#FAF5EA" stroke="#9E3B49" strokeWidth={1.6} />
+                  <polygon
+                    points={`${cx},${cy - 3.6} ${cx + 3.6},${cy} ${cx},${cy + 3.6} ${cx - 3.6},${cy}`}
+                    fill="#9E3B49"
+                  />
+                </g>
+              );
+            }
+            return (
+              <circle
+                key={`dot-${item.node.id}`}
+                cx={cx}
+                cy={cy}
+                r={item.onActivePath ? 4 : 3.4}
+                fill={item.onActivePath ? "#9E3B49" : "#FAF5EA"}
+                stroke={item.onActivePath ? "#F7ECD8" : "#B08A4E"}
+                strokeWidth={1.4}
+              />
+            );
+          })}
+        </svg>
+
+        {/* Interactive Parchment Node Cards */}
+        {rows.map((item) => {
+          const firstBeat = item.node.stageTurn.beats[0];
+          const prose = extractTheaterStatusBlocks(firstBeat?.displayText ?? "").prose;
+          const previewText = prose.replace(/\s+/g, " ").trim() || "（空白篇章）";
+          const isConfirmingDelete = confirmDeleteId === item.node.id;
+
+          return (
+            <div
+              key={item.node.id}
+              style={{
+                height: `${ROW_HEIGHT}px`,
+                paddingLeft: `${graphWidth + 6}px`,
+              }}
+              className="flex items-center"
+            >
+              <div
+                onClick={() => {
+                  if (busy) return;
+                  theaterFoley.playPageTurn("forward");
+                  onSelectNode(item.node.id, true);
+                }}
+                className={`group w-full rounded-xl border px-3 py-2 transition-colors cursor-pointer ${
+                  item.isCurrentPage
+                    ? "bg-[#FBF7EE] border-[#9E3B49]/60 shadow-[inset_3px_0_0_#9E3B49]"
+                    : item.onActivePath
+                      ? "bg-[#FAF4E8] border-[#C5A265]/52 hover:bg-[#FBF7EE]"
+                      : "bg-[#F2E9D8]/75 border-[#C5A265]/32 hover:bg-[#FAF4E8]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      style={{ fontFamily: "var(--font-grimoire)" }}
+                      className={`font-semibold tracking-[0.1em] ${
+                        item.isCurrentPage ? "text-[#8C2F3E]" : "text-[#8E6F42]"
+                      }`}
+                    >
+                      CAPUT {toRoman(item.depth + 1)}
+                    </span>
+                    {item.siblingCount > 1 && (
+                      <span className="px-1.5 py-0 rounded bg-[#EFE5D2] border border-[#C5A265]/45 text-[9.5px] text-[#7A5628]">
+                        稿 {item.siblingIndex + 1}/{item.siblingCount}
+                      </span>
+                    )}
+                    {item.node.userInput ? (
+                      <span className="truncate text-[#6E5B4C] italic">
+                        「{item.node.userInput}」
+                      </span>
+                    ) : (
+                      <span className="text-[#8A7662]">开场</span>
+                    )}
+                  </div>
+
+                  {/* Subtle Node Actions */}
+                  <div
+                    className="flex items-center gap-2 shrink-0 opacity-70 group-hover:opacity-100"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {isConfirmingDelete ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDeleteNode(item.node.id);
+                          }}
+                          className="text-[#9E3B49] font-semibold hover:underline cursor-pointer"
+                        >
+                          确认剪枝
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="text-[#7A6A5B] hover:text-[#2F231D] cursor-pointer"
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            theaterFoley.playClick("brass");
+                            onSelectNode(item.node.id, false);
+                          }}
+                          className="text-[#38487E] hover:underline cursor-pointer"
+                          title="定位到此页作为分支起点，下一句输入将由此分岔"
+                        >
+                          从此续写
+                        </button>
+                        {nodes.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              theaterFoley.playClick("soft");
+                              setConfirmDeleteId(item.node.id);
+                            }}
+                            className="text-[#8E7A69] hover:text-[#9E3B49] cursor-pointer"
+                            title="剪除此节点及其子分支"
+                          >
+                            剪枝
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <p className="mt-1 font-serif text-[12px] text-[#3B2E26] truncate">
+                  {previewText}
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+});

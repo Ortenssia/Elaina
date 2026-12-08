@@ -243,7 +243,7 @@ if (
 }
 
 if (
-  !/grid-cols-\[230px_minmax\(0,1fr\)\]/.test(files.settingsPanel) ||
+  !/grid-cols-\[(?:230px|clamp\(268px,26%,320px\))_minmax\(0,1fr\)\]/.test(files.settingsPanel) ||
   /max-lg:grid-cols-1/.test(files.settingsPanel)
 ) {
   violations.push("Settings window must keep chapter navigation and active page in two columns");

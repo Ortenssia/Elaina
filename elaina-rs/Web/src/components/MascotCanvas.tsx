@@ -129,19 +129,118 @@ function resolveModelLayoutPath(cacheDir: string): string {
   return `${cleaned}/model_layout.json`;
 }
 
+interface PrewarmedMascotState {
+  layout: MascotLayout;
+  hitZones: HitZoneDescriptor[];
+  nativeMode: "active" | "fallback";
+  nativeMask: NativeMaskData | null;
+}
+
+let prewarmedMascotCache: PrewarmedMascotState | null = null;
+let prewarmInFlight: Promise<PrewarmedMascotState | null> | null = null;
+let prewarmEpoch = 0;
+
+export function invalidateMascotPrewarmCache() {
+  prewarmEpoch += 1;
+  prewarmedMascotCache = null;
+  prewarmInFlight = null;
+}
+
+/**
+ * Preloads the mascot layout and warms the embedded native D3D11 stage (while hidden)
+ * during LoadingScreen so MascotCanvas renders immediately with zero post-entry flash.
+ */
+export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
+  if (prewarmedMascotCache) return Promise.resolve(prewarmedMascotCache);
+  if (prewarmInFlight) return prewarmInFlight;
+  const epoch = prewarmEpoch;
+  prewarmInFlight = (async () => {
+    try {
+      const [layout, hitZones] = await Promise.all([
+        commandBus.loadMascotLayout<MascotLayout>(),
+        commandBus.getHitZones().catch(() => [] as HitZoneDescriptor[]),
+      ]);
+      if (epoch !== prewarmEpoch || !layout) return null;
+
+      let nativeMode: "active" | "fallback" = "fallback";
+      let nativeMask: NativeMaskData | null = null;
+      try {
+        const reply = await commandBus.syncNativeMascotStage({
+          visible: false,
+          css_left: 0,
+          css_top: 0,
+          css_width: 330,
+          css_height: 500,
+          css_pixel_ratio: window.devicePixelRatio || 1,
+          layout_path: resolveModelLayoutPath(layout.cache_dir),
+          mood: "Normal",
+          motion_group: "Idle",
+          ambient_posture: "idle_calm",
+          speech_text: "",
+          mouth_open: 0,
+          client_known_revision: 0,
+        });
+        if (
+          reply
+          && reply.status === "supported"
+          && typeof reply.outfit_revision === "number"
+          && reply.outfit_revision > 0
+          && Array.isArray(reply.hit_rects)
+          && reply.hit_rects.length > 0
+        ) {
+          nativeMode = "active";
+          nativeMask = {
+            revision: reply.outfit_revision,
+            aspect: reply.mask_aspect || 0.66,
+            hitRects: reply.hit_rects,
+          };
+        }
+      } catch {
+        nativeMode = "fallback";
+      }
+      if (epoch !== prewarmEpoch) return null;
+
+      const state: PrewarmedMascotState = {
+        layout,
+        hitZones,
+        nativeMode,
+        nativeMask,
+      };
+      prewarmedMascotCache = state;
+      return state;
+    } catch {
+      return null;
+    } finally {
+      if (epoch === prewarmEpoch) {
+        prewarmInFlight = null;
+      }
+    }
+  })();
+  return prewarmInFlight;
+}
+
 export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", cameraCue = "center", renderScale = 2, displayScale = 1, interactionEnabled = true, syncRender = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
+  const initialPrewarm = prewarmedMascotCache;
+  const initialNativeReady = Boolean(
+    syncRender && initialPrewarm?.nativeMode === "active" && initialPrewarm.nativeMask,
+  );
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [layout, setLayout] = useState<MascotLayout | null>(null);
+  const [layout, setLayout] = useState<MascotLayout | null>(() => initialPrewarm?.layout ?? null);
   const [images, setImages] = useState<Record<string, HTMLImageElement>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialNativeReady);
   const [error, setError] = useState<string | null>(null);
   const [renderActive, setRenderActive] = useState(!document.hidden);
-  const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
-  const [nativeStageMode, setNativeStageMode] = useState<"probing" | "active" | "fallback">(
-    syncRender ? "probing" : "fallback",
+  const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>(() => initialPrewarm?.hitZones ?? []);
+  const [nativeStageMode, setNativeStageMode] = useState<"probing" | "active" | "fallback">(() => {
+    if (!syncRender) return "fallback";
+    if (initialNativeReady) return "active";
+    if (initialPrewarm) return initialPrewarm.nativeMode;
+    return "probing";
+  });
+  const nativeMaskRef = useRef<NativeMaskData | null>(
+    initialNativeReady ? initialPrewarm!.nativeMask : null,
   );
-  const nativeMaskRef = useRef<NativeMaskData | null>(null);
   const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const nativeMouthRef = useRef<number>(0);
   const nativeLastSpeechRef = useRef<string>("");
@@ -159,13 +258,27 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     moved: boolean;
   } | null>(null);
 
-  // Load layout from Rust backend on mount.
-  // The backend may still be bootstrapping when this component first
-  // mounts behind the loading screen — retry with backoff.
+  // Load layout from Rust backend on mount (reuses in-flight/completed LoadingScreen prewarm when available).
   useEffect(() => {
+    if (layout) return;
     let disposed = false;
 
     const loadLayout = async () => {
+      if (prewarmInFlight) {
+        const warmed = await prewarmInFlight;
+        if (disposed) return;
+        if (warmed) {
+          setLayout(warmed.layout);
+          setHitZones(warmed.hitZones);
+          if (syncRender && warmed.nativeMode === "active" && warmed.nativeMask) {
+            nativeMaskRef.current = warmed.nativeMask;
+            setNativeStageMode("active");
+            setLoading(false);
+            setError(null);
+          }
+          return;
+        }
+      }
       for (let attempt = 0; attempt < 10; attempt++) {
         try {
           const data = await commandBus.loadMascotLayout<MascotLayout>();
@@ -188,9 +301,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
     void loadLayout();
 
-    commandBus.getHitZones()
-      .then((zones) => { if (!disposed) setHitZones(zones); })
-      .catch(() => {});
+    if (hitZones.length === 0) {
+      commandBus.getHitZones()
+        .then((zones) => { if (!disposed) setHitZones(zones); })
+        .catch(() => {});
+    }
 
     return () => { disposed = true; };
   }, []);
@@ -199,6 +314,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   // Falls back transparently to Canvas 2D on Linux/macOS, Playwright fixtures, or ELAINA_DISABLE_NATIVE_STAGE=1.
   useEffect(() => {
     if (!syncRender || !layout) return;
+    if (nativeStageMode === "active" && nativeMaskRef.current) {
+      return () => {
+        if (nativeMaskRef.current) {
+          void commandBus.hideNativeMascotStage();
+        }
+      };
+    }
     let disposed = false;
     const layoutPath = resolveModelLayoutPath(layout.cache_dir);
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -497,14 +619,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     }
     const defaultPoseLayerNames = poseGroupSets.get("default") ?? null;
 
-    let lastPaintAt = 0;
     const render = (frameTime: number) => {
       const motion = updateMotion();
-      if (!motion.highFrequency && frameTime - lastPaintAt < 1000 / 30) {
-        animId = requestAnimationFrame(render);
-        return;
-      }
-      lastPaintAt = frameTime;
 
       const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
       const { width: displayWidth, height: displayHeight } = canvasBackingSize(

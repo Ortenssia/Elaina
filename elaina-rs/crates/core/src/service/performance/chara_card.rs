@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::memory::semantic::stable_text_hash;
 use crate::domain::stage::{
-    CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope,
+    CharacterCard, CharacterVisualKind, LorebookEntry, LorebookPosition, MemoryScope, PromptRole,
+    RegexPlacement, RegexScript,
 };
 use crate::infra::loader::character_card::decode_character_card_file;
 use crate::{AppError, Result};
@@ -119,6 +120,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         .unwrap_or_default();
 
     let lorebook = extract_character_book(data);
+    let regex_scripts = extract_card_regex_scripts(data);
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -151,6 +153,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         // Memory Firewall invariant: imported cards always start isolated.
         memory_scope: MemoryScope::Isolated,
         lorebook,
+        regex_scripts,
     })
 }
 
@@ -200,6 +203,12 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                     _ => format!("lore_{idx}"),
                 })
                 .unwrap_or_else(|| format!("lore_{idx}"));
+            let name = str_field(item, "comment");
+            let name = if name.is_empty() {
+                str_field(item, "name")
+            } else {
+                name
+            };
             let keys = string_list(item.get("keys").or_else(|| item.get("key")));
             let secondary_keys = string_list(
                 item.get("secondary_keys")
@@ -207,15 +216,49 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
             );
             let priority = item
                 .get("priority")
-                .or_else(|| item.get("insertion_order"))
                 .and_then(Value::as_i64)
                 .unwrap_or(10) as i32;
-            let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let order = item
+                .get("insertion_order")
+                .or_else(|| item.get("order"))
+                .and_then(Value::as_i64)
+                .unwrap_or(100) as i32;
+            let position = parse_lore_position(item);
+            let depth = item
+                .get("depth")
+                .or_else(|| item.get("extensions").and_then(|e| e.get("depth")))
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(4);
+            let role = parse_lore_role(item);
+            let enabled = item
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .or_else(|| item.get("disable").and_then(Value::as_bool).map(|d| !d))
+                .unwrap_or(true);
             let constant = item.get("constant").and_then(Value::as_bool).unwrap_or(false);
             let selective = item.get("selective").and_then(Value::as_bool).unwrap_or(false);
             let use_regex = item.get("use_regex").and_then(Value::as_bool).unwrap_or(false);
+            let prevent_recursion = item
+                .get("preventRecursion")
+                .or_else(|| item.get("excludeRecursion"))
+                .or_else(|| item.get("extensions").and_then(|e| e.get("prevent_recursion")))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let recursive = !prevent_recursion;
+            let case_sensitive = item
+                .get("case_sensitive")
+                .or_else(|| item.get("caseSensitive"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let match_whole_words = item
+                .get("match_whole_words")
+                .or_else(|| item.get("matchWholeWords"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let scan_depth = item
                 .get("scan_depth")
+                .or_else(|| item.get("scanDepth"))
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
                 .filter(|&v| v > 0)
@@ -226,19 +269,171 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 .cloned();
             Some(LorebookEntry {
                 id,
+                name,
                 keys,
                 secondary_keys,
                 content,
                 priority,
+                order,
+                position,
+                depth,
+                role,
                 enabled,
                 constant,
                 selective,
                 use_regex,
+                recursive,
+                prevent_recursion,
+                case_sensitive,
+                match_whole_words,
                 scan_depth,
                 extensions,
             })
         })
         .collect()
+}
+
+pub(crate) fn parse_lore_position(item: &Value) -> LorebookPosition {
+    let pos = item
+        .get("position")
+        .or_else(|| item.get("extensions").and_then(|e| e.get("position")));
+    match pos {
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "before_char" | "beforechar" | "0" => LorebookPosition::BeforeChar,
+            "at_depth" | "in_chat" | "4" => LorebookPosition::AtDepth,
+            _ => LorebookPosition::AfterChar,
+        },
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(0) => LorebookPosition::BeforeChar,
+            Some(4) => LorebookPosition::AtDepth,
+            _ => LorebookPosition::AfterChar,
+        },
+        _ => LorebookPosition::AfterChar,
+    }
+}
+
+pub(crate) fn parse_lore_role(item: &Value) -> PromptRole {
+    let role = item
+        .get("role")
+        .or_else(|| item.get("extensions").and_then(|e| e.get("role")));
+    match role {
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "user" | "1" => PromptRole::User,
+            "assistant" | "2" => PromptRole::Assistant,
+            _ => PromptRole::System,
+        },
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(1) => PromptRole::User,
+            Some(2) => PromptRole::Assistant,
+            _ => PromptRole::System,
+        },
+        _ => PromptRole::System,
+    }
+}
+
+pub(crate) fn extract_card_regex_scripts(data: &Value) -> Vec<RegexScript> {
+    let Some(arr) = data
+        .get("extensions")
+        .and_then(|e| e.get("regex_scripts"))
+        .or_else(|| data.get("regex_scripts"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .filter_map(|(idx, item)| parse_regex_script_value(item, idx))
+        .collect()
+}
+
+pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<RegexScript> {
+    let find_regex = str_field(item, "findRegex");
+    let find_regex = if find_regex.is_empty() {
+        str_field(item, "find_regex")
+    } else {
+        find_regex
+    };
+    if find_regex.is_empty() {
+        return None;
+    }
+    let id = str_field(item, "id");
+    let id = if id.is_empty() {
+        format!("rx_{idx}")
+    } else {
+        id
+    };
+    let name = str_field(item, "scriptName");
+    let name = if name.is_empty() {
+        let alt = str_field(item, "name");
+        if alt.is_empty() {
+            format!("正则脚本 #{}", idx + 1)
+        } else {
+            alt
+        }
+    } else {
+        name
+    };
+    let enabled = item
+        .get("disabled")
+        .and_then(Value::as_bool)
+        .map(|d| !d)
+        .or_else(|| item.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(true);
+    let replace_string = item
+        .get("replaceString")
+        .or_else(|| item.get("replace_string"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut placement = Vec::new();
+    if let Some(arr) = item.get("placement").and_then(Value::as_array) {
+        for p in arr {
+            match p {
+                Value::Number(n) => match n.as_u64() {
+                    Some(1) => placement.push(RegexPlacement::UserInput),
+                    Some(2) => placement.push(RegexPlacement::AiOutput),
+                    Some(5) | Some(6) => placement.push(RegexPlacement::PromptOnly),
+                    _ => {}
+                },
+                Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                    "user_input" | "user" => placement.push(RegexPlacement::UserInput),
+                    "ai_output" | "ai" | "assistant" => placement.push(RegexPlacement::AiOutput),
+                    "prompt_only" | "prompt" => placement.push(RegexPlacement::PromptOnly),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    if placement.is_empty() {
+        placement.push(RegexPlacement::AiOutput);
+    }
+    let markdown_only = item
+        .get("markdownOnly")
+        .or_else(|| item.get("markdown_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let prompt_only = item
+        .get("promptOnly")
+        .or_else(|| item.get("prompt_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let run_on_edit = item
+        .get("runOnEdit")
+        .or_else(|| item.get("run_on_edit"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(RegexScript {
+        id,
+        name,
+        enabled,
+        find_regex,
+        replace_string,
+        placement,
+        markdown_only,
+        prompt_only,
+        run_on_edit,
+    })
 }
 
 fn string_list(val: Option<&Value>) -> Vec<String> {

@@ -3,6 +3,7 @@
 
 pub mod beat;
 pub mod character;
+pub mod codex;
 pub mod lorebook;
 pub mod memory_firewall;
 pub mod scene_cache;
@@ -12,6 +13,13 @@ pub use beat::{
 };
 pub use character::{
     CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope, VoiceBinding,
+};
+pub use codex::{
+    build_theater_turn_metrics, default_direct_narrative_preset, default_director_ndjson_preset,
+    InjectionPosition, LorebookHitTrace, LorebookPosition, OutputProtocolMode, PrefillMode,
+    PromptAssemblyTrace, PromptBlock, PromptRole, PromptTraceMessage, RegexPlacement, RegexScript,
+    RoleMergeStrategy, SamplingParams, TheaterPreset, TheaterTurnMetrics, Worldbook,
+    BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
 };
 pub use lorebook::{
     match_lorebook_entries, match_lorebook_entries_with_turns, LorebookBudget, LorebookMatch,

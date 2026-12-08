@@ -22,16 +22,16 @@ export default function StatusTab(props: StatusTabProps) {
   } = props;
 
   return (
-    <div className="flex flex-col gap-3.5 text-xs text-[#F5F0E8] bg-[#26202F]/85 border border-[#C4A265]/22 rounded-xl p-4">
-      <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
+    <div className="parchment-card flex flex-col gap-3.5 text-xs text-[#2F2722] rounded-xl p-4">
+      <div className="flex justify-between items-center bg-[#F4ECE0]/72 border border-[#C5A265]/32 px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">关系档位:</span>
-        <span className="font-bold text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">
+        <span className="font-bold text-[#7A5E38]">
           {levelDesc || "已有基本熟悉感的同行者"}
         </span>
       </div>
-      <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
+      <div className="flex justify-between items-center bg-[#F4ECE0]/72 border border-[#C5A265]/32 px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">当前情绪:</span>
-        <span className="font-bold text-purple-300 drop-shadow-[0_0_6px_rgba(196,168,245,0.4)]">{currentMood}</span>
+        <span className="font-bold text-[#38487E]">{currentMood}</span>
       </div>
 
       <div className="flex flex-col gap-2.5 border-t border-[var(--elaina-border-glass)] pt-3.5">
@@ -54,13 +54,13 @@ export default function StatusTab(props: StatusTabProps) {
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="flex flex-col items-end">
-                    <span className={`text-[10px] font-semibold tracking-wider ${service.online ? "text-[#B8DEC9]" : "text-[#EAB6BE]"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
+                    <span className={`text-[10px] font-semibold tracking-wider ${service.online ? "text-[#2E6248]" : "text-[#9A3342]"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
                     {service.model_status && service.model_status !== "unloaded" && (
                       <span className={`text-[9px] ${
-                        service.model_status === "ready" ? "text-[#B8DEC9]/80" :
-                        service.model_status === "failed" ? "text-[#EAB6BE]/80" :
-                        service.model_status === "loading" ? "text-[#F0D8A6]/80" :
-                        "text-[#9E94AA]"
+                        service.model_status === "ready" ? "text-[#2E6248]" :
+                        service.model_status === "failed" ? "text-[#9A3342]" :
+                        service.model_status === "loading" ? "text-[#7A5926]" :
+                        "text-[#7D6E5F]"
                       }`}>
                         {service.model_status === "ready" ? "模型就绪" :
                          service.model_status === "failed" ? "模型失败" :
@@ -102,10 +102,10 @@ export default function StatusTab(props: StatusTabProps) {
             <button
               key={m}
               onClick={() => onForceMood(m)}
-              className={`px-3 py-1 rounded-lg text-[10px] transition-all ${
+              className={`px-3 py-1 rounded-lg text-[10px] transition-all cursor-pointer ${
                 currentMood === m
-                  ? "bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] border border-[#DFC086]/46 text-[#FAF5EB] font-semibold"
-                  : "bg-[#18141F] hover:bg-[#C4A265]/14 border border-[#C4A265]/24 text-[#DDD5E4] font-medium"
+                  ? "bg-[#38487E] border border-[#2C3966] text-[#FBF7EE] font-semibold"
+                  : "bg-[#FDFBF6] hover:bg-[#EFE7D6] border border-[#C5A265]/42 text-[#463B32] font-medium"
               }`}
             >
               {m}

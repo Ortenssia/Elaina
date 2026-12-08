@@ -97,17 +97,27 @@ mod tests {
 
     #[tokio::test]
     async fn falls_back_to_keyword_matching_without_e5_worker() {
+        use crate::domain::stage::{LorebookPosition, PromptRole};
         let retriever = HybridLorebookRetriever::keyword_only();
         let entries = vec![LorebookEntry {
             id: "brooch".into(),
+            name: "星尘胸针".into(),
             keys: vec!["星尘胸针".into(), "brooch".into()],
             secondary_keys: Vec::new(),
             content: "魔女徽章象征正式魔女的身份。".into(),
             priority: 20,
+            order: 100,
+            position: LorebookPosition::AfterChar,
+            depth: 4,
+            role: PromptRole::System,
             enabled: true,
             constant: false,
             selective: false,
             use_regex: false,
+            recursive: true,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
             scan_depth: None,
             extensions: None,
         }];

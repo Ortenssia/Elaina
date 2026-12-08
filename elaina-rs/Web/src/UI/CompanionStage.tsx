@@ -438,6 +438,15 @@ export default function CompanionStage(props: CompanionStageProps) {
     menuAlign: BroochMenuAlign;
   } | null>(null);
   const broochRef = useRef<HTMLDivElement | null>(null);
+  const initialMascotSkinRef = useRef<string | null>(null);
+  if (currentSkinPath && initialMascotSkinRef.current === null) {
+    initialMascotSkinRef.current = currentSkinPath;
+  }
+  const effectiveMascotSkin = currentSkinPath || initialMascotSkinRef.current || "__initial__";
+  const mascotMountKey =
+    effectiveMascotSkin === (initialMascotSkinRef.current ?? "__initial__")
+      ? `initial:${skinRenderRevision}`
+      : `${effectiveMascotSkin}:${skinRenderRevision}`;
 
   useEffect(() => {
     if (!isControlsVisible || isLayoutEditable) {
@@ -994,7 +1003,7 @@ export default function CompanionStage(props: CompanionStageProps) {
               />
             )}
             <MascotCanvas
-              key={`${currentSkinPath}:${skinRenderRevision}`}
+              key={mascotMountKey}
               mouthSignal={mouthSignal}
               speechText={bubbleVisible && !model.hasActiveAudio ? bubbleText : ""}
               mood={mascotMood}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { TheaterCameraCue, TheaterWeatherKind } from "../../Service/theaterApi";
 
 interface BackdropStageProps {
@@ -6,6 +6,7 @@ interface BackdropStageProps {
   washGradient: string;
   camera?: TheaterCameraCue | null;
   weather?: TheaterWeatherKind;
+  theme?: "dark" | "parchment";
 }
 
 interface Particle {
@@ -36,11 +37,12 @@ function createParticle(width: number, height: number, weather: TheaterWeatherKi
   }
 }
 
-export default function BackdropStage({
+const BackdropStage = React.memo(function BackdropStage({
   src,
   washGradient,
   camera,
   weather = "none",
+  theme = "dark",
 }: BackdropStageProps) {
   const [displayedSrc, setDisplayedSrc] = useState<string | null>(src);
   const [fadingPrevSrc, setFadingPrevSrc] = useState<string | null>(null);
@@ -104,19 +106,22 @@ export default function BackdropStage({
     let tick = 0;
     let lastFrameTime = 0;
     const step = (frameTime: number) => {
-      if (document.hidden || frameTime - lastFrameTime < 32) {
+      if (document.hidden) {
+        lastFrameTime = frameTime;
         rafId = requestAnimationFrame(step);
         return;
       }
+      const rawDtMs = lastFrameTime > 0 ? frameTime - lastFrameTime : 16.67;
       lastFrameTime = frameTime;
-      tick += 0.045;
+      const dtScale = Math.min(2.5, Math.max(0.2, rawDtMs / 16.67));
+      tick += 0.022 * dtScale;
       const w = canvas.clientWidth || 1280;
       const h = canvas.clientHeight || 720;
       ctx.clearRect(0, 0, w, h);
 
       for (const p of particles) {
-        p.x += p.vx + (weather === "snow" || weather === "sakura" ? Math.sin(tick + p.phase) * 0.45 : 0);
-        p.y += p.vy;
+        p.x += (p.vx + (weather === "snow" || weather === "sakura" ? Math.sin(tick + p.phase) * 0.45 : 0)) * dtScale * 0.55;
+        p.y += p.vy * dtScale * 0.55;
         if (p.y > h + 20) {
           p.y = -12;
           p.x = Math.random() * w;
@@ -128,19 +133,28 @@ export default function BackdropStage({
         if (p.x < -20) p.x = w + 12;
 
         if (weather === "rain") {
-          ctx.strokeStyle = `rgba(196, 214, 240, ${p.alpha * 0.78})`;
+          ctx.strokeStyle =
+            theme === "parchment"
+              ? `rgba(82, 108, 152, ${p.alpha * 0.62})`
+              : `rgba(196, 214, 240, ${p.alpha * 0.78})`;
           ctx.lineWidth = 1.1;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
           ctx.lineTo(p.x + p.vx * 1.4, p.y + p.size);
           ctx.stroke();
         } else if (weather === "snow") {
-          ctx.fillStyle = `rgba(245, 240, 232, ${p.alpha})`;
+          ctx.fillStyle =
+            theme === "parchment"
+              ? `rgba(255, 253, 248, ${Math.min(0.92, p.alpha + 0.18)})`
+              : `rgba(245, 240, 232, ${p.alpha})`;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
           ctx.fill();
         } else if (weather === "embers") {
-          ctx.fillStyle = `rgba(223, 168, 86, ${p.alpha})`;
+          ctx.fillStyle =
+            theme === "parchment"
+              ? `rgba(186, 128, 56, ${p.alpha * 0.78})`
+              : `rgba(223, 168, 86, ${p.alpha})`;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size * 0.92, 0, Math.PI * 2);
           ctx.fill();
@@ -148,13 +162,19 @@ export default function BackdropStage({
           ctx.save();
           ctx.translate(p.x, p.y);
           ctx.rotate(tick * 1.5 + p.phase);
-          ctx.fillStyle = `rgba(235, 200, 226, ${p.alpha * 0.85})`;
+          ctx.fillStyle =
+            theme === "parchment"
+              ? `rgba(188, 118, 144, ${p.alpha * 0.65})`
+              : `rgba(235, 200, 226, ${p.alpha * 0.85})`;
           ctx.beginPath();
           ctx.ellipse(0, 0, p.size, p.size * 0.52, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         } else {
-          ctx.fillStyle = `rgba(223, 192, 134, ${p.alpha * 0.85})`;
+          ctx.fillStyle =
+            theme === "parchment"
+              ? `rgba(176, 138, 72, ${p.alpha * 0.72})`
+              : `rgba(223, 192, 134, ${p.alpha * 0.85})`;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
           ctx.fill();
@@ -168,7 +188,7 @@ export default function BackdropStage({
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
     };
-  }, [weather]);
+  }, [weather, theme]);
 
   const bgParallax =
     camera === "close_up"
@@ -204,7 +224,9 @@ export default function BackdropStage({
           className="absolute inset-0"
           style={{
             background:
-              "radial-gradient(ellipse at 50% 44%, rgba(223, 192, 134, 0.10) 0%, rgba(142, 82, 107, 0.08) 38%, rgba(14, 11, 18, 0.52) 100%)",
+              theme === "parchment"
+                ? "radial-gradient(ellipse at 50% 42%, rgba(255, 253, 248, 0.72) 0%, rgba(235, 221, 196, 0.36) 56%, rgba(198, 174, 136, 0.28) 100%)"
+                : "radial-gradient(ellipse at 50% 44%, rgba(223, 192, 134, 0.10) 0%, rgba(142, 82, 107, 0.08) 38%, rgba(14, 11, 18, 0.52) 100%)",
           }}
         />
       )}
@@ -212,7 +234,11 @@ export default function BackdropStage({
         className="absolute inset-0"
         style={{
           background:
-            "linear-gradient(180deg, rgba(18,14,22,0.74) 0%, rgba(22,18,28,0.10) 34%, rgba(20,16,26,0.22) 60%, rgba(16,13,20,0.94) 100%)",
+            theme === "parchment"
+              ? displayedSrc
+                ? "linear-gradient(180deg, rgba(247,241,229,0.22) 0%, rgba(247,241,229,0.0) 24%, rgba(247,241,229,0.06) 72%, rgba(245,237,222,0.84) 100%)"
+                : "linear-gradient(180deg, rgba(249,244,232,0.16) 0%, transparent 32%, transparent 76%, rgba(242,233,216,0.78) 100%)"
+              : "linear-gradient(180deg, rgba(18,14,22,0.74) 0%, rgba(22,18,28,0.10) 34%, rgba(20,16,26,0.22) 60%, rgba(16,13,20,0.94) 100%)",
         }}
       />
       {weather !== "none" && (
@@ -223,4 +249,6 @@ export default function BackdropStage({
       )}
     </div>
   );
-}
+});
+
+export default BackdropStage;

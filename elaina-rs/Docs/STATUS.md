@@ -43,6 +43,8 @@ This table is the authoritative list. A plan not listed here is historical.
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
 | [BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md](./programs/BROWSING_SEARCH_WEATHER_INTEGRATION_PLAN.md) | Config-backed search and weather routing for Lumos; Workbench chat searches through its assistants' DeepSeek route or MCP servers. |
+| [GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md](./programs/GRIMOIRE_SETTINGS_AND_SPLASH_REDESIGN_PLAN.md) | Sunlit cotton-rag parchment Grimoire redesign for `LoadingScreen` (`魔法扉页`) and `SettingsPanel` (`星相仪`) with canonical Elaina lineart and props. |
+| [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS variable macros, regex scripts, and dual-surface Grimoire Codex UI (`藏书阁` + `星相仪`). |
 | [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
 
 ## Now And Next

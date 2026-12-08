@@ -2,6 +2,7 @@ import React, { useEffect, useCallback, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import CompanionStage from "./UI/CompanionStage";
+import { invalidateMascotPrewarmCache, prewarmMascotStage } from "./components/MascotCanvas";
 import LoadingScreen from "./UI/LoadingScreen";
 import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
 import { isDismissKey } from "./Service/companionKeys";
@@ -297,6 +298,12 @@ function MainWindow() {
   // Archived journey pages outlive the startup window until they are read.
   const journeyInbox = useJourneyInbox(!loadingVisible);
 
+  // Prewarm Live2D layout & native D3D11 stage behind LoadingScreen as soon as backend is ready
+  useEffect(() => {
+    if (statusText !== "ready") return;
+    void prewarmMascotStage();
+  }, [statusText]);
+
   const windowShell = useWindowShell({
     startupVisible: loadingVisible,
     alwaysOnTop: runtimeConfig?.companion.always_on_top ?? true,
@@ -484,16 +491,19 @@ function MainWindow() {
     voiceEnabled,
     onSkinChanged: (path, _isPreview) => {
       // Update runtime snapshot so MascotCanvas remounts with the current effective skin
+      invalidateMascotPrewarmCache();
       setCurrentSkinPath(path);
       // Preview events (from Settings selection) update the canvas immediately.
       // Commit events (from Settings Save or agent direct commit) also update here.
     },
     onSkinCacheRefreshed: (path) => {
       if (path === runtime.snapshot.currentSkinPath) {
+        invalidateMascotPrewarmCache();
         setSkinRenderRevision((revision) => revision + 1);
       }
     },
     onCharacterChanged: async (_id) => {
+      invalidateMascotPrewarmCache();
       setSkinRenderRevision((revision) => revision + 1);
       // Reload skins for the new character without full page reload
       try {

@@ -23,17 +23,17 @@ export function SettingsNumberField({ label, value, onChange, hint, unit, min = 
       <label htmlFor={id} className="mb-1.5 block text-xs font-semibold text-[var(--elaina-text-main)]">
         {label}{unit && <span className="ml-2 text-[10px] font-normal text-[var(--elaina-text-muted)]">{unit}</span>}
       </label>
-      <div className={`settings-number flex overflow-hidden rounded-lg border bg-[var(--elaina-bg-deep)]/60 focus-within:ring-1 focus-within:ring-[var(--elaina-gold)]/50 ${valid ? "border-[var(--elaina-border-glass)]" : "border-rose-400/70"}`}>
+      <div className={`settings-number flex overflow-hidden rounded-lg border bg-[#FDFBF6] focus-within:ring-1 focus-within:ring-[#38487E]/32 ${valid ? "border-[#C5A265]/46" : "border-[#A13E4C]/70"}`}>
         <input id={id} type="number" value={Number.isFinite(value) ? value : ""} min={min} max={max} step={step}
           aria-invalid={!valid} aria-describedby={hint ? `${id}-hint` : undefined}
           onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
-          className="min-w-0 w-full bg-transparent px-3 py-2.5 text-xs tabular-nums text-[var(--elaina-text-main)] outline-none" />
-        <div className="flex shrink-0 border-l border-[var(--elaina-border-glass)]">
+          className="min-w-0 w-full bg-transparent px-3 py-2.5 text-xs tabular-nums text-[#2F2722] outline-none" />
+        <div className="flex shrink-0 border-l border-[#C5A265]/36">
           {([-1, 1] as const).map((direction) => (
             <button key={direction} type="button" aria-label={`${direction < 0 ? "减少" : "增加"}${label}`}
               disabled={Number.isFinite(value) && (direction < 0 ? value <= min : value >= max)}
               onClick={() => changeBy(direction)}
-              className="w-8 text-base text-[var(--elaina-gold)] transition-colors hover:bg-[var(--elaina-gold)]/10 focus-visible:outline focus-visible:outline-[var(--elaina-gold)] disabled:cursor-not-allowed disabled:opacity-25">
+              className="w-8 text-base text-[#7A5E38] transition-colors hover:bg-[#EFE7D6] hover:text-[#2F2722] focus-visible:outline focus-visible:outline-[#38487E] disabled:cursor-not-allowed disabled:opacity-25 cursor-pointer">
               {direction < 0 ? "−" : "+"}
             </button>
           ))}

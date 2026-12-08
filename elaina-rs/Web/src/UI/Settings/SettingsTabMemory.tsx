@@ -17,7 +17,7 @@ interface SettingsTabMemoryProps {
 }
 
 const INPUT_CLASS =
-  "w-full px-3 py-2 rounded-lg bg-[#18141F] border border-[#C4A265]/26 text-[#F5F0E8] text-xs focus:outline-none focus:border-[#DFC086]/60 focus:ring-1 focus:ring-[#DFC086]/32";
+  "w-full px-3 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-[#2F2722] placeholder:text-[#9A8B7C] text-xs focus:outline-none focus:border-[#38487E]/62 focus:ring-1 focus:ring-[#38487E]/28";
 
 export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
   memoryCounts,
@@ -59,7 +59,7 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
 
       {/* World book / lore section */}
       <div className="bg-[var(--elaina-bg-deep)]/25 border border-[var(--elaina-border-glass)] rounded-xl p-3.5 text-[var(--elaina-text-main)] flex flex-col gap-2.5">
-        <div style={{ fontFamily: "var(--font-display)" }} className="font-semibold text-[13px] tracking-[0.06em] text-[#E6C98F] px-0.5">
+        <div style={{ fontFamily: "var(--font-display)" }} className="font-semibold text-[13.5px] tracking-[0.06em] text-[#7A5E38] px-0.5">
           世界书设定书写
         </div>
         <input
@@ -150,7 +150,7 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
         <button
           type="button"
           onClick={onSaveLore}
-          className="w-full py-2 text-xs font-semibold text-[#FAF5EB] bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] hover:brightness-112 border border-[#DFC086]/46 rounded-lg active:scale-[0.98] transition-all cursor-pointer"
+          className="w-full py-2 text-xs font-semibold text-[#FBF7EE] bg-[#38487E] hover:bg-[#2F3D6E] border border-[#2C3966] rounded-lg active:scale-[0.98] transition-all cursor-pointer"
         >
           保存世界书条目
         </button>
@@ -177,7 +177,7 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
                 </div>
                 <button
                   onClick={() => onDeleteLore(entry.key)}
-                  className="text-[10px] px-2 py-1 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 hover:bg-rose-900/50 transition-all font-semibold"
+                  className="text-[10px] px-2 py-1 rounded-lg bg-[#A13E4C]/08 border border-[#A13E4C]/35 text-[#9A3342] hover:bg-[#A13E4C]/16 transition-all font-semibold cursor-pointer"
                 >
                   删除
                 </button>
@@ -241,7 +241,7 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
       <button
         type="button"
         onClick={onClearMemory}
-        className="w-full py-2 text-xs font-semibold rounded-xl border border-[#C87A86]/36 bg-[#9E3B49]/14 text-[#EAB6BE] hover:bg-[#9E3B49]/26 active:scale-[0.98] transition-all cursor-pointer"
+        className="w-full py-2 text-xs font-semibold rounded-xl border border-[#A13E4C]/38 bg-[#A13E4C]/08 text-[#9A3342] hover:bg-[#A13E4C]/16 active:scale-[0.98] transition-all cursor-pointer"
       >
         清除所选记忆
       </button>

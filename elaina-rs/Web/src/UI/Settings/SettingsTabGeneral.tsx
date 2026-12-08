@@ -2,6 +2,7 @@ import { isComposingKey, isDismissKey } from "../../Service/companionKeys";
 import { Select } from "../ui/select";
 import React from "react";
 import { ProviderApiField } from "./ProviderApiField";
+import { WitchGlyph, type WitchGlyphKind } from "./SettingsIcons";
 import { providerApiInfo } from "../../Service/settings/providerApiTypes";
 import { budgetErrors } from "../../Service/settings/budgetSettings";
 import { SettingsBudgetPanel } from "./SettingsBudgetPanel";
@@ -75,7 +76,7 @@ const routeGroups: {
     id: "lumos",
     title: "Lumos 模型分工",
     subtitle: "按职能分配模型；未指定的职能自动跟随主推理核心。",
-    accentBar: "border-l-[#DFC086]/75",
+    accentBar: "border-l-[#38487E]",
     routes: [
       ["reason_primary", "Lumos 对话 · 主推理核心", "以伊蕾娜的身份回应日常交谈、主动问候，并结合工具结果回答。"],
       ["agent_primary", "行动", "判断是否需要工具并规划调用。指定后先由此模型规划，再由对话模型开口，每轮多一次请求。"],
@@ -88,7 +89,7 @@ const routeGroups: {
     id: "perception",
     title: "感知模型",
     subtitle: "把屏幕、相机与语音转成可理解的上下文。",
-    accentBar: "border-l-[#7CC2F0]/65",
+    accentBar: "border-l-[#4F6FA8]",
     routes: [
       ["vision_primary", "视觉观测", "桌面、相机和图片理解使用的多模态模型。"],
       ["asr_primary", "语音听写", "把你的声音转写成可进入对话的文本。"],
@@ -98,17 +99,29 @@ const routeGroups: {
     id: "image",
     title: "绘图模型",
     subtitle: "在对话中请伊蕾娜作画，作品会保存到旅途世界。",
-    accentBar: "border-l-[#B47A96]/70",
+    accentBar: "border-l-[#9B5A76]",
     routes: [["image_primary", "图片生成", "选择支持通用图片生成接口的模型，也可以不启用。"]],
   },
   {
     id: "voice",
     title: "语音合成",
     subtitle: "决定 Elaina 用哪一种声音回应你。",
-    accentBar: "border-l-[#C4A265]/75",
+    accentBar: "border-l-[#B08A4E]",
     routes: [["tts_primary", "语音合成", "把日语或双语文本炼成角色语音。"]],
   },
 ];
+
+const ROUTE_GLYPHS: Partial<Record<RouteKey, WitchGlyphKind>> = {
+  reason_primary: "brooch",
+  agent_primary: "broom",
+  memory_primary: "book",
+  narrative_primary: "quill",
+  reason_backup: "shield",
+  vision_primary: "eye",
+  asr_primary: "mic",
+  image_primary: "hat",
+  tts_primary: "bell",
+};
 
 /** Latency and cost are attributes of a role, shown next to it. */
 const ROLE_TRAITS: Partial<Record<RouteKey, { label: string; live: boolean; hint: string }>> = {
@@ -119,7 +132,7 @@ const ROLE_TRAITS: Partial<Record<RouteKey, { label: string; live: boolean; hint
 };
 
 const modelInputClass =
-  "min-w-0 w-full px-3 py-2 rounded-lg bg-[#18141F] border border-[#C4A265]/26 text-[#F5F0E8] text-xs focus:outline-none focus:border-[#DFC086]/60 focus:ring-1 focus:ring-[#DFC086]/32";
+  "min-w-0 w-full px-3 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-[#2F2722] placeholder:text-[#9A8B7C] text-xs focus:outline-none focus:border-[#38487E]/62 focus:ring-1 focus:ring-[#38487E]/28";
 
 const routeStatusLabel = (route?: ModelRoute) => {
   if (!route?.provider || !route?.model) return "未配置";
@@ -127,8 +140,8 @@ const routeStatusLabel = (route?: ModelRoute) => {
 };
 
 const routeStatusClass = (route?: ModelRoute) => {
-  if (!route?.provider || !route?.model) return "border-[#C87A86]/35 bg-[#9E3B49]/14 text-[#EAB6BE]";
-  return "border-[#8FBFA6]/32 bg-[#8FBFA6]/10 text-[#B8DEC9]";
+  if (!route?.provider || !route?.model) return "border-[#A13E4C]/38 bg-[#A13E4C]/10 text-[#8E2F3D]";
+  return "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]";
 };
 
 // ── Model catalog presentation helpers ──────────────────────────────
@@ -141,10 +154,10 @@ const CATALOG_STATUS_LABEL: Record<ModelCatalogStatus, string> = {
 };
 
 const catalogStatusClass = (status: ModelCatalogStatus) => {
-  if (status === "ok") return "border-[#8FBFA6]/32 bg-[#8FBFA6]/10 text-[#B8DEC9]";
-  if (status === "stale") return "border-[#DFC086]/36 bg-[#DFC086]/12 text-[#F0D8A6]";
-  if (status === "error") return "border-[#C87A86]/35 bg-[#9E3B49]/14 text-[#EAB6BE]";
-  return "border-[#C4A265]/22 bg-[#2B2436] text-[#B4ABC0]";
+  if (status === "ok") return "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]";
+  if (status === "stale") return "border-[#B08A4E]/44 bg-[#C5A265]/14 text-[#7A5926]";
+  if (status === "error") return "border-[#A13E4C]/38 bg-[#A13E4C]/10 text-[#8E2F3D]";
+  return "border-[#C5A265]/34 bg-[#EFE7D6] text-[#6F6256]";
 };
 
 const formatSyncTime = (iso?: string | null) => {
@@ -197,7 +210,7 @@ const ProviderNameInput: React.FC<ProviderNameInputProps> = ({ name, onRename })
       onChange={(e) => setVal(e.target.value)}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
-      className="min-w-0 font-semibold text-[#F6F1E7] text-sm px-2.5 py-1 rounded-lg bg-[#18141F] border border-[#C4A265]/26 focus:outline-none focus:border-[#DFC086]/60 focus:ring-1 focus:ring-[#DFC086]/32"
+      className="min-w-0 font-semibold text-[#2B231E] text-sm px-2.5 py-1 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 focus:outline-none focus:border-[#38487E]/62 focus:ring-1 focus:ring-[#38487E]/28"
     />
   );
 };
@@ -206,12 +219,12 @@ const ManualModelEntry: React.FC<{ provider: string; onCommit: (provider: string
   const [model, setModel] = React.useState("");
   return (
     <details className="mt-2.5 text-xs">
-      <summary className="cursor-pointer select-none text-[#C4A265] hover:text-[#DFC086] transition-colors">手动添加模型</summary>
+      <summary className="cursor-pointer select-none text-[#7A5E38] hover:text-[#38487E] transition-colors font-medium">手动添加模型</summary>
       <div className="mt-2 flex gap-2">
         <input aria-label={`${provider} 手动模型 ID`} value={model} onChange={(event) => setModel(event.target.value)}
           className={modelInputClass} placeholder="输入接口支持的模型 ID" />
         <button type="button" disabled={!model.trim()} onClick={() => onCommit(provider, model.trim())}
-          className="shrink-0 rounded-lg border border-[#C4A265]/40 bg-[#C4A265]/12 px-3 text-[#E8CFA0] hover:bg-[#C4A265]/22 disabled:opacity-40 cursor-pointer">添加到列表</button>
+          className="shrink-0 rounded-lg border border-[#C5A265]/50 bg-[#EFE7D6] px-3 text-[#3C312A] font-medium hover:bg-[#E6DAC4] disabled:opacity-40 cursor-pointer">添加到列表</button>
       </div>
     </details>
   );
@@ -225,7 +238,7 @@ const ProviderModelList: React.FC<{ models: ModelCatalogProvider["models"] }> = 
     : models;
   return (
     <details className="mt-2 text-xs">
-      <summary className="cursor-pointer select-none text-[#DFC086] hover:text-[#F2DFB6] transition-colors">
+      <summary className="cursor-pointer select-none text-[#38487E] hover:text-[#26335E] transition-colors font-medium">
         查看 {models.length} 个模型
       </summary>
       <div className="mt-2.5 flex flex-col gap-2">
@@ -242,13 +255,13 @@ const ProviderModelList: React.FC<{ models: ModelCatalogProvider["models"] }> = 
           {filtered.map((model) => (
             <span
               key={model.id}
-              className="rounded-md border border-[#C4A265]/16 bg-[#18141F] px-2 py-0.5 text-[11px] text-[#D8D0E2] break-all"
+              className="rounded-md border border-[#C5A265]/34 bg-[#F5EFE2] px-2 py-0.5 text-[11px] text-[#3C312A] break-all"
             >
               {model.id}{model.source === "manual" ? " · 手动" : ""}
             </span>
           ))}
           {filtered.length === 0 && (
-            <span className="text-[11px] text-[#9E94AA]">没有匹配的模型 ID</span>
+            <span className="text-[11px] text-[#8A7B6D]">没有匹配的模型 ID</span>
           )}
         </div>
       </div>
@@ -336,9 +349,9 @@ const RouteCard: React.FC<RouteCardProps> = ({
   const statusBadge = (
     <span className={`flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
       routeKey === "tts_primary" && isActiveTtsRoute
-        ? "border-[#8FBFA6]/32 bg-[#8FBFA6]/10 text-[#B8DEC9]"
+        ? "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]"
         : optional && !isModelRouteEnabled(route)
-        ? "border-[#C4A265]/20 bg-[#2C2536] text-[#B0A7BA]"
+        ? "border-[#C5A265]/32 bg-[#EFE7D6] text-[#6F6256]"
         : routeStatusClass(route)
     }`}>
       {routeKey === "tts_primary" ? (isActiveTtsRoute ? "当前路由" : "待应用") : (optional && !isModelRouteEnabled(route) ? (followsChat ? "跟随主模型" : "未启用") : routeStatusLabel(route))}
@@ -346,36 +359,54 @@ const RouteCard: React.FC<RouteCardProps> = ({
   );
 
   const cardShellClass = isPrimaryHero
-    ? "rounded-xl border border-[#DFC086]/38 border-l-[3px] border-l-[#DFC086] bg-[#292234] p-4 shadow-[inset_0_1px_0_rgba(223,192,134,0.12)]"
+    ? "rounded-xl border border-[#C5A265]/58 border-l-[3px] border-l-[#38487E] bg-[#FDFBF6] p-4 shadow-[0_2px_10px_rgba(72,54,34,0.06)]"
     : routeKey === "tts_primary"
-    ? "rounded-xl border border-[#C4A265]/26 border-l-[3px] border-l-[#C4A265] bg-[#251F2E] p-3.5"
-    : "rounded-xl border border-[#C4A265]/18 bg-[#231D2C]/90 p-3.5 hover:border-[#C4A265]/32 transition-colors";
+    ? "rounded-xl border border-[#C5A265]/42 border-l-[3px] border-l-[#B08A4E] bg-[#FBF7EE] p-3.5"
+    : "rounded-xl border border-[#C5A265]/32 bg-[#FBF7EE]/92 p-3.5 hover:border-[#B08A4E]/58 transition-colors";
+
+  const glyphKind = ROUTE_GLYPHS[routeKey] ?? "wand";
 
   return (
     <article className={cardShellClass}>
       <div className="mb-2.5 flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {isPrimaryHero && (
-              <span className="rounded-md bg-[#C4A265]/18 border border-[#DFC086]/40 px-1.5 py-px text-[9.5px] font-semibold tracking-wider text-[#F0D8A6]">
-                核心主脑
-              </span>
-            )}
-            <span className={isPrimaryHero ? "text-[14px] font-semibold text-[#FAF5EB]" : "text-[13px] font-semibold text-[#F4EFE6]"}>{label}</span>
-            {roleTrait && (
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span
+            className={`mt-0.5 grid shrink-0 place-items-center rounded-full border ${
+              isPrimaryHero
+                ? "h-8 w-8 border-[#38487E] bg-[#38487E] text-[#FBF7EE]"
+                : "h-7 w-7 border-[#C5A265]/46 bg-[#F4ECE0] text-[#7A5E38]"
+            }`}
+          >
+            <WitchGlyph kind={glyphKind} className={isPrimaryHero ? "h-4 w-4" : "h-3.5 w-3.5"} accent={isPrimaryHero ? "#DFC086" : "#38487E"} />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isPrimaryHero && (
+                <span className="rounded-md bg-[#38487E]/10 border border-[#38487E]/30 px-1.5 py-px text-[9.5px] font-semibold tracking-wider text-[#2C3A6B]">
+                  核心主脑
+                </span>
+              )}
               <span
-                className={`rounded-full border px-2 py-px text-[9.5px] font-medium ${
-                  roleTrait.live
-                    ? "border-[#DFC086]/30 bg-[#DFC086]/10 text-[#E8CFA0]"
-                    : "border-[#7CC2F0]/26 bg-[#464A87]/22 text-[#B8D7F0]"
-                }`}
-                title={roleTrait.hint}
+                style={{ fontFamily: "var(--font-display)" }}
+                className={isPrimaryHero ? "text-[15px] font-semibold text-[#26201B]" : "text-[13.5px] font-semibold text-[#2F2722]"}
               >
-                {roleTrait.label}
+                {label}
               </span>
-            )}
+              {roleTrait && (
+                <span
+                  className={`rounded-full border px-2 py-px text-[9.5px] font-medium ${
+                    roleTrait.live
+                      ? "border-[#B08A4E]/40 bg-[#C5A265]/12 text-[#7A5926]"
+                      : "border-[#38487E]/26 bg-[#38487E]/08 text-[#38487E]"
+                  }`}
+                  title={roleTrait.hint}
+                >
+                  {roleTrait.label}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px] leading-relaxed text-[#6F6256]">{description}</div>
           </div>
-          <div className="mt-0.5 text-[11px] leading-relaxed text-[#A89EB3]">{description}</div>
         </div>
         <div className="flex flex-shrink-0 items-center gap-1.5">
           {routeKey !== "tts_primary" && (
@@ -384,7 +415,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
               onClick={onSync}
               disabled={syncing}
               title="刷新所有提供商的模型选项"
-              className="rounded-full border border-[#C4A265]/34 bg-[#C4A265]/10 px-2.5 py-0.5 text-[10px] font-medium text-[#DFC086] transition-colors hover:bg-[#C4A265]/20 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              className="rounded-full border border-[#C5A265]/48 bg-[#F4ECE0] px-2.5 py-0.5 text-[10px] font-medium text-[#5C4932] transition-colors hover:bg-[#EAE0CE] hover:text-[#26201B] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
               {syncing ? "刷新中" : "刷新模型"}
             </button>
@@ -396,7 +427,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
         {modelSelect}
         {routeKey === "tts_primary" && (
           <label className="col-span-full min-w-0 mt-1 block">
-            <span className="mb-1 block text-[10.5px] font-medium tracking-[0.06em] text-[#DFC086]/88">
+            <span className="mb-1 block text-[10.5px] font-semibold tracking-[0.06em] text-[#7A5E38]">
               语音语言
             </span>
             <Select
@@ -415,7 +446,7 @@ const RouteCard: React.FC<RouteCardProps> = ({
               type="button"
               onClick={() => onActivateTtsProvider(route.provider, route.model || "default", voiceLanguage || "ja")}
               disabled={ttsBusy || !route.provider}
-              className="px-4 py-1.5 rounded-lg border text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-55 bg-[#C4A265]/16 text-[#F0D8A6] border-[#C4A265]/42 hover:bg-[#C4A265]/26 cursor-pointer"
+              className="px-4 py-1.5 rounded-lg border text-xs font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-55 bg-[#38487E] text-[#FBF7EE] border-[#2C3966] hover:bg-[#2E3C6B] cursor-pointer"
             >
               {ttsBusy ? "保存中…" : (isActiveTtsRoute ? "已应用" : "应用语音路由")}
             </button>
@@ -503,10 +534,10 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
   };
 
   const providerHealthBorder = (status: ModelCatalogStatus) => {
-    if (status === "ok") return "border-l-[#8FBFA6]/75";
-    if (status === "stale") return "border-l-[#DFC086]/75";
-    if (status === "error") return "border-l-[#C87A86]/75";
-    return "border-l-[#C4A265]/30";
+    if (status === "ok") return "border-l-[#4A8064]";
+    if (status === "stale") return "border-l-[#B08A4E]";
+    if (status === "error") return "border-l-[#A13E4C]";
+    return "border-l-[#C5A265]/65";
   };
 
   if (settingsTab !== "models" && settingsTab !== "preferences") {
@@ -517,8 +548,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
     <>
       {settingsTab === "models" && (
         <div className="flex flex-col gap-4 text-xs mb-4">
-          {/* ── Clean 2-tab segmented bar: zero 2500px vertical marathon ── */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C4A265]/22 bg-[#26202F]/90 p-2">
+          {/* ── Clean 2-tab segmented bar ── */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C5A265]/38 bg-[#F3ECE0]/92 p-1.5">
             <div className="grid grid-cols-2 gap-1.5 flex-1 min-w-[240px]" role="tablist" aria-label="魔力回路分区">
               <button
                 type="button"
@@ -527,8 +558,8 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 onClick={() => setModelsView("routes")}
                 className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer ${
                   modelsView === "routes"
-                    ? "border-[#DFC086]/50 bg-[#322A3F] text-[#F4DFB4] shadow-[inset_0_1px_0_rgba(223,192,134,0.16)]"
-                    : "border-transparent bg-transparent text-[#B4ABC0] hover:bg-[#2C2537] hover:text-[#F4EFE6]"
+                    ? "border-[#C5A265]/58 bg-[#FDFBF6] text-[#2B3766] shadow-[0_1px_4px_rgba(72,54,34,0.08)]"
+                    : "border-transparent bg-transparent text-[#6F6256] hover:bg-[#F9F4E8]/70 hover:text-[#2F2722]"
                 }`}
               >
                 模型用途与路由
@@ -540,15 +571,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 onClick={() => setModelsView("providers")}
                 className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer ${
                   modelsView === "providers"
-                    ? "border-[#DFC086]/50 bg-[#322A3F] text-[#F4DFB4] shadow-[inset_0_1px_0_rgba(223,192,134,0.16)]"
-                    : "border-transparent bg-transparent text-[#B4ABC0] hover:bg-[#2C2537] hover:text-[#F4EFE6]"
+                    ? "border-[#C5A265]/58 bg-[#FDFBF6] text-[#2B3766] shadow-[0_1px_4px_rgba(72,54,34,0.08)]"
+                    : "border-transparent bg-transparent text-[#6F6256] hover:bg-[#F9F4E8]/70 hover:text-[#2F2722]"
                 }`}
               >
                 接口与密钥 ({configuredProviderNames.length})
               </button>
             </div>
             <div className="flex items-center gap-2 pr-1">
-              <span className="hidden sm:inline text-[11px] text-[#A49AB0]">
+              <span className="hidden sm:inline text-[11px] text-[#7D6E5F]">
                 {catalogLoading
                   ? "正在读取目录…"
                   : `${syncedProviderCount}/${configuredProviderNames.length} 已同步 · ${catalogModelCount} 个模型`}
@@ -558,7 +589,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 onClick={onSyncAllProviders}
                 disabled={syncingAll || Object.values(syncingState).some(Boolean) || configuredProviderNames.length === 0}
                 title="按当前填写的连接配置刷新全部模型列表"
-                className="rounded-lg border border-[#C4A265]/36 bg-[#C4A265]/12 px-3 py-1.5 text-[11px] font-semibold text-[#E8CFA0] transition-colors hover:bg-[#C4A265]/22 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                className="rounded-lg border border-[#C5A265]/52 bg-[#FDFBF6] px-3 py-1.5 text-[11px] font-semibold text-[#38487E] transition-colors hover:bg-[#EFE7D6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
               >
                 {syncingAll ? "刷新中…" : "刷新全部模型"}
               </button>
@@ -606,16 +637,16 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     <section
                       id={`models-group-${group.id}`}
                       key={group.title}
-                      className={`overflow-hidden rounded-xl border border-[#C4A265]/22 border-l-[3px] ${group.accentBar} bg-[#251F2E]/85`}
+                      className={`overflow-hidden rounded-xl border border-[#C5A265]/36 border-l-[3px] ${group.accentBar} bg-[#FBF7EE]/88 shadow-[0_2px_8px_rgba(72,54,34,0.04)]`}
                     >
-                      <div className="border-b border-[#C4A265]/14 bg-[#2A2334]/65 px-4 py-2.5 flex items-baseline justify-between gap-3 flex-wrap">
+                      <div className="border-b border-[#C5A265]/24 bg-[#F4ECE0]/72 px-4 py-2.5 flex items-baseline justify-between gap-3 flex-wrap">
                         <h4
                           style={{ fontFamily: "var(--font-display)" }}
-                          className="m-0 text-[14px] font-semibold tracking-[0.06em] text-[#F2DFB6]"
+                          className="m-0 text-[14.5px] font-semibold tracking-[0.06em] text-[#2F2722]"
                         >
                           {group.title}
                         </h4>
-                        <span className="text-[11px] text-[#A49AB0]">{group.subtitle}</span>
+                        <span className="text-[11px] text-[#7D6E5F]">{group.subtitle}</span>
                       </div>
 
                       <div className="flex flex-col gap-3 p-3.5">
@@ -623,9 +654,9 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                           <>
                             {primaryLumos.map(renderRouteCard)}
                             <div className="flex items-center gap-2 pt-0.5">
-                              <span className="text-[10.5px] font-medium tracking-[0.06em] text-[#C4A265]">可选职能分流</span>
-                              <span className="h-px flex-1 bg-[#C4A265]/16" />
-                              <span className="text-[10.5px] text-[#9E94AA]">未指定时自动跟随主推理核心</span>
+                              <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[#8E6F42]">可选职能分流</span>
+                              <span className="h-px flex-1 bg-[#C5A265]/30" />
+                              <span className="text-[10.5px] text-[#8A7B6D]">未指定时自动跟随主推理核心</span>
                             </div>
                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
                               {secondaryLumos.map(renderRouteCard)}
@@ -644,7 +675,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 })}
               </>
             ) : (
-              <div className="rounded-xl border border-[#C4A265]/20 bg-[#251F2E]/60 px-4 py-8 text-center text-[#A49AB0] text-xs">
+              <div className="rounded-xl border border-[#C5A265]/34 bg-[#FBF7EE]/70 px-4 py-8 text-center text-[#7D6E5F] text-xs">
                 还没有载入运行时配置。
               </div>
             )}
@@ -652,15 +683,15 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 
           {/* ── Tab 2: API Providers & Keys ── */}
           <div id="models-section-providers" role="tabpanel" className={modelsView === "providers" ? "flex flex-col gap-3.5 text-sm" : "hidden"}>
-            <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[#C4A265]/24 bg-[#26202F]/90 px-4 py-3">
+            <div className="flex flex-wrap justify-between items-center gap-2 rounded-xl border border-[#C5A265]/38 bg-[#FBF7EE]/92 px-4 py-3">
               <div>
                 <h3
                   style={{ fontFamily: "var(--font-display)" }}
-                  className="m-0 text-[15px] font-semibold tracking-[0.06em] text-[#F2DFB6]"
+                  className="m-0 text-[15px] font-semibold tracking-[0.06em] text-[#2F2722]"
                 >
                   连接与模型列表
                 </h3>
-                <div className="mt-0.5 text-[11px] text-[#A49AB0]">
+                <div className="mt-0.5 text-[11px] text-[#7D6E5F]">
                   修改后自动保存；最近同步：{formatSyncTime(latestSync)}
                 </div>
               </div>
@@ -668,7 +699,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 type="button"
                 onClick={onAddProvider}
                 disabled={!runtimeConfig}
-                className="px-3.5 py-1.5 text-xs font-semibold text-[#FAF5EB] bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] hover:brightness-112 border border-[#DFC086]/46 disabled:opacity-40 rounded-lg transition-all cursor-pointer"
+                className="px-3.5 py-1.5 text-xs font-semibold text-[#FBF7EE] bg-[#38487E] hover:bg-[#2F3D6E] border border-[#2C3966] disabled:opacity-40 rounded-lg transition-all cursor-pointer"
               >
                 + 添加提供商
               </button>
@@ -681,19 +712,19 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 return (
                 <div
                   key={name}
-                  className={`rounded-xl border border-[#C4A265]/22 border-l-[3px] ${providerHealthBorder(status)} bg-[#251F2E]/90 p-4`}
+                  className={`rounded-xl border border-[#C5A265]/38 border-l-[3px] ${providerHealthBorder(status)} bg-[#FBF7EE]/94 p-4 shadow-[0_2px_8px_rgba(72,54,34,0.04)]`}
                 >
                   <div className="mb-3 flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-col gap-1">
                       <ProviderNameInput name={name} onRename={onRenameProvider} />
-                      <span className="text-[10.5px] text-[#A49AB0] truncate">
+                      <span className="text-[10.5px] text-[#7D6E5F] truncate">
                         {entry
                           ? `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
                           : "尚未同步模型列表"}
                       </span>
                     </div>
                     <div className="flex flex-shrink-0 items-center gap-1.5 flex-wrap justify-end">
-                      <span className="rounded-full border border-[#C4A265]/24 bg-[#1B1722] px-2.5 py-0.5 text-[10px] font-medium text-[#D6CEE0]">
+                      <span className="rounded-full border border-[#C5A265]/38 bg-[#F4ECE0] px-2.5 py-0.5 text-[10px] font-medium text-[#5C4E42]">
                         {providerApiInfo(provider.api_type).label}
                       </span>
                       <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${catalogStatusClass(status)}`}>
@@ -705,7 +736,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                   <ProviderApiField value={provider.api_type} onChange={(api_type) => onUpdateProvider(name, { api_type })} />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="min-w-0">
-                      <span className="mb-1.5 block text-[11px] font-medium tracking-[0.04em] text-[#DFC086]">
+                      <span className="mb-1.5 block text-[11px] font-semibold tracking-[0.04em] text-[#7A5E38]">
                         接口地址
                       </span>
                       <input
@@ -717,7 +748,7 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       />
                     </label>
                     <label className="min-w-0">
-                      <span className="mb-1.5 block text-[11px] font-medium tracking-[0.04em] text-[#DFC086]">
+                      <span className="mb-1.5 block text-[11px] font-semibold tracking-[0.04em] text-[#7A5E38]">
                         密钥
                       </span>
                       <input
@@ -738,25 +769,25 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                       onClick={() => onSyncProvider(name)}
                       disabled={syncingAll || Boolean(syncingState[name]) || !provider.base_url.trim()}
                       title="按当前地址和密钥刷新；仅同一来源失败时保留上次结果"
-                      className="px-3.5 py-1.5 text-[11px] font-semibold text-[#FAF5EB] bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] hover:brightness-112 border border-[#DFC086]/42 disabled:opacity-45 rounded-lg transition-all cursor-pointer"
+                      className="px-3.5 py-1.5 text-[11px] font-semibold text-[#FBF7EE] bg-[#38487E] hover:bg-[#2F3D6E] border border-[#2C3966] disabled:opacity-45 rounded-lg transition-all cursor-pointer"
                     >
                       {syncingState[name] ? "刷新中..." : "刷新模型列表"}
                     </button>
                     <button
                       type="button"
                       onClick={() => onDeleteProvider(name)}
-                      className="px-3 py-1.5 text-[11px] font-medium text-[#EAB6BE] border border-[#C87A86]/32 bg-[#9E3B49]/12 hover:bg-[#9E3B49]/24 rounded-lg transition-colors cursor-pointer"
+                      className="px-3 py-1.5 text-[11px] font-medium text-[#9A3342] border border-[#A13E4C]/35 bg-[#A13E4C]/08 hover:bg-[#A13E4C]/16 rounded-lg transition-colors cursor-pointer"
                     >
                       删除提供商
                     </button>
                   </div>
-                  <div className="mt-2.5 text-[10.5px] text-[#9E94AA] break-all">
+                  <div className="mt-2.5 text-[10.5px] text-[#7D6E5F] break-all">
                     {entry?.endpoint ? `模型来源：${entry.endpoint}/models` : "当前连接尚未刷新模型列表；旧接口的列表不会用于当前连接。"}
                   </div>
                   <ManualModelEntry provider={name} onCommit={onCommitManualModel} />
                   {entry && entry.models.length > 0 && <ProviderModelList models={entry.models} />}
                   {entry?.last_error && status !== "ok" && (
-                    <div className="mt-2.5 rounded-lg border border-[#DFC086]/30 bg-[#DFC086]/10 px-3 py-2 text-[10.5px] leading-relaxed text-[#F2DFB6]">
+                    <div className="mt-2.5 rounded-lg border border-[#B08A4E]/45 bg-[#C5A265]/12 px-3 py-2 text-[10.5px] leading-relaxed text-[#7A5926]">
                       上次同步失败：{entry.last_error}
                       {entry.models.length > 0 && `（仍保留 ${entry.models.length} 个模型）`}
                     </div>
@@ -764,20 +795,20 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 </div>
               );
             })}
-            <div className="rounded-xl border border-[#C4A265]/18 bg-[#1B1722]/90 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#A49AB0]">
+            <div className="rounded-xl border border-[#C5A265]/32 bg-[#F4ECE0]/82 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#6F6256]">
               Base URL 是兼容 OpenAI 的接口根地址；API Key 是对应服务密钥。输出上限、等待时间和采样温度统一在「星仪调律 → 对话预算」调整。
             </div>
 
-            <details className="text-xs text-[#A49AB0]">
-              <summary className="cursor-pointer select-none hover:text-[#DFC086] transition-colors">高级：启动时加载的提供商与能力</summary>
+            <details className="text-xs text-[#6F6256]">
+              <summary className="cursor-pointer select-none hover:text-[#38487E] transition-colors font-medium">高级：启动时加载的提供商与能力</summary>
             {registeredCapabilities.length > 0 && (
-              <div className="mt-3 border-t border-[#C4A265]/16 pt-3">
-                <div className="text-[#E6C98F] text-xs font-semibold mb-2">系统能力</div>
+              <div className="mt-3 border-t border-[#C5A265]/26 pt-3">
+                <div className="text-[#7A5E38] text-xs font-semibold mb-2">系统能力</div>
                 <div className="flex flex-wrap gap-1.5">
                   {registeredCapabilities.map((cap) => (
                     <span
                       key={cap.id}
-                      className="px-2 py-0.5 rounded-md bg-[#1B1722] border border-[#C4A265]/22 text-[#D6CEE0] text-[10.5px] font-mono"
+                      className="px-2 py-0.5 rounded-md bg-[#F4ECE0] border border-[#C5A265]/34 text-[#3C312A] text-[10.5px] font-mono"
                       title={cap.description}
                     >
                       {cap.name || cap.id} ({cap.kind})
@@ -788,21 +819,21 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
             )}
 
             {registeredProviders.length > 0 && (
-              <div className="mt-3 border-t border-[#C4A265]/16 pt-3">
-                <div className="text-[#E6C98F] text-xs font-semibold mb-2">已加载插件与提供商</div>
+              <div className="mt-3 border-t border-[#C5A265]/26 pt-3">
+                <div className="text-[#7A5E38] text-xs font-semibold mb-2">已加载插件与提供商</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {registeredProviders.map((prov) => (
                     <div
                       key={prov.id}
-                      className="p-2.5 rounded-lg border border-[#C4A265]/18 bg-[#1B1722]/85 flex flex-col gap-0.5 text-xs"
+                      className="p-2.5 rounded-lg border border-[#C5A265]/32 bg-[#FBF7EE] flex flex-col gap-0.5 text-xs"
                     >
                       <div className="flex justify-between items-center gap-2">
-                        <span className="text-[#F4EFE6] font-semibold font-mono truncate">{prov.name}</span>
-                        <span className="flex-shrink-0 px-1.5 py-0.5 rounded border border-[#C4A265]/24 bg-[#2A2334] text-[#DFC086] text-[9.5px] uppercase font-mono tracking-wider">
+                        <span className="text-[#2F2722] font-semibold font-mono truncate">{prov.name}</span>
+                        <span className="flex-shrink-0 px-1.5 py-0.5 rounded border border-[#C5A265]/38 bg-[#F4ECE0] text-[#7A5E38] text-[9.5px] uppercase font-mono tracking-wider">
                           {prov.kind}
                         </span>
                       </div>
-                      <span className="text-[#A49AB0] text-[10.5px] leading-snug">{prov.description}</span>
+                      <span className="text-[#6F6256] text-[10.5px] leading-snug">{prov.description}</span>
                     </div>
                   ))}
                 </div>
@@ -815,22 +846,22 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
 
       {settingsTab === "preferences" && runtimeConfig && (
         <div className="flex flex-col gap-3.5 text-xs">
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#C4A265]/22 bg-[#26202F]/90 p-1.5" role="group" aria-label="星仪调律分区">
+          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[#C5A265]/38 bg-[#F3ECE0]/92 p-1.5" role="group" aria-label="星仪调律分区">
             {([
               ["budgets", "对话预算"], ["interaction", "语言与回应"], ["window", "窗口与界面"],
             ] as const).map(([view, label]) => (
               <button key={view} type="button" aria-pressed={preferenceView === view}
                 onClick={() => setPreferenceView(view)}
                 className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-all cursor-pointer ${preferenceView === view
-                  ? "border-[#DFC086]/50 bg-[#322A3F] text-[#F4DFB4]"
-                  : "border-transparent bg-transparent text-[#B4ABC0] hover:bg-[#2C2537] hover:text-[#F4EFE6]"}`}>
+                  ? "border-[#C5A265]/58 bg-[#FDFBF6] text-[#2B3766] shadow-[0_1px_4px_rgba(72,54,34,0.08)]"
+                  : "border-transparent bg-transparent text-[#6F6256] hover:bg-[#F9F4E8]/70 hover:text-[#2F2722]"}`}>
                 {label}
               </button>
             ))}
           </div>
           {preferenceView !== "budgets" && budgetErrors(runtimeConfig).length > 0 && (
             <button type="button" onClick={() => setPreferenceView("budgets")}
-              className="rounded-xl border border-rose-400/30 bg-rose-950/25 p-3 text-left text-rose-200">
+              className="rounded-xl border border-[#A13E4C]/40 bg-[#A13E4C]/08 p-3 text-left text-[#8E2F3D]">
               预算设置有误，点击返回修正后将自动保存。
             </button>
           )}
@@ -1015,21 +1046,21 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
   };
 
   return (
-    <div className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/25 p-3.5 flex flex-col gap-3 mt-4">
-      <div className="flex items-center justify-between border-b border-[#C4A265]/18 pb-2">
-        <div className="text-xs font-semibold text-[#E6C98F]">设定书目录排版</div>
+    <div className="rounded-xl border border-[#C5A265]/36 bg-[#FBF7EE]/92 p-3.5 flex flex-col gap-3 mt-4">
+      <div className="flex items-center justify-between border-b border-[#C5A265]/26 pb-2">
+        <div className="text-xs font-semibold text-[#7A5E38]">设定书目录排版</div>
         <div className="flex gap-2">
           <button
             type="button"
             onClick={resetToDefault}
-            className="px-2.5 py-1 text-[10.5px] rounded-lg bg-[#9E3B49]/14 text-[#EAB6BE] border border-[#C87A86]/32 hover:bg-[#9E3B49]/26 transition-colors cursor-pointer"
+            className="px-2.5 py-1 text-[10.5px] rounded-lg bg-[#A13E4C]/08 text-[#9A3342] border border-[#A13E4C]/35 hover:bg-[#A13E4C]/16 transition-colors cursor-pointer"
           >
             恢复默认
           </button>
           <button
             type="button"
             onClick={handleSave}
-            className="px-2.5 py-1 text-[10.5px] rounded-lg bg-[#C4A265]/16 text-[#F0D8A6] border border-[#C4A265]/40 hover:bg-[#C4A265]/26 transition-colors cursor-pointer"
+            className="px-2.5 py-1 text-[10.5px] rounded-lg bg-[#38487E] text-[#FBF7EE] border border-[#2C3966] hover:bg-[#2F3D6E] transition-colors cursor-pointer"
           >
             应用排版
           </button>
@@ -1037,17 +1068,17 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
       </div>
       <div className="flex flex-col gap-4 max-h-[400px] overflow-y-auto pr-2">
         {draft.chapters?.map((chapter, cIdx) => (
-          <div key={chapter.id} className="rounded-lg border border-[var(--elaina-border-glass)] bg-black/10 p-2">
+          <div key={chapter.id} className="rounded-lg border border-[#C5A265]/32 bg-[#F4ECE0]/72 p-2.5">
             <div className="flex items-center gap-2 mb-2">
               <div className="flex flex-col gap-0.5">
-                <button onClick={() => moveChapter(cIdx, -1)} disabled={cIdx === 0} className="text-white/40 hover:text-white disabled:opacity-20">▲</button>
-                <button onClick={() => moveChapter(cIdx, 1)} disabled={cIdx === draft.chapters.length - 1} className="text-white/40 hover:text-white disabled:opacity-20">▼</button>
+                <button onClick={() => moveChapter(cIdx, -1)} disabled={cIdx === 0} className="text-[#7D6E5F] hover:text-[#2F2722] disabled:opacity-25 cursor-pointer">▲</button>
+                <button onClick={() => moveChapter(cIdx, 1)} disabled={cIdx === draft.chapters.length - 1} className="text-[#7D6E5F] hover:text-[#2F2722] disabled:opacity-25 cursor-pointer">▼</button>
               </div>
               <input
                 type="text"
                 value={chapter.customTitle}
                 onChange={(e) => setChapterTitle(cIdx, e.target.value)}
-                className="flex-1 bg-transparent border-b border-[var(--elaina-gold)]/30 text-sm font-bold text-[var(--elaina-gold)] outline-none focus:border-[var(--elaina-gold)]"
+                className="flex-1 bg-transparent border-b border-[#C5A265]/45 text-sm font-bold text-[#7A5E38] outline-none focus:border-[#38487E]"
                 placeholder="章节名称"
               />
             </div>
@@ -1058,16 +1089,16 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
                 return (
                   <div key={tabKey} className="flex items-center gap-2">
                     <div className="flex gap-1">
-                      <button onClick={() => moveTab(cIdx, tIdx, -1)} disabled={tIdx === 0} className="text-[10px] text-white/40 hover:text-white disabled:opacity-20">↑</button>
-                      <button onClick={() => moveTab(cIdx, tIdx, 1)} disabled={tIdx === chapter.tabs.length - 1} className="text-[10px] text-white/40 hover:text-white disabled:opacity-20">↓</button>
+                      <button onClick={() => moveTab(cIdx, tIdx, -1)} disabled={tIdx === 0} className="text-[10px] text-[#7D6E5F] hover:text-[#2F2722] disabled:opacity-25 cursor-pointer">↑</button>
+                      <button onClick={() => moveTab(cIdx, tIdx, 1)} disabled={tIdx === chapter.tabs.length - 1} className="text-[10px] text-[#7D6E5F] hover:text-[#2F2722] disabled:opacity-25 cursor-pointer">↓</button>
                     </div>
                     <input
                       type="text"
                       value={tabDef.customLabel}
                       onChange={(e) => setTabLabel(tabKey, e.target.value)}
-                      className="w-32 bg-white/5 border border-white/10 rounded px-2 py-0.5 text-xs text-white outline-none focus:border-white/30"
+                      className="w-32 bg-[#FDFBF6] border border-[#C5A265]/42 rounded px-2 py-0.5 text-xs text-[#2F2722] outline-none focus:border-[#38487E]"
                     />
-                    <span className="text-[9px] font-mono text-[var(--elaina-text-muted)]">[{tabKey}]</span>
+                    <span className="text-[9px] font-mono text-[#7D6E5F]">[{tabKey}]</span>
                   </div>
                 );
               })}
@@ -1075,7 +1106,7 @@ function NavigationEditor({ navigationProps }: { navigationProps: ReturnType<typ
           </div>
         ))}
       </div>
-      <div className="text-[10px] text-[var(--elaina-text-muted)] leading-relaxed mt-1">
+      <div className="text-[10px] text-[#7D6E5F] leading-relaxed mt-1">
         修改名称和顺序后点击“应用排版”生效。这些配置将保存在本地缓存中。
       </div>
     </div>

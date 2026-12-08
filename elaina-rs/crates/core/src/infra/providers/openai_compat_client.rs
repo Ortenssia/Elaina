@@ -253,6 +253,142 @@ impl OpenAiCompatClient {
 
     // ── Streaming chat ─────────────────────────────────────────
 
+    pub async fn chat_raw_messages_event_stream(
+        &self,
+        model: &str,
+        full_messages: &[Value],
+        sampling: Option<&crate::domain::stage::SamplingParams>,
+        thinking_mode: Option<&str>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ChatStreamEvent>> + Send>>> {
+        let max_tokens = sampling
+            .and_then(|s| s.max_tokens)
+            .unwrap_or_else(|| self.max_tokens_for(model));
+        let temperature = sampling
+            .and_then(|s| s.temperature)
+            .map(|v| v as f64)
+            .unwrap_or_else(|| self.temperature_for(model));
+
+        let mut body = json!({
+            "model": model,
+            "messages": full_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": true,
+        });
+        let added_stream_options = matches!(
+            self.api_type,
+            ProviderApiType::OpenaiChat | ProviderApiType::AzureOpenai
+        );
+        if added_stream_options {
+            body["stream_options"] = json!({ "include_usage": true });
+        }
+        if let Some(s) = sampling {
+            if let Some(top_p) = s.top_p {
+                body["top_p"] = json!(top_p);
+            }
+            if let Some(top_k) = s.top_k {
+                if top_k > 0 {
+                    body["top_k"] = json!(top_k);
+                }
+            }
+            if let Some(fp) = s.frequency_penalty {
+                body["frequency_penalty"] = json!(fp);
+            }
+            if let Some(pp) = s.presence_penalty {
+                body["presence_penalty"] = json!(pp);
+            }
+            if !s.stop.is_empty() {
+                body["stop"] = json!(s.stop);
+            }
+        }
+        let effective_thinking = sampling
+            .and_then(|s| s.thinking_mode.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .or(thinking_mode);
+        apply_thinking_mode(&mut body, effective_thinking);
+
+        let resp = match self.send_chat(body.clone(), "Streaming theater chat").await {
+            Ok(r) => r,
+            Err(err) if added_stream_options => {
+                // Retry once without `stream_options` for strict OpenAI-compatible proxies.
+                tracing::debug!("Retrying theater stream without stream_options after error: {err}");
+                let mut fallback_body = body;
+                if let Some(obj) = fallback_body.as_object_mut() {
+                    obj.remove("stream_options");
+                }
+                self.send_chat(fallback_body, "Streaming theater chat").await?
+            }
+            Err(err) => return Err(err),
+        };
+        let source = Box::pin(resp.bytes_stream());
+        let stream = stream::unfold(
+            (
+                source,
+                Decoder::new(self.api_type),
+                VecDeque::<Result<ChatStreamEvent>>::new(),
+                false,
+            ),
+            |(mut source, mut decoder, mut ready, mut terminal)| async move {
+                loop {
+                    if let Some(item) = ready.pop_front() {
+                        return Some((item, (source, decoder, ready, terminal)));
+                    }
+                    if terminal {
+                        return None;
+                    }
+                    match source.next().await {
+                        Some(Ok(bytes)) => match decoder.push(&bytes) {
+                            Ok(tokens) => {
+                                ready.extend(tokens.into_iter().map(Ok));
+                                terminal = decoder.is_done();
+                            }
+                            Err(error) => {
+                                terminal = true;
+                                return Some((Err(error), (source, decoder, ready, terminal)));
+                            }
+                        },
+                        Some(Err(error)) => {
+                            terminal = true;
+                            let error =
+                                crate::AppError::Api(format!("Stream connection error: {error}"));
+                            return Some((Err(error), (source, decoder, ready, terminal)));
+                        }
+                        None => {
+                            terminal = true;
+                            match decoder.finish() {
+                                Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
+                                Err(error) => {
+                                    return Some((Err(error), (source, decoder, ready, terminal)));
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        );
+        Ok(Box::pin(stream))
+    }
+
+    pub async fn chat_raw_messages_stream(
+        &self,
+        model: &str,
+        full_messages: &[Value],
+        sampling: Option<&crate::domain::stage::SamplingParams>,
+        thinking_mode: Option<&str>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String>> + Send>>> {
+        let stream = self
+            .chat_raw_messages_event_stream(model, full_messages, sampling, thinking_mode)
+            .await?
+            .filter_map(|event| async move {
+                match event {
+                    Ok(ChatStreamEvent::ContentDelta { text, .. }) => Some(Ok(text)),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(error)),
+                }
+            });
+        Ok(Box::pin(stream))
+    }
+
     pub async fn chat_agent_stream_with_thinking(
         &self,
         model: &str,

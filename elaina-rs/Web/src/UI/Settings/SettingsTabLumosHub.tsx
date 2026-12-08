@@ -69,17 +69,17 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C4A265]/26 bg-[#26202F]/90 p-4">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C5A265]/42 bg-[#FBF7EE]/94 p-4 shadow-[0_2px_8px_rgba(72,54,34,0.04)]">
         <div>
-          <h3 style={{ fontFamily: "var(--font-display)" }} className="text-[14.5px] font-semibold tracking-[0.06em] text-[#F2DFB6]">旅行手记</h3>
-          <p className="mt-0.5 text-xs text-[#A89EB3]">翻阅她的旅途、分别时的经历，以及留下的记忆。</p>
+          <h3 style={{ fontFamily: "var(--font-display)" }} className="text-[15px] font-semibold tracking-[0.06em] text-[#2F2722]">旅行手记</h3>
+          <p className="mt-0.5 text-xs text-[#6F6256]">翻阅她的旅途、分别时的经历，以及留下的记忆。</p>
         </div>
         <button type="button" onClick={props.onOpenHandbook}
-          className="rounded-lg border border-[#C4A265]/42 bg-[#C4A265]/14 px-4 py-1.5 text-xs font-semibold text-[#F0D8A6] hover:bg-[#C4A265]/24 transition-colors cursor-pointer">
+          className="rounded-lg border border-[#2C3966] bg-[#38487E] px-4 py-1.5 text-xs font-semibold text-[#FBF7EE] hover:bg-[#2F3D6E] transition-colors cursor-pointer">
           查看旅行手记
         </button>
       </section>
-      <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4 rounded-xl border border-[#C4A265]/20 bg-[#26202F]/80 p-1.5">
+      <div className="grid gap-1.5 sm:grid-cols-4 rounded-xl border border-[#C5A265]/38 bg-[#F3ECE0]/92 p-1.5">
         {views.map((item) => (
           <button
             key={item.id}
@@ -87,8 +87,8 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
             onClick={() => setView(item.id)}
             className={`rounded-lg border px-3 py-2 text-left transition-all cursor-pointer ${
               view === item.id
-                ? "border-[#DFC086]/48 bg-[#322A3F] text-[#FAF5EB]"
-                : "border-transparent bg-transparent text-[#B0A7BA] hover:bg-[#2C2537] hover:text-[#F4EFE6]"
+                ? "border-[#C5A265]/58 bg-[#FDFBF6] text-[#2B3766] shadow-[0_1px_4px_rgba(72,54,34,0.08)]"
+                : "border-transparent bg-transparent text-[#6F6256] hover:bg-[#F9F4E8]/72 hover:text-[#2F2722]"
             }`}
           >
             <span className="block text-xs font-semibold">{item.label}</span>
@@ -124,8 +124,8 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
 
       {view === "identity" ? (
         <div className="flex flex-col gap-4 text-xs">
-          <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
-            <h3 className="mb-3 font-bold text-[var(--elaina-gold)]">旅行者与关系上下文</h3>
+          <section className="parchment-card rounded-2xl p-4">
+            <h3 className="mb-3 font-bold text-[#7A5E38]">旅行者与关系上下文</h3>
             <div className="grid gap-3 md:grid-cols-2">
               <label>
                 <span className="mb-1 block text-[var(--elaina-text-muted)]">她对你的称呼</span>
@@ -147,8 +147,8 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
-            <h3 className="mb-3 font-bold text-[var(--elaina-gold)]">角色表达边界</h3>
+          <section className="parchment-card rounded-2xl p-4">
+            <h3 className="mb-3 font-bold text-[#7A5E38]">角色表达边界</h3>
             <div className="grid items-center gap-3 md:grid-cols-[160px_minmax(0,1fr)]">
               <span className="text-[var(--elaina-text-muted)]">情绪表达风格</span>
               <Select
@@ -164,7 +164,7 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
                 options={EMOTION_DECORATION_STYLE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
               />
               <span className="text-[var(--elaina-text-muted)]">语音化内心</span>
-              <label className="flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2">
+              <label className="flex items-center gap-2 rounded-lg border border-[#C5A265]/38 bg-[#FDFBF6] px-3 py-2">
                 <input
                   type="checkbox"
                   checked={runtimeConfig.companion.voice_thoughts}

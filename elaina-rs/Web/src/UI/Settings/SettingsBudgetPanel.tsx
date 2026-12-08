@@ -30,7 +30,7 @@ export function SettingsBudgetPanel({ config, onUpdateMemory, onUpdateProvider, 
         <h3 className="text-sm font-bold text-[var(--elaina-gold)]">对话与资源预算</h3>
         <p className="mt-1 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">调节带入多少记忆、回复多长，以及工具能调用多少次。修改后自动保存；输入不完整或数值无效时会暂停保存。</p>
       </div>
-      {errors.length > 0 && <div role="alert" className="rounded-xl border border-rose-400/30 bg-rose-950/25 p-3 text-xs leading-relaxed text-rose-200">
+      {errors.length > 0 && <div role="alert" className="rounded-xl border border-[#A13E4C]/40 bg-[#A13E4C]/08 p-3 text-xs leading-relaxed text-[#8E2F3D]">
         <p className="font-bold">请修正以下数值以恢复自动保存</p>
         <ul className="mt-1 list-inside list-disc">{errors.map((error) => <li key={error}>{error}</li>)}</ul>
       </div>}

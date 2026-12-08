@@ -18,10 +18,10 @@ import {
 
 interface PresenceInfo { label: string; color: string; desc: string; pulse: boolean }
 const PRESENCE_CONFIG: Record<string, PresenceInfo> = {
-  active: { label: "活跃", color: "text-[#B8D7F0] border-[#7CC2F0]/34 bg-[#464A87]/22", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
-  passive: { label: "静候", color: "text-[#F0D8A6] border-[#DFC086]/34 bg-[#C4A265]/14", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
-  away: { label: "暂离", color: "text-[#A69DB2] border-[#C4A265]/20 bg-[#282232]", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
-  returning: { label: "返回中", color: "text-[#B8DEC9] border-[#8FBFA6]/34 bg-[#8FBFA6]/12", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+  active: { label: "活跃", color: "text-[#2B3766] border-[#38487E]/34 bg-[#38487E]/10", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+  passive: { label: "静候", color: "text-[#7A5926] border-[#B08A4E]/44 bg-[#C5A265]/14", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+  away: { label: "暂离", color: "text-[#6F6256] border-[#C5A265]/34 bg-[#EFE7D6]", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+  returning: { label: "返回中", color: "text-[#2E5E46] border-[#4A8064]/38 bg-[#4A8064]/10", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
 };
 
 interface SettingsTabLumosProps {
@@ -88,8 +88,8 @@ export const SettingsTabLumos = ({
             onClick={() => onSetEnvironmentPermission(!environmentState?.permission_granted)}
             className={`px-3 py-1 rounded-lg text-[10.5px] font-semibold transition-colors border cursor-pointer ${
               environmentState?.permission_granted
-                ? "bg-[#9E3B49]/14 border-[#C87A86]/36 text-[#EAB6BE] hover:bg-[#9E3B49]/26"
-                : "bg-[#C4A265]/14 border-[#C4A265]/40 text-[#F0D8A6] hover:bg-[#C4A265]/24"
+                ? "bg-[#A13E4C]/08 border-[#A13E4C]/38 text-[#8E2F3D] hover:bg-[#A13E4C]/16"
+                : "bg-[#38487E] border-[#2C3966] text-[#FBF7EE] hover:bg-[#2F3D6E]"
             }`}
           >
             {environmentState?.permission_granted ? "停用窗口感知" : "启用窗口感知"}
@@ -142,14 +142,14 @@ export const SettingsTabLumos = ({
                 前台窗口感知
               </div>
               {environmentState?.permission_granted ? (
-                <div className="rounded-xl bg-black/20 border border-[var(--elaina-border-glass)] p-2.5 flex flex-col gap-1.5 mb-2">
+                <div className="rounded-xl bg-[#F4ECE0]/82 border border-[#C5A265]/34 p-2.5 flex flex-col gap-1.5 mb-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] text-[var(--elaina-text-muted)] font-serif">当前前台分类:</span>
-                    <span className="px-2 py-0.5 rounded bg-[var(--elaina-primary)]/20 text-[var(--elaina-gold)] font-bold text-[10px] font-mono">
+                    <span className="px-2 py-0.5 rounded bg-[#38487E]/12 text-[#2B3766] font-bold text-[10px] font-mono">
                       {environmentState.screen_context || "Unknown"}
                     </span>
                   </div>
-                  <div className="text-[10px] leading-relaxed text-slate-300 font-serif">
+                  <div className="text-[10px] leading-relaxed text-[#4B3F36] font-serif">
                     {environmentState.screen_context === "Editor" && "💻 Elaina 识别您在开发/写作，她会尽量保持安静不打扰您的专注。"}
                     {environmentState.screen_context === "Game" && "🎮 Elaina 识别您在游戏；当前采用中性陪伴策略，不会自动生成游戏吐槽。"}
                     {environmentState.screen_context === "Browser" && "🌐 Elaina 识别您在浏览网页；当前采用标准交互策略。"}
@@ -157,12 +157,12 @@ export const SettingsTabLumos = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-xl bg-rose-950/10 border border-rose-500/10 p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)] mb-2 font-serif">
+                <div className="rounded-xl bg-[#A13E4C]/06 border border-[#A13E4C]/22 p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)] mb-2 font-serif">
                   🔒 前台窗口标题收集权限未启用。Elaina 无法识别您的前台应用（仅在本地提取并自动分类，保障隐私安全）。
                 </div>
               )}
-              <div className="rounded-xl bg-black/20 border border-[var(--elaina-border-glass)] p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
-                <div className="font-mono text-sky-300">
+              <div className="rounded-xl bg-[#F4ECE0]/72 border border-[#C5A265]/32 p-2.5 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
+                <div className="font-mono text-[#38487E] font-medium">
                   policy: {environmentState?.policy.support ?? "unknown"}
                   {environmentState?.policy.suppress_low_priority_interruptions ? " · suppressing low-priority interruptions" : " · neutral"}
                 </div>
@@ -181,7 +181,7 @@ export const SettingsTabLumos = ({
               </p>
             </div>
             
-            <div className="mt-3 flex items-end justify-between h-28 border-b border-white/10 pb-1 gap-1 px-1">
+            <div className="mt-3 flex items-end justify-between h-28 border-b border-[#C5A265]/32 pb-1 gap-1 px-1">
               {Array.from({ length: 24 }).map((_, i) => {
                 const ticks = environmentState?.activity_patterns.hourly_active_ticks?.[i] || 0;
                 const activeTicks = environmentState?.activity_patterns.hourly_active_ticks || [];
@@ -190,10 +190,10 @@ export const SettingsTabLumos = ({
                 return (
                   <div key={i} className="group relative flex-1 flex flex-col justify-end h-full items-center">
                     <div 
-                      className={`w-full bg-gradient-to-t from-[var(--elaina-primary)] to-[var(--elaina-gold)] rounded-t hover:brightness-125 transition-all duration-300 cursor-pointer ${ticks > 0 ? "shadow-[0_0_8px_rgba(248,216,122,0.15)]" : ""}`}
+                      className={`w-full bg-gradient-to-t from-[#38487E] to-[#C5A265] rounded-t hover:brightness-110 transition-all duration-300 cursor-pointer`}
                       style={{ height: `${Math.max(pct, ticks > 0 ? 4 : 1)}%` }}
                     />
-                    <div className="absolute bottom-full mb-1 hidden group-hover:block z-10 bg-slate-950/95 text-[9px] text-[var(--elaina-gold)] px-1.5 py-0.5 rounded border border-[var(--elaina-border-glass)] whitespace-nowrap shadow-xl font-mono">
+                    <div className="absolute bottom-full mb-1 hidden group-hover:block z-10 bg-[#2F2722] text-[9px] text-[#FBF7EE] px-1.5 py-0.5 rounded border border-[#C5A265]/45 whitespace-nowrap shadow-md font-mono">
                       {i}点: {ticks} ticks
                     </div>
                   </div>
@@ -240,7 +240,7 @@ export const SettingsTabLumos = ({
             <button
               type="button"
               onClick={onForceLifeTick}
-              className="rounded-lg bg-[#C4A265]/14 hover:bg-[#C4A265]/24 border border-[#C4A265]/36 px-2.5 py-1 text-[10px] font-semibold text-[#F0D8A6] cursor-pointer transition-colors"
+              className="rounded-lg bg-[#F4ECE0] hover:bg-[#EAE0CE] border border-[#C5A265]/48 px-2.5 py-1 text-[10px] font-semibold text-[#38487E] cursor-pointer transition-colors"
             >
               推进心智周期
             </button>
@@ -248,7 +248,7 @@ export const SettingsTabLumos = ({
               <button
                 type="button"
                 onClick={onResetLifeState}
-                className="rounded-lg bg-[#9E3B49]/14 hover:bg-[#9E3B49]/26 border border-[#C87A86]/34 px-2.5 py-1 text-[10px] font-semibold text-[#EAB6BE] cursor-pointer transition-colors"
+                className="rounded-lg bg-[#A13E4C]/08 hover:bg-[#A13E4C]/16 border border-[#A13E4C]/38 px-2.5 py-1 text-[10px] font-semibold text-[#8E2F3D] cursor-pointer transition-colors"
               >
                 重置生命状态
               </button>
@@ -291,15 +291,15 @@ export const SettingsTabLumos = ({
           <div className="grid gap-3">
             <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-[var(--elaina-gold)]">表达建议</span>
-                <span className="font-mono text-[10px] text-sky-300">
+                <span className="font-bold text-[#7A5E38]">表达建议</span>
+                <span className="font-mono text-[10px] text-[#38487E]">
                   {lifeState?.expression.expression_id ?? "idle"} · {lifeState?.expression.motion_group ?? "mood_normal"}
                 </span>
               </div>
               <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
                 voice: {lifeState?.expression.voice_tone ?? "balanced"}
               </div>
-              <div className="mt-1 text-[10px] leading-relaxed text-sky-300">
+              <div className="mt-1 text-[10px] leading-relaxed text-[#38487E]">
                 rhythm: {lifeState?.time.rhythm?.label ?? "not loaded"} · greeting: {lifeState?.time.rhythm?.greeting_style ?? "unknown"}
               </div>
               <div className="mt-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
@@ -371,7 +371,7 @@ export const SettingsTabLumos = ({
               <div className="grid max-h-32 gap-2 overflow-auto">
                 {relationshipMemories.slice(-4).reverse().map((memory) => (
                   <div key={memory.key} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
-                    <div className="font-mono text-[10px] text-sky-300">{memory.key}</div>
+                    <div className="font-mono text-[10px] text-[#38487E]">{memory.key}</div>
                     <div className="mt-1 text-[10px] leading-relaxed text-[var(--elaina-text-muted)]">
                       {memory.summary}
                     </div>
@@ -396,7 +396,7 @@ export const SettingsTabLumos = ({
                   <div key={intent.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-black text-[var(--elaina-gold)]">{intent.kind}</span>
-                      <span className="font-mono text-[10px] text-sky-300">
+                      <span className="font-mono text-[10px] text-[#38487E]">
                         {intent.status} · p{intent.priority}
                       </span>
                     </div>
@@ -456,8 +456,8 @@ export const SettingsTabLumos = ({
               <div className="grid gap-2 overflow-y-auto max-h-[300px] flex-1 pr-1">
                 {lifeNarrative?.growth_markers && lifeNarrative.growth_markers.length > 0 ? (
                   lifeNarrative.growth_markers.map((marker) => (
-                    <div key={marker.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 flex items-start gap-3 transition-all hover:bg-white/[0.02]">
-                      <span className="text-amber-400 text-xs mt-0.5">✦</span>
+                    <div key={marker.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[#F4ECE0]/72 p-3 flex items-start gap-3 transition-all hover:bg-[#EFE7D6]">
+                      <span className="text-[#B08A4E] text-xs mt-0.5">✦</span>
                       <div className="flex-1">
                         <div className="text-[11px] leading-relaxed text-[var(--elaina-text-main)]">
                           {marker.text}
@@ -491,10 +491,10 @@ export const SettingsTabLumos = ({
                       className="w-full text-left rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3 hover:bg-[var(--elaina-primary)]/10 hover:border-[var(--elaina-primary)]/40 transition-all flex flex-col gap-1 group cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-black text-[var(--elaina-gold)] group-hover:text-white transition-colors">
+                        <span className="font-black text-[#7A5E38] group-hover:text-[#2B3766] transition-colors">
                           {diary.title || "手札"}
                         </span>
-                        <span className="font-mono text-[10px] text-sky-300">
+                        <span className="font-mono text-[10px] text-[#38487E]">
                           {datePart}
                         </span>
                       </div>
@@ -515,20 +515,20 @@ export const SettingsTabLumos = ({
       
       {/* Diary Reader Modal Overlay */}
       {selectedDiaryPath && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-fadeIn">
-          <div className="relative w-full max-w-2xl max-h-[85vh] rounded-3xl border border-[var(--elaina-border-glass)] bg-[linear-gradient(135deg,rgba(15,10,25,0.96),rgba(30,18,45,0.92))] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex flex-col gap-4">
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#2C241E]/45 p-4 animate-fadeIn">
+          <div className="parchment-page relative w-full max-w-2xl max-h-[85vh] rounded-3xl border border-[#C5A265]/60 p-6 shadow-[0_24px_60px_rgba(52,38,24,0.28)] flex flex-col gap-4">
+            <div className="flex items-center justify-between border-b border-[#C5A265]/30 pb-3">
               <div>
-                <h3 className="text-lg font-black text-[var(--elaina-gold)]">
+                <h3 style={{ fontFamily: "var(--font-display)" }} className="text-lg font-bold text-[#2F2722]">
                   {selectedDiaryPath.split("/").pop()?.replace(/\.(?:md|html)$/i, "") ?? "日记手札"}
                 </h3>
-                <p className="mt-0.5 text-[10px] font-mono text-[var(--elaina-text-muted)]">
+                <p className="mt-0.5 text-[10px] font-mono text-[#7D6E5F]">
                   {compactPath(selectedDiaryPath)}
                 </p>
               </div>
               <button
                 onClick={() => setSelectedDiaryPath(null)}
-                className="text-[var(--elaina-text-muted)] hover:text-white transition-colors text-2xl px-2 cursor-pointer"
+                className="text-[#7D6E5F] hover:text-[#2F2722] transition-colors text-2xl px-2 cursor-pointer"
               >
                 ×
               </button>
@@ -537,20 +537,20 @@ export const SettingsTabLumos = ({
             <div className="flex-1 min-h-0 overflow-y-auto pr-1">
               {diaryLoading ? (
                 <div className="h-64 flex flex-col items-center justify-center gap-3">
-                  <div className="w-8 h-8 rounded-full border-4 border-[var(--elaina-gold)] border-t-transparent animate-spin" />
-                  <span className="text-xs text-[var(--elaina-text-muted)]">正以秘术载入手札...</span>
+                  <div className="w-8 h-8 rounded-full border-4 border-[#38487E] border-t-transparent animate-spin" />
+                  <span className="text-xs text-[#7D6E5F]">正以秘术载入手札...</span>
                 </div>
               ) : (
-                <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap font-serif selection:bg-[var(--elaina-primary)] selection:text-white p-2">
+                <div className="text-sm leading-relaxed text-[#2F2722] whitespace-pre-wrap font-serif selection:bg-[#38487E] selection:text-[#FBF7EE] p-2">
                   {diaryContent}
                 </div>
               )}
             </div>
 
-            <div className="border-t border-white/10 pt-3 flex justify-end">
+            <div className="border-t border-[#C5A265]/30 pt-3 flex justify-end">
               <button
                 onClick={() => setSelectedDiaryPath(null)}
-                className="px-5 py-1.5 text-xs font-bold text-white bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] hover:opacity-90 rounded-xl transition-all shadow-[0_4px_12px_rgba(124,92,191,0.4)] cursor-pointer"
+                className="px-5 py-1.5 text-xs font-semibold text-[#FBF7EE] bg-[#38487E] hover:bg-[#2F3D6E] border border-[#2C3966] rounded-xl transition-all cursor-pointer"
               >
                 收起手札
               </button>

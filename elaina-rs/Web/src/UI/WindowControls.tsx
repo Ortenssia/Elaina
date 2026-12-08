@@ -7,7 +7,7 @@ interface Props {
   closeLabel?: string;
   closeTitle?: string;
   closeNavigation?: string;
-  variant?: "default" | "folio";
+  variant?: "default" | "folio" | "parchment";
 }
 
 /** Delicate Wandering Witch filigree minimize glyph: gilded fold line with centered diamond bead. */
@@ -79,10 +79,16 @@ export default function WindowControls({
     finally { lock.current = false; if (alive.current) setBusy(false); }
   };
   const isFolio = variant === "folio";
+  const isParchment = variant === "parchment";
   const hitAttr = isFolio ? { "data-brooch-hit": "" } : {};
   const buttonClass = isFolio
     ? "pointer-events-auto flex h-6 w-6 items-center justify-center rounded-full border border-[#C4A265]/24 bg-[#241E2E]/72 text-[#D8CBB8] transition-all duration-150 cursor-pointer hover:border-[#DFC086]/65 hover:bg-[#C4A265]/18 hover:text-[#F4DEAF] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7CC2F0] disabled:cursor-not-allowed disabled:opacity-35"
-    : "flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-[#DDD6DF]/82 transition-all duration-150 cursor-pointer hover:border-[#C4A265]/42 hover:bg-[#C4A265]/18 hover:text-[#DFC086] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7CC2F0] disabled:cursor-not-allowed disabled:opacity-35";
+    : isParchment
+      ? "flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-[#5C4E42] transition-all duration-150 cursor-pointer hover:border-[#C5A265]/45 hover:bg-[#EFE7D6] hover:text-[#2C241E] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38487E] disabled:cursor-not-allowed disabled:opacity-35"
+      : "flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-[#DDD6DF]/82 transition-all duration-150 cursor-pointer hover:border-[#C4A265]/42 hover:bg-[#C4A265]/18 hover:text-[#DFC086] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7CC2F0] disabled:cursor-not-allowed disabled:opacity-35";
+  const closeHoverClass = isParchment
+    ? "hover:border-[#A13E4C]/55 hover:bg-[#A13E4C]/12 hover:text-[#8E2F3D]"
+    : "hover:border-[#C86474]/60 hover:bg-[#9E3B49]/36 hover:text-[#FCE7EA]";
 
   return (
     <div
@@ -118,7 +124,7 @@ export default function WindowControls({
       <button
         type="button"
         {...hitAttr}
-        className={`${buttonClass} hover:border-[#C86474]/60 hover:bg-[#9E3B49]/36 hover:text-[#FCE7EA]`}
+        className={`${buttonClass} ${closeHoverClass}`}
         title={closeTitle}
         aria-label={closeLabel}
         data-conversation-navigation={closeNavigation}

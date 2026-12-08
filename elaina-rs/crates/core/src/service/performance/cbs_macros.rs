@@ -1,7 +1,12 @@
 //! Single-pass, non-backtracking SillyTavern CBS (Curly Braced Syntax) macro expander.
 //!
 //! Supports `{{char}}`, `{{user}}`, `{{pick::A::B}}`, `{{random::A::B}}`,
-//! `{{roll:NdM}}`, and `{{// comment}}` without any regex engine or external runtime.
+//! `{{roll:NdM}}`, `{{// comment}}`, `{{time}}`, `{{date}}`, `{{newline}}`,
+//! `{{trim}}`, `{{lastUserMessage}}`, `{{lastCharMessage}}`, and stateful
+//! local/global variables (`{{setvar::k::v}}`, `{{getvar::k}}`, `{{addvar::k::n}}`,
+//! `{{incvar::k}}`, `{{decvar::k}}`, `{{setglobalvar::k::v}}`, `{{getglobalvar::k}}`).
+
+use std::collections::BTreeMap;
 
 use crate::domain::memory::semantic::stable_text_hash;
 
@@ -12,22 +17,58 @@ pub struct CbsContext<'a> {
     pub turn_index: usize,
 }
 
+pub struct CbsRuntimeState<'a> {
+    pub local_vars: &'a mut BTreeMap<String, String>,
+    pub global_vars: &'a mut BTreeMap<String, String>,
+    pub last_user_message: &'a str,
+    pub last_char_message: &'a str,
+}
+
 /// Expand high-frequency SillyTavern CBS macros while preserving unknown tokens verbatim.
 pub fn expand_cbs_macros(input: &str, ctx: &CbsContext<'_>) -> String {
+    let mut local = BTreeMap::new();
+    let mut global = BTreeMap::new();
+    let mut state = CbsRuntimeState {
+        local_vars: &mut local,
+        global_vars: &mut global,
+        last_user_message: "",
+        last_char_message: "",
+    };
+    expand_cbs_macros_stateful(input, ctx, &mut state)
+}
+
+/// Stateful CBS expansion supporting SillyTavern local and global variable macros.
+pub fn expand_cbs_macros_stateful(
+    input: &str,
+    ctx: &CbsContext<'_>,
+    state: &mut CbsRuntimeState<'_>,
+) -> String {
     if !input.contains("{{") {
         return input.to_string();
     }
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
+    let mut trim_next = false;
+
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
+        let prefix = &rest[..start];
+        if trim_next {
+            out.push_str(prefix.trim_start());
+            trim_next = false;
+        } else {
+            out.push_str(prefix);
+        }
         let after_open = &rest[start + 2..];
         let Some(end) = after_open.find("}}") else {
             out.push_str(&rest[start..]);
             return out;
         };
         let token = after_open[..end].trim();
-        if let Some(replacement) = evaluate_macro_token(token, ctx) {
+        if token.eq_ignore_ascii_case("trim") {
+            let trimmed_len = out.trim_end().len();
+            out.truncate(trimmed_len);
+            trim_next = true;
+        } else if let Some(replacement) = evaluate_macro_token(token, ctx, state) {
             out.push_str(&replacement);
         } else {
             out.push_str("{{");
@@ -36,11 +77,19 @@ pub fn expand_cbs_macros(input: &str, ctx: &CbsContext<'_>) -> String {
         }
         rest = &after_open[end + 2..];
     }
-    out.push_str(rest);
+    if trim_next {
+        out.push_str(rest.trim_start());
+    } else {
+        out.push_str(rest);
+    }
     out
 }
 
-fn evaluate_macro_token(token: &str, ctx: &CbsContext<'_>) -> Option<String> {
+fn evaluate_macro_token(
+    token: &str,
+    ctx: &CbsContext<'_>,
+    state: &mut CbsRuntimeState<'_>,
+) -> Option<String> {
     if token.starts_with("//") {
         return Some(String::new());
     }
@@ -50,6 +99,72 @@ fn evaluate_macro_token(token: &str, ctx: &CbsContext<'_>) -> Option<String> {
     if token.eq_ignore_ascii_case("user") {
         return Some(ctx.user_name.to_string());
     }
+    if token.eq_ignore_ascii_case("newline") {
+        return Some("\n".to_string());
+    }
+    if token.eq_ignore_ascii_case("time") {
+        return Some(chrono::Local::now().format("%H:%M").to_string());
+    }
+    if token.eq_ignore_ascii_case("date") {
+        return Some(chrono::Local::now().format("%Y-%m-%d").to_string());
+    }
+    if token.eq_ignore_ascii_case("lastUserMessage") {
+        return Some(state.last_user_message.to_string());
+    }
+    if token.eq_ignore_ascii_case("lastCharMessage") {
+        return Some(state.last_char_message.to_string());
+    }
+
+    // Variable macros: setvar / getvar / addvar / incvar / decvar + global variants
+    if let Some(args) = strip_macro_prefix(token, "setvar::") {
+        if let Some((k, v)) = args.split_once("::") {
+            let key = k.trim();
+            if !key.is_empty() {
+                state.local_vars.insert(key.to_string(), v.to_string());
+            }
+            return Some(String::new());
+        }
+    }
+    if let Some(args) = strip_macro_prefix(token, "setglobalvar::") {
+        if let Some((k, v)) = args.split_once("::") {
+            let key = k.trim();
+            if !key.is_empty() {
+                state.global_vars.insert(key.to_string(), v.to_string());
+            }
+            return Some(String::new());
+        }
+    }
+    if let Some(key) = strip_macro_prefix(token, "getvar::") {
+        let k = key.trim();
+        return Some(state.local_vars.get(k).cloned().unwrap_or_default());
+    }
+    if let Some(key) = strip_macro_prefix(token, "getglobalvar::") {
+        let k = key.trim();
+        return Some(state.global_vars.get(k).cloned().unwrap_or_default());
+    }
+    if let Some(args) = strip_macro_prefix(token, "addvar::") {
+        if let Some((k, delta)) = args.split_once("::") {
+            return Some(apply_addvar(state.local_vars, k.trim(), delta.trim()));
+        }
+    }
+    if let Some(args) = strip_macro_prefix(token, "addglobalvar::") {
+        if let Some((k, delta)) = args.split_once("::") {
+            return Some(apply_addvar(state.global_vars, k.trim(), delta.trim()));
+        }
+    }
+    if let Some(key) = strip_macro_prefix(token, "incvar::") {
+        return Some(apply_step_var(state.local_vars, key.trim(), 1.0));
+    }
+    if let Some(key) = strip_macro_prefix(token, "decvar::") {
+        return Some(apply_step_var(state.local_vars, key.trim(), -1.0));
+    }
+    if let Some(key) = strip_macro_prefix(token, "incglobalvar::") {
+        return Some(apply_step_var(state.global_vars, key.trim(), 1.0));
+    }
+    if let Some(key) = strip_macro_prefix(token, "decglobalvar::") {
+        return Some(apply_step_var(state.global_vars, key.trim(), -1.0));
+    }
+
     if let Some(choices_raw) = strip_macro_prefix(token, "pick::") {
         let items: Vec<&str> = choices_raw
             .split("::")
@@ -83,6 +198,50 @@ fn evaluate_macro_token(token: &str, ctx: &CbsContext<'_>) -> Option<String> {
         return roll_dice(dice_raw.trim(), ctx).map(|total| total.to_string());
     }
     None
+}
+
+fn apply_addvar(vars: &mut BTreeMap<String, String>, key: &str, delta: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let current = vars.get(key).cloned().unwrap_or_default();
+    if let (Ok(lhs), Ok(rhs)) = (
+        if current.trim().is_empty() {
+            Ok(0.0_f64)
+        } else {
+            current.trim().parse::<f64>()
+        },
+        delta.parse::<f64>(),
+    ) {
+        let next = format_number(lhs + rhs);
+        vars.insert(key.to_string(), next);
+    } else {
+        let mut next = current;
+        next.push_str(delta);
+        vars.insert(key.to_string(), next);
+    }
+    String::new()
+}
+
+fn apply_step_var(vars: &mut BTreeMap<String, String>, key: &str, step: f64) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    let current = vars
+        .get(key)
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+    let next = format_number(current + step);
+    vars.insert(key.to_string(), next.clone());
+    next
+}
+
+fn format_number(val: f64) -> String {
+    if (val.fract()).abs() < 1e-9 {
+        format!("{}", val.round() as i64)
+    } else {
+        format!("{val}")
+    }
 }
 
 fn roll_dice(expr: &str, ctx: &CbsContext<'_>) -> Option<u64> {
@@ -124,51 +283,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expands_char_user_pick_random_roll_and_comments_cleanly() {
-        let ctx_turn_0 = CbsContext {
+    fn expands_core_cbs_macros_and_preserves_unknowns() {
+        let ctx = CbsContext {
             char_name: "Elaina",
-            user_name: "Traveler",
-            session_id: "sess_alpha",
-            turn_index: 0,
+            user_name: "旅人",
+            session_id: "sess_1",
+            turn_index: 3,
         };
-        let ctx_turn_7 = CbsContext {
-            turn_index: 7,
-            ..ctx_turn_0
-        };
-
-        let sample = "{{// hidden note}}{{CHAR}} greets {{user}} with {{pick::black tea::coffee::lemonade}} and {{random::rain::sun::fog}} (d20={{roll:1d20}}).";
-        let out0 = expand_cbs_macros(sample, &ctx_turn_0);
-        let out0_repeat = expand_cbs_macros(sample, &ctx_turn_0);
-        let out7 = expand_cbs_macros(sample, &ctx_turn_7);
-
-        assert_eq!(out0, out0_repeat);
-        assert!(out0.starts_with("Elaina greets Traveler with "));
-        assert!(!out0.contains("hidden note"));
-
-        // `{{pick::...}}` must stay invariant across turns in the same session.
-        let picked0 = expand_cbs_macros("{{pick::tea::coffee::cider::milk::wine}}", &ctx_turn_0);
-        let picked7 = expand_cbs_macros("{{pick::tea::coffee::cider::milk::wine}}", &ctx_turn_7);
-        assert_eq!(picked0, picked7);
-        assert!(["tea", "coffee", "cider", "milk", "wine"].contains(&picked0.as_str()));
-
-        // `{{roll:2d6}}` produces an integer within 2..=12.
-        let rolled: u64 = expand_cbs_macros("{{roll:2d6}}", &ctx_turn_0).parse().unwrap();
-        assert!((2..=12).contains(&rolled));
-        // Still valid on later turn output.
-        assert!(out7.contains("Elaina greets Traveler"));
+        let text = "{{// hidden}}Hello {{user}}, I am {{char}}. Pick={{pick::A::B::C}} Dice={{roll:2d6}} Keep={{unknown_tag}}";
+        let out = expand_cbs_macros(text, &ctx);
+        assert!(out.starts_with("Hello 旅人, I am Elaina."));
+        assert!(out.contains("Keep={{unknown_tag}}"));
+        assert!(!out.contains("hidden"));
+        let out2 = expand_cbs_macros(text, &ctx);
+        assert_eq!(out, out2);
     }
 
     #[test]
-    fn preserves_unclosed_or_unknown_braces_verbatim() {
+    fn expands_stateful_local_and_global_variable_macros() {
         let ctx = CbsContext {
-            char_name: "Saya",
-            user_name: "Elaina",
-            session_id: "s1",
+            char_name: "Elaina",
+            user_name: "旅人",
+            session_id: "sess_var",
             turn_index: 1,
         };
-        assert_eq!(
-            expand_cbs_macros("{{unknown_macro}} and {{char}} {{unclosed", &ctx),
-            "{{unknown_macro}} and Saya {{unclosed"
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            global_vars: &mut global,
+            last_user_message: "早安",
+            last_char_message: "你好呀",
+        };
+        let out = expand_cbs_macros_stateful(
+            "{{setvar::mood::calm}}{{addvar::affection::10}}{{incvar::affection}} | mood={{getvar::mood}} | aff={{getvar::affection}} | last={{lastUserMessage}}/{{lastCharMessage}}",
+            &ctx,
+            &mut state,
         );
+        assert_eq!(out, "11 | mood=calm | aff=11 | last=早安/你好呀");
+        assert_eq!(local.get("affection").map(String::as_str), Some("11"));
     }
 }

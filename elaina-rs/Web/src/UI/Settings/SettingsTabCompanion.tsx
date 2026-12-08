@@ -28,7 +28,7 @@ interface SettingsTabCompanionProps {
 }
 
 const inputClass =
-  "w-full min-w-0 rounded-lg border border-white/10 bg-black/40 px-3 py-2.5 text-sm text-[var(--elaina-text-main)] outline-none transition focus:border-transparent focus:ring-2 focus:ring-[var(--elaina-primary)]/60";
+  "w-full min-w-0 rounded-lg border border-[#C5A265]/46 bg-[#FDFBF6] px-3 py-2 text-xs text-[#2F2722] placeholder:text-[#9A8B7C] outline-none transition focus:border-[#38487E]/62 focus:ring-1 focus:ring-[#38487E]/28";
 
 export const SettingsTabCompanion = ({
   runtimeConfig,
@@ -105,8 +105,8 @@ export const SettingsTabCompanion = ({
         <h2 className="font-serif text-lg font-bold">桌宠交谈</h2>
       </header>
 
-      <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
-        <h3 className="font-bold text-[var(--elaina-gold)]">日常交谈</h3>
+      <section className="parchment-card rounded-2xl p-4">
+        <h3 className="font-bold text-[#7A5E38]">日常交谈</h3>
         <p className="mt-2 leading-relaxed text-[var(--elaina-text-muted)]">
           回复长度始终由语义判断：问候会自然简短，安慰、解释、步骤和旅行故事会自动展开；你说“简短一点”“详细展开”或“继续”时会优先遵从。本项只调整默认倾向，不是硬字数。
         </p>
@@ -121,12 +121,12 @@ export const SettingsTabCompanion = ({
         </label>
       </section>
 
-      <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
-        <h3 className="font-bold text-[var(--elaina-gold)]">主动互动</h3>
+      <section className="parchment-card rounded-2xl p-4">
+        <h3 className="font-bold text-[#7A5E38]">主动互动</h3>
         <p className="mt-2 leading-relaxed text-[var(--elaina-text-muted)]">
           管理空闲问候与围观吐槽。这里的长度只影响主动互动回复，不会改变你主动发起的日常对话，也不会影响演绎篇章。
         </p>
-        <label className="mt-4 flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3">
+        <label className="mt-4 flex items-center gap-3 rounded-xl border border-[#C5A265]/36 bg-[#F4ECE0]/72 px-3 py-3">
           <input
             type="checkbox"
             checked={proactiveEnabled}
@@ -178,7 +178,7 @@ export const SettingsTabCompanion = ({
                 ]}
               />
             </label>
-            <label className="flex items-start gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3 md:col-span-3">
+            <label className="flex items-start gap-3 rounded-xl border border-[#C5A265]/36 bg-[#F4ECE0]/72 px-3 py-3 md:col-span-3">
               <input
                 className="mt-0.5"
                 type="checkbox"
@@ -195,17 +195,17 @@ export const SettingsTabCompanion = ({
           </div>
         ) : null}
       </section>
-      <section className="rounded-2xl border border-[var(--elaina-border-glass)] bg-white/[0.02] p-4">
+      <section className="parchment-card rounded-2xl p-4">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-bold text-[var(--elaina-gold)]">呼吸陪伴与隐私边界</h3>
-          <span className="rounded-full border border-white/10 bg-black/30 px-2.5 py-0.5 text-[11px] text-[var(--elaina-text-muted)]">
+          <h3 className="font-bold text-[#7A5E38]">呼吸陪伴与隐私边界</h3>
+          <span className="rounded-full border border-[#C5A265]/40 bg-[#F4ECE0] px-2.5 py-0.5 text-[11px] text-[#5C4E42]">
             当前姿态：{POSTURE_LABELS[currentPosture] ?? currentPosture}
           </span>
         </div>
         <p className="mt-2 leading-relaxed text-[var(--elaina-text-muted)]">
           默认 90% 时间保持安静共处与无声姿态响应，仅在自然停顿节点轻声提醒。密码管理器、网银支付、无痕浏览窗口已内置硬性脱敏，不会进入上下文或截图。
         </p>
-        <label className="mt-3 flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3">
+        <label className="mt-3 flex items-center gap-3 rounded-xl border border-[#C5A265]/36 bg-[#F4ECE0]/72 px-3 py-3">
           <input
             type="checkbox"
             checked={closeEyes}
@@ -230,11 +230,11 @@ export const SettingsTabCompanion = ({
             className={`${inputClass} resize-y font-mono text-xs`}
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-amber-200/80">{privacyNotice ?? ""}</span>
+            <span className="text-[11px] text-[#7A5926]">{privacyNotice ?? ""}</span>
             <button
               type="button"
               onClick={handleSaveBlacklist}
-              className="rounded-lg border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/15 px-3 py-1.5 text-xs font-semibold text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/25"
+              className="rounded-lg border border-[#2C3966] bg-[#38487E] px-3 py-1.5 text-xs font-semibold text-[#FBF7EE] hover:bg-[#2F3D6E] cursor-pointer"
             >
               保存黑名单
             </button>
