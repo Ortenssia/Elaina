@@ -176,8 +176,10 @@ async fn fetch_pinned(url: Url, addresses: &[SocketAddr]) -> Result<PublicPage> 
 }
 
 fn entities(text: &str) -> String {
-    let pattern =
-        regex::Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);").unwrap();
+    static ENTITY_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let pattern = ENTITY_RE.get_or_init(|| {
+        regex::Regex::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);").unwrap()
+    });
     pattern
         .replace_all(text, |captures: &regex::Captures| {
             let key = &captures[1];
@@ -207,15 +209,21 @@ fn extract_page(url: &str, mime: &str, body: &str) -> Result<PublicPage> {
     let text = if mime == "text/plain" {
         body.to_owned()
     } else {
-        let title_pattern = regex::Regex::new(r"(?is)<title\b[^>]*>(.*?)</title\s*>").unwrap();
+        static TITLE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static HIDDEN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        static TAGS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let title_pattern = TITLE_RE
+            .get_or_init(|| regex::Regex::new(r"(?is)<title\b[^>]*>(.*?)</title\s*>").unwrap());
         if let Some(captures) = title_pattern.captures(body) {
             title = entities(&captures[1])
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        let hidden=regex::Regex::new(r"(?is)<!--.*?-->|<(script|style|noscript|template)\b[^>]*>.*?</(?:script|style|noscript|template)\s*>").unwrap();
-        let tags = regex::Regex::new(r"(?s)<[^>]*>").unwrap();
+        let hidden = HIDDEN_RE.get_or_init(|| {
+            regex::Regex::new(r"(?is)<!--.*?-->|<(script|style|noscript|template)\b[^>]*>.*?</(?:script|style|noscript|template)\s*>").unwrap()
+        });
+        let tags = TAGS_RE.get_or_init(|| regex::Regex::new(r"(?s)<[^>]*>").unwrap());
         entities(&tags.replace_all(&hidden.replace_all(body, " "), " "))
     };
     let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");

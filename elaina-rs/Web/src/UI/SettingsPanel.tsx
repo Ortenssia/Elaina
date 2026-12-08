@@ -13,7 +13,6 @@ import type {
   SettingsProvidersSection,
   SettingsTtsSection,
   SettingsMemorySection,
-  SettingsSecuritySection,
   SettingsAppearanceSection,
   SettingsSystemSection,
   SettingsLumosSection,
@@ -21,12 +20,10 @@ import type {
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
 import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
 import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
-import { SettingsTabSecurity } from "./Settings/SettingsTabSecurity";
 import { SettingsTabLumosHub } from "./Settings/SettingsTabLumosHub";
 import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
-import { SettingsTabExtensions } from "./Settings/SettingsTabExtensions";
-import { SettingsTabSocialAccounts } from "./Settings/SettingsTabSocialAccounts";
 import { useNavigationConfig } from "./Settings/useNavigationConfig";
+import { AstrolabeCrestIcon, SettingsTabIcon } from "./Settings/SettingsIcons";
 
 // ── Domain sections ──────────────────────────────────────────────────
 
@@ -35,7 +32,6 @@ export interface SettingsSections {
   providers: SettingsProvidersSection;
   tts: SettingsTtsSection;
   memory: SettingsMemorySection;
-  security: SettingsSecuritySection;
   appearance: SettingsAppearanceSection;
   system: SettingsSystemSection;
   lumos: SettingsLumosSection;
@@ -96,7 +92,7 @@ function renderTabContent(
   } = runtime;
 
   const {
-    models, providers, tts, memory, security, appearance,
+    models, providers, tts, memory, appearance,
     system, lumos,
   } = sections;
 
@@ -134,7 +130,6 @@ function renderTabContent(
       return (
         <SettingsTabSystemCore
           developerMode={developerMode}
-          readinessGate={system.readinessGate}
           platformCompatibility={platformCompatibility}
           activeCharacter={appearance.characters.find(c => c.id === appearance.activeCharacterId) || null}
           activeCharacterId={appearance.activeCharacterId}
@@ -143,25 +138,10 @@ function renderTabContent(
           schedulerState={system.schedulerState}
           schedulerJobs={system.schedulerJobs}
           autoSchedulerJobs={system.schedulerJobs.filter((job) => job.status === "enabled").length}
-          diagnosticsBundle={system.diagnosticsBundle}
-          ttsServices={ttsServices}
-          ttsServiceBusy={ttsServiceBusy}
-          serviceLogTail={tts.serviceLogTail}
-          tasks={system.tasks}
-          actionPlans={system.actionPlans}
-          securityAuditLog={security.securityAuditLog}
-          deniedSecurity={security.securityAuditLog.filter((e) => !e.allowed).length}
-          securityGrants={security.securityGrants.map(g => g.target)}
           onTickScheduler={system.tickScheduler}
           onRunSchedulerJob={system.runSchedulerJob}
           onDisableSchedulerJob={system.disableSchedulerJob}
           onEnableSchedulerJob={system.enableSchedulerJob}
-          onWriteDiagnosticsBundle={system.writeDiagnosticsBundle}
-          onRefreshTtsServices={tts.refreshTtsServiceStatus}
-          onRecoverFailedTtsServices={tts.recoverFailedTtsServices}
-          onStopTtsService={tts.stopTtsService}
-          onRestartTtsService={tts.restartTtsService}
-          onReadTtsServiceLogs={tts.readTtsServiceLogs}
         />
       );
 
@@ -174,8 +154,6 @@ function renderTabContent(
           registeredProviders={registeredProviders}
           registeredCapabilities={registeredCapabilities}
           ttsProviderMatrix={ttsProviderMatrix || []}
-          ttsActivationState={tts.activationState}
-          voiceRuntimeMode={tts.runtimeMode}
           ttsServiceBusy={Boolean(ttsServiceBusy)}
           catalog={models.catalog}
           catalogLoading={models.catalogLoading}
@@ -195,8 +173,6 @@ function renderTabContent(
           onSyncAllProviders={models.syncAllProviders}
           onCommitManualModel={models.commitManualModel}
           catalogEntryFor={models.catalogEntryFor}
-          getTtsCatalogEntry={models.getTtsCatalogEntry}
-          onTtsCatalogChange={models.mergeTtsCatalog}
           onActivateTtsProvider={tts.activateTtsProvider}
           navigationProps={navigationProps}
         />
@@ -242,38 +218,6 @@ function renderTabContent(
         />
       );
 
-    case "security":
-      return (
-        <SettingsTabSecurity
-          auditLog={security.securityAuditLog}
-          auditCount={memoryCounts.security_audit_log ?? 0}
-          grantCount={memoryCounts.security_grants ?? 0}
-          grants={security.securityGrants}
-          capabilities={registeredCapabilities}
-          onRefresh={security.refreshSecurityAuditLog}
-          onGrant={security.grantSecurityCapability}
-          onRevoke={security.revokeSecurityCapability}
-        />
-      );
-
-    case "extensions":
-      return (
-        <SettingsTabExtensions
-          providers={registeredProviders}
-          capabilities={registeredCapabilities}
-          grants={security.securityGrants}
-          onGrant={security.grantSecurityCapability}
-          onRevoke={security.revokeSecurityCapability}
-        />
-      );
-
-    case "social":
-      return (
-        <SettingsTabSocialAccounts
-          onRefresh={controllerActions.onRefreshAll}
-        />
-      );
-
     default:
       return null;
   }
@@ -299,23 +243,36 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
   return (
     <div
-      className="elaina-settings w-full h-full bg-[#1E1A22] border border-[#C4A265]/42 p-5 shadow-[inset_0_0_0_1px_rgba(223,192,134,0.12),0_18px_48px_rgba(12,10,16,0.72)] flex flex-col gap-4 relative text-[var(--elaina-text-main)] font-sans rounded-2xl overflow-hidden"
+      className="elaina-settings w-full h-full bg-[#1B1721] border border-[#C4A265]/38 p-4 shadow-[inset_0_0_0_1px_rgba(223,192,134,0.12),0_20px_52px_rgba(10,8,15,0.76)] flex flex-col gap-3.5 relative text-[var(--elaina-text-main)] font-sans rounded-2xl overflow-hidden"
       onMouseDown={(event) => event.stopPropagation()}
     >
-      <h3
+      {/* Subtle inner gilded frame hairline */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-[5px] rounded-[13px] border border-[#DFC086]/12"
+      />
+
+      <header
         data-tauri-drag-region
-        className="text-lg font-bold flex items-center justify-between border-b border-[#C4A265]/28 pb-3 text-[#F5F0E8] cursor-move select-none flex-wrap gap-2"
+        className="relative z-10 flex items-center justify-between border-b border-[#C4A265]/22 pb-3 px-1 text-[#F6F1E7] cursor-move select-none flex-wrap gap-2"
       >
-        <div className="flex items-center gap-3" data-tauri-drag-region>
-          <span className="text-[20px] text-[#DFC086]" data-tauri-drag-region>✦</span>
-          <span data-tauri-drag-region>星相仪</span>
-          <span className="text-xs font-medium text-[#C8C4CE]" data-tauri-drag-region>
+        <div className="flex items-center gap-2.5" data-tauri-drag-region>
+          <AstrolabeCrestIcon className="h-[22px] w-[22px] shrink-0" />
+          <span
+            data-tauri-drag-region
+            style={{ fontFamily: "var(--font-display)" }}
+            className="text-[18px] font-semibold tracking-[0.14em] text-[#F2DFB6]"
+          >
+            星相仪
+          </span>
+          <span className="h-3.5 w-px bg-[#C4A265]/28" aria-hidden="true" />
+          <span className="text-xs font-normal tracking-[0.06em] text-[#B9B0C4]" data-tauri-drag-region>
             魔女设定书
           </span>
         </div>
-        <div className="flex items-center gap-4">
-          <label className="flex items-center gap-1.5 cursor-pointer" data-no-drag>
-            <div className="relative">
+        <div className="flex items-center gap-3.5">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none" data-no-drag>
+            <span className="relative inline-flex h-[18px] w-[34px] shrink-0 items-center">
               <input
                 id="settings-developer-mode"
                 name="settings_developer_mode"
@@ -324,66 +281,82 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                 checked={developerMode}
                 onChange={(e) => setDeveloperMode(e.target.checked)}
               />
-              <div className={`block w-8 h-4.5 rounded-full transition-colors ${developerMode ? "bg-[#3B66B8]" : "bg-[#2D2733] border border-[#C4A265]/38"}`}></div>
-              <div className={`absolute left-0.5 top-0.5 bg-[#F5F0E8] w-3.5 h-3.5 rounded-full transition-transform ${developerMode ? "translate-x-3.5" : ""}`}></div>
-            </div>
-            <span className="text-[10.5px] font-medium text-[#C8C4CE]">开发者模式</span>
+              <span
+                aria-hidden="true"
+                className={`block h-[18px] w-[34px] rounded-full border transition-colors ${
+                  developerMode
+                    ? "border-[#DFC086]/65 bg-[#464A87]"
+                    : "border-[#C4A265]/32 bg-[#272130]"
+                }`}
+              />
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-[2px] top-1/2 -translate-y-1/2 h-[14px] w-[14px] rounded-full shadow-sm transition-transform ${
+                  developerMode ? "translate-x-[16px] bg-[#F5DFB0]" : "translate-x-0 bg-[#DDD5E4]"
+                }`}
+              />
+            </span>
+            <span className="text-[11px] font-medium text-[#BDB4C6]">开发者模式</span>
           </label>
           <button
+            type="button"
             onClick={actions.onClose}
             data-no-drag
-            className="text-[#C8C4CE] hover:text-[#DFC086] transition-colors text-2xl px-2 leading-none cursor-pointer"
+            aria-label="关闭设定书"
+            title="关闭设定书"
+            className="flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-[#BDB4C6] hover:border-[#C4A265]/38 hover:bg-[#C4A265]/12 hover:text-[#F2DFB6] transition-colors cursor-pointer"
           >
-            ×
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="h-3.5 w-3.5">
+              <path d="M4 4 L12 12 M12 4 L4 12" />
+            </svg>
           </button>
         </div>
-      </h3>
+      </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-4">
-        <aside className="min-h-0 overflow-y-auto rounded-2xl border border-[#C4A265]/26 bg-[#25202A] p-3">
-          <div className="mb-3 rounded-xl border border-[#C4A265]/36 bg-[#2E2735] px-3 py-2">
-            <div className="text-xs font-bold text-[#DFC086]">设定章节</div>
-            <div className="text-[11px] leading-5 text-[#C8C4CE]">像翻书一样切换，不把所有咒式摊在一页。</div>
-          </div>
-          <div className="flex flex-col gap-3">
+      <div className="relative z-10 grid min-h-0 flex-1 grid-cols-[230px_minmax(0,1fr)] gap-3.5">
+        <aside className="min-h-0 overflow-y-auto rounded-xl border border-[#C4A265]/20 bg-[#211C28] p-3">
+          <div className="flex flex-col gap-4">
             {chapters.map((chapter) => (
-              <section key={chapter.title} className="flex flex-col gap-1.5">
-                <div className="px-2">
-                  <div className="text-[11px] font-bold tracking-[0.16em] text-[#C4A265]">
+              <section key={chapter.title} className="flex flex-col gap-1">
+                <div className="mb-1 flex items-center gap-2 px-2">
+                  <span
+                    style={{ fontFamily: "var(--font-display)" }}
+                    className="text-[11.5px] font-semibold tracking-[0.14em] text-[#C4A265]"
+                  >
                     {chapter.title}
-                  </div>
-                  <div className="text-[10px] text-[#9E94A2]">{chapter.hint}</div>
+                  </span>
+                  <span className="h-px flex-1 bg-[#C4A265]/18" aria-hidden="true" />
                 </div>
                 {chapter.tabs.map((tabKey) => {
                   const tabDef = getTabDef(tabKey);
                   const active = settingsTab === tabKey;
                   return (
                     <button
+                      type="button"
                       key={tabKey}
                       onClick={() => actions.onSetSettingsTab(tabKey)}
-                      className={`group relative flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-all ${
+                      className={`group relative flex items-center gap-2.5 rounded-xl border px-2.5 py-2.5 text-left transition-all cursor-pointer ${
                         active
-                          ? "border-[#C4A265]/68 bg-[#322B3A] text-[#FAF7F2] shadow-[inset_3px_0_0_#C4A265,0_2px_12px_rgba(14,10,18,0.34)]"
-                          : "border-transparent bg-[#29232F] text-[#B9B2BE] hover:border-[#C4A265]/32 hover:bg-[#312A38] hover:text-[#F5F0E8]"
+                          ? "border-[#C4A265]/52 bg-[linear-gradient(135deg,rgba(49,42,61,0.96),rgba(38,32,48,0.92))] text-[#FAF5EB] shadow-[inset_2.5px_0_0_#DFC086,0_4px_14px_rgba(10,8,16,0.34)]"
+                          : "border-transparent bg-transparent text-[#B8AFC2] hover:border-[#C4A265]/22 hover:bg-[#2A2334]/75 hover:text-[#F4EFE6]"
                       }`}
                     >
                       <span
-                        className={`grid h-8 w-8 flex-shrink-0 place-items-center rounded-lg border text-sm ${
+                        className={`grid h-8 w-8 flex-shrink-0 place-items-center rounded-lg border transition-colors ${
                           active
-                            ? "border-[#C4A265]/58 bg-[#231F27] text-[#DFC086]"
-                            : "border-[#C4A265]/20 bg-[#1E1A22] text-[#B9B2BE]"
+                            ? "border-[#DFC086]/46 bg-[#1C1823] text-[#E6C98F]"
+                            : "border-[#C4A265]/16 bg-[#1B1722] text-[#A89EB5] group-hover:border-[#C4A265]/32 group-hover:text-[#DFC086]"
                         }`}
                       >
-                        {tabDef.sigil}
+                        <SettingsTabIcon tab={tabKey} className="h-4 w-4" />
                       </span>
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-semibold tracking-[0.02em]">
                           {tabDef.label}
-                          <span className="text-[9px] font-mono text-[#DFC086]/75 uppercase scale-90 origin-left">
-                            [{tabDef.key}]
-                          </span>
                         </span>
-                        <span className="block truncate text-[10px] opacity-80">{tabDef.hint || tabDef.subtitle}</span>
+                        <span className="block truncate text-[10.5px] text-[#9A90A6] group-hover:text-[#B5ACC0]">
+                          {tabDef.hint || tabDef.subtitle}
+                        </span>
                       </span>
                     </button>
                   );
@@ -393,23 +366,28 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           </div>
         </aside>
 
-        <main className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[#C4A265]/26 bg-[#25202A]">
-          <div className="flex items-center justify-between border-b border-[#C4A265]/22 bg-[#2B2531] px-5 py-4">
-            <div>
-              <div className="flex items-center gap-2 text-xl font-bold text-[#F5F0E8]">
-                <span className="text-[#DFC086]">{currentTab.sigil}</span>
-                <span>{currentTab.title}</span>
+        <main className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-[#C4A265]/20 bg-[#201B27]">
+          <div className="flex items-center justify-between gap-3 border-b border-[#C4A265]/18 bg-[#251F2E]/90 px-5 py-3.5">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[17px] font-semibold text-[#F6F1E7]">
+                <span className="text-[#DFC086]">
+                  <SettingsTabIcon tab={settingsTab} className="h-[18px] w-[18px]" />
+                </span>
+                <span style={{ fontFamily: "var(--font-display)" }} className="tracking-[0.08em]">
+                  {currentTab.title}
+                </span>
               </div>
-              <div className="mt-1 text-xs leading-5 text-[#C8C4CE]">{currentTab.subtitle}</div>
+              <div className="mt-0.5 text-[11.5px] leading-5 text-[#B4ABC0]">{currentTab.subtitle}</div>
             </div>
             {runtimeConfig && (
-              <div className="hidden rounded-full border border-[#C4A265]/36 bg-[#C4A265]/14 px-3 py-1 text-xs font-medium text-[#DFC086] md:block">
-                当前设定已载入
+              <div className="hidden shrink-0 items-center gap-1.5 rounded-full border border-[#C4A265]/28 bg-[#C4A265]/10 px-3 py-1 text-[11px] font-medium text-[#DFC086] md:inline-flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#DFC086]" aria-hidden="true" />
+                <span>当前设定已载入</span>
               </div>
             )}
           </div>
 
-          <div key={settingsTab} className="min-h-0 flex-1 overflow-y-auto bg-[#25202A] p-5 pr-4 scrollbar-none animate-fadeInUp">
+          <div key={settingsTab} className="min-h-0 flex-1 overflow-y-auto bg-[#201B27] px-5 py-4">
             {renderTabContent(
               settingsTab, sections, runtime, developerMode, navigationProps,
               registeredProviders, registeredCapabilities,
@@ -421,41 +399,43 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
       {noticeText ? (
         <div
-          className="pointer-events-none absolute bottom-[4.75rem] left-1/2 z-30 max-w-[80%] -translate-x-1/2 rounded-xl border border-[#C4A265]/45 bg-[#17141B] px-4 py-2 text-center text-xs font-semibold text-[#F5F0E8] shadow-xl"
+          className="pointer-events-none absolute bottom-[4.5rem] left-1/2 z-30 max-w-[80%] -translate-x-1/2 rounded-xl border border-[#C4A265]/42 bg-[#18141E]/96 px-4 py-2 text-center text-xs font-medium text-[#F6F1E7] shadow-[0_12px_28px_rgba(8,6,14,0.58)]"
           role="status"
         >
           {noticeText}
         </div>
       ) : null}
 
-      <div className="relative z-20 flex border-t border-[#C4A265]/24 pt-4 mt-auto justify-between gap-3" data-no-drag>
-        <div className="min-w-0 self-center text-xs" role="status" aria-live="polite">
-          <span className={actions.autoSaveState.phase === "error" || actions.autoSaveState.phase === "invalid" ? "text-[#F09AA5]" : "text-[#C8C4CE]"}>
+      <footer className="relative z-20 flex border-t border-[#C4A265]/20 pt-3 mt-auto items-center justify-between gap-3 px-1" data-no-drag>
+        <div className="min-w-0 text-xs" role="status" aria-live="polite">
+          <span className={actions.autoSaveState.phase === "error" || actions.autoSaveState.phase === "invalid" ? "text-[#EAB6BE]" : "text-[#AFA6B9]"}>
             {actions.autoSaveState.message}
           </span>
-          {actions.autoSaveState.phase === "error" && <button type="button" onClick={actions.onRetryAutoSave} className="ml-3 text-[#7CC2F0] underline">重试</button>}
+          {actions.autoSaveState.phase === "error" && (
+            <button type="button" onClick={actions.onRetryAutoSave} className="ml-3 text-[#DFC086] underline hover:text-[#F2DFB6] cursor-pointer">
+              重试
+            </button>
+          )}
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2.5">
           {!platformCompatibility?.tray_online && actions.onQuitApp && (
             <button
               type="button"
               onClick={actions.onQuitApp}
-              className="px-6 py-2 text-sm font-bold text-[#FAF7F2] bg-[#9E3B49] hover:bg-[#B24453] active:scale-[0.98] rounded-xl transition-all duration-200 shadow-[0_4px_12px_rgba(158,59,73,0.34)] tracking-wider"
+              className="px-4 py-1.5 text-xs font-semibold text-[#EAB6BE] bg-[#9E3B49]/14 hover:bg-[#9E3B49]/26 border border-[#C46F7C]/38 hover:border-[#D98894]/55 active:scale-[0.98] rounded-xl transition-all duration-150 tracking-[0.06em] cursor-pointer"
             >
-              退出系统
-              <span className="ml-2 text-xs opacity-75">退出</span>
+              退出应用
             </button>
           )}
           <button
             type="button"
             onClick={actions.onClose}
-            className="px-6 py-2 text-sm font-bold text-[#FAF7F2] bg-[#3B66B8] hover:bg-[#4975CA] active:scale-[0.98] rounded-xl border border-[#C4A265]/40 transition-all duration-200 shadow-[0_4px_14px_rgba(59,102,184,0.36)] tracking-wider"
+            className="px-5 py-1.5 text-xs font-semibold text-[#FAF5EB] bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] hover:brightness-112 active:scale-[0.98] rounded-xl border border-[#DFC086]/48 transition-all duration-150 shadow-[inset_0_1px_0_rgba(223,192,134,0.22),0_4px_14px_rgba(32,28,60,0.42)] tracking-[0.08em] cursor-pointer"
           >
             合上书本
-            <span className="ml-2 text-xs opacity-80">关闭</span>
           </button>
         </div>
-      </div>
+      </footer>
     </div>
   );
 }

@@ -45,14 +45,16 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
     case'settings_read':
      if(p.scope==='status')payload={intimacy:10,mood:'Normal',level_description:'fixture'};
      else if(p.scope==='life_state')payload={offline_travel_bridge:null};
-     else if(p.scope==='runtime_config')payload={tts_primary:{provider:'Style-Bert-VITS2-JPEXTRA',model:'fixture'},companion:{tts_speech_language:'ja'}};
+     else if(p.scope==='runtime_config')payload={tts_primary:{provider:'elaina-native-tts',model:'fixture'},companion:{tts_speech_language:'ja'}};
      else throw Error('Unexpected settings scope '+p.scope);break;
     case'render_resource_read':payload='fixture-avatar';break;
-    case'speech_service_status':statusPolls++;payload=[{service:'style-bert-vits2-jpextra',label:'Fixture TTS',online:true,model_status:'unknown'}];break;
+    case'speech_service_status':
+     statusPolls++;
+     return await new Promise((resolve,reject)=>probes.push({
+      resolve:()=>resolve({ok:true,payload:[{service:'elaina-native-tts',label:'Fixture TTS',online:true,model_status:'ready'}]}),
+      reject,
+     }));
     case'speech_synthesize':payload=p.cache_only?{cached:[{index:0,wav_path:'fixture-cached-opening.wav'}]}:{wav_path:'fixture-cached-opening.wav'};break;
-    case'speech_service_start':
-     if(p.service!=='style-bert-vits2-jpextra'||p.model!=='fixture'||p.verify_ready!==true)throw Error('Readiness route/flag not bound');
-     return await new Promise((resolve,reject)=>probes.push({resolve:()=>resolve({ok:true,payload:{}}),reject}));
     case'window_click_through_update':updates.push(p);payload={};break;
     default:throw Error('Unexpected protocol command '+command.kind);
    }
@@ -76,7 +78,7 @@ const fits=()=>{
  assert(content.scrollHeight<=content.clientHeight+1,'Loading content needs scrolling');
  assert(getComputedStyle(content).overflowY!=='auto','Loading page has a scrollable entry panel');
  for(const el of [skip(),document.querySelector('[role="progressbar"]'),document.querySelector('.loading-progress [role="status"]')])reachable(el);
- assert(document.querySelectorAll('[data-skip-engine-loading]').length===1&&skip().textContent.includes('✨'),'Star is not the single quick entry');
+ assert(document.querySelectorAll('[data-skip-engine-loading]').length===1&&(skip().textContent.includes('✦')||skip().textContent.includes('✨')),'Star is not the single quick entry');
  skip().focus();assert(document.activeElement===skip()&&skip().tagName==='BUTTON','Star cannot receive keyboard focus');
 };
 
@@ -106,17 +108,18 @@ function Fixture(){
  assert(!overlay()&&!background()&&badge()&&welcomes===0&&completions===1&&!current.loadingVisible,'Production skip did not enter exactly once');
  assert(stage().status==='loading'&&probes.length===1,'Skip restarted or cancelled background loading');
  assert(badge().textContent.includes('4/5'),'Existing badge must show pending progress');
- await pause(3200);assert(!background()&&badge()&&welcomes===1&&stage().status==='loading'&&completions===1&&statusPolls>=4,'Pending voice must stay visible without blocking the text opening');
+ await pause(3200);assert(!background()&&badge()&&welcomes===1&&stage().status==='loading'&&completions===1&&statusPolls===1,'Pending voice route check must stay visible without blocking the text opening');
  assert(!HitRegionRegistry.getAll().some(r=>r.id==='background_engine_loading'),'Independent preparation hit target remains');
  assert(!updates.at(-1).hit_regions.some(r=>r.id==='full_screen_overlay'),'Skip retained fullscreen click capture');
  probes[0].resolve();await wait(()=>stage().status==='done');await pause(100);
  assert(!badge()&&!background(),'Completed preparation must restore the ordinary badge');await pause(1000);
  assert(welcomes===1&&completions===1,'Successful readiness must play the opening exactly once');
- const user=document.querySelector('[data-user-bubble] p'),bg=getComputedStyle(user.parentElement).backgroundColor,fg=getComputedStyle(user).color;
- const rgb=value=>value.match(/[\\d.]+/g).map(Number),back=rgb(bg),front=rgb(fg),alpha=back[3]??1;
+ const user=document.querySelector('[data-user-bubble] p'),style=getComputedStyle(user.parentElement),bg=style.backgroundColor,bgImg=style.backgroundImage,fg=getComputedStyle(user).color;
+ const rgb=value=>value.match(/[\\d.]+/g).map(Number),front=rgb(fg);
  const luminance=values=>values.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0);
- const surface=back.slice(0,3).map(v=>v*alpha+255*(1-alpha));
- assert((luminance(front)+.05)/(luminance(surface)+.05)>=7,'User text loses contrast over a white desktop: '+fg+' on '+bg);
+ const contrastOnWhite=back=>{const a=back[3]??1,surface=back.slice(0,3).map(v=>v*a+255*(1-a)),l1=Math.max(luminance(front),luminance(surface)),l2=Math.min(luminance(front),luminance(surface));return(l1+.05)/(l2+.05);};
+ const bgStops=bg==='rgba(0, 0, 0, 0)'&&(bgImg.match(/rgba?\\([^)]+\\)/g)||[]).length?bgImg.match(/rgba?\\([^)]+\\)/g).map(rgb):[rgb(bg)];
+ assert(bgStops.every(stop=>contrastOnWhite(stop)>=7),'User text loses contrast over a white desktop: '+fg+' on '+(bg==='rgba(0, 0, 0, 0)'?bgImg:bg));
  root.unmount();await pause(100);
  assert(HitRegionRegistry.getAll().length===0,'Success unmount leaked hit targets');
  mode='dev';root=createRoot(document.getElementById('root'));root.render(<Fixture/>);await wait(()=>probes.length===2&&current.launchMode==='dev');await pause(100);reachable(skip());fits();

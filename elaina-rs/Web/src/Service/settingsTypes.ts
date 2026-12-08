@@ -7,9 +7,6 @@ export const SETTINGS_TAB_KEYS = [
   "preferences",
   "wardrobe",
   "memory",
-  "security",
-  "extensions",
-  "social",
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TAB_KEYS)[number];

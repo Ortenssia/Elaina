@@ -1,6 +1,6 @@
 use crate::domain::life::internal_monologue::MonologueKind;
 use crate::interface::command::AppCommand;
-use crate::service::proactive_os::ProactiveModeId;
+use crate::runtime::ProactiveModeId;
 use crate::Result;
 
 use super::super::helpers::*;
@@ -30,6 +30,9 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match scope {
+            "proactive_mode" => Some(Ok(serde_json::json!({
+                "mode": self.current_proactive_mode(),
+            }))),
             "life_state" => Some(self.life_state_snapshot()),
             "life_intents" => {
                 let limit = command
@@ -107,7 +110,7 @@ impl super::super::AppRuntime {
                 if let Ok(mut guard) = self.proactive_mode.write() {
                     *guard = mode;
                 }
-                Some(self.proactive_os_snapshot())
+                Some(Ok(serde_json::json!({ "mode": mode })))
             }
             "set_environment_permission" => {
                 let granted = command

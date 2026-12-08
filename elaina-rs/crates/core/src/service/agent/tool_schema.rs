@@ -41,56 +41,6 @@ const KEYWORDS: [&str; 33] = [
     "contentMediaType",
 ];
 
-/// Checks every node of `schema` up front, so a tool whose schema uses a
-/// keyword the validator cannot check is refused before any call.
-pub(crate) fn check_schema(schema: &Value) -> Result<()> {
-    check(schema, "$", 0)
-}
-fn check(schema: &Value, path: &str, depth: usize) -> Result<()> {
-    if depth > 32 {
-        return Err(AppError::Config(format!("Tool schema nesting limit exceeded at {path}")));
-    }
-    if schema.is_boolean() {
-        return Ok(());
-    }
-    let object = schema
-        .as_object()
-        .ok_or_else(|| AppError::Config(format!("Invalid tool schema at {path}")))?;
-    if let Some(key) = object.keys().find(|key| !KEYWORDS.contains(&key.as_str())) {
-        return Err(AppError::Config(format!(
-            "Unsupported tool schema assertion: {key}"
-        )));
-    }
-    if let Some(properties) = object.get("properties") {
-        let properties = properties
-            .as_object()
-            .ok_or_else(|| AppError::Config(format!("Invalid tool schema properties at {path}")))?;
-        for (name, child) in properties {
-            check(child, &format!("{path}.{name}"), depth + 1)?;
-        }
-    }
-    for key in ["additionalProperties", "items", "not"] {
-        if let Some(child) = object.get(key) {
-            check(child, &format!("{path}/{key}"), depth + 1)?;
-        }
-    }
-    for key in ["anyOf", "oneOf", "allOf"] {
-        if let Some(branches) = object.get(key) {
-            for branch in branches
-                .as_array()
-                .ok_or_else(|| AppError::Config(format!("Invalid tool schema {key} at {path}")))?
-            {
-                check(branch, &format!("{path}/{key}"), depth + 1)?;
-            }
-        }
-    }
-    if let Some(pattern) = object.get("pattern").and_then(Value::as_str) {
-        regex::Regex::new(pattern)
-            .map_err(|_| AppError::Config(format!("Invalid tool schema pattern at {path}")))?;
-    }
-    Ok(())
-}
-
 pub(super) fn validate_arguments(schema: &Value, args: &Value) -> Result<()> {
     if !args.is_object() {
         return Err(invalid("$", "arguments must be an object"));
@@ -283,18 +233,8 @@ mod tests {
         assert!(validate_arguments(&json!({"$ref":"unknown"}), &json!({})).is_err());
     }
     #[test]
-    fn schemas_are_checked_up_front_and_accept_annotations() {
+    fn validates_annotated_schemas_at_runtime() {
         let annotated = json!({"type":"object","$comment":"x","properties":{"url":{"type":"string","format":"uri"},"rows":{"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}}}}}});
-        check_schema(&annotated).unwrap();
         validate_arguments(&annotated, &json!({"url":"not checked as a URI"})).unwrap();
-        for schema in [
-            json!({"type":"object","properties":{"nested":{"$ref":"#/$defs/x"}}}),
-            json!({"type":"object","$defs":{}}),
-            json!({"type":"object","properties":{"a":{"anyOf":[{"type":"string"},{"patternProperties":{}}]}}}),
-            json!({"type":"object","properties":{"t":{"type":"array","items":[{"type":"string"}]}}}),
-            json!({"type":"object","properties":{"p":{"type":"string","pattern":"("}}}),
-        ] {
-            assert!(check_schema(&schema).is_err(), "{schema}");
-        }
     }
 }

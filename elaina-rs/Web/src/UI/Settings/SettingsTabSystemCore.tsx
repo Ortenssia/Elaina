@@ -1,19 +1,12 @@
 import { useState } from "react";
 import type {
-  ActionPlan,
-  DiagnosticsBundle,
   MemoryProfile,
-  ReadinessGate,
   SchedulerJob,
   SchedulerState,
-  SecurityAuditEntry,
-  TaskRecord,
-  ServiceLogTail,
   PlatformSupportSnapshot,
   MemoryReleaseReport,
 } from "../../Service/commandBus";
 import { commandBus } from "../../Service/commandBus";
-import type { TtsServiceStatus } from "../../Service/tts";
 import type { CharacterSummary } from "../../Service/commandBus";
 import {
   Panel,
@@ -21,13 +14,10 @@ import {
   ServiceButton,
   EmptyLine,
   statusTone,
-  lifecycleTone,
-  CollapsibleLog,
 } from "./SettingsComponents";
 
 interface SettingsTabSystemCoreProps {
   developerMode: boolean;
-  readinessGate: ReadinessGate | null;
   platformCompatibility: PlatformSupportSnapshot | null;
   activeCharacter: CharacterSummary | null;
   activeCharacterId: string;
@@ -36,31 +26,15 @@ interface SettingsTabSystemCoreProps {
   schedulerState: SchedulerState | null;
   schedulerJobs: SchedulerJob[];
   autoSchedulerJobs: number;
-  diagnosticsBundle: DiagnosticsBundle | null;
-  ttsServices: TtsServiceStatus[];
-  ttsServiceBusy: string | null;
-  serviceLogTail: ServiceLogTail | null;
-  tasks: TaskRecord[];
-  actionPlans: ActionPlan[];
-  securityAuditLog: SecurityAuditEntry[];
-  deniedSecurity: number;
-  securityGrants: string[];
-  
+
   onTickScheduler: () => void;
   onRunSchedulerJob: (jobId: string) => void;
   onDisableSchedulerJob: (jobId: string) => void;
   onEnableSchedulerJob: (jobId: string) => void;
-  onWriteDiagnosticsBundle: () => void;
-  onRefreshTtsServices: () => void;
-  onRecoverFailedTtsServices: () => void;
-  onStopTtsService: (service: string) => void;
-  onRestartTtsService: (service: string) => void;
-  onReadTtsServiceLogs: (service: string) => void;
 }
 
 export const SettingsTabSystemCore = ({
   developerMode,
-  readinessGate,
   platformCompatibility,
   activeCharacter,
   activeCharacterId,
@@ -69,26 +43,11 @@ export const SettingsTabSystemCore = ({
   schedulerState,
   schedulerJobs,
   autoSchedulerJobs,
-  diagnosticsBundle,
-  ttsServices,
-  ttsServiceBusy,
-  serviceLogTail,
-  tasks,
-  actionPlans,
-  securityAuditLog,
-  deniedSecurity,
-  securityGrants,
-  
+
   onTickScheduler,
   onRunSchedulerJob,
   onDisableSchedulerJob,
   onEnableSchedulerJob,
-  onWriteDiagnosticsBundle,
-  onRefreshTtsServices,
-  onRecoverFailedTtsServices,
-  onStopTtsService,
-  onRestartTtsService,
-  onReadTtsServiceLogs,
 }: SettingsTabSystemCoreProps) => {
   const [memoryReleaseBusy, setMemoryReleaseBusy] = useState(false);
   const [memoryRelease, setMemoryRelease] = useState<MemoryReleaseReport | null>(null);
@@ -112,34 +71,7 @@ export const SettingsTabSystemCore = ({
 
   return (
     <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.1fr_0.9fr_1fr]">
-        <Panel title="内核自检 (Readiness Gate)">
-          <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/25 px-3 py-2">
-            <span className="font-bold text-[var(--elaina-text-muted)]">{readinessGate?.version ?? "unknown"}</span>
-            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-black ${statusTone(Boolean(readinessGate?.ready))}`}>
-              {readinessGate?.ready ? "READY" : "NOT READY"}
-            </span>
-          </div>
-          <div className="grid gap-2">
-            {(readinessGate?.checks ?? []).map((check) => (
-              <div key={check.id} className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
-                <div className="min-w-0">
-                  <div className="font-bold">{check.id}</div>
-                  {developerMode && (
-                    <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                      {JSON.stringify(check.details)}
-                    </div>
-                  )}
-                </div>
-                <span className={`self-start rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(check.ok)}`}>
-                  {check.ok ? "OK" : "FAIL"}
-                </span>
-              </div>
-            ))}
-            {!readinessGate && <EmptyLine text="还没有读取 readiness gate。" />}
-          </div>
-        </Panel>
-
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Panel title="系统调度器 (Scheduler)">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 px-3 py-2">
             <div className="min-w-0 text-[10px] text-[var(--elaina-text-muted)]">
@@ -172,7 +104,7 @@ export const SettingsTabSystemCore = ({
                   </div>
                   {developerMode && (
                     <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                      {job.id} · pri {job.priority} · {job.steps.length} steps · last {job.last_run_at ?? "never"}
+                      {job.id} · pri {job.priority} · last {job.last_run_at ?? "never"}
                     </div>
                   )}
                 </div>
@@ -205,8 +137,8 @@ export const SettingsTabSystemCore = ({
                   {Object.entries(platformCompatibility.tools).map(([name, status]: [string, any]) => (
                     <div key={name} className="flex items-center justify-between text-[11px]">
                       <span className="font-mono">{name}</span>
-                      <span className={`text-[10px] font-black ${status.available ? "text-emerald-300" : "text-rose-300"}`}>
-                        {status.available ? "AVAILABLE" : "MISSING"}
+                      <span className={`text-[10px] font-semibold ${status.available ? "text-[#B8DEC9]" : "text-[#EAB6BE]"}`}>
+                        {status.available ? "可用" : "缺失"}
                       </span>
                     </div>
                   ))}
@@ -219,11 +151,11 @@ export const SettingsTabSystemCore = ({
                     <div key={name} className="flex flex-col gap-0.5 border-b border-[var(--elaina-border-glass)]/30 pb-2 last:border-0 last:pb-0">
                       <div className="flex items-center justify-between">
                         <span className="font-bold font-mono text-[10px]">{name}</span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[8px] font-black ${
-                          status.status === "supported" ? "border-emerald-500/30 bg-emerald-950/40 text-emerald-300" :
-                          status.status === "degraded" ? "border-amber-500/30 bg-amber-950/40 text-amber-300" :
-                          status.status === "unsupported" ? "border-rose-500/30 bg-rose-950/40 text-rose-300" :
-                          "border-sky-500/30 bg-sky-950/40 text-sky-300"
+                        <span className={`rounded-full border px-2 py-0.5 text-[9px] font-semibold ${
+                          status.status === "supported" ? "border-[#8FBFA6]/32 bg-[#8FBFA6]/10 text-[#B8DEC9]" :
+                          status.status === "degraded" ? "border-[#DFC086]/36 bg-[#DFC086]/12 text-[#F0D8A6]" :
+                          status.status === "unsupported" ? "border-[#C87A86]/34 bg-[#9E3B49]/14 text-[#EAB6BE]" :
+                          "border-[#7CC2F0]/30 bg-[#464A87]/22 text-[#B8D7F0]"
                         }`}>
                           {status.status.toUpperCase()}
                         </span>
@@ -243,7 +175,7 @@ export const SettingsTabSystemCore = ({
         </Panel>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4">
         <Panel title="角色档案与记忆体 (Memory)">
           <div className="grid grid-cols-2 gap-2">
             <MiniStat label="Active Character" value={activeCharacter?.display_name ?? (activeCharacterId || "unknown")} />
@@ -263,58 +195,6 @@ export const SettingsTabSystemCore = ({
             ))}
             {!memoryProfile && <EmptyLine text="还没有读取 memory profile。" />}
           </div>
-        </Panel>
-
-        <Panel title="服务主管 (Supervisor)">
-          <div className="mb-3 flex flex-wrap gap-2">
-            <button className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/60 px-3 py-1.5 font-bold hover:bg-white/5" onClick={onRefreshTtsServices}>
-              刷新服务
-            </button>
-            <button className="rounded-lg border border-sky-500/30 bg-sky-950/40 px-3 py-1.5 font-bold text-sky-300 hover:bg-sky-900/50" onClick={onRecoverFailedTtsServices}>
-              恢复失败服务
-            </button>
-          </div>
-          <div className="grid gap-2">
-            {ttsServices.map((service) => (
-              <div key={service.service} className="grid gap-3 rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3 md:grid-cols-[1fr_auto]">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-black">{service.label}</span>
-                    <span className={`text-[10px] font-black ${service.online ? "text-emerald-300" : "text-rose-300"}`}>
-                      {service.online ? "ONLINE" : "OFFLINE"}
-                    </span>
-                    <span className={`text-[10px] font-bold ${lifecycleTone(service.supervisor_status ?? "unknown")}`}>
-                      {service.supervisor_status ?? "unknown"}
-                    </span>
-                  </div>
-                  {developerMode && (
-                    <div className="mt-1 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                      127.0.0.1:{service.port} · pid {service.managed_pid ?? "-"} · {service.log_path ?? "no log path"}
-                    </div>
-                  )}
-                  <div className="mt-1 text-[10px] text-[var(--elaina-text-muted)]">
-                    restart {service.restart_attempts ?? 0}/{service.max_restart_attempts ?? 0}
-                    {service.restart_limited ? " · limit reached" : ""}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ServiceButton label="Stop" disabled={!service.online || ttsServiceBusy !== null} onClick={() => onStopTtsService(service.service)} />
-                  <ServiceButton label="Restart" disabled={ttsServiceBusy !== null} onClick={() => onRestartTtsService(service.service)} />
-                  {developerMode && (
-                    <ServiceButton label="Logs" onClick={() => onReadTtsServiceLogs(service.service)} />
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-          {serviceLogTail && developerMode && (
-            <CollapsibleLog 
-              title={`Service Log: ${serviceLogTail.id}`}
-              content={serviceLogTail.tail || "(empty log)"}
-              type="default"
-              expanded={true}
-            />
-          )}
         </Panel>
       </div>
 
@@ -379,103 +259,6 @@ export const SettingsTabSystemCore = ({
           </div>
         )}
       </Panel>
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Panel title="任务与行动队列 (Tasks)">
-          <div className="grid gap-2 max-h-44 overflow-auto">
-            {tasks.slice(0, 8).map((task) => (
-              <div key={task.id} className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold">{task.title}</span>
-                  <span className={`text-[10px] font-black ${lifecycleTone(task.status)}`}>{task.status}</span>
-                </div>
-                {developerMode && (
-                  <div className="mt-1 font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                    {task.id} · priority {task.priority} · {task.required_capabilities.length} caps
-                  </div>
-                )}
-              </div>
-            ))}
-            {tasks.length === 0 && <EmptyLine text="暂无任务记录。" />}
-          </div>
-          <div className="mt-3 border-t border-[var(--elaina-border-glass)] pt-3">
-            <div className="mb-2 text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Action Plans</div>
-            <div className="grid gap-2">
-              {actionPlans.slice(0, 6).map((plan) => (
-                <div key={plan.id} className="flex items-center justify-between rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 px-3 py-2">
-                  <span className="font-mono text-[10px]">{developerMode ? plan.id : "Plan Active"}</span>
-                  <span className={`text-[10px] font-black ${lifecycleTone(plan.status)}`}>
-                    {plan.status} · {plan.cursor}/{plan.steps.length}
-                  </span>
-                </div>
-              ))}
-              {actionPlans.length === 0 && <EmptyLine text="暂无行动计划。" />}
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="系统安全 (Security)">
-          <div className="grid grid-cols-3 gap-2">
-            <MiniStat label="Audit" value={`${securityAuditLog.length}`} />
-            <MiniStat label="Denied" value={`${deniedSecurity}`} />
-            <MiniStat label="Grants" value={`${securityGrants.length}`} />
-          </div>
-          <div className="mt-3 grid gap-2 max-h-44 overflow-auto">
-            {securityAuditLog.slice(0, 7).map((entry) => (
-              <div key={entry.id} className="grid grid-cols-[1fr_auto] gap-3 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-3">
-                <div className="min-w-0">
-                  <div className="truncate font-bold text-[10px]">{entry.source} → {entry.target}</div>
-                  <div className="mt-1 truncate text-[10px] text-[var(--elaina-text-muted)]">{entry.reason}</div>
-                </div>
-                <span className={`self-start rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(entry.allowed))}`}>
-                  {entry.allowed ? "ALLOW" : "DENY"}
-                </span>
-              </div>
-            ))}
-            {securityAuditLog.length === 0 && <EmptyLine text="暂无安全审计记录。" />}
-          </div>
-        </Panel>
-      </div>
-
-      {developerMode && (
-        <div className="grid grid-cols-1 gap-4">
-          <Panel title="可靠性与诊断 (Diagnostics)">
-            <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-black text-[var(--elaina-gold)]">Diagnostics Bundle</span>
-                <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(diagnosticsBundle?.degraded_state.status !== "degraded")}`}>
-                  {diagnosticsBundle?.degraded_state.status ?? "unknown"}
-                </span>
-              </div>
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <MiniStat label="Failed Tasks" value={`${diagnosticsBundle?.degraded_state.failed_tasks ?? 0}`} />
-                <MiniStat label="Failed Plans" value={`${diagnosticsBundle?.degraded_state.failed_action_plans ?? 0}`} />
-                <MiniStat label="Restart Limit" value={`${diagnosticsBundle?.degraded_state.supervisor_policy.restart_limit ?? 0}`} />
-                <MiniStat label="Recovered Jobs" value={`${diagnosticsBundle?.scheduler_recovery.recovered_job_count ?? schedulerJobs.length}`} />
-              </div>
-              <button
-                className="mt-3 rounded-lg border border-[var(--elaina-gold)]/30 bg-[var(--elaina-gold)]/10 px-3 py-1.5 text-[10px] font-black text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20"
-                onClick={onWriteDiagnosticsBundle}
-              >
-                导出诊断包
-              </button>
-            </div>
-            
-            <div className="grid gap-2 mt-3">
-              <div className="rounded-2xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/20 p-3">
-                <div className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--elaina-text-muted)]">Backup / Restore Smoke</div>
-                <div className="mt-2 text-[11px] leading-relaxed text-[var(--elaina-text-muted)]">
-                  checkpoint: {diagnosticsBundle?.backup_restore.checkpoint_dir ?? "not loaded"}
-                </div>
-                <div className="mt-2 truncate font-mono text-[10px] text-[var(--elaina-text-muted)]">
-                  manifest: {(diagnosticsBundle?.backup_restore.smoke_manifest ?? []).join(", ") || "none"}
-                </div>
-              </div>
-            </div>
-          </Panel>
-
-        </div>
-      )}
     </div>
   );
 };

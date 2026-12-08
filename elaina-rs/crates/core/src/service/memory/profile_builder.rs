@@ -6,7 +6,6 @@ pub fn build_memory_profile(repo: &dyn MemoryRepo) -> Result<MemoryProfile> {
     let counts = repo.get_memory_counts()?;
     let states = repo.get_all_character_states()?;
     let recent_milestones = repo.get_recent_milestones(5)?;
-    let security_audit = repo.get_security_audit_log(5)?;
 
     let layers = vec![
         layer(
@@ -67,17 +66,6 @@ pub fn build_memory_profile(repo: &dyn MemoryRepo) -> Result<MemoryProfile> {
                 .unwrap_or("")
                 .to_string(),
             source: "episodic_milestones".into(),
-        });
-    }
-    for item in security_audit {
-        audit.push(MemoryAuditItem {
-            kind: "security_audit".into(),
-            summary: item
-                .get("reason")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            source: "security_audit_log".into(),
         });
     }
 

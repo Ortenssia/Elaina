@@ -1,7 +1,7 @@
 //! Settings write action dispatch.
 //! Each action is handled by its domain module; this file chains them together.
 
-use crate::interface::command::{validate_mobile_settings_write_action, AppCommand};
+use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 
 use super::super::helpers::payload_str;
@@ -12,18 +12,6 @@ impl super::super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         let action = payload_str(command, "action")?;
-
-        // ── Social/mobile source guard ──────────────────────────────
-        // SettingsWrite from mobile/social sources is restricted to
-        // social-account operations (audit, status, drafts, etc.).
-        // Other SettingsWrite actions from these sources are denied.
-        if command.source.starts_with("mobile.") || command.source.starts_with("social.") {
-            validate_mobile_settings_write_action(action)?;
-        }
-
-        if matches!(action, "start_tts_export" | "cancel_tts_export") {
-            return self.dispatch_tts_export(action, command);
-        }
 
         // Delegate to domain scope files in priority order.
         if matches!(
@@ -50,16 +38,7 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_scheduler_write(action, command).await {
             return result;
         }
-        if let Some(result) = self.dispatch_tasks_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_diagnostics_write(action, command).await {
-            return result;
-        }
         if let Some(result) = self.dispatch_proactive_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_agent_profiles_write(action, command).await {
             return result;
         }
         if let Some(result) = self.dispatch_life_write(action, command).await {
@@ -69,9 +48,6 @@ impl super::super::AppRuntime {
             return result;
         }
         if let Some(result) = self.dispatch_theater_write(action, command).await {
-            return result;
-        }
-        if let Some(result) = self.dispatch_social_account_write(action, command).await {
             return result;
         }
 

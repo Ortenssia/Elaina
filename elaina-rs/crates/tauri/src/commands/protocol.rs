@@ -2,7 +2,7 @@ use tauri::{Manager, State};
 
 use crate::ManagedAppState;
 use elaina_core::interface::{
-    AppCommand, CommandKind, CommandResult, MobileCommandEnvelope, ProtocolError,
+    AppCommand, CommandKind, CommandResult, ProtocolError,
 };
 
 #[tauri::command]
@@ -55,14 +55,8 @@ pub async fn dispatch_app_command(
     };
 
     let command = enrich_transport_command(command, &session_id);
-    let security_decision = runtime.authorize_command_with_audit(&command);
-    if !security_decision.allowed {
-        let error = security_decision.into_result().unwrap_err();
-        return Ok(CommandResult::failed(&command, ProtocolError::from(&error)));
-    }
 
-    // Registration belongs to the native shell. Report its observed state only
-    // after the same authorization/audit gate used by other settings reads.
+    // Registration belongs to the native shell.
     if command.target == "runtime.elaina"
         && matches!(&command.kind, CommandKind::SettingsRead)
         && command
@@ -84,10 +78,7 @@ pub async fn dispatch_app_command(
     }
 
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
-    let result: Result<CommandResult, String> = match runtime
-        .dispatch_authorized(command.clone(), security_decision)
-        .await
-    {
+    let result: Result<CommandResult, String> = match runtime.dispatch(command.clone()).await {
         Ok(result) => Ok(result),
         Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
     };
@@ -114,55 +105,6 @@ pub async fn prewarm_tts(state: State<'_, ManagedAppState>) -> Result<(), String
         tts.prewarm_native_tts_async();
     }
     Ok(())
-}
-
-#[tauri::command]
-pub async fn dispatch_mobile_command(
-    state: State<'_, ManagedAppState>,
-    envelope: MobileCommandEnvelope,
-) -> Result<CommandResult, String> {
-    let mut retries = 0;
-    let runtime = loop {
-        let ctx_opt = {
-            let state_guard = state.lock().map_err(|e| format!("Lock poisoned: {e}"))?;
-            if let Some(error) = &state_guard.bootstrap_error {
-                return Err(format!("Backend bootstrap failed: {error}"));
-            }
-            state_guard.app_context.clone()
-        };
-        if let Some(ctx) = ctx_opt {
-            break ctx.runtime.clone();
-        }
-        if retries > 150 {
-            return Err("App not bootstrapped".to_string());
-        }
-        retries += 1;
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    };
-
-    let auth_token = std::env::var("ELAINA_MOBILE_AUTH_TOKEN").unwrap_or_default();
-    let command = match envelope.into_app_command_with_auth(&auth_token) {
-        Ok(command) => command,
-        Err(error) => {
-            let fallback = AppCommand::new(
-                elaina_core::interface::new_protocol_id("cmd_mobile_invalid"),
-                "mobile.invalid",
-                "runtime.elaina",
-                CommandKind::Custom("mobile_command_invalid".into()),
-            );
-            return Ok(CommandResult::failed(
-                &fallback,
-                ProtocolError::from(&error),
-            ));
-        }
-    };
-
-    let result = match runtime.dispatch(command.clone()).await {
-        Ok(result) => Ok(result),
-        Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
-    };
-
-    result
 }
 
 fn enrich_transport_command(mut command: AppCommand, session_id: &str) -> AppCommand {

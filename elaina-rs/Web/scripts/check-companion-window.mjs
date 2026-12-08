@@ -46,6 +46,8 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
   if(name==='plugin:window|set_size'){const size=JSON.parse(JSON.stringify(args.value));sizes.push(size);if(size.Physical){if(!denyDesktop){Object.assign(native,size.Physical);resize();}}return;}
   if(name==='plugin:window|start_dragging'){drags++;return;}
   if(name==='plugin:webview|get_all_webviews'||name==='plugin:window|get_all_windows')return [];
+  if(name==='native_mascot_stage_sync')return{status:'unsupported',adapter_name:'',outfit_revision:0,mask_aspect:0.66,hit_rects:null,error:null};
+  if(name==='native_mascot_stage_hide')return;
   if(name==='dispatch_app_command'){
    const command=args.command;
    if(command.kind==='render_resource_read')return{ok:true,payload:{canvas_width:330,canvas_height:500,cache_dir:'fixture',layers:[{name:'body',filename:'body.svg',x:0,y:0,width:330,height:500,depth:0.5,z_index:0}]}};
@@ -75,7 +77,8 @@ const checkWrappers=(editable,capture=false)=>{
   assert(wrapper.dataset.nativeInteractive==='draggable_wrapper_'+id,'wrapper identity/order changed');
   assert(getComputedStyle(wrapper).zIndex===(mascot?'10':'50'),'wrapper layer changed: '+id);
   const overlay=wrapper.querySelector(':scope > .border-dashed');
-  assert(!!overlay===(editable&&!mascot),'wrapper edit overlay changed: '+id);
+  const expectsOverlay=editable&&!mascot&&id!=='controlBar';
+  assert(!!overlay===expectsOverlay,'wrapper edit overlay changed: '+id);
   if(overlay)assert(overlay.textContent.includes(label),'wrapper edit label changed: '+id);
  });
 };

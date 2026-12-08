@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef } from "react";
-import { bubbleDurationForText, currentSpeechText, renderInteractionText } from "./dialogue";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { bubbleDurationForText, currentSpeechText, postSpeechBubbleDurationForText, renderInteractionText } from "./dialogue";
 import { hasVisibleDialogueText } from "./dialogueDisplayLanguage";
 import { shouldApplyVoiceSyncReveal } from "./responseDisplayMode";
 import { splitVoiceSyncSegments, voiceSyncRevealCounts } from "./voiceSyncReveal";
@@ -283,15 +283,18 @@ export const useCompanionDialogueStream = ({
     ],
   );
 
-  const revealFullText = useCallback(() => {
+  const revealFullText = useCallback((afterSpeechPlayback: boolean = false) => {
     clearReveal();
     const { text: finalBubbleText, subtitle: finalBubbleSubtitleText } = readCurrentDisplay();
     if (hasVisibleDialogueText(finalBubbleText, finalBubbleSubtitleText)) {
       const durationText = finalBubbleText || finalBubbleSubtitleText || "";
+      const delay = afterSpeechPlayback
+        ? postSpeechBubbleDurationForText(durationText)
+        : bubbleDurationForText(durationText);
       bubbles.setBubbleText(finalBubbleText);
       bubbles.setBubbleSubtitleText(finalBubbleSubtitleText || "");
       bubbles.setBubbleVisible(true);
-      bubbles.scheduleBubbleHide(bubbleDurationForText(durationText), durationText);
+      bubbles.scheduleBubbleHide(delay, durationText);
     }
   }, [bubbles, clearReveal, readCurrentDisplay]);
 
@@ -369,7 +372,9 @@ export const useCompanionDialogueStream = ({
     return zhRef.current || jaRef.current || enRef.current;
   }, []);
 
-  return {
+  const getCurrentTurnId = useCallback(() => currentTurnIdRef.current, []);
+
+  return useMemo(() => ({
     appendBeat,
     appendJa,
     appendZh,
@@ -388,6 +393,26 @@ export const useCompanionDialogueStream = ({
     startReveal,
     updateRevealPacing,
     clearReveal,
-    getCurrentTurnId: () => currentTurnIdRef.current,
-  };
+    getCurrentTurnId,
+  }), [
+    appendBeat,
+    appendJa,
+    appendZh,
+    appendEn,
+    beginStream,
+    clearIdleTimer,
+    clearTurnIdentity,
+    currentText,
+    finish,
+    markFinalized,
+    replaceText,
+    scheduleIdleFinish,
+    setAction,
+    setMood,
+    revealFullText,
+    startReveal,
+    updateRevealPacing,
+    clearReveal,
+    getCurrentTurnId,
+  ]);
 };

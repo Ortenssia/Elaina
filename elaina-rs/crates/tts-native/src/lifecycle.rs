@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crate::backend::{finalize_clauses_output, BackendCapability, NativeTtsBackend};
+use crate::backend::{
+    finalize_clauses_output, BackendCapability, CapabilityStatus, NativeTtsBackend,
+};
 use crate::bundle::BundleStatus;
 use crate::prosody::resolve_prosody_preset;
 use crate::text_frontend::{
@@ -46,7 +48,8 @@ enum ActorCommand {
 /// bumping for sub-millisecond barge-in cancellation.
 #[derive(Clone)]
 pub struct TtsActorHandle {
-    tx: mpsc::Sender<ActorCommand>,
+    tx: Option<mpsc::Sender<ActorCommand>>,
+    unavailable: Option<(BackendCapability, bool)>,
     epoch: Arc<AtomicU64>,
     _thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -57,8 +60,17 @@ impl TtsActorHandle {
         bundle: BundleStatus,
         mut backend: B,
     ) -> Self {
-        let (tx, rx) = mpsc::channel::<ActorCommand>();
         let epoch = Arc::new(AtomicU64::new(1));
+        let capability = backend.capability();
+        if capability.status == CapabilityStatus::Unsupported {
+            return Self {
+                tx: None,
+                unavailable: Some((capability, bundle.ready)),
+                epoch,
+                _thread: Arc::new(Mutex::new(None)),
+            };
+        }
+        let (tx, rx) = mpsc::channel::<ActorCommand>();
         let actor_epoch = Arc::clone(&epoch);
 
         let handle = std::thread::Builder::new()
@@ -133,15 +145,24 @@ impl TtsActorHandle {
             .expect("spawn elaina-tts-native-actor");
 
         Self {
-            tx,
+            tx: Some(tx),
+            unavailable: None,
             epoch,
             _thread: Arc::new(Mutex::new(Some(handle))),
         }
     }
 
     pub fn prewarm(&self) -> Result<()> {
+        let Some(sender) = self.tx.as_ref() else {
+            let reason = self
+                .unavailable
+                .as_ref()
+                .map(|(cap, _)| cap.reason.clone())
+                .unwrap_or_else(|| "Native TTS backend unavailable".into());
+            return Err(NativeTtsError::RuntimeUnsupported(reason));
+        };
         let (tx, rx) = mpsc::channel();
-        self.tx
+        sender
             .send(ActorCommand::Prewarm(tx))
             .map_err(|_| NativeTtsError::Backend("Native TTS actor channel closed".into()))?;
         rx.recv()
@@ -150,8 +171,10 @@ impl TtsActorHandle {
 
     /// Trigger non-blocking speculative prewarm on message submit.
     pub fn prewarm_async(&self) {
-        let (tx, _rx) = mpsc::channel();
-        let _ = self.tx.send(ActorCommand::Prewarm(tx));
+        if let Some(sender) = self.tx.as_ref() {
+            let (tx, _rx) = mpsc::channel();
+            let _ = sender.send(ActorCommand::Prewarm(tx));
+        }
     }
 
     pub fn synthesize(
@@ -159,9 +182,17 @@ impl TtsActorHandle {
         req: SynthesisRequest,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<SynthesisOutput> {
+        let Some(sender) = self.tx.as_ref() else {
+            let reason = self
+                .unavailable
+                .as_ref()
+                .map(|(cap, _)| cap.reason.clone())
+                .unwrap_or_else(|| "Native TTS backend unavailable".into());
+            return Err(NativeTtsError::RuntimeUnsupported(reason));
+        };
         let expected_epoch = self.epoch.load(Ordering::Acquire);
         let (tx, rx) = mpsc::channel();
-        self.tx
+        sender
             .send(ActorCommand::Synthesize {
                 req,
                 expected_epoch,
@@ -179,8 +210,11 @@ impl TtsActorHandle {
     }
 
     pub fn demote_l1(&self) -> Result<()> {
+        let Some(sender) = self.tx.as_ref() else {
+            return Ok(());
+        };
         let (tx, rx) = mpsc::channel();
-        self.tx
+        sender
             .send(ActorCommand::DemoteL1(tx))
             .map_err(|_| NativeTtsError::Backend("Native TTS actor channel closed".into()))?;
         rx.recv()
@@ -188,8 +222,11 @@ impl TtsActorHandle {
     }
 
     pub fn unload_l2(&self) -> Result<()> {
+        let Some(sender) = self.tx.as_ref() else {
+            return Ok(());
+        };
         let (tx, rx) = mpsc::channel();
-        self.tx
+        sender
             .send(ActorCommand::UnloadL2(tx))
             .map_err(|_| NativeTtsError::Backend("Native TTS actor channel closed".into()))?;
         rx.recv()
@@ -197,8 +234,26 @@ impl TtsActorHandle {
     }
 
     pub fn status(&self) -> Result<NativeTtsStatus> {
+        let Some(sender) = self.tx.as_ref() else {
+            let (capability, bundle_ready) = self.unavailable.clone().unwrap_or_else(|| {
+                (
+                    BackendCapability {
+                        backend_id: "unavailable".into(),
+                        status: CapabilityStatus::Unsupported,
+                        reason: "Native TTS backend unavailable".into(),
+                    },
+                    false,
+                )
+            });
+            return Ok(NativeTtsStatus {
+                power_state: PowerState::L2DeepSleep,
+                capability,
+                bundle_ready,
+                epoch: self.epoch.load(Ordering::Acquire),
+            });
+        };
         let (tx, rx) = mpsc::channel();
-        self.tx
+        sender
             .send(ActorCommand::Status(tx))
             .map_err(|_| NativeTtsError::Backend("Native TTS actor channel closed".into()))?;
         rx.recv()
@@ -206,7 +261,9 @@ impl TtsActorHandle {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.tx.send(ActorCommand::Shutdown);
+        if let Some(sender) = self.tx.as_ref() {
+            let _ = sender.send(ActorCommand::Shutdown);
+        }
     }
 }
 

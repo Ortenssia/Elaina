@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import MascotCanvas from "../../components/MascotCanvas";
 import { commandBus } from "../../Service/commandBus";
-import { safeListen } from "../../Service/eventBus";
+import { listenObjectEvents } from "../../Service/eventBus";
 import { createMouthSignal } from "../../Service/mouthSignal";
 import {
   fileToBase64,
@@ -21,6 +21,52 @@ import {
   type TheaterWeatherKind,
 } from "../../Service/theaterApi";
 import BackdropStage from "./BackdropStage";
+
+const TheaterTypewriterText = React.memo(function TheaterTypewriterText({
+  text,
+  beatKey,
+  revealNonce,
+  onDoneChange,
+}: {
+  text: string;
+  beatKey: string;
+  revealNonce: number;
+  onDoneChange: (done: boolean) => void;
+}) {
+  const [typedLen, setTypedLen] = useState(0);
+  const onDoneRef = useRef(onDoneChange);
+  onDoneRef.current = onDoneChange;
+
+  useEffect(() => {
+    const total = text.length;
+    if (total === 0) {
+      setTypedLen(0);
+      onDoneRef.current(true);
+      return;
+    }
+    setTypedLen(0);
+    onDoneRef.current(false);
+    const timer = window.setInterval(() => {
+      setTypedLen((prev) => {
+        const next = Math.min(total, prev + 2);
+        if (next >= total) {
+          window.clearInterval(timer);
+          onDoneRef.current(true);
+        }
+        return next;
+      });
+    }, 24);
+    return () => window.clearInterval(timer);
+  }, [beatKey, text]);
+
+  useEffect(() => {
+    if (revealNonce === 0) return;
+    setTypedLen(text.length);
+    onDoneRef.current(true);
+  }, [revealNonce, text.length]);
+
+  return <>{text.slice(0, typedLen)}</>;
+});
 
 const EMOTION_BADGE: Record<string, { label: string; color: string }> = {
   gentle: { label: "温柔", color: "text-[#DFC086] border-[#C4A265]/42 bg-[#8E526B]/34" },
@@ -83,7 +129,8 @@ export default function TheaterWindow() {
   const [cgOverlayPath, setCgOverlayPath] = useState<string | null>(null);
 
   const [beatIndex, setBeatIndex] = useState(0);
-  const [typedLen, setTypedLen] = useState(0);
+  const [beatRevealDone, setBeatRevealDone] = useState(true);
+  const [revealNonce, setRevealNonce] = useState(0);
   const [autoPlay, setAutoPlay] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
   const [audioPlaying, setAudioPlaying] = useState(false);
@@ -102,6 +149,7 @@ export default function TheaterWindow() {
   const [greetingSelections, setGreetingSelections] = useState<Record<string, number>>({});
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const leaseTokenRef = useRef<number | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -110,8 +158,23 @@ export default function TheaterWindow() {
   const lipSyncRafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    activeSessionIdRef.current = activeSession?.id ?? null;
+    const prevId = activeSessionIdRef.current;
+    const nextId = activeSession?.id ?? null;
+    activeSessionIdRef.current = nextId;
+    if (prevId && nextId && prevId !== nextId) {
+      prefetchCacheRef.current.clear();
+    }
   }, [activeSession?.id]);
+
+  const closeActiveAudioContext = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    if (ctx) {
+      audioCtxRef.current = null;
+      if (ctx.state !== "closed") {
+        void ctx.close().catch(() => {});
+      }
+    }
+  }, []);
 
   const stopAudioAndLease = useCallback(() => {
     if (lipSyncRafRef.current !== null) {
@@ -120,19 +183,33 @@ export default function TheaterWindow() {
     }
     mouthSignalRef.current.reset();
     if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.onended = null;
-      audioRef.current.onpause = null;
+      const activeAudio = audioRef.current;
+      audioRef.current = null;
+      activeAudio.onended = null;
+      activeAudio.onpause = null;
+      activeAudio.pause();
+      if (typeof activeAudio.removeAttribute === "function") {
+        activeAudio.removeAttribute("src");
+      } else {
+        activeAudio.src = "";
+      }
+      if (typeof activeAudio.load === "function") {
+        activeAudio.load();
+      }
     }
+    closeActiveAudioContext();
     setAudioPlaying(false);
     const token = leaseTokenRef.current;
     if (token !== null) {
       leaseTokenRef.current = null;
       void theaterApi.releaseAudioLease(token).catch(() => {});
     }
-  }, []);
+  }, [closeActiveAudioContext]);
 
-  useEffect(() => () => stopAudioAndLease(), [stopAudioAndLease]);
+  useEffect(() => () => {
+    stopAudioAndLease();
+    prefetchCacheRef.current.clear();
+  }, [stopAudioAndLease]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -176,15 +253,9 @@ export default function TheaterWindow() {
     let unlistenFn: (() => void) | null = null;
     let disposed = false;
 
-    void safeListen<string>("object-event", (event) => {
-      let parsed: any;
-      try {
-        parsed = typeof event.payload === "string" ? JSON.parse(event.payload) : event.payload;
-      } catch {
-        return;
-      }
-      if (parsed?.source !== "runtime.theater") return;
-      const p = parsed.payload;
+    void listenObjectEvents((parsed) => {
+      if (parsed.source !== "runtime.theater") return;
+      const p = parsed.payload as any;
       if (!p || p.sessionId !== activeSessionIdRef.current) return;
 
       if (p.event === "turn_started") {
@@ -288,23 +359,11 @@ export default function TheaterWindow() {
     currentBeats[Math.min(beatIndex, Math.max(0, currentBeats.length - 1))] ?? null;
 
   useEffect(() => {
-    if (!currentBeat) {
-      setTypedLen(0);
-      return;
+    if (!currentBeat || currentBeat.displayText.length === 0) {
+      setBeatRevealDone(true);
+    } else {
+      setBeatRevealDone(false);
     }
-    setTypedLen(0);
-    const total = currentBeat.displayText.length;
-    if (total === 0) return;
-    const timer = window.setInterval(() => {
-      setTypedLen((prev) => {
-        if (prev >= total) {
-          window.clearInterval(timer);
-          return total;
-        }
-        return prev + 2;
-      });
-    }, 24);
-    return () => window.clearInterval(timer);
   }, [currentBeat?.sequence, currentBeat?.displayText, latestStageTurn?.id]);
 
   const synthesizeBeat = useCallback(
@@ -335,7 +394,14 @@ export default function TheaterWindow() {
         })
         .then((res) => (res && typeof res.wav_path === "string" ? res.wav_path : null))
         .catch(() => null);
-      prefetchCacheRef.current.set(key, job);
+      const cache = prefetchCacheRef.current;
+      if (cache.size >= 24) {
+        const oldestKey = cache.keys().next().value;
+        if (oldestKey !== undefined) {
+          cache.delete(oldestKey);
+        }
+      }
+      cache.set(key, job);
       return job;
     },
     [activeCard?.voiceBinding],
@@ -374,13 +440,13 @@ export default function TheaterWindow() {
         audio.crossOrigin = "anonymous";
         audioRef.current = audio;
 
-        let audioCtx: AudioContext | null = null;
         let analyser: AnalyserNode | null = null;
         let freqData: Uint8Array<ArrayBuffer> | null = null;
         try {
           const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
           if (AudioCtx) {
-            audioCtx = new AudioCtx();
+            const audioCtx = new AudioCtx();
+            audioCtxRef.current = audioCtx;
             const source = audioCtx.createMediaElementSource(audio);
             analyser = audioCtx.createAnalyser();
             analyser.fftSize = 64;
@@ -389,6 +455,7 @@ export default function TheaterWindow() {
             freqData = new Uint8Array(analyser.frequencyBinCount);
           }
         } catch {
+          closeActiveAudioContext();
           analyser = null;
         }
 
@@ -424,14 +491,25 @@ export default function TheaterWindow() {
             cancelAnimationFrame(lipSyncRafRef.current);
             lipSyncRafRef.current = null;
           }
+          if (audioRef.current === audio) {
+            audioRef.current = null;
+          }
+          audio.onended = null;
+          audio.onpause = null;
+          if (typeof audio.removeAttribute === "function") {
+            audio.removeAttribute("src");
+          } else {
+            audio.src = "";
+          }
+          if (typeof audio.load === "function") {
+            audio.load();
+          }
           const token = leaseTokenRef.current;
           if (token !== null) {
             leaseTokenRef.current = null;
             void theaterApi.releaseAudioLease(token).catch(() => {});
           }
-          if (audioCtx && audioCtx.state !== "closed") {
-            void audioCtx.close().catch(() => {});
-          }
+          closeActiveAudioContext();
         };
 
         audio.onended = cleanupPlayback;
@@ -451,23 +529,24 @@ export default function TheaterWindow() {
 
   const advanceBeat = useCallback(() => {
     if (!currentBeat) return;
-    if (typedLen < currentBeat.displayText.length) {
-      setTypedLen(currentBeat.displayText.length);
+    if (!beatRevealDone) {
+      setRevealNonce((n) => n + 1);
+      setBeatRevealDone(true);
       return;
     }
     if (beatIndex < currentBeats.length - 1) {
       setBeatIndex((i) => i + 1);
     }
-  }, [currentBeat, typedLen, beatIndex, currentBeats.length]);
+  }, [currentBeat, beatRevealDone, beatIndex, currentBeats.length]);
 
   useEffect(() => {
     if (!autoPlay || !currentBeat) return;
-    if (typedLen < currentBeat.displayText.length) return;
+    if (!beatRevealDone) return;
     if (beatIndex >= currentBeats.length - 1) return;
     const wait = Math.max(1200, currentBeat.pauseAfterMs + 1400);
     const timer = window.setTimeout(() => setBeatIndex((i) => i + 1), wait);
     return () => window.clearTimeout(timer);
-  }, [autoPlay, currentBeat, typedLen, beatIndex, currentBeats.length]);
+  }, [autoPlay, currentBeat, beatRevealDone, beatIndex, currentBeats.length]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -914,7 +993,14 @@ export default function TheaterWindow() {
             {isWaitingFirstStreamBeat
               ? "正在翻开这一页旅途……"
               : currentBeat
-                ? currentBeat.displayText.slice(0, typedLen)
+                ? (
+                  <TheaterTypewriterText
+                    text={currentBeat.displayText}
+                    beatKey={`${latestStageTurn?.id ?? "none"}:${currentBeat.sequence}`}
+                    revealNonce={revealNonce}
+                    onDoneChange={setBeatRevealDone}
+                  />
+                )
                 : "写下一句话或一个行动，翻开《妮可冒险谭》的新一页。"}
           </p>
 

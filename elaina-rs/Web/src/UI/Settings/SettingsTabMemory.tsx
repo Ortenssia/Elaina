@@ -17,7 +17,7 @@ interface SettingsTabMemoryProps {
 }
 
 const INPUT_CLASS =
-  "w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
+  "w-full px-3 py-2 rounded-lg bg-[#18141F] border border-[#C4A265]/26 text-[#F5F0E8] text-xs focus:outline-none focus:border-[#DFC086]/60 focus:ring-1 focus:ring-[#DFC086]/32";
 
 export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
   memoryCounts,
@@ -59,8 +59,8 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
 
       {/* World book / lore section */}
       <div className="bg-[var(--elaina-bg-deep)]/25 border border-[var(--elaina-border-glass)] rounded-xl p-3.5 text-[var(--elaina-text-main)] flex flex-col gap-2.5">
-        <div className="font-bold text-[11px] text-[var(--elaina-gold)] px-0.5 flex items-center gap-1">
-          <span>📖</span> 世界书设定书写
+        <div style={{ fontFamily: "var(--font-display)" }} className="font-semibold text-[13px] tracking-[0.06em] text-[#E6C98F] px-0.5">
+          世界书设定书写
         </div>
         <input
           value={newLore.key}
@@ -148,8 +148,9 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
           启用该条目
         </label>
         <button
+          type="button"
           onClick={onSaveLore}
-          className="w-full py-2 text-xs font-bold text-white bg-emerald-600/90 hover:bg-emerald-500 rounded-lg active:scale-[0.98] transition-all"
+          className="w-full py-2 text-xs font-semibold text-[#FAF5EB] bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] hover:brightness-112 border border-[#DFC086]/46 rounded-lg active:scale-[0.98] transition-all cursor-pointer"
         >
           保存世界书条目
         </button>
@@ -238,8 +239,9 @@ export const SettingsTabMemory: React.FC<SettingsTabMemoryProps> = ({
 
       {/* Danger button */}
       <button
+        type="button"
         onClick={onClearMemory}
-        className="w-full py-2.5 text-xs font-bold rounded-xl border border-red-500/30 bg-red-950/20 text-red-300 hover:bg-red-900/30 active:scale-[0.98] transition-all"
+        className="w-full py-2 text-xs font-semibold rounded-xl border border-[#C87A86]/36 bg-[#9E3B49]/14 text-[#EAB6BE] hover:bg-[#9E3B49]/26 active:scale-[0.98] transition-all cursor-pointer"
       >
         清除所选记忆
       </button>

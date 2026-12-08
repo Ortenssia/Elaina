@@ -74,7 +74,7 @@ try {
   assert.match(windowSrc, /syncRender=\{false\}/, "Embedded MascotCanvas must set syncRender={false}");
   assert.match(windowSrc, /layered_rig/, "TheaterWindow must render layered_rig");
   assert.match(windowSrc, /portrait_sprites/, "TheaterWindow must render portrait_sprites");
-  assert.match(windowSrc, /safeListen<string>\("object-event"/, "TheaterWindow must listen to streaming theater object-event deltas");
+  assert.match(windowSrc, /listenObjectEvents\(/, "TheaterWindow must listen to streaming theater object-event deltas via eventBus");
 
   console.log("Theater Tavern compatibility & dynamic stage checks passed.");
 } finally {

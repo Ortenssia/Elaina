@@ -1,20 +1,23 @@
-/* Lumos status bar: Wandering Witch Dark Obsidian & Antique Brooch Gold capsule. */
+/* Lumos status bar: Wandering Witch Velvet Plum & Antique Brooch Gold bookmark ribbon. */
 .lumos-bar {
   --lb-accent: #ddd6df;
   --lb-accent-glow: transparent;
   display: inline-flex;
   align-items: stretch;
   height: 32px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 999px;
-  background: linear-gradient(155deg, rgba(31, 27, 36, 0.94) 0%, rgba(23, 19, 27, 0.92) 100%);
-  border: 1px solid rgba(196, 162, 101, 0.46);
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(77, 81, 147, 0.24) 0%, transparent 56%),
+    linear-gradient(155deg, rgba(27, 22, 36, 0.96) 0%, rgba(20, 16, 28, 0.94) 100%);
+  border: 1px solid rgba(196, 162, 101, 0.48);
   box-shadow:
-    inset 0 1px 0 rgba(223, 192, 134, 0.14),
-    0 8px 24px rgba(8, 6, 12, 0.40);
-  color: #f5f0e8;
-  font-family: var(--font-sans);
-  font-size: 11.5px;
+    inset 0 1px 0 rgba(223, 192, 134, 0.22),
+    inset 0 0 0 2px rgba(223, 192, 134, 0.08),
+    0 10px 26px rgba(8, 6, 14, 0.46);
+  color: #f6f1e7;
+  font-family: var(--font-display);
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   position: relative;
@@ -23,18 +26,19 @@
 .lumos-bar__seg {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 5px;
+  padding: 0 7.5px;
   position: relative;
 }
 .lumos-bar__seg + .lumos-bar__seg::before {
-  content: "";
+  content: "◆";
   position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 1px;
-  background: rgba(196, 162, 101, 0.24);
+  left: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 6px;
+  line-height: 1;
+  color: rgba(223, 192, 134, 0.48);
 }
 
 /* Bond meter */
@@ -47,22 +51,22 @@
 }
 .lumos-bar__ring-star { fill: #dfc086; }
 .lumos-bar__label {
-  color: #c8c4ce;
+  color: #d6cee0;
   letter-spacing: 0.04em;
   font-size: 11px;
   font-weight: 500;
 }
 .lumos-bar__value {
-  color: #dfc086;
+  color: #e6c98f;
   font-family: var(--font-grimoire);
   font-weight: 700;
-  font-size: 11.5px;
+  font-size: 11px;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
 }
 
 /* Status indicator */
-.lumos-bar__status { min-width: 78px; font-weight: 500; }
+.lumos-bar__status { min-width: 68px; font-weight: 500; letter-spacing: 0.04em; }
 .lumos-bar__status-text { color: var(--lb-accent); transition: color 0.25s ease; }
 .lumos-bar__dot {
   width: 6.5px;

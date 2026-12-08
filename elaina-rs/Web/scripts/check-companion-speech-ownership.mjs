@@ -783,7 +783,7 @@ console.log("cached waiting speech phases, pacing, voice coverage, priority, inv
     react: harness.api,
     "./audioSurfaceLease": { readAudioSurfaceOwner: () => "companion", subscribeAudioSurfaceOwner: () => noop },
     "./commandBus": {
-      commandBus: { getTtsServiceStatus: async () => [{ service: "style-bert-vits2-jpextra", online }] },
+      commandBus: { getTtsServiceStatus: async () => [{ service: "elaina-native-tts", online }] },
       dispatchProtocolPayload: async (target, kind, payload) => {
         requests.push({ target, kind, payload }); return { wav_path: "prepared-cue.wav" };
       },
@@ -793,7 +793,7 @@ console.log("cached waiting speech phases, pacing, voice coverage, priority, inv
   const options = {
     audio: q.audio, voiceEnabled: true, statusText: "ready", wardrobeIdentity: "skin-A",
     config: {
-      tts_primary: { provider: "Style-Bert-VITS2-JPEXTRA", model: "selected-model" },
+      tts_primary: { provider: "elaina-native-tts", model: "selected-model" },
       companion: { tts_speech_language: "zh", session_id: "default", display_primary_language: "zh",
         display_subtitle_language: "ja", display_subtitle_enabled: true },
     },
@@ -807,7 +807,7 @@ console.log("cached waiting speech phases, pacing, voice coverage, priority, inv
   assert.deepEqual(requests[0], {
     target: "service.tts", kind: "speech_synthesize",
     payload: { text: "えっと。", mood: "Normal", language: "ja",
-      provider: "Style-Bert-VITS2-JPEXTRA", model: "selected-model" },
+      provider: "elaina-native-tts", model: "selected-model" },
   });
   options.statusText = "thinking"; cues = render(); cues.begin("turn-adapter");
   q.clock.advance(1500); q.played[0].started(); cues = render();
@@ -827,4 +827,38 @@ const languageTemplate = readFileSync(resolve(root, "../../Config/prompts/dialog
 assert(languageTemplate.includes("末尾固定的当前表面输出协议"));
 assert(!languageTemplate.includes("具体字段和顺序只遵循末尾固定的 elaina.stardust.conversation-beat.v1"));
 
-console.log("companion speech ownership, audible status, and prompt contract checks passed");
+// Dialogue bubble auto-hide regressions: empty speech completion must return to
+// ready and schedule hide; hovering pauses dismissal and moving away resumes.
+{
+  const bubbleClock = fakeClock();
+  globalThis.window = bubbleClock;
+  globalThis.clearTimeout = bubbleClock.clearTimeout;
+  const bubbleHarness = hookHarness();
+  const loadBubbles = loader({ react: bubbleHarness.api });
+  const { useCompanionSpeechBubbles } = loadBubbles("src/Service/useCompanionSpeechBubbles.ts");
+  let api;
+  const renderBubbles = () => { api = bubbleHarness.render(() => useCompanionSpeechBubbles()); return api; };
+  renderBubbles();
+  api.setBubbleText("这是一段对话回复。");
+  api.setBubbleVisible(true);
+  renderBubbles();
+  api.ensureBubbleAutoHide("这是一段对话回复。", 4000);
+  api.setBubbleHovered(true);
+  bubbleClock.advance(10000);
+  assert.equal(renderBubbles().bubbleVisible, true, "hovering the bubble must pause auto-hide");
+  api.setBubbleHovered(false);
+  bubbleClock.advance(3499);
+  assert.equal(renderBubbles().bubbleVisible, true, "leaving the bubble grants a short reading grace");
+  bubbleClock.advance(2);
+  assert.equal(renderBubbles().bubbleVisible, false, "bubble must auto-hide after hover leave");
+}
+{
+  const silentSpeech = companionScenario();
+  silentSpeech.begin();
+  silentSpeech.startSpeech();
+  silentSpeech.finish();
+  silentSpeech.emit(true, "", "finished");
+  assert.equal(silentSpeech.status(), "ready", "empty speech completion must return status to ready");
+}
+
+console.log("companion speech ownership, audible status, bubble auto-hide, and prompt contract checks passed");

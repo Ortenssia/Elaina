@@ -3,15 +3,15 @@ import type { ReactNode } from "react";
 
 export const statusTone = (ok: boolean) =>
   ok
-    ? "border-emerald-400/30 bg-emerald-950/30 text-emerald-300"
-    : "border-rose-400/30 bg-rose-950/30 text-rose-300";
+    ? "border-[#8FBFA6]/34 bg-[#8FBFA6]/10 text-[#B8DEC9]"
+    : "border-[#C87A86]/34 bg-[#9E3B49]/14 text-[#EAB6BE]";
 
 export const lifecycleTone = (status: string) => {
-  if (status === "completed" || status === "healthy" || status === "finished") return "text-emerald-300";
-  if (status === "running" || status === "started") return "text-sky-300";
-  if (status === "failed" || status === "degraded") return "text-rose-300";
-  if (status === "cancelled" || status === "stopped") return "text-zinc-400";
-  return "text-amber-300";
+  if (status === "completed" || status === "healthy" || status === "finished") return "text-[#B8DEC9]";
+  if (status === "running" || status === "started") return "text-[#9BC8EB]";
+  if (status === "failed" || status === "degraded") return "text-[#EAB6BE]";
+  if (status === "cancelled" || status === "stopped") return "text-[#9E95A8]";
+  return "text-[#E6C98F]";
 };
 
 export const compactPath = (path?: string | null) => {
@@ -22,9 +22,12 @@ export const compactPath = (path?: string | null) => {
 };
 
 export const Panel = ({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) => (
-  <section className="rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/30 p-4 flex flex-col h-full">
-    <div className="mb-3 flex items-center justify-between">
-      <div className="text-[11px] font-bold tracking-[0.16em] text-[var(--elaina-gold)]">
+  <section className="rounded-xl border border-[#C4A265]/20 bg-[#26202F]/85 p-4 flex flex-col h-full">
+    <div className="mb-3 flex items-center justify-between gap-2 border-b border-[#C4A265]/14 pb-2">
+      <div
+        style={{ fontFamily: "var(--font-display)" }}
+        className="text-[13px] font-semibold tracking-[0.08em] text-[#E6C98F]"
+      >
         {title}
       </div>
       {actions && <div>{actions}</div>}
@@ -36,9 +39,9 @@ export const Panel = ({ title, children, actions }: { title: string; children: R
 );
 
 export const MiniStat = ({ label, value }: { label: string; value: string | ReactNode }) => (
-  <div className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/15 px-2.5 py-2">
-    <div className="truncate text-[9px] font-bold uppercase tracking-[0.14em] text-[var(--elaina-text-muted)]">{label}</div>
-    <div className="mt-0.5 truncate text-sm font-bold text-[var(--elaina-text-main)]">{value}</div>
+  <div className="rounded-lg border border-[#C4A265]/16 bg-[#1C1824]/90 px-2.5 py-2">
+    <div className="truncate text-[10px] font-medium tracking-[0.06em] text-[#9E94AA]">{label}</div>
+    <div className="mt-0.5 truncate text-[13px] font-semibold text-[#F4EFE6]">{value}</div>
   </div>
 );
 
@@ -46,7 +49,7 @@ export const ServiceButton = ({ label, disabled, onClick }: { label: string; dis
   <button
     onClick={onClick}
     disabled={disabled}
-    className="rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-surface)]/40 px-2.5 py-1 text-[10px] font-bold transition-all hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-30"
+    className="rounded-lg border border-[#C4A265]/26 bg-[#1F1A27] px-2.5 py-1 text-[10.5px] font-medium text-[#DDD5E4] transition-colors hover:border-[#DFC086]/46 hover:bg-[#C4A265]/14 hover:text-[#F6F1E7] disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
   >
     {label}
   </button>
@@ -87,17 +90,17 @@ export const CollapsibleLog = ({ title, content, type = "default", expanded = fa
   );
 };
 
-export const ProgressBar = ({ label, percentage, color = "bg-sky-400" }: { label?: string; percentage: number; color?: string }) => {
+export const ProgressBar = ({ label, percentage, color = "bg-[#C4A265]" }: { label?: string; percentage: number; color?: string }) => {
   const boundedPct = Math.max(0, Math.min(100, Math.round(percentage * 100)));
   return (
     <div className="flex flex-col gap-1 w-full">
       {label && (
-        <div className="flex justify-between items-center text-[9px] font-black uppercase tracking-wider text-[var(--elaina-text-muted)]">
+        <div className="flex justify-between items-center text-[10px] font-medium tracking-[0.04em] text-[#B6ADC2]">
           <span>{label}</span>
-          <span>{boundedPct}%</span>
+          <span className="tabular-nums text-[#DFC086]">{boundedPct}%</span>
         </div>
       )}
-      <div className="h-1.5 w-full bg-black/40 rounded-full overflow-hidden border border-white/5">
+      <div className="h-1.5 w-full bg-[#17131E] rounded-full overflow-hidden border border-[#C4A265]/18">
         <div className={`h-full ${color} transition-all duration-500`} style={{ width: `${boundedPct}%` }} />
       </div>
     </div>
@@ -107,7 +110,7 @@ export const ProgressBar = ({ label, percentage, color = "bg-sky-400" }: { label
 // ── Shared style tokens ────────────────────────────────────────────
 
 /** Standard input class for text/select fields. */
-export const settingsInput = "w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50";
+export const settingsInput = "w-full px-3 py-2 rounded-lg bg-[#18141F] border border-[#C4A265]/24 text-[#F5F0E8] text-xs focus:outline-none focus:border-[#DFC086]/58 focus:ring-1 focus:ring-[#DFC086]/32";
 
 /** Empty state placeholder for data-driven tabs with no content. */
 export const SettingsEmptyState = ({ message }: { message: string }) => (

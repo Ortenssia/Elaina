@@ -19,8 +19,13 @@ interface HeaderBadgesProps {
   unreadJourneyCount?: number;
 }
 
+/** Delicate 4-point Compass Rose for layout adjustment */
 const MoveIcon = () => (
-  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none">
+    <circle cx="10" cy="10" r="6.8" stroke="currentColor" strokeWidth="1.15" strokeOpacity="0.58" />
+    <path d="M10 2 L11.5 8.5 L18 10 L11.5 11.5 L10 18 L8.5 11.5 L2 10 L8.5 8.5 Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+    <circle cx="10" cy="10" r="1.35" fill="#7CC2F0" />
+  </svg>
 );
 
 const ACTIVE_STATES = new Set(["recording", "transcribing", "thinking", "synthesizing", "speaking", "preparing"]);
@@ -79,8 +84,13 @@ const MeterRow = ({ label, percent, detail, title }: { label: string; percent: n
   </div>
 );
 
+/** Delicate Starlight Magic-Crystal Orbit for system telemetry */
 const TelemetryIcon = () => (
-  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none">
+    <ellipse cx="10" cy="10" rx="7.6" ry="3.4" transform="rotate(-26 10 10)" stroke="currentColor" strokeWidth="1.15" strokeOpacity="0.65" />
+    <ellipse cx="10" cy="10" rx="7.6" ry="3.4" transform="rotate(26 10 10)" stroke="currentColor" strokeWidth="1.15" strokeOpacity="0.65" />
+    <path d="M10 5.4 L11.2 8.8 L14.6 10 L11.2 11.2 L10 14.6 L8.8 11.2 L5.4 10 L8.8 8.8 Z" fill="#7CC2F0" fillOpacity="0.88" />
+  </svg>
 );
 
 interface GpuStat {

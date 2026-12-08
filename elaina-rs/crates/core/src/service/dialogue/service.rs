@@ -12,8 +12,7 @@ use super::intent_policy::{
 use crate::domain::expression_resolver::ExpressionResolver;
 use crate::domain::life::presentation::CompanionStateSnapshot;
 use crate::infra::database::models::LoreEntry;
-use crate::infra::loader::config::{load_runtime_config, RuntimeConfig};
-use crate::infra::loader::paths::get_config_dir;
+use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::providers::client_factory::build_clients;
 use crate::interface::bus::EventBus;
 use crate::interface::character::CharacterObject;
@@ -22,8 +21,7 @@ use crate::interface::event_types::{
 };
 use crate::interface::registry::ObjectRegistry;
 use crate::interface::{
-    AgentProfile, AgentProfileStore, AgentRuntimePort, AppObject, ObjectMetadata, ObjectType,
-    SemanticEvent, SpeechStreamSink,
+    AgentRuntimePort, AppObject, ObjectMetadata, ObjectType, SemanticEvent, SpeechStreamSink,
 };
 use crate::service::dialogue::companion_stream::{
     CompanionBeat, CompanionBeatStreamParser, CompanionStreamOutput,
@@ -44,21 +42,17 @@ pub struct LumosDialogueService {
     system_prompt: String,
     memory_service: Arc<MemoryService>,
     /// Optional capability registry for the tool adapter.
-    /// When set with an agent profile store and runtime, tool schemas are
-    /// derived from registered capabilities and every tool call is dispatched
-    /// through AppRuntime for admission and audit.
+    /// When set with a runtime, tool schemas are derived from registered
+    /// capabilities and every tool call is dispatched through AppRuntime.
     registry: Option<Arc<ObjectRegistry>>,
-    /// Optional agent profile store for capability governance.
-    agent_profile_store: Option<Arc<dyn AgentProfileStore>>,
     /// Weak reference to the runtime port for tool-call dispatch.
     /// Uses Weak to avoid a reference cycle: the runtime registry stores
     /// capabilities, not DialogueService, but we avoid being defensive.
     runtime: Option<Weak<dyn AgentRuntimePort>>,
     speech_stream_sink: std::sync::RwLock<Option<Weak<dyn SpeechStreamSink>>>,
     speech_streaming_enabled: AtomicBool,
-    discovery_memory:
-        std::sync::RwLock<Option<Arc<crate::infra::database::agent_memory::AgentMemoryStore>>>,
     offline_travel_bridge: Arc<RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
+    cached_persona: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl LumosDialogueService {
@@ -111,12 +105,11 @@ impl LumosDialogueService {
             system_prompt,
             memory_service,
             registry: None,
-            agent_profile_store: None,
             runtime: None,
             speech_stream_sink: std::sync::RwLock::new(None),
             speech_streaming_enabled: AtomicBool::new(true),
-            discovery_memory: std::sync::RwLock::new(None),
             offline_travel_bridge: Arc::new(RwLock::new(None)),
+            cached_persona: std::sync::Mutex::new(None),
         }
     }
 
@@ -143,15 +136,6 @@ impl LumosDialogueService {
             .store(enabled, Ordering::SeqCst);
     }
 
-    pub fn attach_discovery_memory(
-        &self,
-        memory: Arc<crate::infra::database::agent_memory::AgentMemoryStore>,
-    ) {
-        if let Ok(mut slot) = self.discovery_memory.write() {
-            *slot = Some(memory);
-        }
-    }
-
     fn speech_stream_sink(&self) -> Option<Arc<dyn SpeechStreamSink>> {
         if !self.speech_streaming_enabled.load(Ordering::Relaxed) {
             return None;
@@ -163,17 +147,12 @@ impl LumosDialogueService {
     }
 
     /// Attach capability governance to this dialogue service.
-    /// After calling this, tool schemas are derived from registered capabilities,
-    /// filtered by the agent profile's allow-list, and dispatched through
-    /// `AppRuntime::dispatch()` for security audit.
     pub fn with_capability_governance(
         mut self,
         registry: Arc<ObjectRegistry>,
-        agent_profile_store: Arc<dyn AgentProfileStore>,
         runtime: Arc<dyn AgentRuntimePort>,
     ) -> Self {
         self.registry = Some(registry);
-        self.agent_profile_store = Some(agent_profile_store);
         self.runtime = Some(Arc::downgrade(&runtime));
         self
     }
@@ -186,237 +165,47 @@ impl LumosDialogueService {
     /// Check whether cancellation has been requested.
 
     fn current_config(&self) -> RuntimeConfig {
-        load_runtime_config(&get_config_dir()).unwrap_or_else(|error| {
-            tracing::warn!(
-                "DialogueService failed to reload runtime config for dialogue turn: {error}"
-            );
-            self.config
-                .read()
-                .map(|config| config.clone())
-                .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-        })
+        self.config
+            .read()
+            .map(|config| config.clone())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
-    /// Resolve the effective system persona prompt for the current turn.
-    ///
-    /// Reads the effective skin from `AppRuntime`'s wardrobe state at the start
-    /// of each dialogue turn so that preview, commit, cancel, and agent-driven
-    /// skin changes are reflected in the persona context.
-    ///
-    /// Falls back to the boot-time `self.system_prompt` when the runtime
-    /// reference is not available (e.g. during tests or early initialization).
+    /// Resolve the effective system persona prompt for the current turn, caching by skin path.
     fn effective_persona_prompt(&self) -> String {
-        let prompt = if let Some(weak_runtime) = self.runtime.as_ref() {
-            if let Some(runtime) = weak_runtime.upgrade() {
-                let skin = runtime.effective_skin();
-                if !skin.is_empty() {
-                    match crate::infra::loader::persona::load_persona_system_prompt(&skin) {
-                        Ok(prompt) => prompt,
-                        Err(error) => {
-                            tracing::warn!(
-                                "Failed to load persona for effective skin '{}': {error}",
-                                skin
-                            );
-                            self.system_prompt.clone()
-                        }
-                    }
-                } else {
-                    self.system_prompt.clone()
+        let Some(runtime) = self.runtime.as_ref().and_then(Weak::upgrade) else {
+            return self.system_prompt.clone();
+        };
+        let skin = runtime.effective_skin();
+        if skin.is_empty() {
+            return self.system_prompt.clone();
+        }
+        if let Ok(cache) = self.cached_persona.lock() {
+            if let Some((cached_skin, cached_prompt)) = cache.as_ref() {
+                if cached_skin == &skin {
+                    return cached_prompt.clone();
                 }
-            } else {
+            }
+        }
+        match crate::infra::loader::persona::load_persona_system_prompt(&skin) {
+            Ok(prompt) => {
+                if let Ok(mut cache) = self.cached_persona.lock() {
+                    *cache = Some((skin, prompt.clone()));
+                }
+                prompt
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "Failed to load persona for effective skin '{}': {error}",
+                    skin
+                );
                 self.system_prompt.clone()
             }
-        } else {
-            self.system_prompt.clone()
-        };
-
-        prompt
+        }
     }
 
-    /// Lumos alone may receive autonomous real-world discovery guidance.
     fn effective_system_prompt(&self) -> String {
-        let mut prompt = self.effective_persona_prompt();
-        let discovery_available = self
-            .discovery_memory
-            .read()
-            .ok()
-            .and_then(|slot| slot.clone())
-            .is_some_and(|memory| {
-                crate::service::agent::autonomous_discovery::discovery_memory_available(&memory)
-            });
-        if discovery_available {
-            prompt.push_str(crate::service::agent::autonomous_discovery::discovery_prompt_cue());
-        }
-        prompt
-    }
-
-    pub async fn chat_custom(
-        &self,
-        provider: &str,
-        model: &str,
-        prompt: &str,
-        messages: &[serde_json::Value],
-        schema: Option<&serde_json::Value>,
-        conversation: Option<&str>,
-        participant: Option<&str>,
-    ) -> Result<String> {
-        if conversation.is_some() || participant.is_some() {
-            return Err(crate::AppError::Unsupported(
-                "Room requests belong to Stardust".into(),
-            ));
-        }
-        let config = self.current_config();
-        let mut route = config.reason_primary.clone();
-        if !provider.is_empty() {
-            route.provider = provider.into();
-        }
-        if !model.is_empty() {
-            route.model = model.into();
-        }
-        crate::service::model_execution::custom_chat(
-            &build_clients(&config),
-            &route,
-            prompt,
-            messages,
-            schema,
-        )
-        .await
-    }
-
-    // ── Non-streaming validated beat reply ─────────────────────
-
-    pub async fn reply(
-        &self,
-        user_prompt: &str,
-        vision_context: &str,
-        audio_context: &str,
-    ) -> Result<crate::service::dialogue::reply_pipeline::ParsedReply> {
-        let config = self.current_config();
-        let clients = build_clients(&config);
-        let system_prompt = self.effective_system_prompt();
-        self.record_companion_turn(&crate::interface::new_protocol_id("turn"), user_prompt);
-        let mem_ctx = self.memory_service.get_memory_context(user_prompt).await?;
-        let life_state = self.current_companion_state();
-        let prompt = build_dialogue_prompt_with_life_state(
-            &config,
-            &system_prompt,
-            &mem_ctx,
-            user_prompt,
-            vision_context,
-            audio_context,
-            life_state.as_ref(),
-        );
-        let prompt = match self
-            .runtime
-            .as_ref()
-            .and_then(|weak| weak.upgrade())
-            .map(|runtime| runtime.handbook_context(user_prompt))
-            .transpose()
-        {
-            Ok(Some(reference)) => prompt.with_handbook_reference(&reference),
-            Ok(None) => prompt,
-            Err(error) => {
-                tracing::warn!("Lumos handbook reference unavailable: {error}");
-                prompt
-            }
-        };
-        let prompt = match self
-            .runtime
-            .as_ref()
-            .and_then(|weak| weak.upgrade())
-            .map(|runtime| runtime.shared_context_snapshot())
-            .transpose()
-        {
-            Ok(Some(shared)) => prompt.with_shared_context(&shared),
-            Ok(None) => prompt,
-            Err(error) => {
-                tracing::warn!("Ambient shared context unavailable: {error}");
-                prompt
-            }
-        };
-
-        let client = clients
-            .get(&config.reason_primary.provider)
-            .ok_or_else(|| crate::AppError::NotFound("Primary client not found".into()))?;
-
-        let raw = client
-            .chat_with_thinking(
-                &config.reason_primary.model,
-                &prompt.system_prompt,
-                &prompt.user_payload,
-                config.reason_primary.effective_thinking_mode(),
-            )
-            .await?;
-
-        let reply_plan = prompt.companion_reply_plan.as_ref().ok_or_else(|| {
-            crate::AppError::Parse("Companion prompt is missing its semantic reply plan".into())
-        })?;
-        let mut parser = CompanionBeatStreamParser::new(
-            reply_plan.max_beats(),
-            &config.companion.tts_speech_language,
-        )
-        .with_life_state(prompt.life_state.clone())
-        .with_emotion_style(config.companion.effective_emotion_decoration_style());
-        parser.push(&raw)?;
-        let output = parser.finish()?;
-        let actual_zh_chars = output.spoken_zh().chars().count();
-        tracing::info!(
-            companion_pacing = reply_plan.pacing.label(),
-            max_beats = reply_plan.max_beats(),
-            actual_zh_chars,
-            "Companion reply pacing completed"
-        );
-        let mut reply = companion_output_to_reply(
-            &output,
-            &config.companion.tts_speech_language,
-            &prompt.mood,
-            crate::interface::reply::TurnOrigin::Direct,
-            false,
-        );
-        if !prompt.mood.is_empty() && reply.mood == "Normal" {
-            reply.mood = prompt.mood;
-        }
-
-        // Run post-processing pipeline
-        let pipeline =
-            crate::service::dialogue::reply_pipeline::ReplyPipeline::with_config(&config);
-        let _ = pipeline.process(&mut reply);
-
-        // Async memory consolidation
-        self.memory_service
-            .consolidate_async(
-                user_prompt.to_string(),
-                reply.ja_text.clone(),
-                reply.zh_text.clone(),
-            )
-            .await?;
-
-        Ok(reply)
-    }
-
-    // ── Streaming validated beat reply ─────────────────────────
-
-    pub async fn reply_stream(
-        &self,
-        user_prompt: &str,
-        vision_context: &str,
-        audio_context: &str,
-        session_id: &str,
-        origin: crate::interface::reply::TurnOrigin,
-        event_bus: EventBus,
-        turn_context: crate::service::dialogue::turn_policy::DialogueTurnContext,
-    ) -> Result<()> {
-        self.reply_stream_owned(
-            user_prompt,
-            vision_context,
-            audio_context,
-            session_id,
-            origin,
-            event_bus,
-            turn_context,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .await
+        self.effective_persona_prompt()
     }
 
     async fn finish_direct_reply(
@@ -572,10 +361,6 @@ impl LumosDialogueService {
         if let Some(intent) = wardrobe_intent {
             let registry = self.registry.clone();
             let runtime = self.runtime.clone();
-            let profile = self
-                .agent_profile_store
-                .as_ref()
-                .and_then(|store| store.active().ok().flatten());
 
             let skin_name_arg = match &intent {
                 WardrobeIntent::ChangeTo(name) => name.clone(),
@@ -588,7 +373,6 @@ impl LumosDialogueService {
             let execution_result = dispatch_dialogue_tool_call(
                 registry,
                 runtime,
-                profile,
                 "change_avatar_skin".to_string(),
                 parsed_args,
                 event_bus.correlation_id(),
@@ -669,23 +453,6 @@ impl LumosDialogueService {
 
             let registry = self.registry.clone();
             let runtime = self.runtime.clone();
-            let profile = self
-                .agent_profile_store
-                .as_ref()
-                .and_then(|store| store.active().ok().flatten())
-                .unwrap_or_else(|| AgentProfile {
-                    id: "agent.elaina.default".into(),
-                    label: "默认 Elaina Agent".into(),
-                    principal: "agent.elaina.default".into(),
-                    model_route: "reason_primary".into(),
-                    allowed_capabilities: vec![
-                        "capability.world_book_search".into(),
-                        "capability.speech_synthesis".into(),
-                    ],
-                    default_enabled: true,
-                    created_at: String::new(),
-                    updated_at: String::new(),
-                });
 
             let parsed_args = serde_json::json!({ "volume_percent": target_vol });
             if cancel_flag.load(Ordering::Relaxed) {
@@ -694,7 +461,6 @@ impl LumosDialogueService {
             let execution_result = dispatch_dialogue_tool_call(
                 registry,
                 runtime,
-                Some(profile),
                 "set_system_volume".to_string(),
                 parsed_args,
                 event_bus.correlation_id(),
@@ -752,14 +518,7 @@ impl LumosDialogueService {
                 .await;
         }
 
-        // Resolve active profile's model_route.
-        // Tool eligibility is governed solely by AgentProfile admission;
-        // no keyword list gates access to governed capabilities.
-        let active_model_route: Option<String> = self
-            .agent_profile_store
-            .as_ref()
-            .and_then(|store| store.active().ok().flatten())
-            .map(|p| p.model_route);
+        let active_model_route: Option<String> = None;
 
         // ── Governed tool-capable dialogue path ────────────────────
         // Companion turns receive the active AgentProfile's governed tools;
@@ -834,61 +593,31 @@ impl LumosDialogueService {
                 }
             };
 
-            // Build the LLM-facing tool list only from governed capabilities.
+            // Build the LLM-facing tool list from companion capabilities.
             // Fail closed: if governance is absent or descriptor conversion fails,
             // no tools are exposed for this turn.
             let mut tools: Vec<serde_json::Value> = Vec::new();
-            let mut tool_profile: Option<AgentProfile> = None;
+            let allowed_capabilities: Vec<String> =
+                crate::service::agent::tool_adapter::COMPANION_ALLOWED_CAPABILITIES
+                    .iter()
+                    .map(|id| (*id).to_string())
+                    .collect();
 
-            if let (Some(registry), Some(profile_store)) =
-                (&self.registry, &self.agent_profile_store)
-            {
-                let profile = profile_store
-                    .active()
-                    .unwrap_or_default()
-                    .unwrap_or_else(|| AgentProfile {
-                        id: "agent.elaina.default".into(),
-                        label: "默认 Elaina Agent".into(),
-                        principal: "agent.elaina.default".into(),
-                        model_route: "reason_primary".into(),
-                        allowed_capabilities: vec![
-                            "capability.world_book_search".into(),
-                            "capability.write_world_artifact".into(),
-                            "capability.list_world_artifacts".into(),
-                            "capability.read_world_artifact".into(),
-                            "capability.search_world_artifacts".into(),
-                            "capability.manage_todos".into(),
-                            "capability.generate_image".into(),
-                            "capability.web_search".into(),
-                            "capability.read_web_page".into(),
-                            "capability.extract_web_links".into(),
-                            "capability.clip_web_page_to_world".into(),
-                            "capability.open_elaina_browser".into(),
-                            "capability.close_elaina_browser".into(),
-                            "capability.clear_browser_page_cache".into(),
-                            "capability.read_file".into(),
-                            "capability.set_system_volume".into(),
-                            "capability.change_avatar_skin".into(),
-                            "capability.read_system_time".into(),
-                            "capability.speech_synthesis".into(),
-                        ],
-                        default_enabled: true,
-                        created_at: String::new(),
-                        updated_at: String::new(),
-                    });
-                match crate::service::agent::tool_adapter::build_agent_tools(registry, &profile) {
+            if let Some(registry) = &self.registry {
+                match crate::service::agent::tool_adapter::build_agent_tools(
+                    registry,
+                    &allowed_capabilities,
+                ) {
                     Ok(t) => {
                         tools = t;
                         if !config.image_primary.is_enabled() {
                             tools.retain(|tool| tool["function"]["name"] != "generate_image");
                         }
-                        tool_profile = Some(profile);
                     }
                     Err(e) => {
                         tracing::warn!(
                             "Failed to build agent tools from registry (governance fail-closed): {e}"
                         );
-                        // tools stays empty — fail closed
                     }
                 }
             } else {
@@ -901,9 +630,6 @@ impl LumosDialogueService {
 
             let registry_ref = self.registry.clone();
             let runtime_ref = self.runtime.clone();
-            // Capture the active profile for execution-time validation. If this
-            // is missing, execution fails instead of bypassing runtime policy.
-            let captured_profile = tool_profile.clone();
 
             let effective_tool_policy = turn_context.tool_policy.clone();
 
@@ -942,7 +668,6 @@ impl LumosDialogueService {
                 let cancelled = tool_cancel_flag.clone();
                 let reg = registry_ref.clone();
                 let rt = runtime_ref.clone();
-                let profile = captured_profile.clone();
                 let correlation_id = tool_correlation_id.clone();
                 let n = name.to_string();
                 let a = args.to_string();
@@ -955,7 +680,6 @@ impl LumosDialogueService {
                     dispatch_dialogue_tool_call(
                         reg,
                         rt,
-                        profile,
                         n,
                         parsed_args,
                         Some(correlation_id),
@@ -1475,19 +1199,12 @@ fn governed_tool_schemas_for_turn<'a>(
 async fn dispatch_dialogue_tool_call(
     registry: Option<Arc<ObjectRegistry>>,
     runtime: Option<Weak<dyn AgentRuntimePort>>,
-    profile: Option<AgentProfile>,
     tool_name: String,
     parsed_args: serde_json::Value,
     correlation_id: Option<String>,
 ) -> Result<String> {
     let Some(registry) = registry else {
         return Err(crate::AppError::Other("Error executing tool: capability registry is not attached; runtime-governed tool execution is required".into()));
-    };
-    let Some(profile) = profile else {
-        return Err(crate::AppError::Other(
-            "Error executing tool: no active agent profile; refusing unaudited tool execution"
-                .into(),
-        ));
     };
     let Some(weak_runtime) = runtime else {
         return Err(crate::AppError::Other(
@@ -1502,10 +1219,10 @@ async fn dispatch_dialogue_tool_call(
         ));
     };
 
-    let context = crate::service::agent::tool_adapter::AgentToolExecutionContext {
-        profile,
-        correlation_id,
-    };
+    let context =
+        crate::service::agent::tool_adapter::AgentToolExecutionContext::companion_default(
+            correlation_id,
+        );
     crate::service::agent::tool_adapter::dispatch_capability(
         runtime.as_ref(),
         &registry,
@@ -2163,19 +1880,6 @@ mod tests {
     use crate::infra::database::models::LoreEntry;
     use serde_json::json;
 
-    fn sample_agent_profile() -> AgentProfile {
-        AgentProfile {
-            id: "agent.test".into(),
-            label: "Test Agent".into(),
-            principal: "agent.test".into(),
-            model_route: "reason_primary".into(),
-            allowed_capabilities: vec!["capability.web_search".into()],
-            default_enabled: true,
-            created_at: String::new(),
-            updated_at: String::new(),
-        }
-    }
-
     fn sample_lore_entry() -> LoreEntry {
         LoreEntry {
             key: "elaina_hat".into(),
@@ -2436,7 +2140,6 @@ mod tests {
         let result = dispatch_dialogue_tool_call(
             None,
             None,
-            Some(sample_agent_profile()),
             "web_search".into(),
             json!({"query": "Elaina"}),
             Some("turn-test".into()),
@@ -2447,24 +2150,6 @@ mod tests {
 
         assert!(result.contains("capability registry is not attached"));
         assert!(result.contains("runtime-governed tool execution is required"));
-    }
-
-    #[tokio::test]
-    async fn dialogue_tool_call_requires_active_profile() {
-        let result = dispatch_dialogue_tool_call(
-            Some(Arc::new(ObjectRegistry::new())),
-            None,
-            None,
-            "web_search".into(),
-            json!({"query": "Elaina"}),
-            Some("turn-test".into()),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-
-        assert!(result.contains("no active agent profile"));
-        assert!(result.contains("refusing unaudited tool execution"));
     }
 
     #[tokio::test]
@@ -2506,7 +2191,6 @@ mod tests {
         let result = dispatch_dialogue_tool_call(
             Some(Arc::new(ObjectRegistry::new())),
             Some(released_runtime),
-            Some(sample_agent_profile()),
             "web_search".into(),
             json!({"query": "Elaina"}),
             Some("turn-test".into()),

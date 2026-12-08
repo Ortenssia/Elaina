@@ -354,83 +354,6 @@ impl AgentTool for WorldArtifactSearchHandler {
     }
 }
 
-// ── TODO Management ──────────────────────────────────────────────────────
-
-#[doc(hidden)]
-#[derive(Default)]
-pub struct TodoManageHandler;
-
-pub type TodoManageCapability = BuiltinAgentCapability<TodoManageHandler>;
-
-impl AgentTool for TodoManageHandler {
-    const METADATA_NAME: &'static str = "Manage Todos Capability";
-
-    fn build_descriptor() -> CapabilityDescriptor {
-        CapabilityDescriptor {
-            id: "capability.manage_todos".into(),
-            kind: CapabilityKind::Custom("world_artifact".into()),
-            name: "Manage TODOs".into(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "description": "The TODO action: 'list', 'add', 'update' (toggles task checkbox), 'remove', 'clear'."
-                    },
-                    "task_text": {
-                        "type": "string",
-                        "description": "Optional task text description, required for the 'add' action."
-                    },
-                    "task_index": {
-                        "type": "integer",
-                        "description": "Optional 0-indexed task index, required for the 'update' and 'remove' actions."
-                    }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: result_output_schema(),
-            description: "Manages Elaina's local markdown TODO checklist file under Characters/Elaina/World/TODO.md.".into(),
-            extra: json!({
-                "source": "system.agent",
-                "sensitivity": "safe",
-                "owner_layer": "service",
-                "owner_path": "service/agent/tools",
-                "ui_category": "world",
-                "agent_usable": true,
-                "requires_grant": false,
-                "execution_model": "sync",
-            }),
-        }
-    }
-
-    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-        Box::pin(async move {
-            let action = input
-                .payload
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let task_text = input
-                .payload
-                .get("task_text")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let task_index = input
-                .payload
-                .get("task_index")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
-
-            let result = super::tools::manage_todos(action, task_text, task_index);
-            Ok(CapabilityOutput {
-                payload: json!({ "result": result }),
-                artifacts: vec![],
-            })
-        })
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // Phase 3B: Web Observation Capabilities
 // ═══════════════════════════════════════════════════════════════════════════
@@ -815,64 +738,6 @@ impl AgentTool for BrowserClearCacheHandler {
 // Phase 3C: Local System + Renderer Effect Capabilities
 // ═══════════════════════════════════════════════════════════════════════════
 
-// ── Read File (HIGH sensitivity — path traversal risk) ───────────────────
-
-#[doc(hidden)]
-#[derive(Default)]
-pub struct FileReadHandler;
-
-pub type FileReadCapability = BuiltinAgentCapability<FileReadHandler>;
-
-impl AgentTool for FileReadHandler {
-    const METADATA_NAME: &'static str = "Read File Capability";
-
-    fn build_descriptor() -> CapabilityDescriptor {
-        CapabilityDescriptor {
-            id: "capability.read_file".into(),
-            kind: CapabilityKind::Custom("system".into()),
-            name: "Read File".into(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["filepath"],
-                "properties": {
-                    "filepath": {
-                        "type": "string",
-                        "description": "Path under an approved project source/config/docs/test area."
-                    }
-                },
-                "additionalProperties": false
-            }),
-            output_schema: result_output_schema(),
-            description: "Reads an approved project text file.".into(),
-            extra: json!({
-                "source": "system.agent",
-                "sensitivity": "dangerous",
-                "owner_layer": "service",
-                "owner_path": "service/agent/tools",
-                "ui_category": "system",
-                "agent_usable": true,
-                "requires_grant": true,
-                "execution_model": "sync",
-            }),
-        }
-    }
-
-    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-        Box::pin(async move {
-            let filepath = input
-                .payload
-                .get("filepath")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let result = super::tools::read_file(filepath);
-            Ok(CapabilityOutput {
-                payload: json!({ "result": result }),
-                artifacts: vec![],
-            })
-        })
-    }
-}
-
 // ── Set System Volume (platform-specific, Windows PowerShell) ────────────
 
 #[doc(hidden)]
@@ -1132,12 +997,11 @@ mod tests {
     fn descriptors_preserve_output_and_governance_contracts() {
         let config = Arc::new(RwLock::new(RuntimeConfig::default()));
         let (bus, _) = EventBus::new(16);
-        let capabilities: [Box<dyn Capability>; 14] = [
+        let capabilities: [Box<dyn Capability>; 12] = [
             Box::new(WorldArtifactWriteCapability::new()),
             Box::new(WorldArtifactListCapability::new()),
             Box::new(WorldArtifactReadCapability::new()),
             Box::new(WorldArtifactSearchCapability::new()),
-            Box::new(TodoManageCapability::new()),
             Box::new(WebSearchCapability::new(config)),
             Box::new(WebPageReadCapability::new()),
             Box::new(WebLinkExtractCapability::new()),
@@ -1145,11 +1009,10 @@ mod tests {
             Box::new(BrowserOpenCapability::new(bus.clone())),
             Box::new(BrowserCloseCapability::new(bus)),
             Box::new(BrowserClearCacheCapability::new()),
-            Box::new(FileReadCapability::new()),
             Box::new(SystemVolumeCapability::new()),
         ];
         // Expected protocol values are independent of the production builders.
-        let expected: [(&str, &str, &str, &str, bool, &str); 14] = [
+        let expected: [(&str, &str, &str, &str, bool, &str); 12] = [
             (
                 "capability.write_world_artifact",
                 "safe",
@@ -1178,14 +1041,6 @@ mod tests {
                 "capability.search_world_artifacts",
                 "safe",
                 "service/agent/world_artifacts",
-                "world",
-                false,
-                "sync",
-            ),
-            (
-                "capability.manage_todos",
-                "safe",
-                "service/agent/tools",
                 "world",
                 false,
                 "sync",
@@ -1244,14 +1099,6 @@ mod tests {
                 "service/agent/web_search",
                 "web",
                 false,
-                "sync",
-            ),
-            (
-                "capability.read_file",
-                "dangerous",
-                "service/agent/tools",
-                "system",
-                true,
                 "sync",
             ),
             (

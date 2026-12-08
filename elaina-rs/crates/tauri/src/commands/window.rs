@@ -39,6 +39,7 @@ pub async fn dispatch_window_command(
 
     Some(match &command.kind {
         CommandKind::WindowQuit => {
+            app.state::<crate::native_stage::NativeStageBridge>().shutdown();
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -179,9 +180,7 @@ pub async fn dispatch_window_command(
                 .and_then(serde_json::Value::as_f64)
                 .filter(|ratio| ratio.is_finite() && (0.25..=8.0).contains(ratio))
             {
-                if let Ok(mut state) = state_guard.lock() {
-                    state.webview_css_pixel_ratio = Some(ratio);
-                }
+                crate::set_webview_css_pixel_ratio(ratio);
             }
             let app_ctx = {
                 match state_guard.lock() {

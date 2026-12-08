@@ -237,6 +237,10 @@ pub struct CompanionConfig {
     pub interactive_mode: bool,
     #[serde(default)]
     pub proactive_companion: bool,
+    /// Explicit user opt-in for proactive desktop capture during timed visual roast / gated glance.
+    /// Defaults to `false` (fail-closed) and is mutated only via `set_proactive_visual_roast_grant`.
+    #[serde(default)]
+    pub proactive_visual_roast_granted: bool,
     /// Proactive web-research policy for eligible proactive topic turns.
     /// Default `off`; never widens AgentProfile capability exposure.
     #[serde(default)]
@@ -313,6 +317,7 @@ impl Default for CompanionConfig {
             voice_thoughts: false,
             interactive_mode: false,
             proactive_companion: false,
+            proactive_visual_roast_granted: false,
             proactive_topic_research: ProactiveTopicResearchConfig::default(),
             skin: String::new(),
             session_id: default_session(),

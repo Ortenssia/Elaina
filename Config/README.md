@@ -35,8 +35,8 @@ only the new format.
 当前配置以本机 `setting.yaml` 和设置界面为准。不要把本机 `setting.yaml` 或密钥提交到仓库。
 
 For installation, use the [project quick start](../README.md).
-Local TTS process/interpreter selection is defined in the
-[service profiles](../elaina-rs/crates/core/src/infra/providers/local_tts/service.rs).
+Speech synthesis routing (remote OpenAI-compatible TTS API and native Rust ONNX) is defined in
+[the speech service](../elaina-rs/crates/core/src/service/speech/tts.rs).
 The optional ONNX workflow has its own
 [setup and validation guide](../elaina-rs/scripts/tts_onnx/README.md).
 The root `pyproject.toml` remains for maintained Python tooling; it does not

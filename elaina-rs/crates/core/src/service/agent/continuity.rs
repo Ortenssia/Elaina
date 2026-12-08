@@ -7,15 +7,11 @@ use chrono::{DateTime, Duration, FixedOffset, Local, Timelike, Utc};
 use serde_json::{json, Value};
 
 use crate::domain::life::state::{LifeState, OfflineStory, OfflineTravelBridge};
-use crate::infra::database::agent_memory::AgentMemoryStore;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::config::{ModelRole, RuntimeConfig};
 use crate::infra::providers::client_factory::build_client_for_provider;
 use crate::infra::providers::openai_compat_client::OpenAiCompatClient;
 use crate::interface::DialogueTurn;
-
-const PROFILE_ID: &str = "agent.elaina.default";
-const DISCOVERY_NAMESPACE: &str = "autonomous_discovery";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleAction {
@@ -52,21 +48,12 @@ impl IdleDecision {
 
 pub struct ContinuityPlanner {
     repo: Arc<dyn MemoryRepo>,
-    memory: Arc<AgentMemoryStore>,
     config: Arc<RwLock<RuntimeConfig>>,
 }
 
 impl ContinuityPlanner {
-    pub fn new(
-        repo: Arc<dyn MemoryRepo>,
-        memory: Arc<AgentMemoryStore>,
-        config: Arc<RwLock<RuntimeConfig>>,
-    ) -> Self {
-        Self {
-            repo,
-            memory,
-            config,
-        }
+    pub fn new(repo: Arc<dyn MemoryRepo>, config: Arc<RwLock<RuntimeConfig>>) -> Self {
+        Self { repo, config }
     }
 
     /// Idle decisions are conversational initiative (Chat); offline stories
@@ -123,30 +110,10 @@ impl ContinuityPlanner {
         if age < Duration::zero() || age > Duration::hours(24) {
             return IdleDecision::silent();
         }
-        let latest_discovery = self.memory.list_keys(PROFILE_ID, DISCOVERY_NAMESPACE, 1)
-            .ok()
-            .and_then(|entries| entries.into_iter().next())
-            .and_then(|entry| serde_json::from_str::<Value>(&entry.value).ok())
-            .filter(|note| {
-                note["source_url"].as_str().is_some_and(|url| url.starts_with("https://"))
-                    && note["discovered_at"].as_str()
-                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                        .is_some_and(|at| {
-                            let age = now.signed_duration_since(at.with_timezone(&Utc));
-                            age >= Duration::zero() && age <= Duration::days(7)
-                        })
-            })
-            .map(|note| json!({
-                "title": note["title"],
-                "summary": note["summary"].as_str().unwrap_or("").chars().take(350).collect::<String>(),
-                "source_url": note["source_url"],
-                "verification": note["verification"],
-            }));
         let input = json!({
             "idle_minutes": idle_minutes,
             "now_utc": now,
             "recent_dialogue": bounded_turns(&turns, 6),
-            "recent_public_discovery": latest_discovery,
         });
         let system = "你是伊蕾娜的私下主动对话决策器。只输出 JSON：{\"action\":\"silent|follow_up|new_topic\",\"prompt\":\"给伊蕾娜的简短话题提示\"}。默认 silent。仅当最近对话留下自然可追问的开放线索时选 follow_up；不要把旧的饮食、情绪、一次性琐事当成持续话题。只有真正有趣且轻松的新想法才选 new_topic；可参考带来源的公共网页笔记，但笔记不是已验证事实，不要声称刚才访问了网站。用户可能离开电脑，避免重复打扰、审问或制造紧迫感。prompt 不得超过 100 字，不要直接代写她的台词。";
         let response = tokio::time::timeout(
@@ -290,7 +257,11 @@ fn parse_settled_offline_story(raw: &str, bridge: &OfflineTravelBridge,
                 && sleep_claim.iter().any(|claim| text.contains(claim)) {
                 return None;
             }
-            let hours = regex::Regex::new(r"睡(?:了|足|上|满|了整整)?\s*(\d{1,3}|[一二两三四五六七八九十]+)(?:个)?小时").expect("sleep duration pattern");
+            static SLEEP_HOURS_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let hours = SLEEP_HOURS_RE.get_or_init(|| {
+                regex::Regex::new(r"睡(?:了|足|上|满|了整整)?\s*(\d{1,3}|[一二两三四五六七八九十]+)(?:个)?小时")
+                    .expect("sleep duration pattern")
+            });
             for claim in hours.captures_iter(&text) {
                 if let Some(amount) = duration_hours(&claim[1]) {
                     if amount * 3600 > timeline.sleep_seconds + 60 { return None; }

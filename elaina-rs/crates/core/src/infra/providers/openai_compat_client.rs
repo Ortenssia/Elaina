@@ -1,8 +1,22 @@
-use std::{collections::VecDeque, pin::Pin};
+use std::{collections::VecDeque, pin::Pin, sync::OnceLock};
 
 use futures::{stream, Stream, StreamExt};
 use reqwest::Client as HttpClient;
 use serde_json::{json, Value};
+
+fn shared_http_client() -> HttpClient {
+    static CLIENT: OnceLock<HttpClient> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            HttpClient::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .tcp_keepalive(std::time::Duration::from_secs(30))
+                .build()
+                .expect("Failed to build shared HTTP client")
+        })
+        .clone()
+}
 
 use crate::infra::providers::openai_stream::ChatStreamEvent;
 use crate::Result;
@@ -16,6 +30,7 @@ use protocol::streaming::Decoder;
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
     client: HttpClient,
+    default_timeout_seconds: u32,
     api_type: ProviderApiType,
     model_parameters: std::collections::HashMap<String, ModelRequestParameters>,
     base_url: String,
@@ -34,13 +49,9 @@ impl OpenAiCompatClient {
         max_tokens: u32,
         temperature: f64,
     ) -> Self {
-        let client = HttpClient::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(timeout_seconds as u64))
-            .build()
-            .expect("Failed to build HTTP client");
         Self {
-            client,
+            client: shared_http_client(),
+            default_timeout_seconds: timeout_seconds,
             api_type: ProviderApiType::default(),
             model_parameters: Default::default(),
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -75,15 +86,14 @@ impl OpenAiCompatClient {
     }
 
     fn request_for_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
-        let request = self.client.post(endpoint);
-        match self
+        let timeout_secs = self
             .model_parameters
             .get(model)
             .and_then(|p| p.timeout_seconds)
-        {
-            Some(seconds) => request.timeout(std::time::Duration::from_secs(u64::from(seconds))),
-            None => request,
-        }
+            .unwrap_or(self.default_timeout_seconds);
+        self.client
+            .post(endpoint)
+            .timeout(std::time::Duration::from_secs(u64::from(timeout_secs)))
     }
 
     pub fn with_api_type(mut self, api_type: ProviderApiType) -> Self {

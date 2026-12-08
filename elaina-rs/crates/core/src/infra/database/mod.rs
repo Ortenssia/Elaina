@@ -1,88 +1,18 @@
-pub mod agent_memory;
 pub mod handbook;
 pub mod models;
 pub mod postgres;
 pub mod postgres_memory;
-pub mod social_account_ledger;
 
-use crate::domain::task::{ActionPlan, TaskRecord};
-use crate::interface::command::CommandKind;
 use crate::interface::memory_types::{
     MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
 };
-use crate::interface::security::SecurityDecision;
 use crate::Result;
 use models::*;
-use social_account_ledger::SocialAccountLedger;
 use std::collections::HashMap;
 
-// ── Trait decomposition ─────────────────────────────────────────
-//
-// MemoryRepo was one large trait mixing three separate domains:
-//   - core memory (dialogue, facts, character, milestones, lore, embeddings)
-//   - security ledger (audit log, grants)
-//   - task ledger (task records, action plans)
-//
-// These domains share no state and no cross-calls. Extracting them into
-// separate traits makes each domain independently testable, mockable, and
-// maintainable. MemoryRepo remains as a supertrait so existing code that
-// takes Arc<dyn MemoryRepo> still works without changing signatures.
-// Callers of security/task methods add `use SecurityLedger` / `use TaskLedger`.
-
-/// Immutable security audit and grant storage.
-pub trait SecurityLedger: Send + Sync {
-    fn append_security_audit(
-        &self,
-        decision: &SecurityDecision,
-        correlation_id: Option<&str>,
-        causation_id: Option<&str>,
-    ) -> Result<()>;
-    fn get_security_audit_log(&self, limit: usize) -> Result<Vec<serde_json::Value>>;
-    fn get_security_grants(&self) -> Result<Vec<SecurityGrant>>;
-    fn get_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: &CommandKind,
-    ) -> Result<Option<SecurityGrant>>;
-    fn get_security_grant_candidates(
-        &self,
-        source: &str,
-        target: &str,
-        kind: &CommandKind,
-    ) -> Result<Vec<SecurityGrant>>;
-    fn upsert_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: Option<&CommandKind>,
-        reason: &str,
-        scope_json: &serde_json::Value,
-        expires_at: Option<&str>,
-        granted_by: &str,
-    ) -> Result<SecurityGrant>;
-    fn revoke_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: Option<&CommandKind>,
-    ) -> Result<()>;
-}
-
-/// Durable task and action-plan persistence.
-pub trait TaskLedger: Send + Sync {
-    fn upsert_task_record(&self, task: &TaskRecord) -> Result<()>;
-    fn list_task_records(&self) -> Result<Vec<TaskRecord>>;
-    fn get_task_record(&self, id: &str) -> Result<Option<TaskRecord>>;
-    fn upsert_action_plan(&self, plan: &ActionPlan) -> Result<()>;
-    fn list_action_plans(&self) -> Result<Vec<ActionPlan>>;
-    fn get_action_plan(&self, id: &str) -> Result<Option<ActionPlan>>;
-}
-
 /// Core memory repository — dialogue, facts, character state, milestones,
-/// lore, maintenance, and embeddings. Requires SecurityLedger and TaskLedger
-/// so that a single Arc<dyn MemoryRepo> still grants access to all three.
-pub trait MemoryRepo: SecurityLedger + TaskLedger + SocialAccountLedger {
+/// lore, maintenance, and embeddings.
+pub trait MemoryRepo: Send + Sync {
     /// Non-secret relational health details used by readiness and diagnostics.
     fn persistence_health(&self) -> Result<serde_json::Value>;
 

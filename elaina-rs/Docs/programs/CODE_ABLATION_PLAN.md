@@ -384,3 +384,200 @@ documentation and ignored verification evidence.
 Across all eight passes, source is **1987 lines smaller** than `8b341b3`.
 The two adapter passes together remove 354 lines while preserving all 22 tools;
 existing tests remain intact and policy-specific storage/containment code is retained.
+
+---
+
+## Ninth Pass (Batch 13): Post-Stardust Dead Modules, Unused Surfaces, And Zero-Warning Cleanup
+
+Scope:
+- Remove verified zero-caller Rust modules and retired Stardust/explicit-agent remnants left behind after the Phase 1A–1C Workbench/Activities removal:
+  - Delete orphaned `crates/core/src/ops/stardust_backup/schedule.rs` (undeclared in `ops/mod.rs`).
+  - Delete unregistered, zero-caller `crates/core/src/service/agent/exec.rs` and remove `pub mod exec;` from `service/agent/mod.rs`.
+  - Delete zero-production-caller explicit-agent loop files `crates/core/src/service/agent/runtime/{explicit.rs, explicit/tests.rs, journal.rs}`, and remove dead `failure_feedback` / `with_failure_feedback` / re-exports in `service/agent/runtime.rs` (retaining active `validate_native_calls`, `append_skipped_tool_results`, `streaming`, and `action_review`).
+  - Delete zero-caller `crates/core/src/runtime/approvals.rs` (`approve_once` / `withdraw_approval` / `approval_required` have zero production callers, so `SingleUseApprovals` is always empty) and remove the dead field/call in `runtime/mod.rs`.
+  - Remove dead `check_schema` / `check` from `crates/core/src/service/agent/tool_schema.rs` (retaining active `validate_arguments` and its runtime validation tests).
+  - Remove retired Stardust event variants `ConversationBeatEvent`, `DialogueEvent::ConversationBeat`, and `DialogueEvent::ConversationOutputFinalized` from `crates/core/src/interface/{event_types.rs, bus_mirror.rs, bus.rs}`.
+  - Remove unused test helpers/methods (`resolve_route` in `chat_runner.rs`, `TEST_AUTH_TOKEN` in `social_account/tests.rs`, `reject` in `crates/tauri/src/global_shortcuts/registry.rs`).
+- Remove verified zero-caller Web files, dead CSS animations, and dead `commandBus` methods:
+  - Delete `Web/src/Service/conversationCharacterCardFile.ts` and `Web/src/Service/useGlobalShortcuts.ts`.
+  - Remove unused CSS keyframes (`starShimmer`, `cosmicAura`, `goldPulse`) from `Web/src/index.css`.
+  - Remove 6 unreferenced legacy methods (`upsertProviderConfig`, `seedProviderPresets`, `startDialogueTextTracked`, `getDialogueHistory`, `createTask`, `sendCustomAgentMessage`) and their dead DTO interfaces (`CreateTaskPayload`, `CustomAgentRequest`) from `Web/src/Service/commandBus.ts`.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/{ops,service/agent,service/dialogue,service/social_account,runtime,interface}/**`
+- `elaina-rs/crates/tauri/src/global_shortcuts/registry.rs`
+- `elaina-rs/Web/src/{index.css,Service/commandBus.ts,Service/conversationCharacterCardFile.ts,Service/useGlobalShortcuts.ts}`
+- `elaina-rs/Docs/programs/CODE_ABLATION_PLAN.md`
+
+Path/OS compatibility check:
+- No path resolution, platform adapter, or OS compatibility boundary is altered; Linux compatibility and core-boundary gates remain strictly enforced.
+
+Implementation steps:
+1. Delete the verified zero-caller Rust and Web files listed above.
+2. Clean module declarations, dead fields, dead variants, dead CSS keyframes, and dead `commandBus` methods.
+3. Run `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo test -p elaina-tauri`, and non-Postgres `cargo test -p elaina-core --lib` suites; confirm `elaina-core` compiler dead-code warnings drop to zero.
+4. Deploy verified debug binary to `Startup/` via `deploy-debug.ps1 -NoRestart -SkipWeb` and record exact line-count reduction below.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build` (TypeScript + all 14 gates + `vite build`)
+- `cargo check --workspace --all-targets`
+- `cargo test -p elaina-tauri`
+- `cargo test -p elaina-core --lib service::agent` and `cargo test -p elaina-core --lib interface::` and `cargo test -p elaina-core --lib domain::`
+- `npx knip` in `elaina-rs/Web`
+
+Real-run plan:
+- Build exact Windows debug binary with updated embedded `Web/dist`, deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`, and run Tauri/core executable test suites. Live GUI/audio feel remains unverified by background checks.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- All deletions are independently revertible via version control; active companion, Theater, Memora, TTS, Agent tool execution, and security grant admission remain unchanged.
+- `crates/tts-native` (1,512 LOC placeholder), `Data/*.html` prototypes (7,367 LOC), `elaina-rs/social-connector/`, and `Tool/voice/` remain untouched pending explicit user confirmation.
+
+### Batch 13 Results
+
+Changed:
+- Deleted 6 zero-caller Rust files (`ops/stardust_backup/schedule.rs`, `service/agent/exec.rs`, `service/agent/runtime/{explicit.rs,explicit/tests.rs,journal.rs}`, `runtime/approvals.rs`) and 2 zero-caller Web files (`Web/src/Service/{conversationCharacterCardFile.ts,useGlobalShortcuts.ts}`).
+- Removed dead module declarations, `failure_feedback`/`with_failure_feedback`, `SingleUseApprovals` wiring, `tool_schema::check_schema`, retired `ConversationBeat`/`ConversationOutputFinalized` variants, unused test helpers (`resolve_route`, `TEST_AUTH_TOKEN`, `Registry::reject` + retired `quick_ask` reject test), 3 unused CSS keyframes, and 6 unreferenced `commandBus` methods + dead DTOs.
+- Net source reduction across Wave 1 + Batch 13: `-16` files and `-3,017` lines (`elaina-rs` `.rs` `-2,726`, `.ts` `-90`, `.tsx` `-171`, `.css` `-30`); `elaina-core` library dead-code warnings dropped from `28` to `0`.
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 gates, `vite build`).
+- `npx knip --include files`: only `src/UI/OfflineJourneyCard.tsx` remains (actively imported by UI verification scripts).
+- `cargo check --workspace --all-targets` & `cargo check -p elaina-core --lib`: passed (`0` errors, `0` warnings on `elaina-core --lib`).
+- `cargo test -p elaina-tauri` (25 passed, 0 failed), `cargo test -p elaina-core --lib` (`tool_schema`, `interface::`, `domain::` all passed; `service::agent` 46 passed with 7 expected offline-Postgres failures lacking `ELAINA_DATABASE_URL`).
+Real-run result: built exact Windows debug executable (`41.06 MB`, incremental build `3.89s`). Live GUI/audio and online PostgreSQL paths were not run in this background pass.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in `5.3s`, SHA-256 `B0FDC64BD6FD20CF831B307CDA068833EE374205211B8310206A3DF77C64EE16`).
+Problems encountered: `crates/tauri/src/global_shortcuts/registry.rs` contained a retired `quick_ask` unit test calling the removed `reject()` method; removed the retired test and re-verified cleanly.
+Remaining risks/follow-up: larger optional ablations (`crates/tts-native`, `social-connector/`, `Data/*.html` prototypes, `Tool/` scripts, and test-only warning cleanup) await explicit user confirmation.
+Commit: pending (`git config --global --add safe.directory E:/Elaina` required for current Windows user).
+
+---
+
+## Tenth Pass (Batch 14): Remove Legacy Data HTML Prototypes, Social-Account Subsystem, And Mobile Control Plane
+
+Scope:
+- Confirmed by the user:
+  - Delete 6 unreferenced historical prototype HTML files under `Data/` (`code_artifact.html`, `elaina_rs.html`, `elaina_rs_galgame.html`, `elaina_rs_ui_prototype.html`, `tensorrt_tts_react_tauri_v2.html`, `tts_rtx_4070_laptop.html`; 7,367 lines / 7.4 MB).
+  - Delete the paused `elaina-rs/social-connector/` subproject (14 files, 2,869 lines).
+  - Remove the paused Social Account subsystem across `crates/core` (`infra/database/social_account_ledger.rs`, `interface/social_account.rs`, `runtime/settings/{social_account_read,social_account_write}.rs`, `service/social_account/*`, `impl SocialAccountLedger` + social-only helpers in `postgres_memory/mod.rs`, `MemoryRepo` supertrait bound, settings read/write hooks) and `Web/` (`SettingsTabSocialAccounts.tsx`, `"social"` tab in `SettingsPanel.tsx`/`settingsNavigation.ts`/`settingsTypes.ts`, 7 social methods in `commandBus.ts`, and the retired test-only exception in `Web/scripts/check-core-boundaries.mjs`). Existing PostgreSQL tables remain untouched (never `DROP TABLE`).
+  - Remove the paused Mobile Control Plane (`crates/tauri/src/mobile_server.rs`, `dispatch_mobile_command` in `crates/tauri/src/commands/protocol.rs`, `MobileCommandEnvelope` / `validate_mobile_*` in `crates/core/src/interface/command.rs`, and the unused `axum` dependency from `crates/tauri/Cargo.toml`).
+
+Affected surfaces:
+- `Data/*.html` (6 files deleted).
+- `elaina-rs/social-connector/**` (directory deleted).
+- `elaina-rs/crates/core/src/{infra/database,interface,runtime/settings,service}/**`.
+- `elaina-rs/crates/tauri/{Cargo.toml,src/lib.rs,src/mobile_server.rs,src/commands/protocol.rs}`.
+- `elaina-rs/Web/src/{UI/SettingsPanel.tsx,UI/Settings/settingsNavigation.ts,UI/Settings/SettingsTabSocialAccounts.tsx,Service/commandBus.ts,Service/settingsTypes.ts}` and `elaina-rs/Web/scripts/check-core-boundaries.mjs`.
+- `elaina-rs/Docs/programs/CODE_ABLATION_PLAN.md`, `elaina-rs/Docs/STATUS.md`.
+
+Path/OS compatibility check:
+- No path helpers or OS compatibility boundaries are weakened; Linux compatibility and core-boundary gates remain strictly enforced (and one legacy `service/social_account/tests.rs` exception is removed from `check-core-boundaries.mjs`).
+
+Implementation steps:
+1. Delete the 6 `Data/*.html` files, `elaina-rs/social-connector/`, and the social/mobile Rust and Web files.
+2. Remove wiring in `crates/core`, `crates/tauri` (including `axum`), `Web/`, and `check-core-boundaries.mjs`.
+3. Run `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo check -p elaina-core --lib`, `cargo test -p elaina-tauri`, `cargo test -p elaina-core --lib domain::`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+4. Record measured line/artifact reductions and present the Python-to-API/ONNX removal map for user sign-off.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build` (TypeScript + all 14 gates + `vite build`)
+- `cargo check --workspace --all-targets` & `cargo check -p elaina-core --lib`
+- `cargo test -p elaina-tauri` & `cargo test -p elaina-core --lib domain::`
+
+Real-run plan:
+- Build verified Windows debug binary without `axum` and with refreshed `Web/dist`, deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`, and run executable Rust/Tauri tests. Live GUI/audio remains unverified in background runs.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Existing PostgreSQL `social_*` tables are preserved untouched (`DROP TABLE` is never run).
+- `crates/tts-native` is intentionally preserved as the foundation for the user's API + native ONNX direction. Python-backed services (`Tool/voice/`, `Tool/embedding/`, `local_tts`) will be handled in a separate confirmed pass.
+
+### Batch 14 Results
+
+Changed:
+- Deleted 6 unreferenced `Data/*.html` prototypes (`-7,367` lines / `-7.4 MB`) and the entire `elaina-rs/social-connector/` subproject (`14` files, `-2,869` lines).
+- Removed the paused Social Account subsystem across `crates/core` (`infra/database/social_account_ledger.rs`, `interface/social_account.rs`, `runtime/settings/{social_account_read,social_account_write}.rs`, `service/social_account/*`, `impl SocialAccountLedger` + social-only helpers in `postgres_memory/mod.rs`) and `Web/` (`SettingsTabSocialAccounts.tsx`, `"social"` tab wiring, 7 `commandBus` methods, and the retired `service/social_account/tests.rs` exception in `check-core-boundaries.mjs`).
+- Removed the paused Mobile Control Plane (`crates/tauri/src/mobile_server.rs`, `dispatch_mobile_command`, `MobileCommandEnvelope`/`validate_mobile_*`, and the `axum` dependency from `crates/tauri/Cargo.toml`).
+- Net reduction in Batch 14: `elaina-rs` `.rs` `-2,124` (`-7` files), `.ts` `-2,313` (`-9` files), `.tsx` `-518` (`-1` file), `Data/*.html` `-7,367` (`-6` files), plus `social-connector` config/lockfile (`~13,000` lines total).
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 gates with `0` boundary debt, `vite build`; `Web/dist` `1.06 MB`, `8` files).
+- `cargo check --workspace --all-targets` & `cargo check -p elaina-core --lib`: passed (`0` errors, `0` warnings on `elaina-core --lib`).
+- `cargo test -p elaina-tauri` (25 passed, 0 failed), `cargo test -p elaina-core --lib domain::` (40 passed, 0 failed, 1 ignored), `cargo test -p elaina-core --lib interface::` (17 passed, 0 failed).
+Real-run result: built exact Windows debug executable without `axum` (`39.29 MB`, down from initial `56.30 MB`, `-30.2%`; incremental build `3.60s`). Live GUI/audio and online PostgreSQL paths were not run in this background pass.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb`, SHA-256 verified).
+Problems encountered: removed two residual unused imports/bindings (`new_protocol_id` in `command.rs`, `scheduler_runtime` in `tauri/src/lib.rs`) after initial compile check.
+Remaining risks/follow-up: existing PostgreSQL `social_*` tables remain untouched (`DROP TABLE` never run). Next confirmed pass covers removing local Python model services in favor of API + native ONNX (`elaina-tts-native` + ONNX E5).
+Commit: pending (`git config --global --add safe.directory E:/Elaina` required for current Windows user).
+
+---
+
+## Eleventh Pass (Batch 15): Eliminate All Runtime Python Model Processes (Zero-Python Runtime)
+
+Scope:
+- Confirmed by the user ("eliminate high-memory runtime Python model services; keep remote API + native ONNX only"):
+  - **Local E5 Embedding Worker**: strip the `python -u Tool/embedding/local_e5_worker.py` subprocess lifecycle from `crates/core/src/infra/embedding/local_e5.rs` (`~647` -> `~75` LOC). Preserve `LocalE5Embedder` / `TextEmbedder` public contract and explicitly report `EmbedderState::Unavailable` (zero Python subprocesses, zero RAM overhead; Memora and Theater Lorebook route cleanly to configured remote Embedding API or keyword fallback until native ONNX `ort` E5 is wired). Remove the retired Python-worker probe `crates/tauri/src/e5_memory_smoke.rs` and its `--e5-memory-smoke` flag in `crates/tauri/src/{lib.rs,main.rs}`.
+  - **Runtime PSD-to-PNG Python Conversion**: strip `resolve_python_exe`, `ensure_psd_dependencies` (`pip install`), and `Command::new(&python_exe)` from `crates/core/src/renderer/resource.rs`. Existing pre-exported `*_cache_v3/model_layout.json` outfits load directly; raw unexported `.psd` paths return explicit `AppError::Unsupported`.
+  - **Local Python TTS Servers, Mode Probes, Exporters & Orphan Killers**:
+    - `crates/core/src/infra/providers/local_tts/service.rs`: remove Python executable discovery, `style_bert_onnx_command`, `gpt_sovits_command`, `register_spawned_pid`/`cleanup_spawned_services`, and make `get_manifest()` return explicit unsupported status so `ExternalProcessSupervisor` never launches local Python GPT-SoVITS or Style-Bert-VITS2 servers; make `is_port_online()` return `false` without blocking Tokio threads for 450 ms per port.
+    - `crates/core/src/infra/providers/local_tts/orphan_process.rs`: strip Windows `powershell.exe` WMI/`taskkill` Python orphan process scanning and return explicit unsupported status.
+    - `crates/core/src/infra/providers/local_tts/runtime_mode.rs`: strip `Command::new(python)` running `set_runtime_mode.py`, returning explicit `VoiceRuntimeModeStatus::unavailable(...)`.
+    - `crates/core/src/infra/providers/local_tts/export_job.rs` + delete `export_process.rs`: strip `Command::new(python)` running `export_model.py` and Win32 JobObject wrapper; keep `ExportJobs` protocol contract returning explicit `AppError::Unsupported`.
+    - `crates/core/src/infra/providers/local_tts/style_bert_catalog.rs`: remove Python ONNX probe, returning empty local Python inventory.
+    - `crates/core/src/service/speech/tts_preflight.rs`: remove `get_python_executable` check; preserve `check_tts_engines_preflight()` reporting explicit `unsupported` for retired local Python TTS.
+    - Delete standalone Python launcher binary `crates/core/src/bin/tts_service_launcher.rs`.
+  - Offline directories (`Voice/`, `Tool/`) remain untouched on disk; remote HTTP/OpenAI-compatible TTS/Embedding APIs and `crates/tts-native` (native ONNX) remain intact.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/infra/embedding/local_e5.rs`
+- `elaina-rs/crates/core/src/renderer/resource.rs`
+- `elaina-rs/crates/core/src/infra/providers/local_tts/{mod.rs,service.rs,orphan_process.rs,runtime_mode.rs,export_job.rs,export_process.rs,style_bert_catalog.rs}`
+- `elaina-rs/crates/core/src/service/speech/tts_preflight.rs`
+- `elaina-rs/crates/core/src/bin/tts_service_launcher.rs`
+- `elaina-rs/crates/tauri/src/{lib.rs,main.rs,e5_memory_smoke.rs}`
+- `elaina-rs/Docs/programs/CODE_ABLATION_PLAN.md`, `elaina-rs/Docs/STATUS.md`
+
+Path/OS compatibility check:
+- All retired Python runtimes report explicit `unsupported` / `Unavailable` status across Windows, Linux, and macOS. `check-linux-compatibility.mjs`, `check-media-provider-routing.mjs`, and `check-core-boundaries.mjs` remain intact.
+
+Implementation steps:
+1. Rewrite `local_e5.rs`, `renderer/resource.rs`, `local_tts/{service,orphan_process,runtime_mode,export_job,style_bert_catalog}.rs`, and `tts_preflight.rs` to remove all runtime Python subprocess launches.
+2. Delete `export_process.rs`, `bin/tts_service_launcher.rs`, and `crates/tauri/src/e5_memory_smoke.rs` (plus `tauri` hooks).
+3. Verify zero `Command::new` Python calls remain anywhere under `elaina-rs/crates/`.
+4. Run `npm --prefix elaina-rs/Web run build`, `cargo check --workspace --all-targets`, `cargo check -p elaina-core --lib`, `cargo test -p elaina-tauri`, non-Postgres `cargo test -p elaina-core --lib` suites, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build` (TypeScript + all 14 gates + `vite build`)
+- `cargo check --workspace --all-targets` & `cargo check -p elaina-core --lib` (`0` warnings)
+- `cargo test -p elaina-tauri` & `cargo test -p elaina-core --lib` (`local_e5`, `resource`, `local_tts`, `domain::`, `interface::`)
+- Static grep confirming `0` runtime Python `Command::new` invocations in `elaina-rs/crates/`.
+
+Real-run plan:
+- Build exact Windows debug binary, verify SHA-256 sync to `Startup/elaina-tauri-debug.exe`, and execute Rust/Tauri unit suites. Live GUI/API TTS playback remains unverified in background checks.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Users relying on previously managed local Python GPT-SoVITS/Style-Bert-VITS2 or Python E5 must configure a remote TTS/Embedding API or wait for native ONNX backends (`elaina-tts-native` / `ort` E5).
+- `crates/core/src/infra/providers/local_tts/{gpt_sovits,style_bert,assets,connection,identity,text}.rs` remain intact for now so existing HTTP/API transport helpers and regression tests stay green; they can be pruned once remote-API + native ONNX TTS settings are streamlined.
+
+### Batch 15 Results
+
+Changed:
+- Removed all 5 runtime Python subprocess paths across `elaina-rs/crates/`:
+  - Replaced Python `local_e5_worker.py` subprocess lifecycle in `crates/core/src/infra/embedding/local_e5.rs` (`-577` LOC) with a zero-Python `Unavailable` boundary (remote Embedding API + keyword fallback active; ready for native `ort` ONNX E5) and deleted `crates/tauri/src/e5_memory_smoke.rs` + `--e5-memory-smoke` hooks.
+  - Stripped `resolve_python_exe`, `ensure_psd_dependencies` (`pip install`), and `generate_cache.py` subprocess calls from `crates/core/src/renderer/resource.rs` (`-148` LOC); existing `*_cache_v3` PNG outfits load directly.
+  - Retired managed local Python TTS subprocesses across `local_tts/{service,orphan_process,runtime_mode,export_job,style_bert_catalog}.rs` and `service/speech/tts_preflight.rs`, deleted `local_tts/export_process.rs` and `bin/tts_service_launcher.rs`, and eliminated the blocking 450 ms `is_port_online` TCP probe.
+- Net reduction in Batch 15: `-2,288` Rust lines (`-4` files, `elaina-rs/crates` now `316` files / `91,211` lines); `PYTHON_COMMAND_SPAWNS=0` verified across all Rust crates.
+Verified:
+- `npm --prefix elaina-rs/Web run build`: passed (`tsc`, all 14 gates including `check:linux-compat`, `check:core-boundaries`, `check:media-routing`, `check:lumos`, `vite build`).
+- `cargo check --workspace --all-targets` & `cargo check -p elaina-core --lib`: passed (`0` errors, `0` warnings on `elaina-core --lib`).
+- `cargo test -p elaina-tauri` and `cargo test -p elaina-core --lib` (`local_e5`, `renderer::resource`, `local_tts`, `tts_preflight`, `domain::`): all passed (`0` failures).
+Real-run result: built exact Windows debug executable (`38.77 MB`, down from initial `56.30 MB`, `-31.1%`; build `5.12s`). Live GUI/remote API TTS playback was not executed in this background pass.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in `7.0s`, SHA-256 `9AC2050CFF9905B9F3D212596A7CA344BA1F1ADAB3A8CFC1DE6068115524A06F`).
+Problems encountered: initial stub of `StyleBertInventory` omitted `validate_model`; restored method returning explicit retired-Python guidance and re-verified cleanly.
+Remaining risks/follow-up: offline `Voice/` and `Tool/` directories remain untouched on disk; next optional steps are Wave 2 frame-rate/rendering fixes or wiring native Rust ONNX (`ort`) into `elaina-tts-native` and `local_e5`.
+Commit: pending (`git config --global --add safe.directory E:/Elaina` required for current Windows user).

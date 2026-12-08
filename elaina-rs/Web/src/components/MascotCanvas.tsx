@@ -13,7 +13,13 @@ import {
 } from "./MascotCanvas/MascotDrawing";
 import { useMascotMotion, type AmbientPosture } from "./MascotCanvas/MotionController";
 import { RenderedLayer, triggerPartAtClientPoint } from "./MascotCanvas/HitTestController";
-import { characterHitRegions, isCharacterPixel } from "./MascotCanvas/AlphaHitTest";
+import {
+  clearCachedAlphaMask,
+  isCharacterPixel,
+  projectSilhouetteToHitRegions,
+  rasterizeLayerSilhouette,
+  type CachedSilhouetteRuns,
+} from "./MascotCanvas/AlphaHitTest";
 import { syncRenderObject } from "../Renderer/RenderObjectSync";
 import { canvasBackingSize } from "./MascotCanvas/CanvasBudget";
 import { MipmapCache } from "./MascotCanvas/MipmapCache";
@@ -50,6 +56,79 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
+interface NativeMaskData {
+  revision: number;
+  aspect: number;
+  hitRects: [number, number, number, number][];
+}
+
+function letterboxFrame(rect: DOMRect | { left: number; top: number; width: number; height: number }, maskAspect: number) {
+  const safeAspect = maskAspect > 0.1 && Number.isFinite(maskAspect) ? maskAspect : 0.66;
+  const winAspect = rect.width / Math.max(rect.height, 1);
+  if (winAspect > safeAspect) {
+    const fw = rect.height * safeAspect;
+    return { x: rect.left + (rect.width - fw) * 0.5, y: rect.top, w: fw, h: rect.height };
+  }
+  const fh = rect.width / safeAspect;
+  return { x: rect.left, y: rect.top + (rect.height - fh) * 0.5, w: rect.width, h: fh };
+}
+
+function hitTestNativeMask(
+  rect: DOMRect,
+  clientX: number,
+  clientY: number,
+  mask: NativeMaskData | null,
+): { opaque: boolean; part: string | null } {
+  if (!mask || mask.hitRects.length === 0 || rect.width <= 0 || rect.height <= 0) {
+    return { opaque: false, part: null };
+  }
+  const frame = letterboxFrame(rect, mask.aspect);
+  if (clientX < frame.x || clientX > frame.x + frame.w || clientY < frame.y || clientY > frame.y + frame.h) {
+    return { opaque: false, part: null };
+  }
+  const u = (clientX - frame.x) / Math.max(frame.w, 1);
+  const v = (clientY - frame.y) / Math.max(frame.h, 1);
+  const opaque = mask.hitRects.some(
+    ([u0, v0, u1, v1]) => u >= u0 && u <= u1 && v >= v0 && v <= v1,
+  );
+  if (!opaque) return { opaque: false, part: null };
+  const part =
+    v < 0.31
+      ? "head"
+      : v >= 0.34 && v < 0.76 && (u < 0.24 || u > 0.76)
+        ? "hand"
+        : v < 0.52
+          ? "chest"
+          : v < 0.68
+            ? "skirt"
+            : v < 0.91
+              ? "thigh"
+              : "foot";
+  return { opaque: true, part };
+}
+
+function projectNativeHitRegions(
+  rect: { left: number; top: number; width: number; height: number },
+  mask: NativeMaskData,
+) {
+  const frame = letterboxFrame(rect, mask.aspect);
+  return mask.hitRects.map(([u0, v0, u1, v1], idx) => ({
+    id: `mascot_native_${idx}`,
+    bounds: {
+      x: frame.x + u0 * frame.w,
+      y: frame.y + v0 * frame.h,
+      width: Math.max(1, (u1 - u0) * frame.w),
+      height: Math.max(1, (v1 - v0) * frame.h),
+    },
+    behavior: "interactive" as const,
+  }));
+}
+
+function resolveModelLayoutPath(cacheDir: string): string {
+  const cleaned = cacheDir.replace(/^(\/\/\?\/|\\\\\?\\)/, "").replace(/[\\/]+$/, "");
+  return `${cleaned}/model_layout.json`;
+}
+
 export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speechText = "", mood = "Normal", motionGroup = "Idle", ambientPosture = "idle_calm", cameraCue = "center", renderScale = 2, displayScale = 1, interactionEnabled = true, syncRender = true, onZoomBy, onDragBy, onDialogueTrigger, onPartClick, onHoverChange }: MascotCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -59,6 +138,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const [error, setError] = useState<string | null>(null);
   const [renderActive, setRenderActive] = useState(!document.hidden);
   const [hitZones, setHitZones] = useState<HitZoneDescriptor[]>([]);
+  const [nativeStageMode, setNativeStageMode] = useState<"probing" | "active" | "fallback">(
+    syncRender ? "probing" : "fallback",
+  );
+  const nativeMaskRef = useRef<NativeMaskData | null>(null);
+  const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
+  const nativeMouthRef = useRef<number>(0);
+  const nativeLastSpeechRef = useRef<string>("");
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText, cameraCue);
 
@@ -109,9 +195,67 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     return () => { disposed = true; };
   }, []);
 
-  // Decode only authored visible layers; cancel stale loads on skin change/unmount.
+  // Probe and initialize embedded native D3D11 character stage on Windows.
+  // Falls back transparently to Canvas 2D on Linux/macOS, Playwright fixtures, or ELAINA_DISABLE_NATIVE_STAGE=1.
   useEffect(() => {
-    if (!layout) return;
+    if (!syncRender || !layout) return;
+    let disposed = false;
+    const layoutPath = resolveModelLayoutPath(layout.cache_dir);
+    const rect = canvasRef.current?.getBoundingClientRect();
+
+    void commandBus
+      .syncNativeMascotStage({
+        visible: false,
+        css_left: rect?.left ?? 0,
+        css_top: rect?.top ?? 0,
+        css_width: rect && rect.width > 4 ? rect.width : 330,
+        css_height: rect && rect.height > 4 ? rect.height : 500,
+        css_pixel_ratio: window.devicePixelRatio || 1,
+        layout_path: layoutPath,
+        mood,
+        motion_group: motionGroup,
+        ambient_posture: ambientPosture,
+        speech_text: speechText,
+        mouth_open: 0,
+        client_known_revision: 0,
+      })
+      .then((reply) => {
+        if (disposed) return;
+        if (
+          reply
+          && reply.status === "supported"
+          && typeof reply.outfit_revision === "number"
+          && reply.outfit_revision > 0
+          && Array.isArray(reply.hit_rects)
+          && reply.hit_rects.length > 0
+        ) {
+          nativeMaskRef.current = {
+            revision: reply.outfit_revision,
+            aspect: reply.mask_aspect || 0.66,
+            hitRects: reply.hit_rects,
+          };
+          setNativeStageMode("active");
+          setLoading(false);
+          setError(null);
+        } else {
+          setNativeStageMode("fallback");
+        }
+      })
+      .catch(() => {
+        if (!disposed) setNativeStageMode("fallback");
+      });
+
+    return () => {
+      disposed = true;
+      if (nativeMaskRef.current) {
+        void commandBus.hideNativeMascotStage();
+      }
+    };
+  }, [syncRender, layout]);
+
+  // Decode only authored visible layers when Canvas 2D fallback is active; skipped completely in native D3D11 mode.
+  useEffect(() => {
+    if (!layout || nativeStageMode !== "fallback") return;
 
     let disposed = false;
     setLoading(true);
@@ -176,7 +320,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       disposed = true;
       pending.forEach(img => { img.onload = null; img.onerror = null; img.removeAttribute("src"); });
     };
-  }, [layout]);
+  }, [layout, nativeStageMode]);
 
   // Cache the canvas content rect. Reading getBoundingClientRect() inside the
   // RAF loop forces a synchronous layout (reflow) every frame. CSS transforms
@@ -211,9 +355,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     return () => { observer.disconnect(); document.removeEventListener("visibilitychange", update); };
   }, [loading]);
 
-  // Main rendering loop
+  // Main Canvas 2D rendering loop (completely bypassed when native D3D11 stage is active)
   useEffect(() => {
-    if (loading || !renderActive || !layout || Object.keys(images).length === 0) return;
+    if (nativeStageMode !== "fallback" || loading || !renderActive || !layout || Object.keys(images).length === 0) return;
 
     let animId: number;
     const canvas = canvasRef.current;
@@ -341,6 +485,18 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const characterCenterX = characterBounds.minX + characterWidth / 2;
     const characterCenterY = characterBounds.minY + characterHeight / 2;
 
+    const poseGroups = layout.pose_groups ?? null;
+    const allPoseLayerNames = poseGroups
+      ? new Set(Object.values(poseGroups).flat())
+      : null;
+    const poseGroupSets = new Map<string, Set<string>>();
+    if (poseGroups) {
+      for (const [groupName, names] of Object.entries(poseGroups)) {
+        poseGroupSets.set(groupName, new Set(names));
+      }
+    }
+    const defaultPoseLayerNames = poseGroupSets.get("default") ?? null;
+
     let lastPaintAt = 0;
     const render = (frameTime: number) => {
       const motion = updateMotion();
@@ -401,12 +557,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       // Clear layers info ref
       renderedLayersRef.current = [];
 
-      const poseGroups = layout.pose_groups ?? null;
-      const allPoseLayerNames = poseGroups
-        ? new Set(Object.values(poseGroups).flat())
-        : null;
       const activePoseLayerNames = poseGroups
-        ? new Set(poseGroups[motion.activePoseGroup] ?? poseGroups.default ?? [])
+        ? (poseGroupSets.get(motion.activePoseGroup) ?? defaultPoseLayerNames)
         : null;
 
       ctx.save();
@@ -817,50 +969,230 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       canvas.height = 1;
       renderedLayersRef.current = [];
     };
-  }, [loading, renderActive, images, layout, renderScale, updateMotion]);
+  }, [nativeStageMode, loading, renderActive, images, layout, renderScale, updateMotion]);
 
-  // Sync mascot bounds and hit regions to backend compositor
+  // Native D3D11 stage geometry + Rust AlphaMask hit-region sync (zero browser PNG decode, zero Canvas 2D draw)
   useEffect(() => {
-    if (!syncRender || loading || !renderActive || !layout || Object.keys(images).length === 0) return;
+    if (nativeStageMode !== "active" || !syncRender || loading) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.width = 1;
+    canvas.height = 1;
 
+    const pushNativeGeometry = (force: boolean) => {
+      const target = canvasRef.current;
+      const mask = nativeMaskRef.current;
+      if (!target || !mask) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const prev = nativeLastRectRef.current;
+      const movedOrResized =
+        !prev
+        || Math.abs(rect.left - prev.left) >= 0.5
+        || Math.abs(rect.top - prev.top) >= 0.5
+        || Math.abs(rect.width - prev.width) >= 0.5
+        || Math.abs(rect.height - prev.height) >= 0.5;
+      if (!force && !movedOrResized) return;
+
+      const snapshot = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+      nativeLastRectRef.current = snapshot;
+
+      const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      const hitRegions = interactionEnabled ? projectNativeHitRegions(snapshot, mask) : [];
+      syncRenderObject("renderer.mascot", renderActive, 10, renderActive ? bounds : null, renderActive ? hitRegions : []);
+
+      void commandBus
+        .syncNativeMascotStage({
+          visible: renderActive,
+          css_left: rect.left,
+          css_top: rect.top,
+          css_width: rect.width,
+          css_height: rect.height,
+          css_pixel_ratio: window.devicePixelRatio || 1,
+          client_known_revision: mask.revision,
+        })
+        .catch(() => {});
+    };
+
+    pushNativeGeometry(true);
+
+    const onResize = () => pushNativeGeometry(false);
+    window.addEventListener("resize", onResize);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => pushNativeGeometry(false));
+      ro.observe(canvas);
+    }
+    const timer = window.setInterval(() => pushNativeGeometry(false), 160);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", onResize);
+      ro?.disconnect();
+      nativeLastRectRef.current = null;
+      syncRenderObject("renderer.mascot", false, 10, null, []);
+    };
+  }, [nativeStageMode, syncRender, loading, renderActive, interactionEnabled, displayScale]);
+
+  // Forward mood, motion triggers, posture, and deduplicated fallback speech text to native D3D11 stage
+  useEffect(() => {
+    if (nativeStageMode !== "active" || !syncRender) return;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const mask = nativeMaskRef.current;
+    const nextSpeech = speechText && speechText !== nativeLastSpeechRef.current ? speechText : undefined;
+    if (speechText !== nativeLastSpeechRef.current) {
+      nativeLastSpeechRef.current = speechText;
+    }
+    void commandBus
+      .syncNativeMascotStage({
+        visible: renderActive,
+        css_left: rect?.left ?? 0,
+        css_top: rect?.top ?? 0,
+        css_width: rect && rect.width > 4 ? rect.width : 330,
+        css_height: rect && rect.height > 4 ? rect.height : 500,
+        css_pixel_ratio: window.devicePixelRatio || 1,
+        mood,
+        motion_group: motionGroup,
+        ambient_posture: ambientPosture,
+        ...(nextSpeech ? { speech_text: nextSpeech } : {}),
+        client_known_revision: mask?.revision ?? 0,
+      })
+      .catch(() => {});
+  }, [nativeStageMode, syncRender, renderActive, mood, motionGroup, ambientPosture, speechText]);
+
+  // Forward real-time TTS audio mouth signal only while actively speaking (0 IPC when silent)
+  useEffect(() => {
+    if (nativeStageMode !== "active" || !syncRender || !renderActive) return;
+    const timer = window.setInterval(() => {
+      const level = Math.max(0, Math.min(1, mouthSignal.read()));
+      const prev = nativeMouthRef.current;
+      if (Math.abs(level - prev) < 0.035 && (level === 0) === (prev === 0)) {
+        return;
+      }
+      nativeMouthRef.current = level;
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const mask = nativeMaskRef.current;
+      void commandBus
+        .syncNativeMascotStage({
+          visible: renderActive,
+          css_left: rect?.left ?? 0,
+          css_top: rect?.top ?? 0,
+          css_width: rect && rect.width > 4 ? rect.width : 330,
+          css_height: rect && rect.height > 4 ? rect.height : 500,
+          css_pixel_ratio: window.devicePixelRatio || 1,
+          mouth_open: level,
+          client_known_revision: mask?.revision ?? 0,
+        })
+        .catch(() => {});
+    }, 33);
+    return () => window.clearInterval(timer);
+  }, [nativeStageMode, syncRender, renderActive, mouthSignal]);
+
+  // Sync mascot bounds and hit regions to backend compositor using CPU-only layer
+  // rasterization (Canvas 2D fallback path only).
+  useEffect(() => {
+    if (nativeStageMode !== "fallback" || !syncRender || loading || !renderActive || !layout || Object.keys(images).length === 0) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     const sample = document.createElement("canvas");
-    const syncInterval = setInterval(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+    let cachedSilhouette: CachedSilhouetteRuns | null = null;
+    let cachedWidth = -1;
+    let cachedHeight = -1;
+    let lastRect: { left: number; top: number; width: number; height: number } | null = null;
 
-      const rect = canvas.getBoundingClientRect();
+    const syncBoundsAndRegions = (force: boolean) => {
+      const target = canvasRef.current;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const movedOrResized =
+        !lastRect
+        || Math.abs(rect.left - lastRect.left) >= 0.5
+        || Math.abs(rect.top - lastRect.top) >= 0.5
+        || Math.abs(rect.width - lastRect.width) >= 0.5
+        || Math.abs(rect.height - lastRect.height) >= 0.5;
+
+      if (!force && !movedOrResized) {
+        return;
+      }
+
+      const sizeChanged =
+        Math.abs(rect.width - cachedWidth) >= 0.5
+        || Math.abs(rect.height - cachedHeight) >= 0.5;
+
+      if (interactionEnabled && (!cachedSilhouette || sizeChanged)) {
+        cachedSilhouette = rasterizeLayerSilhouette(
+          target,
+          sample,
+          rect.width,
+          rect.height,
+          layout,
+          images,
+        );
+        cachedWidth = rect.width;
+        cachedHeight = rect.height;
+      }
+
+      lastRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
       const bounds = {
         x: rect.left,
         y: rect.top,
         width: rect.width,
         height: rect.height,
       };
-
-      const hitRegions = interactionEnabled ? characterHitRegions(canvas, sample) : [];
+      const hitRegions =
+        interactionEnabled && cachedSilhouette
+          ? projectSilhouetteToHitRegions(cachedSilhouette, lastRect)
+          : [];
 
       syncRenderObject("renderer.mascot", true, 10, bounds, hitRegions);
-    }, 250);
+    };
+
+    syncBoundsAndRegions(true);
+
+    const onResize = () => syncBoundsAndRegions(false);
+    window.addEventListener("resize", onResize);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => syncBoundsAndRegions(false));
+      ro.observe(canvas);
+    }
+    // Lightweight geometry-only check for CSS transform / container drags (0 GPU readback when static).
+    const geometryTimer = window.setInterval(() => syncBoundsAndRegions(false), 250);
 
     return () => {
-      clearInterval(syncInterval);
+      window.clearInterval(geometryTimer);
+      window.removeEventListener("resize", onResize);
+      ro?.disconnect();
+      clearCachedAlphaMask(canvasRef.current);
       sample.width = 1;
       sample.height = 1;
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
-  }, [syncRender, loading, renderActive, layout, images, interactionEnabled]);
+  }, [nativeStageMode, syncRender, loading, renderActive, layout, images, interactionEnabled, displayScale]);
+
+  const isOpaqueAt = (canvas: HTMLCanvasElement, clientX: number, clientY: number): boolean => {
+    if (nativeStageMode === "active") {
+      return hitTestNativeMask(canvas.getBoundingClientRect(), clientX, clientY, nativeMaskRef.current).opaque;
+    }
+    return isCharacterPixel(canvas, clientX, clientY);
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !interactionEnabled || !onZoomBy) return;
     const wheel = (event: WheelEvent) => {
-      if (!event.deltaY || !isCharacterPixel(canvas, event.clientX, event.clientY)) return;
+      if (!event.deltaY || !isOpaqueAt(canvas, event.clientX, event.clientY)) return;
       event.preventDefault();
       event.stopPropagation();
       onZoomBy(event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1));
     };
     canvas.addEventListener("wheel", wheel, { passive: false });
     return () => canvas.removeEventListener("wheel", wheel);
-  }, [loading, interactionEnabled, onZoomBy]);
+  }, [nativeStageMode, loading, interactionEnabled, onZoomBy]);
 
   const updateHover = (hovered: boolean) => {
     if (isMouseOverMascotRef.current === hovered) return;
@@ -870,7 +1202,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const handlePointerLeave = () => updateHover(false);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!interactionEnabled || e.button !== 0 || !isCharacterPixel(e.currentTarget, e.clientX, e.clientY)) return;
+    if (!interactionEnabled || e.button !== 0 || !isOpaqueAt(e.currentTarget, e.clientX, e.clientY)) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -885,7 +1217,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    updateHover(interactionEnabled && isCharacterPixel(e.currentTarget, e.clientX, e.clientY));
+    updateHover(interactionEnabled && isOpaqueAt(e.currentTarget, e.clientX, e.clientY));
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (!drag.moved && Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
@@ -894,6 +1226,27 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       onDragBy(e.clientX - drag.lastClientX, e.clientY - drag.lastClientY);
       drag.lastClientX = e.clientX;
       drag.lastClientY = e.clientY;
+      if (nativeStageMode === "active") {
+        window.requestAnimationFrame(() => {
+          const target = canvasRef.current;
+          const mask = nativeMaskRef.current;
+          if (!target || !mask) return;
+          const rect = target.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          nativeLastRectRef.current = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+          void commandBus
+            .syncNativeMascotStage({
+              visible: renderActive,
+              css_left: rect.left,
+              css_top: rect.top,
+              css_width: rect.width,
+              css_height: rect.height,
+              css_pixel_ratio: window.devicePixelRatio || 1,
+              client_known_revision: mask.revision,
+            })
+            .catch(() => {});
+        });
+      }
       return;
     }
     // The OS owns motion and per-monitor DPI once the gesture exceeds click slop.
@@ -926,6 +1279,13 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
 
     if (interactionEnabled && !drag.moved) {
+      if (nativeStageMode === "active") {
+        const hit = hitTestNativeMask(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, nativeMaskRef.current);
+        if (hit.opaque && hit.part) {
+          handlePartClickWithZones(hit.part);
+        }
+        return;
+      }
       triggerPartAtClientPoint(
         e.clientX,
         e.clientY,
@@ -949,6 +1309,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           ref={canvasRef}
           data-no-drag
           data-character-canvas
+          data-native-stage={nativeStageMode === "active" ? "d3d11" : "canvas2d"}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -956,7 +1317,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             dragStateRef.current = null;
           }}
           onLostPointerCapture={() => { dragStateRef.current = null; }}
-          onPointerEnter={event => updateHover(interactionEnabled && isCharacterPixel(event.currentTarget, event.clientX, event.clientY))}
+          onPointerEnter={event => updateHover(interactionEnabled && isOpaqueAt(event.currentTarget, event.clientX, event.clientY))}
           onPointerLeave={handlePointerLeave}
           className="w-full h-full max-w-full max-h-full bg-transparent cursor-grab active:cursor-grabbing touch-none pointer-events-auto"
         />

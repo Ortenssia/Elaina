@@ -1,5 +1,4 @@
 import {
-  isGptSovitsProvider,
   isJapaneseOnlyTtsProvider,
   normalizeEmotionDecorationStyle,
   type EmotionDecorationStyle,
@@ -49,7 +48,6 @@ export const currentSpeechText = (language: string, zh: string, ja: string, en: 
   if (language === "zh") return zhCandidate || jaCandidate;
   if (language === "en") return enCandidate || jaCandidate || zhCandidate;
   // Default: "ja" or any unrecognized value
-  if (isGptSovitsProvider(provider)) return jaCandidate;
   return jaCandidate || zhCandidate;
 };
 
@@ -62,5 +60,10 @@ export const normalizeSpeakableText = (text: string) => {
 
 export const bubbleDurationForText = (text: string) => {
   const normalizedLength = text.replace(/\s+/g, "").length;
-  return Math.max(7000, Math.min(18000, 3500 + normalizedLength * 120));
+  return Math.max(5000, Math.min(12000, 3000 + normalizedLength * 95));
+};
+
+export const postSpeechBubbleDurationForText = (text: string) => {
+  const normalizedLength = text.replace(/\s+/g, "").length;
+  return Math.max(3500, Math.min(6000, 2500 + normalizedLength * 45));
 };

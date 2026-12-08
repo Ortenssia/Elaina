@@ -2,21 +2,49 @@
 // Handler methods live in submodules by responsibility.
 // See Docs/ENGINEERING_GUIDE.md (Core Engineering Rules) for the split policy.
 
-mod approvals;
 pub(crate) mod diary;
-mod executor;
 pub mod helpers;
 pub(crate) mod perception;
-mod readiness_gate;
 mod scheduler_bridge;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 pub(crate) mod theater;
-mod tts_scan;
 
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveModeId {
+    Focus,
+    Quiet,
+    #[default]
+    Companion,
+    Maintenance,
+}
+
+impl ProactiveModeId {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "focus" => Some(Self::Focus),
+            "quiet" => Some(Self::Quiet),
+            "companion" => Some(Self::Companion),
+            "maintenance" => Some(Self::Maintenance),
+            _ => None,
+        }
+    }
+
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Focus => "focus",
+            Self::Quiet => "quiet",
+            Self::Companion => "companion",
+            Self::Maintenance => "maintenance",
+        }
+    }
+}
 
 use crate::domain::life::{
     classify_dialogue_emotion_event,
@@ -27,7 +55,6 @@ use crate::domain::life::{
     LifeConfig,
 };
 use crate::domain::memory::rules::classify_intimacy_level;
-use crate::domain::task::{ActionPlanStore, TaskStore};
 use crate::engine::life::LumosEngine;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::character::CharacterCatalog;
@@ -41,15 +68,10 @@ use crate::interface::capability::CapabilityInput;
 use crate::interface::command::{AppCommand, CommandHandler, CommandKind, CommandResult};
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::registry::ObjectRegistry;
-use crate::interface::security::SecurityDecision;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus, ProtocolError};
-use crate::service::proactive_os::ProactiveModeId;
 use crate::{AppError, Result};
 
-use crate::infra::agent_profile_store::JsonAgentProfileStore;
-use crate::interface::security::SecurityGuard;
 pub(crate) use crate::runtime::settings::config::WardrobeState;
-use helpers::*;
 
 pub struct AppRuntime {
     pub metadata: ObjectMetadata,
@@ -59,13 +81,8 @@ pub struct AppRuntime {
     pub repo: Arc<dyn MemoryRepo>,
     pub active_character_id: RwLock<String>,
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
-    pub security_guard: SecurityGuard,
-    pub agent_profile_store: Arc<JsonAgentProfileStore>,
     pub model_catalog: Arc<ModelCatalogStore>,
     pub handbook: Arc<crate::infra::database::handbook::HandbookStore>,
-    pub(crate) tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs,
-    pub tasks: TaskStore,
-    pub action_plans: ActionPlanStore,
     pub scheduler: SchedulerStore,
     pub scheduler_state_path: PathBuf,
     pub proactive_mode: RwLock<ProactiveModeId>,
@@ -73,7 +90,6 @@ pub struct AppRuntime {
     lumos_last_user_activity: Mutex<std::time::Instant>,
     pub wardrobe_state: Arc<RwLock<WardrobeState>>,
     pub wardrobe_operation: Arc<tokio::sync::Mutex<()>>,
-    approvals: approvals::SingleUseApprovals,
     /// The one local E5 worker, shared by Lumos memory and the Theater Lorebook.
     pub(crate) local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder,
     /// Tier 0-1 ambient perception bus (PrivacyGuard + MomentDetector + SharedContextStream).
@@ -138,17 +154,8 @@ impl AppRuntime {
     ) -> Self {
         let characters_dir = project_root.join("Characters");
         let elaina_world_dir = characters_dir.join("Elaina").join("World");
-        let config_dir = project_root.join("Config");
         let catalog = CharacterCatalog::scan(&characters_dir);
         let default_id = catalog.first_id().unwrap_or_else(|| "elaina".to_string());
-        let task_records = repo.list_task_records().unwrap_or_else(|error| {
-            tracing::warn!("Failed to restore task records: {error}");
-            Vec::new()
-        });
-        let action_plans = repo.list_action_plans().unwrap_or_else(|error| {
-            tracing::warn!("Failed to restore action plans: {error}");
-            Vec::new()
-        });
         let scheduler_state_path = elaina_world_dir
             .join("Runtime")
             .join("scheduler_state.json");
@@ -180,10 +187,6 @@ impl AppRuntime {
         let mut life_config = LifeConfig::default();
         life_config.clock = life_clock(&config);
         let lumos = LumosEngine::new(&elaina_world_dir, life_config);
-        let agent_profile_store = Arc::new(JsonAgentProfileStore::new(&config_dir));
-        if let Err(error) = agent_profile_store.load() {
-            tracing::warn!("Failed to load agent profiles, starting fresh: {error}");
-        }
         let model_catalog_path = project_root
             .join("Data")
             .join("Runtime")
@@ -205,17 +208,10 @@ impl AppRuntime {
             repo,
             active_character_id: RwLock::new(default_id),
             vfs_mount,
-            security_guard: SecurityGuard::new(),
-            agent_profile_store,
             model_catalog,
             handbook: Arc::new(crate::infra::database::handbook::HandbookStore::new(
                 project_root,
             )),
-            tts_exports: crate::infra::providers::local_tts::export_job::ExportJobs::new(
-                project_root,
-            ),
-            tasks: TaskStore::from_records(task_records),
-            action_plans: ActionPlanStore::from_plans(action_plans),
             scheduler,
             scheduler_state_path,
             proactive_mode: RwLock::new(ProactiveModeId::default()),
@@ -225,7 +221,6 @@ impl AppRuntime {
                 config.companion.skin.clone(),
             ))),
             wardrobe_operation: Arc::new(tokio::sync::Mutex::new(())),
-            approvals: Default::default(),
             local_embedder: crate::infra::embedding::local_e5::LocalE5Embedder::new(),
             perception: Mutex::new(perception::PerceptionHub::new()),
             presence: Mutex::new(crate::engine::presence::PresenceEngine::new()),
@@ -233,7 +228,6 @@ impl AppRuntime {
         };
         // Chat, resources, drawing and the hub are composed when PostgreSQL
         // Workbench storage is attached.
-        runtime.reconcile_queued_life_intents_on_startup();
         runtime
     }
 
@@ -349,7 +343,7 @@ impl AppRuntime {
     /// Inner tick logic of the Lumos engine (can be called synchronously from &self).
     pub fn tick_lumos_impl(&self) -> (Vec<crate::domain::life::intent::LifeIntent>, bool, String) {
         let clock = life_clock(&self.current_runtime_config());
-        let (pending, diary_due, today_str, expired) = if let Ok(mut engine) = self.lumos.write() {
+        let (pending, diary_due, today_str) = if let Ok(mut engine) = self.lumos.write() {
             engine.config.clock = clock;
             // Sample cross-OS Tier 0 environment signals once per tick.
             let raw_sample = crate::infra::environment_sensor::sample_system_environment();
@@ -453,14 +447,11 @@ impl AppRuntime {
                 tracing::warn!("Failed to persist life state: {e}");
             }
 
-            let expired = engine.take_expired_life_intents();
-            (pending, diary_due, today_str, expired)
+            let _ = engine.take_expired_life_intents();
+            (pending, diary_due, today_str)
         } else {
-            (Vec::new(), false, String::new(), Vec::new())
+            (Vec::new(), false, String::new())
         };
-        if let Err(error) = self.reconcile_expired_life_intents(&expired) {
-            tracing::warn!("Failed to reconcile expired LifeIntent work: {error}");
-        }
         (pending, diary_due, today_str)
     }
 
@@ -579,151 +570,13 @@ impl AppRuntime {
             .map_err(|_| AppError::Other("Failed to read life intents".into()))
     }
 
-    pub fn record_life_intent_task_outcome(&self, task_id: &str, status: LifeIntentStatus) {
+    pub fn record_life_intent_outcome(&self, intent_id: &str, status: LifeIntentStatus) {
         if let Ok(mut engine) = self.lumos.write() {
-            engine.mark_life_intent_task_outcome(task_id, status);
+            engine.mark_life_intent_outcome(intent_id, status);
         }
-    }
-
-    /// Enforce capability descriptor metadata policy (Fix 2 + Step 5).
-    ///
-    /// If the command targets a registered capability, reads its descriptor
-    /// metadata and adjusts the decision:
-    /// - `requires_grant: true` → deny-by-default unless source is statically
-    ///   allowed or a SecurityGrant matches
-    /// - `sensitivity: dangerous` + agent.* source → always deny unless grant
-    fn apply_capability_metadata_policy(
-        &self,
-        decision: &mut SecurityDecision,
-        command: &AppCommand,
-    ) {
-        let target = &command.target;
-        if !target.starts_with("capability.") {
-            return;
-        }
-
-        // Read descriptor metadata
-        let (requires_grant, sensitivity) = match self.registry.get_capability(target) {
-            Ok(Some(cap)) => {
-                let desc = cap.descriptor();
-                let requires_grant = desc
-                    .extra
-                    .get("requires_grant")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let sensitivity = desc
-                    .extra
-                    .get("sensitivity")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|s| s.to_string());
-                (requires_grant, sensitivity)
-            }
-            _ => return,
-        };
-
-        // Sources that may invoke requires_grant capabilities without
-        // a user SecurityGrant. These are internal system services.
-        let is_system_source =
-            command.source.starts_with("system.") || command.source == "runtime.elaina";
-
-        // Preserve a positive, explicit ACL decision. `decision.allowed` alone
-        // is not sufficient here because unprotected/custom command kinds are
-        // default-open; those must still require a ledger grant when their
-        // target capability says `requires_grant`.
-        let statically_allowed = decision.protected && decision.allowed;
-
-        // ── requires_grant: deny-by-default ──────────────────────
-        if requires_grant {
-            decision.protected = true;
-            if !is_system_source && !statically_allowed {
-                // Deny now; the SecurityGrant lookup in
-                // authorize_command_with_audit may override this.
-                decision.allowed = false;
-                decision.reason = format!(
-                    "Capability '{}' requires an explicit security grant for source '{}'",
-                    target, command.source
-                );
-            }
-        }
-
-        // ── Sensitivity: dangerous + agent.* → always require grant ──
-        if sensitivity.as_deref() == Some("dangerous") && command.source.starts_with("agent.") {
-            decision.protected = true;
-            if !is_system_source {
-                decision.allowed = false;
-                decision.reason = format!(
-                    "Dangerous capability '{}' requires an explicit security grant for agent principal '{}'",
-                    target, command.source
-                );
-            }
-        }
-    }
-
-    pub fn authorize_command(&self, command: &AppCommand) -> Result<()> {
-        self.security_guard.check_permission(command)
-    }
-
-    /// The admission decision for `command`: the guard's ACL, capability
-    /// metadata and grants. Nothing is audited.
-    fn admission_decision(&self, command: &AppCommand) -> SecurityDecision {
-        let mut decision = self.security_guard.authorize(command);
-
-        // ── Capability metadata policy (Fix 2) ─────────────────────
-        // If the command targets a registered capability whose descriptor
-        // requires a grant, mark the decision as protected so the
-        // SecurityGrant lookup path activates.
-        self.apply_capability_metadata_policy(&mut decision, command);
-
-        if decision.protected && !decision.allowed {
-            match self.repo.get_security_grant_candidates(
-                &decision.source,
-                &decision.target,
-                &decision.kind,
-            ) {
-                Ok(grants) => {
-                    if let Some(grant) = grants
-                        .into_iter()
-                        .find(|grant| security_grant_matches_command(grant, command))
-                    {
-                        decision.allowed = true;
-                        decision.reason = format!(
-                            "Caller '{}' is authorized by security grant #{} for target '{}'",
-                            decision.source, grant.id, decision.target
-                        );
-                        decision.allowed_sources.push(format!("grant:{}", grant.id));
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!("Failed to read security grants: {error}");
-                }
-            }
-        }
-        decision
-    }
-
-    pub fn authorize_command_with_audit(&self, command: &AppCommand) -> SecurityDecision {
-        let mut decision = self.admission_decision(command);
-        self.apply_single_use_approval(&mut decision, command);
-        self.audit_security_decision(command, &decision);
-        decision
     }
 
     pub async fn dispatch(&self, command: AppCommand) -> Result<CommandResult> {
-        let decision = self.authorize_command_with_audit(&command);
-        if !decision.allowed {
-            let error = decision.into_result().unwrap_err();
-            let proto_err = ProtocolError::from(&error);
-            return Ok(CommandResult::failed(&command, proto_err));
-        }
-
-        self.dispatch_authorized(command, decision).await
-    }
-
-    pub async fn dispatch_authorized(
-        &self,
-        command: AppCommand,
-        decision: SecurityDecision,
-    ) -> Result<CommandResult> {
         let mut command = command;
         if command.target == "engine.dialogue"
             && matches!(
@@ -912,7 +765,6 @@ impl AppRuntime {
                             "kind": command.kind.clone(),
                             "correlation_id": command.correlation_id.clone(),
                             "causation_id": command.causation_id.clone(),
-                            "security": decision.to_context_value(),
                         }),
                     })
                     .await;
@@ -976,47 +828,6 @@ impl AppRuntime {
             .lock()
             .map(|clock| clock.elapsed().as_secs() / 60)
             .unwrap_or(0)
-    }
-
-    fn audit_security_decision(&self, command: &AppCommand, decision: &SecurityDecision) {
-        if !decision.protected && decision.allowed {
-            return;
-        }
-
-        if let Err(error) = self.repo.append_security_audit(
-            decision,
-            command.correlation_id.as_deref(),
-            command.causation_id.as_deref(),
-        ) {
-            tracing::warn!("Failed to persist security audit decision: {error}");
-        }
-
-        let status = if decision.allowed {
-            OperationStatus::Finished
-        } else {
-            OperationStatus::Failed
-        };
-        let mut event = ObjectEvent::new(
-            new_protocol_id("sec"),
-            "security.guard",
-            EventKind::SecurityAudit,
-        )
-        .with_target(command.target.clone())
-        .with_status(status)
-        .with_payload(decision.to_context_value());
-
-        if let Some(correlation_id) = &command.correlation_id {
-            event = event.with_correlation(correlation_id.clone());
-        }
-        if let Some(causation_id) = &command.causation_id {
-            event = event.with_causation(causation_id.clone());
-        }
-        if !decision.allowed {
-            let error = decision.into_result().unwrap_err();
-            event = event.with_error(ProtocolError::from(&error));
-        }
-
-        self.event_bus.emit_object(event);
     }
 }
 
@@ -1111,7 +922,6 @@ impl CommandHandler for AppRuntime {
                 CommandKind::SettingsWrite => self.handle_settings_write(&command).await?,
                 CommandKind::StateUpdate => self.handle_state_update(&command)?,
                 CommandKind::KnowledgeSearch => self.handle_knowledge_command(&command)?,
-                CommandKind::PluginInvoke => self.handle_plugin_invoke(&command).await?,
                 _ => {
                     return Err(AppError::Unsupported(format!(
                         "Command kind {:?} not supported by AppRuntime",

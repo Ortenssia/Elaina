@@ -276,8 +276,6 @@ impl super::super::AppRuntime {
         )
         .with_payload(json!({"prompt":prompt,"title":title}))
         .with_correlation(request_id);
-        let decision = self.authorize_command_with_audit(&nested);
-        decision.into_result()?;
         let now = chrono::Utc::now().to_rfc3339();
         let job = DrawingJob {
             request_id: request_id.into(),
@@ -326,7 +324,7 @@ impl super::super::AppRuntime {
             payload: nested.payload.clone(),
             context: json!({
             "command_id":nested.id,"source":nested.source,"target":nested.target,"kind":nested.kind,
-            "correlation_id":request_id,"causation_id":command.id,"security":decision.to_context_value()}),
+            "correlation_id":request_id,"causation_id":command.id}),
         };
         let store = self.handbook.clone();
         let bus = self.event_bus.clone();

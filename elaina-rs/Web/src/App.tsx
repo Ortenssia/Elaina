@@ -10,6 +10,7 @@ import { useGeneratedImages } from "./Service/useGeneratedImages";
 import { useJourneyInbox } from "./Service/useJourneyInbox";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
 import { useSettingsController } from "./Service/useSettingsController";
+import { useTtsServiceSettings } from "./Service/settings/ttsServiceSettings";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
 import { useRuntimeSnapshot } from "./Service/useRuntimeSnapshot";
 import { useCompanionAudio } from "./Service/useCompanionAudio";
@@ -34,11 +35,10 @@ import { useShellPanelsBinding } from "./Service/useShellPanelsBinding";
 import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
-import SetupWizard from "./UI/SetupWizard";
 
 import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
-import { commandBus } from "./Service/commandBus";
+import { commandBus, type ProactiveVisualRoastGrantState } from "./Service/commandBus";
 import type { CapabilityBubbleData } from "./UI/CapabilityBubble";
 import {
   CAPABILITY_BUBBLE_MAX_ACTIVE_MS,
@@ -50,6 +50,7 @@ import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./S
 
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
 const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
+const SetupWizard = React.lazy(() => import("./UI/SetupWizard"));
 const TheaterWindow = React.lazy(() => import("./UI/Theater/TheaterWindow"));
 
 const BUILD_MARK = "rs-ui-2026-08-09-web-canvas";
@@ -332,13 +333,29 @@ function MainWindow() {
     toggleMicRecording,
   } = inputMedia;
 
-  const settingsController = useSettingsController({
-    runtime,
-    showSettings,
-    setMascotMood,
+  const mainTtsSettings = useTtsServiceSettings({
+    runtimeConfig,
+    setRuntimeConfig,
+    setTtsServices,
+    setTtsServiceBusy: runtime.setTtsServiceBusy,
     showSystemNotice,
-    confirmAction: async () => false,
   });
+  const [visualRoastGrant, setVisualRoastGrant] =
+    useState<ProactiveVisualRoastGrantState | null>(null);
+  useEffect(() => {
+    let active = true;
+    void commandBus
+      .getProactiveVisualRoastGrant()
+      .then((grant) => {
+        if (active) setVisualRoastGrant(grant);
+      })
+      .catch((err) => {
+        console.warn("Failed to read proactive visual-roast grant:", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [runtimeConfig?.companion.proactive_companion]);
   const companionVoice = useCompanionVoice({
     audio: companionAudio,
     setStatusText,
@@ -510,7 +527,7 @@ function MainWindow() {
     speakText: companionVoice.speakText,
     settingsOpen: showSettings,
     mediaBusy,
-    visualRoastGrant: settingsController.lumos.visualRoastGrant,
+    visualRoastGrant,
     showNotice: showSystemNotice,
     setCaptureSuppressed: setCompanionCaptureSuppressed,
     submitUserPrompt,
@@ -528,6 +545,28 @@ function MainWindow() {
     companionEventBridge.retireCompanionSpeech(action.kind);
     void commandBus.interruptDialogue(request);
   };
+
+  // Structural guarantee: an idle visible bubble with no active audio or turn
+  // in flight must always have an armed auto-hide timer (paused while hovered).
+  useEffect(() => {
+    if (
+      bubbleVisible
+      && !waitingSpeech.bubble
+      && statusText === "ready"
+      && !companionAudio.audioActive
+      && !submissionLocked
+    ) {
+      speechBubbles.ensureBubbleAutoHide(dialogueStream.currentText());
+    }
+  }, [
+    bubbleVisible,
+    waitingSpeech.bubble,
+    statusText,
+    companionAudio.audioActive,
+    submissionLocked,
+    speechBubbles,
+    dialogueStream,
+  ]);
 
   const showWizard = !wizard.loading && !wizard.completed;
 
@@ -580,6 +619,7 @@ function MainWindow() {
       onCaptureCameraFrame: captureCameraFrame,
       onDesktopVision: handleDesktopVision,
       onHideBubble: () => { waitingSpeech.cancel(); speechBubbles.hideBubble(); },
+      onBubbleHoverChange: speechBubbles.setBubbleHovered,
       onMascotDialogue: (text) => {
         void submitUserPrompt(text, { turnContext: { origin: "direct" } });
       },
@@ -599,7 +639,7 @@ function MainWindow() {
       onToggleMic: toggleMicRecording,
       onToggleSettings: toggleSettings,
       onToggleVoice: toggleVoice,
-      onSelectTtsProvider: settingsController.tts.selectTtsProvider,
+      onSelectTtsProvider: mainTtsSettings.selectTtsProvider,
       onControlBarHoverChange: setControlBarHovered,
       onQuit: windowShell.quitApp,
     },
@@ -635,17 +675,19 @@ function MainWindow() {
     >
       {showWizard && (
         <div className="pointer-events-auto">
-          <SetupWizard
-            currentStep={wizard.currentStep}
-            currentStepIndex={wizard.currentStepIndex}
-            totalSteps={wizard.totalSteps}
-            wizardData={wizard.wizardData}
-            onAdvance={wizard.advanceStep}
-            onRetreat={wizard.retreatStep}
-            onUpdateData={wizard.updateWizardData}
-            onComplete={wizard.completeWizard}
-            onSkip={wizard.skipWizard}
-          />
+          <React.Suspense fallback={null}>
+            <SetupWizard
+              currentStep={wizard.currentStep}
+              currentStepIndex={wizard.currentStepIndex}
+              totalSteps={wizard.totalSteps}
+              wizardData={wizard.wizardData}
+              onAdvance={wizard.advanceStep}
+              onRetreat={wizard.retreatStep}
+              onUpdateData={wizard.updateWizardData}
+              onComplete={wizard.completeWizard}
+              onSkip={wizard.skipWizard}
+            />
+          </React.Suspense>
         </div>
       )}
       <LoadingScreen

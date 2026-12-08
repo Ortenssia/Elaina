@@ -1,18 +1,11 @@
-use chrono::Utc;
-
 use crate::domain::memory::rules::classify_intimacy_level;
-use crate::interface::capability::CapabilityKind;
-use crate::interface::command::{AppCommand, CommandKind};
-use crate::interface::new_protocol_id;
-use crate::interface::ObjectType;
+use crate::interface::command::AppCommand;
 use crate::{AppError, Result};
 
 use super::helpers::*;
 
-mod agent_profiles;
 mod character;
 pub(crate) mod config;
-mod diagnostics;
 mod handbook;
 mod life;
 mod memory;
@@ -22,11 +15,7 @@ pub(crate) mod proactive;
 mod providers;
 mod read;
 mod scheduler;
-mod tts_export;
 
-mod social_account_read;
-mod social_account_write;
-mod tasks;
 mod write;
 
 impl super::AppRuntime {
@@ -35,104 +24,6 @@ impl super::AppRuntime {
         command: &AppCommand,
     ) -> Result<serde_json::Value> {
         self.handle_settings_read(command)
-    }
-
-    pub(super) async fn handle_plugin_invoke(
-        &self,
-        command: &AppCommand,
-    ) -> Result<serde_json::Value> {
-        let target = payload_str(command, "target")?;
-        if !matches!(
-            target.strip_prefix("capability."),
-            Some(suffix) if !suffix.is_empty()
-        ) {
-            return Err(AppError::PermissionDenied(format!(
-                "Plugin capability target '{target}' must use the capability.* namespace"
-            )));
-        }
-        let capability = self
-            .registry
-            .get_capability(target)?
-            .ok_or_else(|| AppError::NotFound(format!("Plugin capability not found: {target}")))?;
-        let descriptor = capability.descriptor();
-        let plugin = descriptor.extra.get("plugin").ok_or_else(|| {
-            AppError::PermissionDenied(format!(
-                "Capability '{target}' is not bound to a registered plugin source"
-            ))
-        })?;
-        let plugin_id = plugin
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| {
-                AppError::PermissionDenied(format!(
-                    "Capability '{target}' is not bound to a registered plugin source"
-                ))
-            })?;
-        let source = crate::plugin::manifest::canonical_plugin_source(plugin_id).map_err(|_| {
-            AppError::PermissionDenied(format!(
-                "Capability '{target}' is not bound to a registered plugin source"
-            ))
-        })?;
-        let declared_source = plugin
-            .get("source_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if declared_source != source {
-            return Err(AppError::PermissionDenied(format!(
-                "Capability '{target}' declares non-canonical plugin source '{declared_source}'"
-            )));
-        }
-        let registered_plugin = self.registry.get_object(&source)?.ok_or_else(|| {
-            AppError::PermissionDenied(format!(
-                "Capability '{target}' references unregistered plugin '{source}'"
-            ))
-        })?;
-        if registered_plugin.object_type() != &ObjectType::Plugin {
-            return Err(AppError::PermissionDenied(format!(
-                "Capability '{target}' references non-plugin object '{source}'"
-            )));
-        }
-        let kind = command_kind_for_plugin_capability(&descriptor.kind)?;
-
-        if let Some(claimed_source) = command.payload.get("source") {
-            let claimed_source = claimed_source
-                .as_str()
-                .ok_or_else(|| AppError::Parse("Plugin invoke 'source' must be a string".into()))?;
-            if claimed_source != source {
-                return Err(AppError::PermissionDenied(format!(
-                    "Plugin invoke source '{claimed_source}' does not match registered source '{source}'"
-                )));
-            }
-        }
-        if let Some(claimed_kind) = command.payload.get("kind") {
-            let claimed_kind = claimed_kind
-                .as_str()
-                .ok_or_else(|| AppError::Parse("Plugin invoke 'kind' must be a string".into()))?;
-            if claimed_kind != kind.as_wire().as_ref() {
-                return Err(AppError::PermissionDenied(format!(
-                    "Plugin invoke kind '{claimed_kind}' does not match registered capability kind '{}'",
-                    kind.as_wire()
-                )));
-            }
-        }
-        let payload = command
-            .payload
-            .get("payload")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-        let nested = AppCommand {
-            protocol_version: crate::interface::BACKEND_PROTOCOL_VERSION.into(),
-            id: new_protocol_id("cmd"),
-            source,
-            target: target.to_string(),
-            kind,
-            correlation_id: command.correlation_id.clone(),
-            causation_id: Some(command.id.clone()),
-            payload,
-            timestamp: Utc::now(),
-        };
-        let result = Box::pin(self.dispatch(nested)).await?;
-        serde_json::to_value(result).map_err(AppError::from)
     }
 
     pub(super) fn handle_state_update(&self, command: &AppCommand) -> Result<serde_json::Value> {
@@ -294,24 +185,4 @@ fn governed_companion_interaction_delta(interaction: &str) -> Result<f64> {
             "Companion interaction '{other}' cannot change relationship state"
         ))),
     }
-}
-
-fn command_kind_for_plugin_capability(kind: &CapabilityKind) -> Result<CommandKind> {
-    let kind = match kind {
-        CapabilityKind::Dialogue => CommandKind::Custom("dialogue".into()),
-        CapabilityKind::TextGeneration => CommandKind::Custom("text_generation".into()),
-        CapabilityKind::SpeechSynthesis => CommandKind::SpeechSynthesize,
-        CapabilityKind::SpeechRecognition => CommandKind::SpeechTranscribe,
-        CapabilityKind::InteractiveVoiceLookup => CommandKind::SpeechInteractiveVoice,
-        CapabilityKind::VisionAnalysis => CommandKind::VisionAnalyze,
-        CapabilityKind::CameraCapture => CommandKind::CameraCapture,
-        CapabilityKind::DesktopCapture => CommandKind::DesktopCapture,
-        CapabilityKind::KnowledgeSearch => CommandKind::KnowledgeSearch,
-        CapabilityKind::MemoryMutation => CommandKind::Custom("memory_mutation".into()),
-        CapabilityKind::WindowControl => CommandKind::Custom("window_control".into()),
-        CapabilityKind::Rendering => CommandKind::Custom("rendering".into()),
-        CapabilityKind::Custom(value) => CommandKind::Custom(value.clone()),
-    };
-    kind.validate_unambiguous()?;
-    Ok(kind)
 }

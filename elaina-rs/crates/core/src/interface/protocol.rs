@@ -5,9 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const BACKEND_PROTOCOL_VERSION: &str = "elaina.backend.v1.0";
 pub const OBJECT_EVENT_CHANNEL: &str = "object-event";
-pub const LEGACY_DIALOGUE_EVENT_CHANNEL: &str = "dialogue-event";
-pub const LEGACY_MULTIMODAL_EVENT_CHANNEL: &str = "multimodal-event";
-pub const LEGACY_UI_EVENT_CHANNEL: &str = "ui-event";
+pub const SEMANTIC_EVENT_CHANNEL: &str = "semantic-event";
 
 pub type TraceId = String;
 pub type CausationId = String;

@@ -248,11 +248,11 @@ async function checkBootstrapBudget() {
           getLifeState: never,
           getRuntimeConfig: async () => ({ tts_primary: { provider: "fixture", model: "fixture" }, companion: { tts_speech_language: "ja" } }),
           lookupCachedSpeech: async () => ({ cached: [] }),
+          prepareCachedSpeech: async () => undefined,
           getTtsServiceStatus: async () => [],
-          prepareTtsService: never,
         } },
         "./offlineJourney": { selectStartupJourney: () => null },
-        "./tts": { normalizeRuntimeConfig: value => value, ttsServiceIdForProvider: value => value },
+        "./tts": { normalizeRuntimeConfig: value => value },
       });
       const { useRuntimeBootstrap } = load("src/Service/useRuntimeBootstrap.ts");
       let notices = 0;
@@ -268,7 +268,7 @@ async function checkBootstrapBudget() {
       const result = render();
       if (scenario === "background") {
         assert(result.loadingSteps.filter(step => !step.background).every(step => step.status === "done"));
-        assert.equal(result.loadingSteps.find(step => step.id === "tts").status, "loading");
+        assert.equal(result.loadingSteps.find(step => step.id === "tts").status, "done");
         assert.equal(notices, 0);
       } else {
         assert(result.loadingSteps.every(step => step.status === "error"), "backend discovery must terminate by its 30-second budget");

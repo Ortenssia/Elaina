@@ -35,8 +35,6 @@ pub struct AppContext {
     pub event_bus: EventBus,
     pub dialogue_service: Arc<LumosDialogueService>,
     pub memory_service: Arc<MemoryService>,
-    pub autonomous_discovery_service:
-        Arc<crate::service::agent::autonomous_discovery::AutonomousDiscoveryService>,
     pub continuity_planner: Arc<crate::service::agent::continuity::ContinuityPlanner>,
     pub offline_travel_bridge:
         Arc<std::sync::RwLock<Option<crate::domain::life::state::OfflineTravelBridge>>>,
@@ -44,12 +42,14 @@ pub struct AppContext {
     pub asr_service: Arc<AsrService>,
     pub vision_service: Arc<VisionService>,
     pub object_registry: Arc<ObjectRegistry>,
+    /// Direct cached references to the 3 interactive overlay hit-test surfaces
+    /// (mascot, bubble, toolbar) so the 125 Hz click-through loop never locks `ObjectRegistry`.
+    pub hit_test_sources: Vec<Arc<dyn crate::interface::renderer::HitTestSource>>,
     pub system_prompt: String,
     pub dialogue_engine: Arc<DialogueEngine>,
     pub multimodal_engine: Arc<MultimodalEngine>,
     pub runtime: Arc<AppRuntime>,
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
-    pub process_supervisor: Arc<crate::infra::supervisor::ExternalProcessSupervisor>,
 }
 
 /// Bootstrap the entire runtime: load config, create DB, build services.
@@ -132,10 +132,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
             .ok()
             .and_then(|engine| engine.state.offline_travel_bridge.clone()),
     ));
-    // Ensure the default agent profile exists on first boot.
-    if let Err(error) = runtime.agent_profile_store.ensure_default_profile() {
-        tracing::warn!("Failed to create default agent profile: {error}");
-    }
     let registry = runtime.registry.clone();
     let agent_runtime: Arc<dyn crate::interface::AgentRuntimePort> = runtime.clone();
 
@@ -158,14 +154,9 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         .with_offline_travel_bridge(offline_travel_bridge.clone())
         .with_capability_governance(
             registry.clone(),
-            runtime.agent_profile_store.clone(),
             agent_runtime.clone(),
         ),
     );
-
-    let supervisor = Arc::new(crate::infra::supervisor::ExternalProcessSupervisor::new(
-        event_bus.clone(),
-    ));
 
     let runtime_for_tts_skin = Arc::downgrade(&runtime);
     let runtime_for_tts_character = Arc::downgrade(&runtime);
@@ -190,10 +181,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
                 .unwrap_or_default()
         }),
         registry.clone(),
-        supervisor.clone(),
-        event_bus.clone(),
     ));
-    tts_service.start_idle_reaper();
     let asr_service = Arc::new(AsrService::new_shared(shared_config.clone()));
     let interactive_voice = Arc::new(InteractiveVoiceCapability::new_shared(
         shared_config.clone(),
@@ -223,6 +211,11 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let renderable_bubble = Arc::new(crate::renderer::renderable_bubble::RenderableBubble::new());
     let renderable_toolbar =
         Arc::new(crate::renderer::renderable_toolbar::RenderableToolbar::new());
+    let hit_test_sources: Vec<Arc<dyn crate::interface::renderer::HitTestSource>> = vec![
+        renderable_mascot.clone(),
+        renderable_bubble.clone(),
+        renderable_toolbar.clone(),
+    ];
     registry.register_object(renderable_mascot.clone() as Arc<dyn AppObject>)?;
     registry.register_object(renderable_bubble.clone() as Arc<dyn AppObject>)?;
     registry.register_object(renderable_toolbar.clone() as Arc<dyn AppObject>)?;
@@ -247,12 +240,10 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         Arc::new(crate::service::agent::capabilities::WorldArtifactReadCapability::new());
     let world_artifact_search =
         Arc::new(crate::service::agent::capabilities::WorldArtifactSearchCapability::new());
-    let todo_manage = Arc::new(crate::service::agent::capabilities::TodoManageCapability::new());
     registry.register_capability(world_artifact_write)?;
     registry.register_capability(world_artifact_list)?;
     registry.register_capability(world_artifact_read)?;
     registry.register_capability(world_artifact_search)?;
-    registry.register_capability(todo_manage)?;
 
     // Phase 3B: Register web observation capabilities (agent-usable)
     let web_search = Arc::new(
@@ -286,7 +277,6 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(clear_browser_page_cache)?;
 
     // Phase 3C: Register local system + renderer effect capabilities (sensitive)
-    let read_file = Arc::new(crate::service::agent::capabilities::FileReadCapability::new());
     let set_system_volume =
         Arc::new(crate::service::agent::capabilities::SystemVolumeCapability::new());
     let change_avatar_skin = Arc::new(
@@ -296,59 +286,21 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     );
     let read_system_time =
         Arc::new(crate::service::agent::capabilities::SystemTimeCapability::new());
-    registry.register_capability(read_file)?;
     registry.register_capability(set_system_volume)?;
     registry.register_capability(change_avatar_skin)?;
     registry.register_capability(read_system_time)?;
 
-    // Phase 7 (V7 Agent Runtime): foundation capabilities. search_files is
-    // read-only but grant-gated because it discloses project text; agent_memory
-    // is a safe, profile-scoped key-value store.
-    let search_files = Arc::new(crate::service::agent::file_ops::FileSearchCapability::new());
-    registry.register_capability(search_files)?;
-    let agent_memory_store = Arc::new(crate::infra::database::agent_memory::AgentMemoryStore::new(
-        database.clone(),
-    ));
-    let agent_memory = Arc::new(
-        crate::service::agent::agent_memory::AgentMemoryCapability::new(agent_memory_store.clone()),
-    );
-    registry.register_capability(agent_memory)?;
-    dialogue_service.attach_discovery_memory(agent_memory_store.clone());
     let continuity_planner = Arc::new(crate::service::agent::continuity::ContinuityPlanner::new(
         repo.clone() as Arc<dyn MemoryRepo>,
-        agent_memory_store.clone(),
         shared_config.clone(),
     ));
-    let autonomous_discovery_service = Arc::new(
-        crate::service::agent::autonomous_discovery::AutonomousDiscoveryService::new(
-            repo.clone() as Arc<dyn MemoryRepo>,
-            agent_memory_store,
-        )?,
-    );
-    // Dangerous, grant-gated file mutation. Registered so a granted principal
-    // can use it, but excluded from the default agent profile — invocation
-    // requires an explicit security grant.
-    let write_file_cap = Arc::new(crate::service::agent::file_ops::FileWriteCapability::new());
-    registry.register_capability(write_file_cap)?;
-    let patch_file_cap = Arc::new(crate::service::agent::file_ops::FilePatchCapability::new());
-    registry.register_capability(patch_file_cap)?;
-    // Process-execution implementations remain inactive scaffolding. They are
-    // intentionally not registered until cross-platform process-tree cleanup,
-    // cancellation, and pipe-drain behavior have executable evidence.
 
     for provider in build_provider_catalog(&config) {
         registry.register_provider(provider)?;
     }
 
-    // Prewarm performs synthesis through the registry, even if the HTTP service
-    // is already online. Start it only after every provider is registered.
     if config.companion.prewarm_tts {
-        let warm_tts = tts_service.clone();
-        tokio::spawn(async move {
-            if let Err(error) = warm_tts.prewarm_selected_provider().await {
-                tracing::warn!("TTS prewarm degraded: {error}");
-            }
-        });
+        tts_service.prewarm_native_tts_async();
     }
 
     let dialogue_engine = Arc::new(DialogueEngine::spawn_lumos(
@@ -368,54 +320,24 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     dialogue_service.attach_speech_stream_sink(&multimodal_engine);
     registry.register_object(multimodal_engine.clone() as Arc<dyn AppObject>)?;
 
-    // Plugins register only after every core object, capability, provider, and
-    // engine so a manifest cannot reserve a core identity before bootstrap.
-    let plugins_dir = get_project_root().join("Plugins");
-    if plugins_dir.exists() {
-        match crate::plugin::runtime::scan_plugins(&plugins_dir) {
-            Ok(discovered) => {
-                for plugin in discovered {
-                    if let Err(e) = plugin.register_descriptors(&registry) {
-                        tracing::error!(
-                            "Failed to register descriptors for plugin '{}': {}",
-                            plugin.manifest.id,
-                            e
-                        );
-                    }
-                    if let Some(impl_path) = &plugin.impl_path {
-                        tracing::info!(
-                            "Plugin '{}' has runtime implementation at {}",
-                            plugin.manifest.id,
-                            impl_path.display()
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!("Failed to scan plugins: {e}");
-            }
-        }
-    }
-
     Ok(AppContext {
         config: shared_config,
         repo: repo as Arc<dyn MemoryRepo>,
         event_bus,
         dialogue_service,
         memory_service,
-        autonomous_discovery_service,
         continuity_planner,
         offline_travel_bridge,
         tts_service,
         asr_service,
         vision_service,
         object_registry: registry.clone(),
+        hit_test_sources,
         system_prompt,
         dialogue_engine,
         multimodal_engine,
         runtime,
         vfs_mount,
-        process_supervisor: supervisor,
     })
 }
 
@@ -444,12 +366,11 @@ mod tests {
             "capability.desktop_capture",
             "capability.camera_capture",
             "capability.world_book_search",
-            // Phase 3A: world artifact + TODO capabilities
+            // Phase 3A: world artifact capabilities
             "capability.write_world_artifact",
             "capability.list_world_artifacts",
             "capability.read_world_artifact",
             "capability.search_world_artifacts",
-            "capability.manage_todos",
             // Phase 3B: web observation capabilities
             "capability.web_search",
             "capability.read_web_page",
@@ -459,16 +380,9 @@ mod tests {
             "capability.close_elaina_browser",
             "capability.clear_browser_page_cache",
             // Phase 3C: local system + renderer effect capabilities
-            "capability.read_file",
             "capability.set_system_volume",
             "capability.change_avatar_skin",
             "capability.read_system_time",
-            // Phase 7: V7 Agent Runtime foundation capabilities
-            "capability.search_files",
-            "capability.agent_memory",
-            // Phase 7: grant-gated file mutation (registered, not default-profile)
-            "capability.write_file",
-            "capability.patch_file",
         ] {
             assert!(
                 capability_ids.iter().any(|id| id == expected),
@@ -485,7 +399,7 @@ mod tests {
         let provider_count = ctx.object_registry.list_providers().unwrap().len();
         assert_eq!(
             provider_count,
-            ctx.config.read().unwrap().providers.len() + 2
+            ctx.config.read().unwrap().providers.len() + 1
         );
 
         let object_ids: Vec<String> = ctx
@@ -499,21 +413,5 @@ mod tests {
             object_ids.iter().any(|id| id == "window.main"),
             "missing registered window.main descriptor"
         );
-
-        let readiness = ctx
-            .runtime
-            .handle_command(
-                crate::interface::AppCommand::new(
-                    "cmd_readiness_gate",
-                    "ui.frontend",
-                    "runtime.elaina",
-                    crate::interface::CommandKind::SettingsRead,
-                )
-                .with_payload(serde_json::json!({ "scope": "readiness_gate" })),
-            )
-            .await
-            .unwrap();
-        assert_eq!(readiness.payload["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(readiness.payload["ready"], true, "{}", readiness.payload);
     }
 }

@@ -37,6 +37,8 @@ This table is the authoritative list. A plan not listed here is historical.
 | Program | Purpose |
 |---|---|
 | [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Active main route: strip Stardust productivity/activity surfaces, build unified StageBeat/voice/visual core, Tier 0-2 companion perception + L0-L3 Presence, and Multimodal VN RP Theater. |
+| [COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md](./programs/COMPANION_RP_ARCHITECTURE_FLATTENING_PLAN.md) | Five-stage heavy refactoring to converge the codebase strictly on Emotional Companion and VN RP Theater and flatten legacy OS/protocol layers. |
+| [PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md](./programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md) | Cross-stack performance, memory, bundle/binary size, and code-efficiency optimization (Waves 1–4) plus Mascot renderer evolution (WebGL2 vs native `wgpu` + DirectComposition). |
 | [CODE_ABLATION_PLAN.md](./programs/CODE_ABLATION_PLAN.md) | Eight verified passes of first-party code reduction. |
 | [DOCUMENTATION_GOVERNANCE_PLAN.md](./programs/DOCUMENTATION_GOVERNANCE_PLAN.md) | Documentation structure and the 0.2.0 cleanup. |
 | [MODEL_CATALOG_SYNC_PLAN.md](./programs/MODEL_CATALOG_SYNC_PLAN.md) | One persisted provider model catalog; input to Workbench provider work. |
@@ -60,9 +62,7 @@ This table is the authoritative list. A plan not listed here is historical.
   open their source), and 0.8.0 polish (backup archives, confirmed empty-target
   restore, optional schedules and retention, shared shortcut status, Quick Ask
   with independent topics and reliable Workbench handoff).
-- **Code ablation**: eight passes are complete; first-party source is 1987 lines
-  smaller, with existing features and critical boundaries retained.
-  The two latest passes share one adapter across 22 Agent capabilities (-354 lines).
+- **Code ablation**: eleven passes (15 batches) are complete; Batches 13–15 (plus Wave 1 dead UI wrapper cleanup) removed `Data/*.html` prototypes, `social-connector/`, Social Account & Mobile Control Plane (`axum`), post-Stardust dead modules, and all 5 runtime Python subprocess paths (local E5 worker, runtime PSD→PNG conversion, managed local Python TTS servers/mode-probes/exporters), reducing first-party source/prototypes by `~20,500` lines (`elaina-core --lib` at `0` warnings, `0` runtime Python spawns) while keeping remote APIs and native ONNX (`elaina-tts-native`) intact.
   See the [ablation record](./programs/CODE_ABLATION_PLAN.md).
 - **Next**: Execute [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) Phase 1 (strip Stardust Workbench, Coding Hub, and V6 Activities cleanly without dropping existing database tables), then build the unified StageBeat/voice/visual core, ambient companion perception + Presence, and Multimodal VN RP Theater.
 

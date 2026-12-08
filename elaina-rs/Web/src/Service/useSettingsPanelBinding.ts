@@ -40,7 +40,6 @@ export const useSettingsPanelBinding = ({
     providers: settings.providers,
     tts: settings.tts,
     memory: settings.memory,
-    security: settings.security,
     appearance: settings.appearance,
     system: settings.system,
     lumos: settings.lumos,

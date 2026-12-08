@@ -63,9 +63,14 @@ export const useToolbarRenderSync = (isFullScreenOverlay: boolean) => {
     };
 
     updateToolbarBounds();
-    const intervalId = window.setInterval(updateToolbarBounds, 250);
+    const unsubscribe = HitRegionRegistry.subscribe(updateToolbarBounds);
+    window.addEventListener("resize", updateToolbarBounds);
+    // Low-frequency fallback handles CSS transitions / drag repositioning without 4Hz idle churn.
+    const intervalId = window.setInterval(updateToolbarBounds, 1000);
 
     return () => {
+      unsubscribe();
+      window.removeEventListener("resize", updateToolbarBounds);
       window.clearInterval(intervalId);
       void syncRenderObject(TOOLBAR_OBJECT_ID, false, TOOLBAR_Z_INDEX, null, []);
     };

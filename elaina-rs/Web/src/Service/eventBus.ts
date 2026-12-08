@@ -1,7 +1,6 @@
 import { listen as tauriListen, type EventCallback, type UnlistenFn } from "@tauri-apps/api/event";
 import { commandBus } from "./commandBus";
 import type { ObjectEventEnvelope } from "./objectEvents";
-import type { TtsActivationState } from "./tts";
 
 export type { ObjectEventEnvelope } from "./objectEvents";
 
@@ -51,7 +50,6 @@ export const safeListen = async <T>(
   };
 };
 
-
 interface SemanticEventPayload {
   event_type:
     | "message_raw_received"
@@ -67,18 +65,6 @@ interface SemanticEventPayload {
 }
 
 interface CompanionEventBusHandlers {
-  onZhToken?: (text: string) => void;
-  onJaSentence?: (text: string) => void;
-  onActionChanged?: (action: string) => void;
-  onMoodChanged?: (mood: string) => void;
-  onStreamFinished?: () => void;
-  onConsolidated?: (mood: string | null, intimacy: number | null) => void;
-  onDialogueError?: (text: string) => void;
-  onTtsSynthesized?: (wavPath: string) => void;
-  onTtsError?: (text: string) => void;
-  onTtsActivationState?: (state: TtsActivationState) => void;
-  onVisionResult?: (summary: string) => void;
-  onAsrResult?: (text: string) => void;
   onObjectEvent?: (event: ObjectEventEnvelope) => void;
   onSemanticEvent?: (event: SemanticEventPayload) => void;
   onProcessCrashed?: (id: string) => void;
@@ -99,155 +85,134 @@ const parsePayload = (payload: unknown) => {
   return payload as Record<string, unknown>;
 };
 
-/**
- * Subscribe to validated object envelopes regardless of whether Tauri delivers
- * the payload as an object or a serialized JSON string.
- */
-export const listenObjectEvents = (handler: (event: ObjectEventEnvelope) => void) =>
-  safeListen<unknown>("object-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object") return;
-    if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
-    handler(payload as unknown as ObjectEventEnvelope);
-  });
+// ── Shared single-listener multiplexer for "object-event" ────────────────────
+const objectEventSubscribers = new Set<(event: ObjectEventEnvelope) => void>();
+let sharedObjectEventUnlisten: UnlistenFn | null = null;
+let sharedObjectEventPromise: Promise<UnlistenFn> | null = null;
 
-export const listenTtsActivationState = (handler: (state: TtsActivationState) => void) =>
-  safeListen("multimodal-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object" || !("TtsActivationState" in payload)) return;
-    handler(payload.TtsActivationState as TtsActivationState);
-  });
+async function ensureSharedObjectEventListener(): Promise<void> {
+  if (sharedObjectEventUnlisten) return;
+  if (!sharedObjectEventPromise) {
+    sharedObjectEventPromise = safeListen<unknown>("object-event", (event) => {
+      const payload = parsePayload(event.payload);
+      if (!payload || typeof payload !== "object") return;
+      if (typeof payload.id !== "string" || typeof payload.source !== "string") return;
+      const envelope = payload as unknown as ObjectEventEnvelope;
+      for (const subscriber of Array.from(objectEventSubscribers)) {
+        try {
+          subscriber(envelope);
+        } catch (error) {
+          console.error("object-event subscriber error:", error);
+        }
+      }
+    }).then((unlisten) => {
+      sharedObjectEventUnlisten = unlisten;
+      if (objectEventSubscribers.size === 0) {
+        sharedObjectEventUnlisten = null;
+        sharedObjectEventPromise = null;
+        unlisten();
+      }
+      return unlisten;
+    }).catch((error) => {
+      sharedObjectEventPromise = null;
+      throw error;
+    });
+  }
+  await sharedObjectEventPromise;
+}
+
+/**
+ * Subscribe to validated object envelopes via one shared Tauri `"object-event"` listener.
+ */
+export const listenObjectEvents = async (
+  handler: (event: ObjectEventEnvelope) => void,
+): Promise<UnlistenFn> => {
+  objectEventSubscribers.add(handler);
+  try {
+    await ensureSharedObjectEventListener();
+  } catch (error) {
+    objectEventSubscribers.delete(handler);
+    throw error;
+  }
+
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    objectEventSubscribers.delete(handler);
+    if (objectEventSubscribers.size === 0 && sharedObjectEventUnlisten) {
+      const unlisten = sharedObjectEventUnlisten;
+      sharedObjectEventUnlisten = null;
+      sharedObjectEventPromise = null;
+      unlisten();
+    }
+  };
+};
 
 export const listenForWardrobeConflict = (handler: (path: string) => void) =>
-  safeListen("ui-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object" || !("WardrobeConflict" in payload)) return;
-    const path = String((payload.WardrobeConflict as { path?: string }).path ?? "");
+  listenObjectEvents((event) => {
+    const payload = event.payload;
+    if (payload?.domain !== "ui" || payload?.event !== "wardrobe_conflict") return;
+    const path = String(payload.path ?? "");
     if (path) handler(path);
   });
 
 export const listenForSkinChanges = (handler: (path: string, isPreview: boolean) => void) =>
-  safeListen("ui-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object" || !("SkinChanged" in payload)) return;
-    const data = payload.SkinChanged as { path?: string; is_preview?: boolean };
-    const path = String(data.path ?? "");
-    const isPreview = data.is_preview === true;
+  listenObjectEvents((event) => {
+    const payload = event.payload;
+    if (payload?.domain !== "ui" || payload?.event !== "skin_changed") return;
+    const path = String(payload.path ?? "");
+    const isPreview = payload.is_preview === true;
     if (path) handler(path, isPreview);
   });
 
 export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers) => {
-  const unObject = await listenObjectEvents((event) => handlers.onObjectEvent?.(event));
+  const unObject = await listenObjectEvents((event) => {
+    handlers.onObjectEvent?.(event);
 
-  const unDialogue = await safeListen("dialogue-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object") return;
-
-    if ("ZhToken" in payload) {
-      const text = String((payload.ZhToken as { text?: string }).text ?? "");
-      handlers.onZhToken?.(text);
-      return;
-    }
-    if ("JaSentence" in payload) {
-      const text = String((payload.JaSentence as { text?: string }).text ?? "");
-      handlers.onJaSentence?.(text);
-      return;
-    }
-    if ("ActionChanged" in payload) {
-      const action = String((payload.ActionChanged as { action?: string }).action ?? "none");
-      handlers.onActionChanged?.(action);
-      return;
-    }
-    if ("MoodChanged" in payload) {
-      const mood = String((payload.MoodChanged as { mood?: string }).mood ?? "Normal");
-      handlers.onMoodChanged?.(mood);
-      return;
-    }
-    if ("StreamFinished" in payload) {
-      handlers.onStreamFinished?.();
-      return;
-    }
-    if ("Consolidated" in payload) {
-      const data = payload.Consolidated as { mood?: string; intimacy?: number };
-      handlers.onConsolidated?.(data.mood ?? null, typeof data.intimacy === "number" ? data.intimacy : null);
-      return;
-    }
-    if ("Error" in payload) {
-      const text = String((payload.Error as { text?: string }).text ?? "对话发生错误");
-      handlers.onDialogueError?.(text);
-    }
-  });
-
-  const unMultimodal = await safeListen("multimodal-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object") return;
-
-    if ("TtsSynthesized" in payload) {
-      const wavPath = String((payload.TtsSynthesized as { wav_path?: string }).wav_path ?? "");
-      handlers.onTtsSynthesized?.(wavPath);
-      return;
-    }
-    if ("TtsError" in payload) {
-      const text = String((payload.TtsError as { text?: string }).text ?? "语音合成失败");
-      handlers.onTtsError?.(text);
-      return;
-    }
-    if ("TtsActivationState" in payload) {
-      const state = payload.TtsActivationState as TtsActivationState;
-      handlers.onTtsActivationState?.(state);
-      return;
-    }
-    if ("VisionResult" in payload) {
-      const summary = String((payload.VisionResult as { summary?: string }).summary ?? "");
-      handlers.onVisionResult?.(summary);
-      return;
-    }
-    if ("AsrResult" in payload) {
-      const text = String((payload.AsrResult as { text?: string }).text ?? "");
-      handlers.onAsrResult?.(text);
-    }
-  });
-
-  const unUi = await safeListen("ui-event", (event) => {
-    const payload = parsePayload(event.payload);
-    if (!payload || typeof payload !== "object") return;
-    if ("SkinChanged" in payload) {
-      const data = payload.SkinChanged as { path?: string; is_preview?: boolean };
-      const path = String(data.path ?? "");
-      const isPreview = data.is_preview === true;
-      handlers.onSkinChanged?.(path, isPreview);
-    }
-    if ("SkinCacheRefreshed" in payload) {
-      const path = String((payload.SkinCacheRefreshed as { path?: string }).path ?? "");
-      if (path) handlers.onSkinCacheRefreshed?.(path);
-    }
-    if ("BrowserOpen" in payload) {
-      const data = payload.BrowserOpen as { url?: string; title?: string };
-      const url = String(data.url ?? "");
-      if (url) {
-        void commandBus.openElainaBrowser({
-          url,
-          title: data.title || "Elaina 观测镜",
-        });
+    const payload = event.payload;
+    if (payload?.domain !== "ui") return;
+    switch (payload.event) {
+      case "skin_changed": {
+        const path = String(payload.path ?? "");
+        handlers.onSkinChanged?.(path, payload.is_preview === true);
+        break;
       }
-    }
-    if ("BrowserClose" in payload) {
-      void commandBus.closeElainaBrowser();
-    }
-    if ("WardrobeConflict" in payload) {
-      const data = payload.WardrobeConflict as { path?: string; revision?: number };
-      const path = String(data.path ?? "");
-      if (path) {
-        handlers.onWardrobeConflict?.(path);
+      case "skin_cache_refreshed": {
+        const path = String(payload.path ?? "");
+        if (path) handlers.onSkinCacheRefreshed?.(path);
+        break;
       }
-    }
-    if ("CharacterChanged" in payload) {
-      const id = String((payload.CharacterChanged as { id?: string }).id ?? "");
-      handlers.onCharacterChanged?.(id);
-    }
-    if ("ExternalProcessCrashed" in payload) {
-      const id = String((payload.ExternalProcessCrashed as { id?: string }).id ?? "");
-      handlers.onProcessCrashed?.(id);
+      case "browser_open": {
+        const url = String(payload.url ?? "");
+        if (url) {
+          void commandBus.openElainaBrowser({
+            url,
+            title: String(payload.title ?? "") || "Elaina 观测镜",
+          });
+        }
+        break;
+      }
+      case "browser_close":
+        void commandBus.closeElainaBrowser();
+        break;
+      case "wardrobe_conflict": {
+        const path = String(payload.path ?? "");
+        if (path) handlers.onWardrobeConflict?.(path);
+        break;
+      }
+      case "character_changed": {
+        const id = String(payload.id ?? "");
+        handlers.onCharacterChanged?.(id);
+        break;
+      }
+      case "external_process_crashed": {
+        const id = String(payload.id ?? "");
+        handlers.onProcessCrashed?.(id);
+        break;
+      }
+      default:
+        break;
     }
   });
 
@@ -259,9 +224,6 @@ export const wireCompanionEventBus = async (handlers: CompanionEventBusHandlers)
 
   return () => {
     unObject();
-    unDialogue();
-    unMultimodal();
-    unUi();
     unSemantic();
   };
 };

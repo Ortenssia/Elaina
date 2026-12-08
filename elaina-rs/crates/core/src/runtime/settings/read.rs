@@ -19,10 +19,6 @@ impl super::super::AppRuntime {
             return self.journey_inbox(command);
         }
 
-        if scope == "tts_export" {
-            return serde_json::to_value(self.tts_exports.snapshot()).map_err(AppError::from);
-        }
-
         // Delegate to domain scope files in priority order.
         if let Some(result) = self.dispatch_platform_compatibility_read(scope, command) {
             return result;
@@ -43,16 +39,13 @@ impl super::super::AppRuntime {
         if let Some(result) = self.dispatch_scheduler_read(scope, command) {
             return result;
         }
-        if let Some(result) = self.dispatch_tasks_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_diagnostics_read(scope, command) {
-            return result;
+        if scope == "world_artifacts" {
+            return crate::service::agent::world_artifacts::build_world_artifact_context(
+                &command.payload,
+            )
+            .map_err(AppError::Other);
         }
         if let Some(result) = self.dispatch_proactive_read(scope) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_agent_profiles_read(scope, command) {
             return result;
         }
         if let Some(result) = self.dispatch_life_read(scope, command) {
@@ -62,9 +55,6 @@ impl super::super::AppRuntime {
             return result;
         }
         if let Some(result) = self.dispatch_theater_read(scope, command) {
-            return result;
-        }
-        if let Some(result) = self.dispatch_social_account_read(scope, command) {
             return result;
         }
 

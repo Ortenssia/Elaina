@@ -40,7 +40,10 @@ from Tool.voice.sbv2_v4.unified_train.prosody_features import (
     IDX_SPECTRAL_TILT,
     IDX_VALENCE,
 )
-from Tool.voice.sbv2_v4.unified_train.trainer import ExpressiveBucketBatchSampler
+from Tool.voice.sbv2_v4.unified_train.trainer import (
+    ExpressiveBucketBatchSampler,
+    _per_example_kl,
+)
 
 
 def _make_tiny_base_synthesizer() -> torch.nn.Module:
@@ -433,6 +436,123 @@ class TestUnifiedStyleProsodyArchitecture(unittest.TestCase):
             self.assertGreaterEqual(spec_out.size(1), 97)
             self.assertEqual(wav_out_ds.size(1), spec_out.size(1) * 512)
             self.assertGreaterEqual(torch.load(spec_p, weights_only=True).size(1), 97)
+
+    def test_tag_centroid_and_auto_anchor_diagnostics(self) -> None:
+        import json
+        from unittest.mock import patch
+
+        import soundfile as sf
+        from Tool.voice.sbv2_v4.unified_train.prosody_features import (
+            extract_dataset_unified_prosody,
+        )
+
+        class _FakeExtractor:
+            target_sr = 16000
+
+            def __init__(self, model_id: str, device: str = "cpu") -> None:
+                self._rng = np.random.default_rng(123)
+
+            def extract_batch(self, wavs: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+                n = len(wavs)
+                ssl = self._rng.normal(0.0, 1.0, size=(n, 1024)).astype(np.float32)
+                adv = self._rng.normal(0.0, 1.0, size=(n, 3)).astype(np.float32)
+                return ssl, adv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_dir = Path(tmp)
+            wav_dir = ds_dir / "wavs" / "Neutral"
+            wav_dir.mkdir(parents=True, exist_ok=True)
+            lines = []
+            for idx in range(10):
+                cid = f"clip_{idx:02d}"
+                wp = wav_dir / f"{cid}.wav"
+                t = np.linspace(0.0, 0.5, 22050, endpoint=False, dtype=np.float32)
+                sf.write(str(wp), 0.2 * np.sin(2.0 * np.pi * (200 + 20 * idx) * t), 44100)
+                lines.append(f"Neutral/{cid}.wav|Elaina|JP|テストです。")
+            (ds_dir / "train.list").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            (ds_dir / "reference_anchors.json").write_text(
+                json.dumps(
+                    {
+                        "anchors": [
+                            {"clip_id": "clip_00", "tag": "激动", "text": "a"},
+                            {"clip_id": "clip_01", "tag": "激动", "text": "b"},
+                            {"clip_id": "clip_02", "tag": "untagged", "text": "c"},
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "Tool.voice.sbv2_v4.unified_train.prosody_features.AudeeringEmotionExtractor",
+                _FakeExtractor,
+            ):
+                rep = extract_dataset_unified_prosody(
+                    ds_dir, model_id="fake", device="cpu", batch_size=4, active_pca_dim=4
+                )
+
+            self.assertIn("auto_anchor_pairwise_cos_mean", rep)
+            s2i = json.loads((ds_dir / "unified_style2id.json").read_text(encoding="utf-8"))
+            self.assertIn("Tag_激动", s2i)
+            self.assertNotIn("Tag_untagged", s2i)
+            bank = json.loads((ds_dir / "unified_anchor_bank.json").read_text(encoding="utf-8"))
+            tag_entry = next(e for e in bank if e["name"] == "Tag_激动")
+            self.assertEqual(tag_entry["kind"], "user_tag_centroid")
+            self.assertEqual(tag_entry["count"], 2)
+            svecs = np.load(ds_dir / "unified_style_vectors.npy")
+            v0 = svecs[s2i["Star_00_激动_clip_00"]]
+            v1 = svecs[s2i["Star_01_激动_clip_01"]]
+            expected_norm = float(np.median([np.linalg.norm(v0), np.linalg.norm(v1)]))
+            self.assertAlmostEqual(float(np.linalg.norm(svecs[s2i["Tag_激动"]])), expected_norm, places=4)
+
+    def test_forward_kl_contrast_preserves_clean_prior_defaults(self) -> None:
+        cfg = UnifiedTrainConfig()
+        self.assertEqual(cfg.c_mel_prior, 0.0)
+        self.assertEqual(cfg.c_z_prior, 0.0)
+        self.assertEqual(cfg.c_z_contrast, 0.0)
+        self.assertEqual(cfg.c_wavlm_prior, 0.0)
+        self.assertGreater(cfg.c_kl_contrast, 0.0)
+        self.assertGreater(cfg.kl_contrast_margin, 0.0)
+
+        torch.manual_seed(17)
+        base = _make_tiny_base_synthesizer()
+        unified = SynthesizerTrnUnified(base, adapter_hidden_dim=32).train()
+        bsz, t_x, t_y = 2, 9, 28
+        x = torch.tensor(
+            [[0, 5, 0, 10, 0, 14, 0, 44, 0], [0, 7, 0, 12, 0, 18, 0, 45, 0]],
+            dtype=torch.long,
+        )
+        x_lengths = torch.tensor([9, 9], dtype=torch.long)
+        tone = torch.zeros_like(x)
+        lang = torch.zeros_like(x)
+        bert = torch.randn(bsz, 1024, t_x)
+        spec = torch.rand(bsz, 65, t_y) + 0.1
+        y_lengths = torch.tensor([28, 28], dtype=torch.long)
+        sid = torch.zeros(bsz, dtype=torch.long)
+        s_vec = torch.randn(bsz, PROSODY_DIM)
+        out = unified(x, x_lengths, spec, y_lengths, sid, tone, lang, bert, s_vec)
+        attn, z_mask, g_spk = out[2], out[5], out[8]
+        (z_q, z_p, m_p, logs_p, _m_q, logs_q) = out[6]
+
+        kl_true_ex = _per_example_kl(z_p, logs_q, m_p, logs_p, z_mask)
+        self.assertEqual(tuple(kl_true_ex.shape), (bsz,))
+        with torch.no_grad():
+            s_shuf = torch.roll(s_vec, shifts=1, dims=0)
+            _, m_p_s, logs_p_s, _ = unified.encode_text_styled(
+                x, x_lengths, tone, lang, bert, s_shuf, g_spk.detach(), pre_fused_192=False
+            )
+            attn_sq = attn.detach().squeeze(1)
+            m_p_s_exp = torch.matmul(attn_sq, m_p_s.transpose(1, 2)).transpose(1, 2)
+            logs_p_s_exp = torch.matmul(attn_sq, logs_p_s.transpose(1, 2)).transpose(1, 2)
+            g_flow_s = unified.compute_g_flow(g_spk.detach(), s_shuf)
+            z_p_s = unified.base.flow(z_q.detach(), z_mask, g=g_flow_s)
+            kl_shuf_ex = _per_example_kl(z_p_s, logs_q.detach(), m_p_s_exp, logs_p_s_exp, z_mask)
+
+        loss_klc = torch.nn.functional.relu(cfg.kl_contrast_margin + kl_true_ex - kl_shuf_ex.detach()).mean()
+        loss_klc.backward()
+        self.assertTrue(torch.isfinite(loss_klc))
+        self.assertGreater(float(unified.prior_film.fc2.weight.grad.abs().sum().item()), 0.0)
+        self.assertGreater(float(unified.flow_style_adapter.fc2.weight.grad.abs().sum().item()), 0.0)
 
 
 if __name__ == "__main__":

@@ -260,10 +260,7 @@ impl super::super::AppRuntime {
         _command: &AppCommand,
     ) -> Option<Result<serde_json::Value>> {
         match scope {
-            "tts_models" => {
-                let models = self.scan_local_tts_models();
-                Some(Ok(serde_json::to_value(models).ok()?))
-            }
+            "tts_models" => Some(Ok(serde_json::json!([]))),
             "runtime_config" => Some(
                 serde_json::to_value(load_runtime_config(&get_config_dir()).ok()?)
                     .map_err(AppError::from),
@@ -741,9 +738,13 @@ fn normalize_runtime_config_for_write(mut config: RuntimeConfig) -> RuntimeConfi
 }
 
 fn merge_main_settings_for_write(
-    requested: RuntimeConfig,
-    _current: &RuntimeConfig,
+    mut requested: RuntimeConfig,
+    current: &RuntimeConfig,
 ) -> RuntimeConfig {
+    // Preserve the dedicated proactive visual-roast toggle so general settings saves
+    // cannot overwrite it with a stale frontend snapshot.
+    requested.companion.proactive_visual_roast_granted =
+        current.companion.proactive_visual_roast_granted;
     normalize_runtime_config_for_write(requested)
 }
 

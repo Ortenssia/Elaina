@@ -703,30 +703,60 @@ def extract_dataset_unified_prosody(
             }
         )
 
-    # Also include user-starred reference_anchors.json entries
+    # Also include user-starred reference_anchors.json entries (grouped Tag_* centroids + Star_* items)
     ra_path = ds_dir / "reference_anchors.json"
     if ra_path.is_file():
         ra_data = json.loads(ra_path.read_text(encoding="utf-8"))
+        tag_groups: dict[str, list[np.ndarray]] = {}
+        matched_entries: list[tuple[int, str, str, dict[str, Any], np.ndarray]] = []
         for idx_a, entry in enumerate(ra_data.get("anchors", [])):
             cid = str(entry.get("clip_id", ""))
             if cid in s_by_stem:
                 tag = str(entry.get("tag") or "starred").strip()
-                aname = f"Star_{idx_a:02d}_{tag}_{cid[-8:]}"
                 sv = s_by_stem[cid]
-                anchor_names.append(aname)
-                anchor_vecs.append(sv)
-                anchor_meta.append(
-                    {
-                        "name": aname,
-                        "kind": "user_starred",
-                        "clip_id": cid,
-                        "tag": tag,
-                        "text": entry.get("text", ""),
-                        "arousal_z": round(float(sv[IDX_AROUSAL]), 3),
-                        "valence_z": round(float(sv[IDX_VALENCE]), 3),
-                        "speaking_rate_z": round(float(sv[IDX_SPEAKING_RATE]), 3),
-                    }
-                )
+                matched_entries.append((idx_a, cid, tag, entry, sv))
+                if tag and tag not in ("untagged", "starred"):
+                    tag_groups.setdefault(tag, []).append(sv)
+
+        for tag, vecs in tag_groups.items():
+            mat = np.stack(vecs, axis=0)
+            med_norm = float(np.median(np.linalg.norm(mat, axis=1)))
+            centroid = np.mean(mat, axis=0).astype(np.float32)
+            c_norm = float(np.linalg.norm(centroid))
+            if c_norm > 1e-8 and med_norm > 1e-8:
+                centroid = (centroid * (med_norm / c_norm)).astype(np.float32)
+            anchor_names.append(f"Tag_{tag}")
+            anchor_vecs.append(centroid)
+            anchor_meta.append(
+                {
+                    "name": f"Tag_{tag}",
+                    "kind": "user_tag_centroid",
+                    "tag": tag,
+                    "count": len(vecs),
+                    "arousal_z": round(float(centroid[IDX_AROUSAL]), 3),
+                    "dominance_z": round(float(centroid[IDX_DOMINANCE]), 3),
+                    "valence_z": round(float(centroid[IDX_VALENCE]), 3),
+                    "spectral_tilt_z": round(float(centroid[IDX_SPECTRAL_TILT]), 3),
+                    "speaking_rate_z": round(float(centroid[IDX_SPEAKING_RATE]), 3),
+                }
+            )
+
+        for idx_a, cid, tag, entry, sv in matched_entries:
+            aname = f"Star_{idx_a:02d}_{tag}_{cid[-8:]}"
+            anchor_names.append(aname)
+            anchor_vecs.append(sv)
+            anchor_meta.append(
+                {
+                    "name": aname,
+                    "kind": "user_starred",
+                    "clip_id": cid,
+                    "tag": tag,
+                    "text": entry.get("text", ""),
+                    "arousal_z": round(float(sv[IDX_AROUSAL]), 3),
+                    "valence_z": round(float(sv[IDX_VALENCE]), 3),
+                    "speaking_rate_z": round(float(sv[IDX_SPEAKING_RATE]), 3),
+                }
+            )
 
     anchor_mat = np.stack(anchor_vecs, axis=0).astype(np.float32)
     anchor_style2id = {n: i for i, n in enumerate(anchor_names)}
@@ -738,12 +768,22 @@ def extract_dataset_unified_prosody(
         json.dumps(anchor_meta, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    # Pairwise cosine diagnostic across non-Neutral anchors (proves non-collapse!)
+    # Pairwise cosine diagnostic across non-Neutral anchors and 6 auto poles (proves non-collapse!)
     non_zero = anchor_mat[1:]
     norms = np.linalg.norm(non_zero, axis=1, keepdims=True) + 1e-8
     unit = non_zero / norms
     sim = unit @ unit.T
     off_diag = sim[~np.eye(sim.shape[0], dtype=bool)] if sim.shape[0] > 1 else np.array([0.0])
+
+    auto_non_zero = anchor_mat[1 : min(7, len(anchor_mat))]
+    auto_norms = np.linalg.norm(auto_non_zero, axis=1, keepdims=True) + 1e-8
+    auto_unit = auto_non_zero / auto_norms
+    auto_sim = auto_unit @ auto_unit.T
+    auto_off_diag = (
+        auto_sim[~np.eye(auto_sim.shape[0], dtype=bool)]
+        if auto_sim.shape[0] > 1
+        else np.array([0.0])
+    )
 
     del extractor
     if torch.cuda.is_available():
@@ -756,6 +796,7 @@ def extract_dataset_unified_prosody(
         "num_anchors": len(anchor_names),
         "anchor_pairwise_cos_mean": round(float(np.mean(off_diag)), 4),
         "anchor_pairwise_cos_min": round(float(np.min(off_diag)), 4),
+        "auto_anchor_pairwise_cos_mean": round(float(np.mean(auto_off_diag)), 4),
         "expressive_weight_gt2_count": sum(1 for w in list(weights_by_stem.values())[:n_train] if w >= 2.0),
         "auto_anchors": anchor_meta[1:7],
     }

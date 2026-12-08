@@ -1,6 +1,8 @@
 [build]
-# This workspace lives on a Windows filesystem where Cargo's incremental cache
-# cannot hard-link artifacts and falls back to copying them. The copied cache
-# grew past 37 GiB, so prefer bounded reproducible builds over incremental disk
-# amplification.
-incremental = false
+# Re-enabled incremental compilation on NTFS volumes; cache size is kept bounded
+# by [profile.dev] debug = "line-tables-only" and dependency debug = 0 in Cargo.toml.
+incremental = true
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link"]

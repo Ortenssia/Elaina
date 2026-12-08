@@ -8,12 +8,12 @@ import {
 import type { RouteKey } from "../settingsTypes";
 import {
   LOCAL_TTS_PROVIDERS,
+  NATIVE_TTS_PROVIDER,
   TTS_MODEL_PRESETS,
   normalizeTtsProvider,
   preferredModelForProvider,
   type ModelRoute,
   type RuntimeConfig,
-  type TtsModelCatalogEntry,
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import { patchProviderScopedModelRoute, type ModelChoiceGroup } from "./modelRoutePolicy";
@@ -55,7 +55,7 @@ interface UseModelSettingsParams {
 
 export function useModelSettings({
   runtimeConfig,
-  registeredProviders,
+  registeredProviders: _registeredProviders,
   setRuntimeConfig,
   showSystemNotice,
 }: UseModelSettingsParams) {
@@ -63,7 +63,6 @@ export function useModelSettings({
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [syncingState, setSyncingState] = useState<Record<string, boolean>>({});
   const [syncingAll, setSyncingAll] = useState(false);
-  const [fetchedTtsModels, setFetchedTtsModels] = useState<TtsModelCatalogEntry[]>([]);
   const configRef = useRef(runtimeConfig);
   configRef.current = runtimeConfig;
   const mutationRef = useRef(0);
@@ -78,12 +77,6 @@ export function useModelSettings({
       .catch((error) => showSystemNotice(`模型目录来源校验失败：${error}`, 5000));
     return () => { cancelled = true; };
   }, [runtimeConfig?.providers, showSystemNotice]);
-
-  const getTtsCatalogEntry = useCallback((provider: string) => {
-    return fetchedTtsModels.find(
-      (entry) => normalizeTtsProvider(entry.provider) === normalizeTtsProvider(provider),
-    );
-  }, [fetchedTtsModels]);
 
   const catalogEntryFor = useCallback(
     (provider: string): ModelCatalogProvider | undefined => matchingCatalog(
@@ -112,17 +105,8 @@ export function useModelSettings({
   }, [loadCatalog]);
 
   const modelOptionsForProvider = (provider: string, currentModel?: string) => {
-    const ttsEntry = getTtsCatalogEntry(provider);
-    if (ttsEntry) {
-      if (ttsEntry.type === "style-bert") {
-        return Array.from(new Set([...ttsEntry.models, currentModel].filter(Boolean) as string[]));
-      }
-      if (ttsEntry.type === "gpt-sovits") {
-        return [currentModel].filter(Boolean) as string[];
-      }
-    }
     if (LOCAL_TTS_PROVIDERS.includes(normalizeTtsProvider(provider))) {
-      return Array.from(new Set([...(TTS_MODEL_PRESETS[provider] ?? []), currentModel].filter(Boolean) as string[]));
+      return Array.from(new Set([...(TTS_MODEL_PRESETS[normalizeTtsProvider(provider)] ?? []), currentModel].filter(Boolean) as string[]));
     }
     return (catalogEntryFor(provider)?.models ?? []).map((model) => model.id);
   };
@@ -170,22 +154,9 @@ export function useModelSettings({
       const nextRoute = patchProviderScopedModelRoute(currentRoute, patch);
       if (key === "tts_primary" && patch.provider && patch.model === undefined) {
         const provider = normalizeTtsProvider(patch.provider);
-        const ttsEntry = getTtsCatalogEntry(provider);
-
-        let model = "default";
-        if (ttsEntry) {
-          if (ttsEntry.type === "style-bert") {
-            model = ttsEntry.models.find(m => m !== "default") ?? ttsEntry.models[0] ?? "default";
-          } else if (ttsEntry.type === "gpt-sovits" && ttsEntry.default_or_recommended_pair) {
-            model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
-          }
-        } else {
-          const options = modelOptionsForProvider(provider);
-          model = preferredModelForProvider(provider, options);
-        }
-
+        const options = modelOptionsForProvider(provider);
         nextRoute.provider = provider;
-        nextRoute.model = model;
+        nextRoute.model = preferredModelForProvider(provider, options);
       }
       const nextConfig = { ...current, [key]: nextRoute };
       if (key !== "tts_primary" || !patch.provider) return nextConfig;
@@ -195,46 +166,14 @@ export function useModelSettings({
     });
   };
 
-  useEffect(() => {
-    if (!runtimeConfig || !isLocalGptRoute(runtimeConfig.tts_primary)) return;
-
-    const provider = normalizeTtsProvider(runtimeConfig.tts_primary.provider);
-    const ttsEntry = getTtsCatalogEntry(provider);
-
-    let model = runtimeConfig.tts_primary.model;
-    if (ttsEntry && ttsEntry.type === "gpt-sovits" && (model === "default" || !model.includes("|"))) {
-      if (ttsEntry.default_or_recommended_pair) {
-        model = `${ttsEntry.default_or_recommended_pair[0]} | ${ttsEntry.default_or_recommended_pair[1]}`;
-      }
-    } else if (!ttsEntry) {
-      const options = modelOptionsForProvider(provider);
-      model = preferredModelForProvider(provider, options, runtimeConfig.tts_primary.model);
-    }
-
-    if (model === runtimeConfig.tts_primary.model || model === "default") return;
-
-    const migrated = {
-      ...runtimeConfig,
-      tts_primary: { provider, model },
-    };
-    setRuntimeConfig(migrated);
-    void commandBus.saveRuntimeConfig(migrated).catch((err) => {
-      console.error("Failed to persist explicit GPT-SoVITS weights:", err);
-    });
-  }, [fetchedTtsModels, catalog, runtimeConfig?.tts_primary.model, runtimeConfig?.tts_primary.provider]);
-
   const routeProviderOptions = (key: RouteKey) => {
     if (!runtimeConfig) return [];
     let filtered: string[] = [];
     if (key === "tts_primary") {
-      filtered = registeredProviders
-        .filter((provider) => {
-          if (provider.kind === "tts" || provider.supported_capabilities.includes("capability.speech_synthesis")) return true;
-          if (provider.kinds && provider.kinds.includes("tts")) return true;
-          return false;
-        })
-        .map((provider) => normalizeTtsProvider(provider.name));
-      if (filtered.length === 0) return LOCAL_TTS_PROVIDERS;
+      filtered = [
+        ...Object.keys(runtimeConfig.providers),
+        NATIVE_TTS_PROVIDER,
+      ];
     } else {
       // Editable providers are authoritative; boot-time descriptors may describe
       // the previous connection and must not hide a newly configured endpoint.
@@ -270,10 +209,8 @@ export function useModelSettings({
 
   const routeModelGroups = (key: RouteKey): ModelChoiceGroup[] => routeProviderOptions(key).map((provider) => {
     if (key === "tts_primary") {
-      const entry = getTtsCatalogEntry(provider);
-      const pair = entry?.type === "gpt-sovits" ? entry.default_or_recommended_pair : undefined;
       const current = runtimeConfig?.tts_primary;
-      const options = pair ? [`${pair[0]} | ${pair[1]}`] : modelOptionsForProvider(provider);
+      const options = modelOptionsForProvider(provider);
       if (current?.provider === provider && current.model) options.push(current.model);
       return { provider, models: [...new Set(options)].map((id) => ({ id })) };
     }
@@ -348,10 +285,6 @@ export function useModelSettings({
     }
   }, [showSystemNotice]);
 
-  const mergeTtsCatalog = useCallback((entries: TtsModelCatalogEntry[]) => {
-    setFetchedTtsModels([...entries]);
-  }, []);
-
   return {
     catalog,
     catalogLoading,
@@ -362,15 +295,10 @@ export function useModelSettings({
     syncProvider,
     syncAllProviders,
     commitManualModel,
-    mergeTtsCatalog,
     updateRoute,
     routeProviderOptions,
     routeModelOptions,
     routeModelGroups,
     routeModelWarnings,
-    getTtsCatalogEntry,
   };
 }
-
-const isLocalGptRoute = (route: ModelRoute) =>
-  normalizeTtsProvider(route.provider).startsWith("GPT-SoVITS");

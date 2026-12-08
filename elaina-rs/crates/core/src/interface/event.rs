@@ -24,7 +24,6 @@ pub enum EventKind {
     CapabilityStarted,
     CapabilityFinished,
     CapabilityFailed,
-    SecurityAudit,
     RenderRegionUpdated,
     RenderHitChanged,
     StateChanged,

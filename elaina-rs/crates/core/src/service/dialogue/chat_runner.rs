@@ -252,19 +252,6 @@ mod tests {
     use super::*;
     use crate::infra::loader::config::ModelRoute;
 
-    // Test helper — mirrors the route resolution in run_agent_chat_with_tools_and_route
-    fn resolve_route<'a>(
-        primary: &'a ModelRoute,
-        backup: &'a ModelRoute,
-        model_route: Option<&str>,
-    ) -> &'a ModelRoute {
-        match model_route.unwrap_or("reason_primary") {
-            "reason_primary" => primary,
-            "reason_backup" => backup,
-            _other => primary, // fallback for vision_primary and unknown
-        }
-    }
-
     fn make_route(provider: &str, model: &str) -> ModelRoute {
         ModelRoute {
             provider: provider.into(),

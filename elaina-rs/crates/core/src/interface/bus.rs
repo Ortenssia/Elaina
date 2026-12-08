@@ -234,19 +234,6 @@ mod tests {
         assert_eq!(event.payload["session_id"], "stardust.default");
         assert_eq!(event.payload["surface_mode"], "stardust");
         assert_eq!(event.payload["event"], "stream_finished");
-
-        scoped.emit(AppEvent::Dialogue(DialogueEvent::ConversationOutputFinalized {
-            has_speech: true,
-        }));
-        let _legacy = rx.recv().await.unwrap();
-        let AppEvent::Object(event) = rx.recv().await.unwrap() else {
-            panic!("expected routed Stardust finalization event");
-        };
-        assert_eq!(event.correlation_id.as_deref(), Some("turn_stardust"));
-        assert_eq!(event.payload["session_id"], "stardust.default");
-        assert_eq!(event.payload["surface_mode"], "stardust");
-        assert_eq!(event.payload["event"], "conversation_output_finalized");
-        assert_eq!(event.payload["has_speech"], true);
     }
 
     #[tokio::test]

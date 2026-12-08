@@ -34,17 +34,6 @@ pub(crate) fn mirror_dialogue_event(
             }),
             None,
         ),
-        DialogueEvent::ConversationBeat { beat } => (
-            "engine.stardust.conversation",
-            EventKind::OutputDelta,
-            OperationStatus::Delta,
-            serde_json::json!({
-                "domain": "dialogue",
-                "event": "conversation_beat",
-                "beat": beat,
-            }),
-            None,
-        ),
         DialogueEvent::CompanionBeat { beat } => (
             "engine.dialogue",
             EventKind::OutputDelta,
@@ -53,17 +42,6 @@ pub(crate) fn mirror_dialogue_event(
                 "domain": "dialogue",
                 "event": "companion_beat",
                 "beat": beat,
-            }),
-            None,
-        ),
-        DialogueEvent::ConversationOutputFinalized { has_speech } => (
-            "engine.stardust.conversation",
-            EventKind::OutputDelta,
-            OperationStatus::Delta,
-            serde_json::json!({
-                "domain": "dialogue",
-                "event": "conversation_output_finalized",
-                "has_speech": has_speech,
             }),
             None,
         ),
@@ -261,51 +239,6 @@ pub(crate) fn mirror_multimodal_event(
                 None,
             )
         }
-        MultimodalEvent::TtsActivationState {
-            operation_id,
-            target_provider,
-            previous_provider,
-            phase,
-            active_provider,
-            model_status,
-            switch_allowed,
-            rollback_status,
-            error_code,
-            error_message,
-        } => {
-            let mut payload = serde_json::json!({
-                "domain": "multimodal",
-                "event": "tts_activation_state",
-                "operation_id": operation_id,
-                "target_provider": target_provider,
-                "phase": phase,
-                "model_status": model_status,
-                "switch_allowed": switch_allowed,
-            });
-            if let Some(ref p) = previous_provider {
-                payload["previous_provider"] = serde_json::json!(p);
-            }
-            if let Some(ref p) = active_provider {
-                payload["active_provider"] = serde_json::json!(p);
-            }
-            if let Some(ref p) = rollback_status {
-                payload["rollback_status"] = serde_json::json!(p);
-            }
-            if let Some(ref p) = error_code {
-                payload["error_code"] = serde_json::json!(p);
-            }
-            if let Some(ref p) = error_message {
-                payload["error_message"] = serde_json::json!(p);
-            }
-
-            (
-                "engine.multimodal",
-                EventKind::OutputDelta,
-                OperationStatus::Delta,
-                payload,
-                None,
-            )
-        }
         MultimodalEvent::AsrResult { text } => (
             "engine.multimodal",
             EventKind::OutputDelta,
@@ -461,7 +394,7 @@ pub(crate) fn mirror_ui_event(
         ),
         UiEvent::WardrobeConflict { path, revision } => (
             "ui.backend",
-            EventKind::SecurityAudit,
+            EventKind::StateChanged,
             OperationStatus::Failed,
             serde_json::json!({
                 "domain": "ui",

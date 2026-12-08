@@ -46,8 +46,8 @@ impl WindowDescriptor {
     }
 }
 
-pub fn is_cloak_reusable(id: &str) -> bool {
-    id == "theater"
+pub fn is_cloak_reusable(_id: &str) -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]
@@ -309,8 +309,8 @@ mod tests {
     }
 
     #[test]
-    fn theater_window_is_cloak_reusable_while_settings_remains_terminal() {
-        assert!(is_cloak_reusable("theater"));
+    fn managed_windows_close_cleanly_to_release_webview_memory() {
+        assert!(!is_cloak_reusable("theater"));
         assert!(!is_cloak_reusable("settings"));
         assert!(!is_cloak_reusable("provider_setup"));
         assert!(!is_cloak_reusable("browser.elaina"));

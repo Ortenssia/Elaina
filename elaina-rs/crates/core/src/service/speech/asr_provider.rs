@@ -100,8 +100,9 @@ pub(super) async fn transcribe(
         } else {
             message.replace(&provider.api_key, "[redacted]")
         };
-        let message = regex::Regex::new(r"[A-Za-z0-9+/=]{100,}")
-            .unwrap()
+        static BASE64_BLOB_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let message = BASE64_BLOB_RE
+            .get_or_init(|| regex::Regex::new(r"[A-Za-z0-9+/=]{100,}").unwrap())
             .replace_all(&message, "[audio omitted]")
             .chars()
             .take(400)

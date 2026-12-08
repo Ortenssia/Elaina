@@ -1,4 +1,3 @@
-import type { TtsExportStatus } from "./tts";
 export interface MemoryJobsSnapshot {
   counts: { pending: number; failed: number; skipped: number };
   jobs: Array<{
@@ -15,9 +14,8 @@ export interface MemoryJobsSnapshot {
 
 import { invoke } from "@tauri-apps/api/core";
 import type { ManagedWindowDescriptor, ManagedWindowId } from "./managedWindows";
-import type { ProviderConfig, RuntimeConfig, TtsActivationResult, TtsServiceStatus, TtsProviderMatrixEntry, TtsModelCatalogEntry } from "./tts";
+import type { ProviderConfig, RuntimeConfig, TtsServiceStatus, TtsProviderMatrixEntry } from "./tts";
 import type { GlobalShortcutSnapshot } from "./globalShortcutTypes";
-import type { VoiceRuntimeMode, VoiceRuntimeModeStatus } from "./tts";
 
 export interface RuntimeStatus {
   intimacy: number;
@@ -79,21 +77,35 @@ export interface ModelCatalogSnapshot {
   providers: Record<string, ModelCatalogProvider>;
 }
 
-export interface AgentProfile {
-  id: string;
-  label: string;
-  principal: string;
-  model_route: string;
-  allowed_capabilities: string[];
-  default_enabled: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface SkinCatalog {
   success: boolean;
   skins: SkinInfo[];
   current_skin: string;
+}
+
+export interface NativeMascotStageSyncPayload {
+  visible: boolean;
+  css_left: number;
+  css_top: number;
+  css_width: number;
+  css_height: number;
+  css_pixel_ratio: number;
+  layout_path?: string;
+  mood?: string;
+  motion_group?: string;
+  ambient_posture?: string;
+  speech_text?: string;
+  mouth_open?: number;
+  client_known_revision?: number;
+}
+
+export interface NativeMascotStageSyncReply {
+  status: "supported" | "degraded" | "unsupported" | string;
+  adapter_name: string;
+  outfit_revision: number;
+  mask_aspect: number;
+  hit_rects?: [number, number, number, number][] | null;
+  error?: string | null;
 }
 
 export interface MemoryCounts {
@@ -102,8 +114,6 @@ export interface MemoryCounts {
   episodic_milestones: number;
   world_book_total: number;
   world_book_custom: number;
-  security_audit_log?: number;
-  security_grants?: number;
 }
 
 export interface MemoryInfo {
@@ -249,55 +259,6 @@ export interface CharacterCatalog {
   active_character_id: string;
 }
 
-export type TaskStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
-
-export interface TaskRecord {
-  id: string;
-  title: string;
-  source: string;
-  priority: number;
-  schedule?: string | null;
-  status: TaskStatus;
-  required_capabilities: string[];
-  memory_context: unknown;
-  last_error?: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface CreateTaskPayload {
-  title: string;
-  id?: string;
-  priority?: number;
-  schedule?: string | null;
-  required_capabilities?: string[];
-  memory_context?: unknown;
-}
-
-export type ActionPlanStatus = "planned" | "running" | "completed" | "failed" | "cancelled";
-export type ActionStepStatus = "pending" | "running" | "completed" | "failed" | "skipped";
-
-export interface ActionStep {
-  id: string;
-  modality: string;
-  target: string;
-  command_kind: string;
-  payload: unknown;
-  status: ActionStepStatus;
-  result?: unknown | null;
-  error?: string | null;
-}
-
-export interface ActionPlan {
-  id: string;
-  task_id: string;
-  status: ActionPlanStatus;
-  cursor: number;
-  steps: ActionStep[];
-  created_at: string;
-  updated_at: string;
-}
-
 export type ScheduleTrigger = "startup" | "interval" | "idle" | "manual";
 export type SchedulerJobStatus = "enabled" | "disabled";
 
@@ -312,9 +273,6 @@ export interface SchedulerJob {
   auto_execute: boolean;
   required_capabilities: string[];
   memory_context: unknown;
-  steps: ActionStep[];
-  last_task_id?: string | null;
-  last_plan_id?: string | null;
   last_run_at?: string | null;
   created_at: string;
   updated_at: string;
@@ -322,8 +280,6 @@ export interface SchedulerJob {
 
 export interface SchedulerRunResult {
   job: SchedulerJob;
-  task: TaskRecord;
-  plan: ActionPlan;
   executed: boolean;
 }
 
@@ -343,52 +299,6 @@ export interface SchedulerState {
 
 export type ProactiveModeId = "focus" | "quiet" | "companion" | "maintenance";
 
-export interface ProactiveMode {
-  id: ProactiveModeId;
-  label: string;
-  scheduler_behavior: string;
-  auto_execute: string;
-  interruption_policy: string;
-}
-
-export interface AutoExecutePolicy {
-  mode: ProactiveModeId;
-  auto_execute_allowed: boolean;
-  allowed_job_ids: string[];
-  queue_only_job_ids: string[];
-  blocked_job_ids: string[];
-  review_required_capabilities: string[];
-}
-
-export interface TimelineItem {
-  id: string;
-  kind: "task" | "action_plan" | string;
-  title: string;
-  status: string;
-  priority: number;
-  source: string;
-  updated_at: string;
-  interruptible: boolean;
-  linked_id?: string | null;
-}
-
-export interface PermissionCenterSummary {
-  active_grants: number;
-  expired_grants: number;
-  denied_audit_entries: number;
-  recent_audit_entries: number;
-  protected_surfaces: string[];
-}
-
-export interface ProactiveOsSnapshot {
-  version: string;
-  current_mode: ProactiveModeId;
-  modes: ProactiveMode[];
-  auto_execute_policy: AutoExecutePolicy;
-  timeline: TimelineItem[];
-  permission_center: PermissionCenterSummary;
-}
-
 export interface MemoryLayerProfile {
   id: string;
   label: string;
@@ -406,12 +316,6 @@ export interface MemoryAuditItem {
 export interface MemoryProfile {
   layers: MemoryLayerProfile[];
   audit: MemoryAuditItem[];
-}
-
-export interface ReadinessCheck {
-  id: string;
-  ok: boolean;
-  details: unknown;
 }
 
 export interface ToolStatus {
@@ -433,12 +337,6 @@ export interface PlatformSupportSnapshot {
   tools: Record<string, ToolStatus>;
   capabilities: Record<string, CapabilitySupportStatus>;
   tray_online: boolean;
-}
-
-export interface ReadinessGate {
-  version: string;
-  ready: boolean;
-  checks: ReadinessCheck[];
 }
 
 export interface RelationshipBehaviorProfile {
@@ -751,18 +649,6 @@ export interface LifeIntentSnapshot {
   total_history: number;
 }
 
-export interface CustomAgentMessage { role: "user" | "assistant"; content: string; }
-
-export interface CustomAgentRequest {
-  provider: string;
-  model: string;
-  system_prompt: string;
-  messages: CustomAgentMessage[];
-  output_schema?: Record<string, unknown>;
-  conversation_id?: string;
-  participant_id?: string;
-}
-
 export interface VisionAnalyzePayload {
   instruction: string;
   image_paths: string[];
@@ -778,38 +664,7 @@ export interface DesktopCapturePayload { include_mascot: boolean; }
 
 export interface CameraFramePayload { data_url: string; }
 
-export interface SecurityAuditEntry {
-  id: number;
-  timestamp: string;
-  command_id: string;
-  correlation_id: string;
-  causation_id: string;
-  source: string;
-  target: string;
-  kind: string;
-  protected: number;
-  allowed: number;
-  reason: string;
-  allowed_sources: string;
-}
-
-export interface SecurityGrant {
-  id: number;
-  source: string;
-  target: string;
-  kind: string;
-  allowed: boolean;
-  reason: string;
-  scope_json: unknown;
-  expires_at?: string | null;
-  granted_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-// ── Proactive visual-roast grant + governed capture result types ────
-// The grant is the single source of truth for the visual-roast checkbox;
-// there is no duplicate boolean in companion config that could drift.
+// ── Proactive visual-roast opt-in + governed capture result types ────
 
 export interface ProactiveVisualRoastGrantState {
   /** Fixed principal this grant scopes to. */
@@ -838,54 +693,6 @@ export interface ProactiveCaptureResult {
   /** Nested command payload; carries the capture `path` on success. */
   payload: { path?: string; [key: string]: unknown };
   origin: string;
-}
-
-export interface ServiceLogTail {
-  id: string;
-  log_path?: string | null;
-  tail: string;
-}
-
-export interface DiagnosticsBundle {
-  version: string;
-  generated_at: string;
-  readiness_gate: unknown;
-  degraded_state: {
-    status: "ready" | "degraded" | string;
-    failed_tasks: number;
-    running_tasks: number;
-    failed_action_plans: number;
-    running_action_plans: number;
-    scheduler_jobs: number;
-    supervisor_policy: {
-      restart_limit: number;
-      degraded_state_visible: boolean;
-      recovery_command: string;
-      log_tail_command: string;
-    };
-  };
-  scheduler_recovery: {
-    state_path: string;
-    state_readable: boolean;
-    corruption_recovery: string;
-    recovered_job_count: number;
-  };
-  backup_restore: {
-    checkpoint_dir: string;
-    database_authority: string;
-    backup_format: string;
-    smoke_manifest: string[];
-    restore_order: string[];
-  };
-  task_count: number;
-  action_plan_count: number;
-  recent_security_audit: unknown[];
-}
-
-export interface DiagnosticsWriteResult {
-  success: boolean;
-  path: string;
-  bundle: DiagnosticsBundle;
 }
 
 export interface ElainaBrowserOpenPayload {
@@ -925,22 +732,12 @@ export type CommandKind =
   | "dialogue_interrupt"
   | "camera_capture"
   | "desktop_capture"
-  | "dialogue_custom_agent"
   | "knowledge_search"
   | "render_resource_read"
   | "settings_read"
   | "settings_write"
   | "speech_interactive_voice"
-  | "speech_service_start"
-  | "speech_service_start_all"
-  | "speech_service_stop"
-  | "speech_service_restart"
-  | "speech_service_logs"
-  | "speech_service_recover"
-  | "speech_service_activate"
   | "speech_service_status"
-  | "speech_runtime_mode_read"
-  | "speech_runtime_mode_set"
   | "speech_provider_matrix"
   | "speech_transcribe"
   | "speech_synthesize"
@@ -952,7 +749,6 @@ export type CommandKind =
   | "window_close"
   | "window_quit"
   | "pointer_position_read"
-  | "plugin_invoke"
   | "window_click_through_update";
 
 interface AppCommandEnvelope {
@@ -1148,33 +944,6 @@ export const commandBus = {
       }))
     ),
 
-  // ── Agent Profiles (protocol surface — Fix 6) ─────────────────
-
-  getAgentProfilesViaProtocol: () =>
-    dispatchProtocolPayload<{ profiles: AgentProfile[]; active_id: string | null }>(
-      "runtime.elaina",
-      "settings_read",
-      { scope: "agent_profiles" },
-    ),
-
-  upsertAgentProfileViaProtocol: (profile: AgentProfile) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "upsert_agent_profile",
-      profile,
-    }).then(() => undefined),
-
-  deleteAgentProfileViaProtocol: (id: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "delete_agent_profile",
-      id,
-    }).then(() => undefined),
-
-  setActiveAgentProfileViaProtocol: (id: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "set_active_agent_profile",
-      id,
-    }).then(() => undefined),
-
   getStatus: () =>
     dispatchProtocolPayload<RuntimeStatus>(
       "runtime.elaina",
@@ -1198,16 +967,6 @@ export const commandBus = {
   getGlobalShortcuts: () =>
     dispatchProtocolPayload<GlobalShortcutSnapshot>("runtime.elaina", "settings_read", { scope: "global_shortcuts" }),
 
-  upsertProviderConfig: (providerId: string, provider: ProviderConfig, expectedProvider: ProviderConfig | null) =>
-    dispatchProtocolPayload<{ success: boolean; providers: Record<string, ProviderConfig> }>(
-      "runtime.elaina", "settings_write", {
-        action: "upsert_provider_config",
-        provider_id: providerId,
-        provider,
-        expected_provider: expectedProvider,
-      },
-    ),
-
   // ── Model catalog (shared by Providers and Models surfaces) ────
 
   getModelCatalog: () =>
@@ -1229,13 +988,6 @@ export const commandBus = {
       "runtime.elaina",
       "settings_write",
       { action: "upsert_manual_model", provider, model, provider_config },
-    ),
-
-  seedProviderPresets: (provider: string, models: string[]) =>
-    dispatchProtocolPayload<ModelCatalogProvider>(
-      "runtime.elaina",
-      "settings_write",
-      { action: "seed_provider_presets", provider, models },
     ),
 
   removeProviderModels: (provider: string) =>
@@ -1363,13 +1115,6 @@ export const commandBus = {
       { scope: "memory_profile" },
     ),
 
-  getReadinessGate: () =>
-    dispatchProtocolPayload<ReadinessGate>(
-      "runtime.elaina",
-      "settings_read",
-      { scope: "readiness_gate" },
-    ),
-
   getPlatformCompatibility: () =>
     dispatchProtocolPayload<PlatformSupportSnapshot>(
       "runtime.elaina",
@@ -1403,51 +1148,8 @@ export const commandBus = {
   getTtsServiceStatus: () =>
     dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_status", {}),
 
-  getVoiceRuntimeMode: (service = "style-bert-vits2-jpextra") =>
-    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_read", { service }),
-
-  setVoiceRuntimeMode: (mode: VoiceRuntimeMode, service = "style-bert-vits2-jpextra") =>
-    dispatchProtocolPayload<VoiceRuntimeModeStatus>("service.tts", "speech_runtime_mode_set", { mode, service }),
-
   getTtsProviderMatrix: () =>
     dispatchProtocolPayload<TtsProviderMatrixEntry[]>("service.tts", "speech_provider_matrix", {}),
-
-  startTtsService: (service: string) =>
-    dispatchProtocolCommand("service.tts", "speech_service_start", { service }).then(
-      () => undefined,
-    ),
-
-  prepareTtsService: (service: string, model: string) =>
-    dispatchProtocolCommand("service.tts", "speech_service_start", { service, model, verify_ready: true }).then(() => undefined),
-
-  startAllTtsServices: () =>
-    dispatchProtocolCommand("service.tts", "speech_service_start_all", {}).then(() => undefined),
-
-  activateTtsProvider: (provider: string, model: string, voice_language: string) =>
-    dispatchProtocolPayload<TtsActivationResult>(
-      "service.tts",
-      "speech_service_activate",
-      { provider, model, voice_language },
-    ),
-
-  stopTtsService: (service: string) =>
-    dispatchProtocolCommand("service.tts", "speech_service_stop", { service }).then(
-      () => undefined,
-    ),
-
-  restartTtsService: (service: string) =>
-    dispatchProtocolCommand("service.tts", "speech_service_restart", { service }).then(
-      () => undefined,
-    ),
-
-  getTtsServiceLogs: (service: string, maxBytes: number = 16_384) =>
-    dispatchProtocolPayload<ServiceLogTail>("service.tts", "speech_service_logs", {
-      service,
-      max_bytes: maxBytes,
-    }),
-
-  recoverFailedTtsServices: () =>
-    dispatchProtocolPayload<TtsServiceStatus[]>("service.tts", "speech_service_recover", {}),
 
   getAvatarPath: () =>
     dispatchProtocolPayload<string>("capability.renderer_resource", "render_resource_read", {
@@ -1467,12 +1169,6 @@ export const commandBus = {
   sendDialogueText: (text: string, options: DialogueTextOptions) =>
     dispatchDialogueText(text, options),
 
-  startDialogueTextTracked: (
-    text: string,
-    options: DialogueTextOptions,
-    onPrepared?: (correlationId: string) => void,
-  ) => startDialogueTextDispatch(text, options, onPrepared),
-
   interruptDialogue: (request: DialogueInterruptionRequest = { kind: "direct_send" }) =>
     dispatchProtocolPayload<DialogueInterruptionResult>(
       "engine.dialogue",
@@ -1486,22 +1182,6 @@ export const commandBus = {
       () => undefined,
     ),
 
-  getDialogueHistory: (limit: number) =>
-    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
-      scope: "dialogue_history",
-      limit,
-    }),
-
-  listTasks: () =>
-    dispatchProtocolPayload<TaskRecord[]>("runtime.elaina", "settings_read", {
-      scope: "tasks",
-    }),
-
-  listActionPlans: () =>
-    dispatchProtocolPayload<ActionPlan[]>("runtime.elaina", "settings_read", {
-      scope: "action_plans",
-    }),
-
   listSchedulerJobs: () =>
     dispatchProtocolPayload<SchedulerJob[]>("runtime.elaina", "settings_read", {
       scope: "scheduler_jobs",
@@ -1512,14 +1192,9 @@ export const commandBus = {
       scope: "scheduler_state",
     }),
 
-  getProactiveOs: () =>
-    dispatchProtocolPayload<ProactiveOsSnapshot>("runtime.elaina", "settings_read", {
-      scope: "proactive_os",
-    }),
-
-  getDiagnosticsBundle: () =>
-    dispatchProtocolPayload<DiagnosticsBundle>("runtime.elaina", "settings_read", {
-      scope: "diagnostics_bundle",
+  getProactiveMode: () =>
+    dispatchProtocolPayload<{ mode: ProactiveModeId }>("runtime.elaina", "settings_read", {
+      scope: "proactive_mode",
     }),
 
   getLifeState: () =>
@@ -1577,13 +1252,8 @@ export const commandBus = {
       limit,
     }),
 
-  writeDiagnosticsBundle: () =>
-    dispatchProtocolPayload<DiagnosticsWriteResult>("runtime.elaina", "settings_write", {
-      action: "write_diagnostics_bundle",
-    }),
-
   setProactiveMode: (mode: ProactiveModeId) =>
-    dispatchProtocolPayload<ProactiveOsSnapshot>("runtime.elaina", "settings_write", {
+    dispatchProtocolPayload<{ mode: ProactiveModeId }>("runtime.elaina", "settings_write", {
       action: "set_proactive_mode",
       mode,
     }),
@@ -1612,51 +1282,6 @@ export const commandBus = {
       action: "tick_scheduler",
       tick,
       ...(idleMinutes === undefined ? {} : { idle_minutes: idleMinutes }),
-    }),
-
-  createTask: (payload: CreateTaskPayload) =>
-    dispatchProtocolPayload<TaskRecord>("runtime.elaina", "settings_write", {
-      action: "create_task",
-      ...payload,
-    } as Record<string, unknown>),
-
-  getSecurityAuditLog: (limit: number = 80) =>
-    dispatchProtocolPayload<SecurityAuditEntry[]>("runtime.elaina", "settings_read", {
-      scope: "security_audit_log",
-      limit,
-    }),
-
-  getSecurityGrants: () =>
-    dispatchProtocolPayload<SecurityGrant[]>("runtime.elaina", "settings_read", {
-      scope: "security_grants",
-    }),
-
-  grantSecurityCapability: (
-    source: string,
-    target: string,
-    reason: string,
-    scope: Record<string, unknown> = {},
-    expiresAt?: string | null,
-  ) =>
-    dispatchProtocolPayload<SecurityGrant>("runtime.elaina", "settings_write", {
-      action: "grant_security_capability",
-      source,
-      target,
-      reason,
-      scope_json: scope,
-      expires_at: expiresAt ?? null,
-    }),
-
-  revokeSecurityCapability: (source: string, target: string) =>
-    dispatchProtocolCommand("runtime.elaina", "settings_write", {
-      action: "revoke_security_capability",
-      source,
-      target,
-    }).then(() => undefined),
-
-  sendCustomAgentMessage: (request: CustomAgentRequest) =>
-    dispatchProtocolPayload<string>("engine.dialogue", "dialogue_custom_agent", {
-      ...request,
     }),
 
   startSpeechSynthesisTracked: (
@@ -1772,17 +1397,6 @@ export const commandBus = {
       { scope: "hit_zones" },
     ),
 
-  getTtsExport: () => dispatchProtocolPayload<TtsExportStatus | null>("runtime.elaina", "settings_read", { scope: "tts_export" }),
-  startTtsExport: (model: string) => dispatchProtocolPayload<TtsExportStatus>("runtime.elaina", "settings_write", { action: "start_tts_export", model }),
-  cancelTtsExport: (job_id: string) => dispatchProtocolPayload<{ success: boolean }>("runtime.elaina", "settings_write", { action: "cancel_tts_export", job_id }),
-
-  getTtsModels: () =>
-    dispatchProtocolPayload<TtsModelCatalogEntry[]>(
-      "runtime.elaina",
-      "settings_read",
-      { scope: "tts_models" },
-    ),
-
   getFirstRunState: () =>
     dispatchProtocolPayload<{ completed: boolean; state_path: string; wizard_data: any }>(
       "runtime.elaina",
@@ -1822,50 +1436,6 @@ export const commandBus = {
         always_on_top: false,
       },
     }).then(() => undefined),
-
-  // ── Social Account Agent ────────────────────────────────────
-
-  listSocialAccounts: () =>
-    dispatchProtocolPayload<{ accounts: unknown[]; platforms: unknown[] }>("runtime.elaina", "settings_read", {
-      scope: "social_accounts",
-    }),
-
-  getSocialAccountInbox: (connectorId: string) =>
-    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
-      scope: "social_account_inbox",
-      connector_id: connectorId,
-    }),
-
-  getSocialAccountDrafts: (connectorId: string) =>
-    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
-      scope: "social_account_drafts",
-      connector_id: connectorId,
-    }),
-
-  getSocialAccountAudit: (connectorId: string) =>
-    dispatchProtocolPayload<unknown[]>("runtime.elaina", "settings_read", {
-      scope: "social_account_audit",
-      connector_id: connectorId,
-    }),
-
-  approveSocialDraft: (draftId: string) =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
-      action: "approve_social_draft",
-      draft_id: draftId,
-    }),
-
-  rejectSocialDraft: (draftId: string, reason: string) =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
-      action: "reject_social_draft",
-      draft_id: draftId,
-      reason,
-    }),
-
-  purgeSocialInbox: (connectorId: string) =>
-    dispatchProtocolPayload<unknown>("runtime.elaina", "settings_write", {
-      action: "purge_social_inbox",
-      connector_id: connectorId,
-    }),
 
   // ── Misc ────────────────────────────────────────────────────
 
@@ -2050,4 +1620,10 @@ export const commandBus = {
     }),
 
   prewarmTts: () => invoke<void>("prewarm_tts").catch(() => {}),
+
+  syncNativeMascotStage: (payload: NativeMascotStageSyncPayload) =>
+    invoke<NativeMascotStageSyncReply>("native_mascot_stage_sync", { payload }),
+
+  hideNativeMascotStage: () =>
+    invoke<void>("native_mascot_stage_hide").catch(() => {}),
 };

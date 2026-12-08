@@ -182,10 +182,13 @@ pub async fn extract_web_links(url: &str) -> String {
         Err(error) => return format!("Error reading web page: {}", error),
     };
 
-    let Ok(link_re) = Regex::new("(?is)<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>") else {
-        return "Error building link extractor.".to_string();
-    };
-    let tag_re = Regex::new("(?is)<[^>]+>").ok();
+    static LINK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static TAG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let link_re = LINK_RE.get_or_init(|| {
+        Regex::new("(?is)<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")
+            .expect("link regex compiles")
+    });
+    let tag_re = TAG_RE.get_or_init(|| Regex::new("(?is)<[^>]+>").expect("tag regex compiles"));
     let mut links = Vec::new();
     for captures in link_re.captures_iter(&html).take(80) {
         let raw_href = captures.get(1).map(|m| m.as_str()).unwrap_or("").trim();
@@ -197,11 +200,7 @@ pub async fn extract_web_links(url: &str) -> String {
             _ => continue,
         };
         let raw_label = captures.get(2).map(|m| m.as_str()).unwrap_or("");
-        let label = if let Some(tag_re) = &tag_re {
-            normalize_whitespace(&decode_html_entities(&tag_re.replace_all(raw_label, " ")))
-        } else {
-            normalize_whitespace(&decode_html_entities(raw_label))
-        };
+        let label = normalize_whitespace(&decode_html_entities(&tag_re.replace_all(raw_label, " ")));
         links.push(format!(
             "- {}{}",
             absolute,
@@ -251,10 +250,13 @@ async fn search_brave(query: &str) -> String {
         }
     };
 
-    let client = match reqwest::Client::builder().build() {
-        Ok(c) => c,
-        Err(e) => return format!("Error building HTTP client: {}", e),
-    };
+    static BRAVE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = BRAVE_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .expect("Brave search HTTP client")
+    });
 
     let resp = match client
         .get("https://api.search.brave.com/res/v1/web/search")
@@ -322,35 +324,41 @@ fn looks_like_html(body: &str) -> bool {
 }
 
 fn extract_readable_html(html: &str) -> (String, String) {
-    let title = Regex::new("(?is)<title[^>]*>(.*?)</title>")
-        .ok()
-        .and_then(|re| re.captures(html))
+    static TITLE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static STRIP_RES: std::sync::OnceLock<[Regex; 5]> = std::sync::OnceLock::new();
+    static BLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static TAG_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+    let title_re =
+        TITLE_RE.get_or_init(|| Regex::new("(?is)<title[^>]*>(.*?)</title>").expect("title regex"));
+    let title = title_re
+        .captures(html)
         .and_then(|captures| captures.get(1).map(|m| decode_html_entities(m.as_str())))
         .map(|title| normalize_whitespace(&title))
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| "Untitled".to_string());
 
+    let strip_res = STRIP_RES.get_or_init(|| {
+        [
+            Regex::new("(?is)<script[^>]*>.*?</script>").expect("script regex"),
+            Regex::new("(?is)<style[^>]*>.*?</style>").expect("style regex"),
+            Regex::new("(?is)<noscript[^>]*>.*?</noscript>").expect("noscript regex"),
+            Regex::new("(?is)<svg[^>]*>.*?</svg>").expect("svg regex"),
+            Regex::new("(?is)<!--.*?-->").expect("comment regex"),
+        ]
+    });
     let mut cleaned = html.to_string();
-    for pattern in [
-        "(?is)<script[^>]*>.*?</script>",
-        "(?is)<style[^>]*>.*?</style>",
-        "(?is)<noscript[^>]*>.*?</noscript>",
-        "(?is)<svg[^>]*>.*?</svg>",
-        "(?is)<!--.*?-->",
-    ] {
-        if let Ok(re) = Regex::new(pattern) {
-            cleaned = re.replace_all(&cleaned, " ").to_string();
-        }
+    for re in strip_res {
+        cleaned = re.replace_all(&cleaned, " ").into_owned();
     }
 
-    if let Ok(block_re) =
+    let block_re = BLOCK_RE.get_or_init(|| {
         Regex::new("(?is)</(p|div|section|article|main|header|footer|li|h[1-6]|tr)>")
-    {
-        cleaned = block_re.replace_all(&cleaned, "\n").to_string();
-    }
-    if let Ok(tag_re) = Regex::new("(?is)<[^>]+>") {
-        cleaned = tag_re.replace_all(&cleaned, " ").to_string();
-    }
+            .expect("block regex")
+    });
+    cleaned = block_re.replace_all(&cleaned, "\n").into_owned();
+    let tag_re = TAG_RE.get_or_init(|| Regex::new("(?is)<[^>]+>").expect("tag regex"));
+    cleaned = tag_re.replace_all(&cleaned, " ").into_owned();
 
     let text = normalize_whitespace(&decode_html_entities(&cleaned));
     (title, text)

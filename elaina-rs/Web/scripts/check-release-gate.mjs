@@ -2,7 +2,7 @@
 // runtime contracts. Phase-specific (V3/V4/V5) evidence markers and
 // documentation-content checks were retired in 0.2.0; documentation links are
 // checked by scripts/check-doc-links.mjs (npm run check:docs).
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,19 +18,15 @@ const files = {
   packageJson: read("Web", "package.json"),
   packageLock: read("Web", "package-lock.json"),
   commandBus: read("Web", "src", "Service", "commandBus.ts"),
+  commandInterface: read("crates", "core", "src", "interface", "command.rs"),
   runtimeSettings: read("crates", "core", "src", "runtime", "settings", "read.rs"),
-  taskSettings: read("crates", "core", "src", "runtime", "settings", "tasks.rs"),
-  runtimeGate: read("crates", "core", "src", "runtime", "readiness_gate.rs"),
-  proactiveOs: read("crates", "core", "src", "service", "proactive_os.rs"),
-  diagnostics: read("crates", "core", "src", "ops", "diagnostics.rs"),
+  runtimeMod: read("crates", "core", "src", "runtime", "mod.rs"),
   webSearch: read("crates", "core", "src", "service", "agent", "web_search.rs"),
   worldArtifacts: read("crates", "core", "src", "service", "agent", "world_artifacts.rs"),
   agentCapabilities: read("crates", "core", "src", "service", "agent", "capabilities.rs"),
-  taskService: read("crates", "core", "src", "domain", "task.rs"),
   windowManager: read("crates", "tauri", "src", "window_manager.rs"),
   semanticEvents: read("crates", "core", "src", "interface", "semantic_events.rs"),
   scheduler: read("crates", "core", "src", "infra", "scheduler.rs"),
-  supervisor: read("crates", "core", "src", "infra", "supervisor", "mod.rs"),
   tauriLib: read("crates", "tauri", "src", "lib.rs"),
   tauriProtocol: read("crates", "tauri", "src", "commands", "protocol.rs"),
   dialogueService: read("crates", "core", "src", "service", "dialogue", "service.rs"),
@@ -45,13 +41,9 @@ const files = {
   lifeSettings: read("crates", "core", "src", "runtime", "settings", "life.rs"),
   narrativeDomain: read("crates", "core", "src", "domain", "life", "narrative.rs"),
   environmentDomain: read("crates", "core", "src", "domain", "life", "environment.rs"),
-  lumosAcceptance: read("crates", "core", "src", "ops", "lumos_acceptance.rs"),
-  lumosAcceptanceSmoke: read("crates", "core", "src", "bin", "lumos_acceptance_smoke.rs"),
-  ttsRegressionMatrix: read("Web", "scripts", "check-tts-regression-matrix.mjs"),
-  ttsProviderSmoke: read("crates", "core", "src", "bin", "tts_provider_smoke.rs"),
 };
 // The runtime settings surface is split across these modules.
-files.runtime = files.runtimeSettings + files.runtimeGate;
+files.runtime = files.runtimeSettings + files.lifeSettings + files.runtimeMod;
 
 const violations = [];
 
@@ -96,10 +88,6 @@ if (packageLock.version !== workspaceVersion || packageLock.packages?.[""]?.vers
   violations.push("Web/package-lock.json root version entries must equal the workspace version");
 }
 
-if (!/"version":\s*env!\("CARGO_PKG_VERSION"\),\s*"ready": ready,/.test(files.runtimeGate)) {
-  violations.push("readiness gate must report CARGO_PKG_VERSION as its top-level version");
-}
-
 if (!packageJson.scripts?.["check:release-gate"] || !packageJson.scripts?.build?.includes("npm run check:release-gate")) {
   violations.push("package.json must expose check:release-gate and run it in npm run build");
 }
@@ -133,57 +121,25 @@ for (const path of operationalFiles) {
   }
 }
 
-if (!packageJson.scripts?.["check:tts-regression"] || !packageJson.scripts?.["smoke:tts-provider"]) {
-  violations.push("Speech: package.json must expose check:tts-regression and smoke:tts-provider");
-}
-for (const behavior of [
-  "cancelled_speech_emits_exactly_one_terminal_event",
-  "concurrent_weight_pairs_are_serialized_per_endpoint",
-  "cancelled_cache_publication_never_exposes_final_or_temporary_file",
-  "legacy_tts_mode_is_ignored_and_not_written_back",
-]) {
-  if (!files.ttsRegressionMatrix.includes(behavior)) {
-    violations.push(`Speech: behavioral regression matrix must execute ${behavior}`);
-  }
-}
-if (!files.ttsProviderSmoke.includes(".tts_service") || !files.ttsProviderSmoke.includes("fallback_used: false")) {
-  violations.push("Speech: selected-provider smoke must dispatch through TtsService without fallback");
-}
-
 // --- Runtime, window and operations surfaces ---------------------------------
 
 for (const command of ["window_open", "window_close"]) {
-  if (!files.commandBus.includes(`"${command}"`) || !files.runtime.includes(`"${command}"`)) {
-    violations.push(`Window protocol: ${command} must be present in frontend and runtime surfaces`);
-  }
-}
-
-for (const scope of ["readiness_gate", "proactive_os", "diagnostics_bundle"]) {
-  if (!files.runtime.includes(scope)) {
-    violations.push(`Runtime settings must expose the ${scope} scope`);
+  if (!files.commandBus.includes(`"${command}"`) || !files.commandInterface.includes(`"${command}"`)) {
+    violations.push(`Window protocol: ${command} must be present in frontend and runtime command surfaces`);
   }
 }
 
 for (const mode of ["focus", "quiet", "companion", "maintenance"]) {
-  if (!files.proactiveOs.includes(mode)) {
-    violations.push(`Proactive OS must define ${mode} mode`);
+  if (!files.runtimeMod.includes(mode)) {
+    violations.push(`Proactive mode must define ${mode} mode`);
   }
 }
-if (!files.proactiveOs.includes("proactive_policy_allows_auto_execute")) {
-  violations.push("Proactive OS must expose a scheduler auto-execute policy");
-}
-
-for (const marker of ["DiagnosticsBundle", "BackupRestorePlan", "write_diagnostics_bundle"]) {
-  if (!files.diagnostics.includes(marker) && !files.runtime.includes(marker)) {
-    violations.push(`Diagnostics must include ${marker}`);
-  }
+if (!files.runtimeScheduler.includes("proactive_policy_allows_auto_execute")) {
+  violations.push("Scheduler bridge must expose a scheduler auto-execute policy");
 }
 
 if (!files.scheduler.includes("preserve_corrupt_scheduler_state")) {
   violations.push("Scheduler state corruption must preserve a corrupt copy and recover defaults");
-}
-if (!files.supervisor.includes("max_restart_attempts") || !files.supervisor.includes("restart_limited")) {
-  violations.push("Supervisor status must report restart limits");
 }
 
 for (const marker of ["SEMANTIC_EVENT_SCHEMA_VERSION", "fn schema_ref", "every_semantic_event_type_has_a_known_schema_id"]) {
@@ -218,12 +174,7 @@ for (const marker of ["clip_web_page_to_world", "search_world_artifacts"]) {
     violations.push(`World capture and retrieval tools must include ${marker}`);
   }
 }
-for (const marker of ["world_artifact_context", "WorldArtifactReference", "world_artifacts"]) {
-  if (!files.taskService.includes(marker) && !files.runtime.includes(marker)) {
-    violations.push(`Action plans must carry World artifact context marker ${marker}`);
-  }
-}
-if (!files.taskSettings.includes('"world_artifacts"') || !files.worldArtifacts.includes("elaina.world.artifact-context.v1")) {
+if (!files.runtimeSettings.includes('"world_artifacts"') || !files.worldArtifacts.includes("elaina.world.artifact-context.v1")) {
   violations.push("Runtime must expose structured World artifact context");
 }
 if (!files.windowManager.includes("browser.elaina") || !files.windowManager.includes("get_elaina_world_dir")) {
@@ -288,9 +239,6 @@ for (const marker of ["RelationshipModel", "RelationshipPhase", "RelationshipMil
 if (!files.lumosEngine.includes("relationship_snapshot") || !files.lumosEngine.includes("push_relationship_milestones")) {
   violations.push("Lumos: must expose relationship snapshots and milestone monologues");
 }
-if (!files.runtime.includes("relationship_model") || !files.runtime.includes("life_state.relationship")) {
-  violations.push("Lumos: readiness gate must include the relationship_model check");
-}
 if (!files.commandBus.includes("RelationshipBehaviorProfile") || !files.settingsLumos.includes("Relationship OS")) {
   violations.push("Lumos: frontend must surface relationship state in OS Console");
 }
@@ -345,19 +293,6 @@ if (!files.lifeSettings.includes("force_life_tick") || !files.lifeSettings.inclu
 if (!files.settingsLumos.includes("onForceLifeTick") || !files.settingsLumos.includes("onResetLifeState")) {
   violations.push("Lumos: OS Console must include ForceTick and ResetState controls");
 }
-for (const marker of [
-  "lumos-protocol-acceptance",
-  "force_tick_truthful_and_idempotent",
-  "reset_requires_confirmation",
-  "restart_persistence",
-]) {
-  if (!files.lumosAcceptance.includes(marker)) {
-    violations.push(`Lumos: protocol acceptance must include ${marker}`);
-  }
-}
-if (!files.lumosAcceptanceSmoke.includes("write_lumos_acceptance_evidence") || !packageJson.scripts?.["smoke:lumos-acceptance"]) {
-  violations.push("Lumos: protocol acceptance smoke must write isolated evidence");
-}
 if (!files.commandBus.includes('confirmation: "RESET_LIFE_STATE"') || !files.lifeSettings.includes("RESET_LIFE_STATE")) {
   violations.push("Lumos: ResetState must require the backend confirmation token");
 }
@@ -380,8 +315,12 @@ for (const path of uiSources) {
     violations.push(`UI typeface: ${relative(repoRoot, path)} loads a font from the network`);
   }
 }
-if (!read("Web", "src", "index.css").includes('@import "@fontsource-variable/noto-serif-sc";')) {
-  violations.push("UI typeface: index.css must import the bundled Noto Serif SC");
+const appSource = read("Web", "src", "App.tsx");
+if (!appSource.includes("commandBus.getFontPath()") || !appSource.includes("LXGWWenKai-Regular.ttf")) {
+  violations.push("UI typeface: App.tsx must load local open-source fonts from Data/Fonts/");
+}
+if (!existsSync(join(repoRoot, "..", "Data", "Fonts", "LXGWWenKai-Regular.ttf"))) {
+  violations.push("UI typeface: Data/Fonts/LXGWWenKai-Regular.ttf must exist for offline typography");
 }
 
 if (violations.length > 0) {

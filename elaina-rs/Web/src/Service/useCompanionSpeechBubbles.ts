@@ -11,16 +11,28 @@ export const useCompanionSpeechBubbles = () => {
   const bubbleTimerRef = useRef<number | null>(null);
   const userBubbleTimerRef = useRef<number | null>(null);
   const bubbleTextRef = useRef("");
+  const bubbleVisibleRef = useRef(false);
+  const bubbleHoveredRef = useRef(false);
+  const deferredHideDurationRef = useRef<number | null>(null);
 
   useEffect(() => {
     bubbleTextRef.current = bubbleText;
   }, [bubbleText]);
+
+  useEffect(() => {
+    bubbleVisibleRef.current = bubbleVisible;
+    if (!bubbleVisible) {
+      bubbleHoveredRef.current = false;
+      deferredHideDurationRef.current = null;
+    }
+  }, [bubbleVisible]);
 
   const clearBubbleTimer = useCallback(() => {
     if (bubbleTimerRef.current) {
       clearTimeout(bubbleTimerRef.current);
       bubbleTimerRef.current = null;
     }
+    deferredHideDurationRef.current = null;
   }, []);
 
   const clearUserBubbleTimer = useCallback(() => {
@@ -45,6 +57,26 @@ export const useCompanionSpeechBubbles = () => {
     [clearUserBubbleTimer],
   );
 
+  const armBubbleHideTimer = useCallback(
+    (delay: number) => {
+      if (bubbleTimerRef.current) {
+        clearTimeout(bubbleTimerRef.current);
+        bubbleTimerRef.current = null;
+      }
+      if (bubbleHoveredRef.current) {
+        deferredHideDurationRef.current = delay;
+        return;
+      }
+      deferredHideDurationRef.current = null;
+      bubbleTimerRef.current = window.setTimeout(() => {
+        setBubbleVisible(false);
+        bubbleTimerRef.current = null;
+        deferredHideDurationRef.current = null;
+      }, delay);
+    },
+    [],
+  );
+
   const showBubble = useCallback(
     (text: string, durationMs: number = 8000) => {
       bubbleTextRef.current = text;
@@ -52,26 +84,47 @@ export const useCompanionSpeechBubbles = () => {
       setBubbleVisible(true);
       clearBubbleTimer();
       if (durationMs > 0) {
-        bubbleTimerRef.current = window.setTimeout(() => {
-          setBubbleVisible(false);
-          bubbleTimerRef.current = null;
-        }, durationMs);
+        armBubbleHideTimer(durationMs);
       }
     },
-    [clearBubbleTimer],
+    [armBubbleHideTimer, clearBubbleTimer],
   );
 
   const scheduleBubbleHide = useCallback(
     (durationMs?: number, fallbackText?: string) => {
-      clearBubbleTimer();
       const text = bubbleTextRef.current || fallbackText || "";
       const delay = durationMs ?? bubbleDurationForText(text);
-      bubbleTimerRef.current = window.setTimeout(() => {
-        setBubbleVisible(false);
-        bubbleTimerRef.current = null;
-      }, delay);
+      armBubbleHideTimer(delay);
     },
-    [clearBubbleTimer],
+    [armBubbleHideTimer],
+  );
+
+  const ensureBubbleAutoHide = useCallback(
+    (fallbackText?: string, durationMs?: number) => {
+      if (!bubbleVisibleRef.current) return;
+      if (bubbleTimerRef.current !== null || deferredHideDurationRef.current !== null) return;
+      scheduleBubbleHide(durationMs, fallbackText);
+    },
+    [scheduleBubbleHide],
+  );
+
+  const setBubbleHovered = useCallback(
+    (hovered: boolean) => {
+      bubbleHoveredRef.current = hovered;
+      if (hovered) {
+        if (bubbleTimerRef.current !== null) {
+          clearTimeout(bubbleTimerRef.current);
+          bubbleTimerRef.current = null;
+          deferredHideDurationRef.current = deferredHideDurationRef.current ?? 3500;
+        }
+        return;
+      }
+      if (bubbleVisibleRef.current && deferredHideDurationRef.current !== null) {
+        const resumeDelay = Math.min(deferredHideDurationRef.current, 4000);
+        armBubbleHideTimer(resumeDelay);
+      }
+    },
+    [armBubbleHideTimer],
   );
 
   const hideBubble = useCallback(() => {
@@ -105,10 +158,12 @@ export const useCompanionSpeechBubbles = () => {
     clearBubbleTimer,
     clearUserBubbleTimer,
     cleanup,
+    ensureBubbleAutoHide,
     hideBubble,
     resetBubble,
     scheduleBubbleHide,
     setBubbleActionText,
+    setBubbleHovered,
     setBubbleText,
     setBubbleSubtitleText,
     setBubbleVisible,

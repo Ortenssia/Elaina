@@ -101,39 +101,14 @@ fn rotate_log_if_needed(path: &std::path::Path) {
     let _ = std::fs::rename(path, &previous);
 }
 
-#[cfg(debug_assertions)]
-mod reliability_smoke;
-
 fn main() {
-    #[cfg(debug_assertions)]
-    if std::env::args().any(|arg| arg == "--e5-memory-smoke") {
-        std::process::exit(elaina_tauri::run_e5_memory_smoke());
-    }
-    #[cfg(debug_assertions)]
-    if std::env::args().any(|arg| arg == "--render-memory-smoke") {
-        std::process::exit(elaina_tauri::run_render_memory_smoke());
-    }
-    #[cfg(all(debug_assertions, target_os = "windows"))]
-    if std::env::args().any(|arg| arg == "--companion-layout-smoke") {
-        std::process::exit(elaina_tauri::run_companion_layout_smoke());
-    }
-
     #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args().any(|arg| arg == "--shortcut-smoke") {
         std::process::exit(elaina_tauri::run_shortcut_smoke());
     }
     #[cfg(all(debug_assertions, target_os = "windows"))]
-    if std::env::args().any(|arg| arg == "--settings-window-smoke") {
-        std::process::exit(elaina_tauri::run_settings_window_smoke());
-    }
-    #[cfg(all(debug_assertions, target_os = "windows"))]
     if std::env::args_os().any(|argument| argument == "--audio-identity-smoke") {
         std::process::exit(elaina_tauri::run_audio_identity_smoke());
-    }
-
-    #[cfg(debug_assertions)]
-    if std::env::args_os().any(|argument| argument == "--reliability-smoke") {
-        std::process::exit(reliability_smoke::run());
     }
 
     let Some(_single_instance) = single_instance::acquire() else {

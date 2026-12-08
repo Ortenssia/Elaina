@@ -1,18 +1,18 @@
 use super::helpers::*;
 use chrono::Utc;
 
-use crate::domain::life::intent::{LifeIntent, LifeIntentKind, LifeIntentStatus};
-use crate::domain::task::{
-    ActionPlan, ActionPlanStatus, ActionStep, ActionStepStatus, TaskPatch, TaskStatus,
+use crate::domain::life::{
+    emotion::EmotionEventKind,
+    intent::{LifeIntent, LifeIntentKind, LifeIntentStatus},
 };
-use crate::infra::scheduler::{reset_steps_for_run, SchedulerJobStatus};
-use crate::interface::command::AppCommand;
+use crate::infra::scheduler::{ScheduleTrigger, SchedulerJob, SchedulerJobStatus};
+use crate::interface::command::{AppCommand, CommandKind};
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
-use crate::service::proactive_os::{proactive_policy_allows_auto_execute, ProactiveModeId};
+use crate::runtime::ProactiveModeId;
 use crate::{AppError, Result};
 
 impl super::AppRuntime {
-    pub fn queued_life_intent_for_wake(&self) -> Option<(String, String)> {
+    pub fn queued_life_intent_for_wake(&self) -> Option<String> {
         let now = Utc::now();
         let engine = self.lumos.read().ok()?;
         engine
@@ -22,63 +22,105 @@ impl super::AppRuntime {
             .iter()
             .filter(|intent| intent.status == LifeIntentStatus::Queued)
             .filter(|intent| intent.expires_at > now)
-            .filter_map(|intent| {
-                intent.action_plan_id.as_ref().map(|plan_id| {
-                    (
-                        intent.priority,
-                        intent.created_at,
-                        intent.id.clone(),
-                        plan_id.clone(),
-                    )
-                })
+            .max_by(|left, right| {
+                left.priority
+                    .cmp(&right.priority)
+                    .then_with(|| right.created_at.cmp(&left.created_at))
             })
-            .max_by(|left, right| left.0.cmp(&right.0).then_with(|| right.1.cmp(&left.1)))
-            .map(|(_, _, intent_id, plan_id)| (intent_id, plan_id))
+            .map(|intent| intent.id.clone())
     }
 
     pub async fn resume_queued_life_intent_after_wake(&self) -> Result<Option<String>> {
-        let Some((intent_id, plan_id)) = self.queued_life_intent_for_wake() else {
+        let Some(intent_id) = self.queued_life_intent_for_wake() else {
             return Ok(None);
         };
-        let command = AppCommand::new(
+        let intent = {
+            let engine = self
+                .lumos
+                .read()
+                .map_err(|_| AppError::Other("Failed to read Lumos engine state".into()))?;
+            engine
+                .state
+                .intents
+                .active
+                .iter()
+                .find(|item| item.id == intent_id)
+                .cloned()
+        };
+        let Some(intent) = intent else {
+            return Ok(None);
+        };
+
+        let wake_command = AppCommand::new(
             new_protocol_id("cmd_wake"),
             "runtime.low_memory_wake",
             "runtime.elaina",
-            crate::interface::CommandKind::SettingsWrite,
-        )
-        .with_payload(serde_json::json!({
-            "action": "resume_queued_life_intent",
-            "life_intent_id": intent_id.clone(),
-            "action_plan_id": plan_id.clone(),
-            "async_step_timeout_ms": 120_000,
-        }));
-        self.execute_action_plan(&command, &plan_id).await?;
-        Ok(Some(intent_id))
+            CommandKind::SettingsWrite,
+        );
+        let outcome = self.execute_life_intent(&wake_command, &intent).await;
+        match outcome {
+            Ok(()) => {
+                self.record_life_emotion_event(EmotionEventKind::TaskCompleted);
+                self.record_life_intent_outcome(&intent_id, LifeIntentStatus::Executed);
+                Ok(Some(intent_id))
+            }
+            Err(error) => {
+                self.record_life_emotion_event(EmotionEventKind::TaskFailed);
+                self.record_life_intent_outcome(&intent_id, LifeIntentStatus::Failed);
+                Err(error)
+            }
+        }
     }
 
-    pub(super) fn emit_task_event(
-        &self,
-        command: &AppCommand,
-        task: &crate::domain::task::TaskRecord,
-        status: OperationStatus,
-    ) {
-        let mut event = ObjectEvent::new(
-            new_protocol_id("evt"),
-            "runtime.task",
-            EventKind::StateChanged,
-        )
-        .with_target("ui.frontend")
-        .with_status(status)
-        .with_payload(serde_json::json!({
-            "task": task,
-            "task_id": task.id,
-            "task_status": task.status.clone(),
-        }));
-        if let Some(correlation_id) = &command.correlation_id {
-            event = event.with_correlation(correlation_id.clone());
+    async fn execute_life_intent(&self, command: &AppCommand, intent: &LifeIntent) -> Result<()> {
+        let current_config = self.current_runtime_config();
+        let task_context = serde_json::json!({
+            "life_intent_id": intent.id,
+            "life_intent_kind": intent.kind,
+            "source_state": intent.source_state,
+            "suggested_action": intent.suggested_action,
+        });
+
+        if intent.suggested_action.requires_user_attention {
+            let research_policy = if intent.kind.is_eligible_for_proactive_research() {
+                crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::for_proactive_research(
+                    &current_config.companion.proactive_topic_research,
+                )
+            } else {
+                None
+            };
+            let tool_policy = research_policy.unwrap_or_else(
+                crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools,
+            );
+            let dialogue_command = AppCommand::new(
+                new_protocol_id("cmd"),
+                "runtime.life_intent",
+                "engine.dialogue",
+                CommandKind::DialogueSendText,
+            )
+            .with_payload(serde_json::json!({
+                "text": intent.suggested_action.dialogue_seed,
+                "task": task_context,
+                "turn_context": {
+                    "origin": "life_intent",
+                    "proactive_kind": intent.kind.as_str(),
+                    "tool_policy": tool_policy,
+                },
+            }));
+            let result = Box::pin(self.dispatch(dialogue_command)).await?;
+            if !result.ok {
+                let message = result
+                    .error
+                    .map(|error| error.message)
+                    .unwrap_or_else(|| "Life intent dialogue failed".into());
+                return Err(AppError::Other(message));
+            }
         }
-        event = event.with_causation(command.id.clone());
-        self.event_bus.emit_object(event);
+
+        let summary = format!("Life intent '{}' resolved directly", intent.kind.as_str());
+        self.repo.add_episodic_milestone("life_intent", &summary)?;
+        self.emit_memory_audit_event(command, "life_intent", &summary);
+        Ok(())
     }
 
     pub(super) async fn enqueue_scheduler_job(
@@ -97,58 +139,54 @@ impl super::AppRuntime {
             )));
         }
 
-        let task_id = new_protocol_id("task_sched");
-        let plan_id = new_protocol_id("plan_sched");
-        let adapted_steps = self.scheduler_steps_for_run(&job, command);
-        let scheduler_context = if job.id == "idle_proactive_greeting" {
-            self.idle_greeting_context(command)
-                .unwrap_or_else(|| job.memory_context.clone())
-        } else {
-            job.memory_context.clone()
-        };
-        let task = self.tasks.create(
-            task_id.clone(),
-            job.title.clone(),
-            "runtime.scheduler".into(),
-            job.priority,
-            Some(format!("{:?}", job.trigger).to_lowercase()),
-            job.required_capabilities.clone(),
-            serde_json::json!({
-                "scheduler_job_id": job.id.clone(),
-                "scheduler_trigger": job.trigger.clone(),
-                "scheduler_context": scheduler_context,
-            }),
-        );
-        self.persist_task(&task)?;
-        self.emit_task_event(command, &task, OperationStatus::Accepted);
-
-        let plan =
-            self.action_plans
-                .create_for_task(plan_id.clone(), &task, Some(adapted_steps), None);
-        self.persist_action_plan(&plan)?;
-        self.emit_action_plan_event(command, &plan, OperationStatus::Accepted);
-
         let updated_job = self
             .scheduler
-            .mark_run(job_id, &task_id, &plan_id)
+            .mark_run(job_id)
             .ok_or_else(|| AppError::NotFound(format!("Scheduler job '{job_id}' not found")))?;
         self.persist_scheduler_state()?;
         self.emit_scheduler_event(command, &updated_job, OperationStatus::Accepted);
 
         if execute {
-            let executed_plan = self.execute_action_plan(command, &plan_id).await?;
+            match job.id.as_str() {
+                "idle_proactive_greeting" => {
+                    let payload = self.idle_greeting_dialogue_payload(command);
+                    let dialogue_command = AppCommand::new(
+                        new_protocol_id("cmd"),
+                        "runtime.scheduler",
+                        "engine.dialogue",
+                        CommandKind::DialogueSendText,
+                    )
+                    .with_payload(payload);
+                    let result = Box::pin(self.dispatch(dialogue_command)).await?;
+                    if !result.ok {
+                        let message = result
+                            .error
+                            .map(|error| error.message)
+                            .unwrap_or_else(|| "Idle proactive greeting failed".into());
+                        return Err(AppError::Other(message));
+                    }
+                }
+                "startup_self_check" => {
+                    let summary = "Scheduler ran startup self-check";
+                    self.repo.add_episodic_milestone("scheduler", summary)?;
+                    self.emit_memory_audit_event(command, "scheduler", summary);
+                }
+                "daily_memory_consolidation" => {
+                    let summary = "Scheduler ran daily memory consolidation checkpoint";
+                    self.repo.add_episodic_milestone("scheduler", summary)?;
+                    self.emit_memory_audit_event(command, "scheduler", summary);
+                }
+                _ => {}
+            }
+            self.emit_scheduler_event(command, &updated_job, OperationStatus::Finished);
             return Ok(serde_json::json!({
                 "job": updated_job,
-                "task": task,
-                "plan": executed_plan,
                 "executed": true,
             }));
         }
 
         Ok(serde_json::json!({
             "job": updated_job,
-            "task": task,
-            "plan": plan,
             "executed": false,
         }))
     }
@@ -178,13 +216,12 @@ impl super::AppRuntime {
 
         for job in due_jobs {
             let job_id = job.id.clone();
-            if job_id == "idle_proactive_greeting" {
-                if !idle_decision_allows_enqueue(&command.payload) {
-                    self.scheduler.mark_skipped(&job_id);
-                    self.persist_scheduler_state()?;
-                    tracing::info!(idle_minutes, "Idle dialogue decision: remain silent");
-                    continue;
-                }
+            if job_id == "idle_proactive_greeting" && !idle_decision_allows_enqueue(&command.payload)
+            {
+                self.scheduler.mark_skipped(&job_id);
+                self.persist_scheduler_state()?;
+                tracing::info!(idle_minutes, "Idle dialogue decision: remain silent");
+                continue;
             }
             let environment_allows = environment_policy
                 .as_ref()
@@ -232,9 +269,7 @@ impl super::AppRuntime {
                     .intents
                     .active
                     .iter()
-                    .filter(|intent| {
-                        intent.status == crate::domain::life::intent::LifeIntentStatus::Pending
-                    })
+                    .filter(|intent| intent.status == LifeIntentStatus::Pending)
                     .map(|intent| intent.id.clone())
                     .collect::<std::collections::HashSet<_>>()
             })
@@ -283,234 +318,14 @@ impl super::AppRuntime {
                 continue;
             }
 
-            let task_id = new_protocol_id("task_life_intent");
-            let plan_id = new_protocol_id("plan_life_intent");
-            let task = self.tasks.create(
-                task_id.clone(),
-                intent.suggested_action.title.clone(),
-                "runtime.life_intent".into(),
-                intent.priority,
-                Some("life_intent".into()),
-                Vec::new(),
-                serde_json::json!({
-                    "life_intent": intent.clone(),
-                    "ttl_seconds": intent.ttl_seconds,
-                    "expires_at": intent.expires_at,
-                }),
-            );
-            if let Err(error) = self.persist_task(&task) {
-                self.tasks.remove(&task_id);
-                tracing::warn!("Failed to persist life intent task: {error}");
-                continue;
-            }
-
-            let current_config =
-                crate::infra::loader::config::load_runtime_config(
-                    &crate::infra::loader::paths::get_config_dir(),
-                )
-                .unwrap_or_else(|error| {
-                    tracing::warn!(
-                        "Failed to reload proactive topic research config; using startup snapshot: {error}"
-                    );
-                    self.current_runtime_config()
-                });
-            let plan = self.action_plans.create_for_task(
-                plan_id.clone(),
-                &task,
-                Some(life_intent_action_steps(
-                    &intent,
-                    &current_config.companion.proactive_topic_research,
-                )),
-                None,
-            );
-            if let Err(error) = self.persist_action_plan(&plan) {
-                self.action_plans.remove(&plan_id);
-                if let Some(failed_task) = self.tasks.update(
-                    &task_id,
-                    TaskPatch {
-                        status: Some(TaskStatus::Failed),
-                        last_error: Some(Some(format!(
-                            "failed to persist LifeIntent action plan: {error}"
-                        ))),
-                        ..TaskPatch::default()
-                    },
-                ) {
-                    let _ = self.persist_task(&failed_task);
-                }
-                if let Ok(mut engine) = self.lumos.write() {
-                    if engine.state.intents.mark_reconciliation_failed(
-                        &intent.id,
-                        Utc::now(),
-                        "enqueue_plan_persistence_failed",
-                    ) {
-                        let _ = engine.persist_state();
-                    }
-                }
-                tracing::warn!("Failed to persist life intent action plan: {error}");
-                continue;
-            }
-
             if let Ok(mut engine) = self.lumos.write() {
-                let queued = engine.mark_life_intent_queued(
-                    &intent.id,
-                    task_id.clone(),
-                    plan_id.clone(),
-                    format!("queued_by_{}", mode.as_wire()),
-                );
-                if !matches!(queued, Ok(true)) {
-                    drop(engine);
-                    self.cancel_unstarted_life_intent_work(
-                        &task_id,
-                        &plan_id,
-                        "failed to persist queued LifeIntent link",
-                    );
-                    if let Ok(mut engine) = self.lumos.write() {
-                        if engine.state.intents.mark_reconciliation_failed(
-                            &intent.id,
-                            Utc::now(),
-                            "enqueue_link_persistence_failed",
-                        ) {
-                            let _ = engine.persist_state();
-                        }
-                    }
+                let queued = engine
+                    .mark_life_intent_queued(&intent.id, format!("queued_by_{}", mode.as_wire()));
+                if let Err(error) = queued {
+                    tracing::warn!("Failed to persist queued LifeIntent '{}': {error}", intent.id);
                 }
             }
         }
-    }
-
-    pub(super) fn reconcile_expired_life_intents(&self, intents: &[LifeIntent]) -> Result<()> {
-        for intent in intents {
-            let Some(task_id) = intent.scheduler_task_id.as_deref() else {
-                continue;
-            };
-            let plan_id = intent.action_plan_id.as_deref();
-            if let Some(task) = self.tasks.get(task_id) {
-                match task.status {
-                    TaskStatus::Pending => {
-                        if let Some(cancelled) = self.tasks.update(
-                            task_id,
-                            TaskPatch {
-                                status: Some(TaskStatus::Cancelled),
-                                last_error: Some(Some(
-                                    "LifeIntent TTL expired before start".into(),
-                                )),
-                                ..TaskPatch::default()
-                            },
-                        ) {
-                            self.persist_task(&cancelled)?;
-                        }
-                    }
-                    TaskStatus::Running => {
-                        let mut context = task.memory_context.clone();
-                        context["life_intent_expired_while_running"] =
-                            serde_json::Value::Bool(true);
-                        context["life_intent_expired_at"] =
-                            serde_json::Value::String(Utc::now().to_rfc3339());
-                        if let Some(updated) = self.tasks.update(
-                            task_id,
-                            TaskPatch {
-                                memory_context: Some(context),
-                                ..TaskPatch::default()
-                            },
-                        ) {
-                            self.persist_task(&updated)?;
-                        }
-                    }
-                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled => {}
-                }
-            }
-            if let Some(plan_id) = plan_id {
-                if let Some(plan) = self.action_plans.get(plan_id) {
-                    if plan.status == ActionPlanStatus::Planned {
-                        if let Some(cancelled) = self.action_plans.cancel_if_unstarted(plan_id) {
-                            self.persist_action_plan(&cancelled)?;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn reconcile_queued_life_intents_on_startup(&self) {
-        let queued = self
-            .lumos
-            .read()
-            .ok()
-            .map(|engine| {
-                engine
-                    .state
-                    .intents
-                    .active
-                    .iter()
-                    .filter(|intent| {
-                        intent.status == crate::domain::life::intent::LifeIntentStatus::Queued
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for intent in queued {
-            let task = intent
-                .scheduler_task_id
-                .as_deref()
-                .and_then(|id| self.tasks.get(id));
-            let plan = intent
-                .action_plan_id
-                .as_deref()
-                .and_then(|id| self.action_plans.get(id));
-            let terminal_status = task.as_ref().and_then(|task| match task.status {
-                TaskStatus::Completed => {
-                    Some(crate::domain::life::intent::LifeIntentStatus::Executed)
-                }
-                TaskStatus::Failed => Some(crate::domain::life::intent::LifeIntentStatus::Failed),
-                TaskStatus::Cancelled => {
-                    Some(crate::domain::life::intent::LifeIntentStatus::Suppressed)
-                }
-                TaskStatus::Pending | TaskStatus::Running => None,
-            });
-            if let (Some(task_id), Some(status)) =
-                (intent.scheduler_task_id.as_deref(), terminal_status)
-            {
-                self.record_life_intent_task_outcome(task_id, status);
-                continue;
-            }
-            if task.is_none() || plan.is_none() {
-                if let Ok(mut engine) = self.lumos.write() {
-                    if engine.state.intents.mark_reconciliation_failed(
-                        &intent.id,
-                        Utc::now(),
-                        "missing_linked_runtime_work",
-                    ) {
-                        let _ = engine.persist_state();
-                    }
-                }
-            }
-        }
-    }
-
-    fn cancel_unstarted_life_intent_work(&self, task_id: &str, plan_id: &str, reason: &str) {
-        if let Some(cancelled) = self.action_plans.cancel_if_unstarted(plan_id) {
-            let _ = self.persist_action_plan(&cancelled);
-        }
-        if let Some(cancelled) = self.tasks.update(
-            task_id,
-            TaskPatch {
-                status: Some(TaskStatus::Cancelled),
-                last_error: Some(Some(reason.to_string())),
-                ..TaskPatch::default()
-            },
-        ) {
-            let _ = self.persist_task(&cancelled);
-        }
-    }
-
-    pub(super) fn persist_task(&self, task: &crate::domain::task::TaskRecord) -> Result<()> {
-        self.repo.upsert_task_record(task)
-    }
-
-    pub(super) fn persist_action_plan(&self, plan: &ActionPlan) -> Result<()> {
-        self.repo.upsert_action_plan(plan)
     }
 
     pub(super) fn persist_scheduler_state(&self) -> Result<()> {
@@ -524,18 +339,63 @@ impl super::AppRuntime {
             .unwrap_or_default()
     }
 
-    fn scheduler_steps_for_run(
+    pub(super) fn emit_memory_audit_event(
         &self,
-        job: &crate::infra::scheduler::SchedulerJob,
         command: &AppCommand,
-    ) -> Vec<ActionStep> {
-        let mut steps = reset_steps_for_run(&job.steps);
-        if job.id != "idle_proactive_greeting" {
-            return steps;
+        event_type: &str,
+        summary: &str,
+    ) {
+        let mut event = ObjectEvent::new(
+            new_protocol_id("evt"),
+            "service.memory",
+            EventKind::StateChanged,
+        )
+        .with_target("ui.frontend")
+        .with_status(OperationStatus::Finished)
+        .with_payload(serde_json::json!({
+            "event": "memory_audit_recorded",
+            "event_type": event_type,
+            "summary": summary,
+        }));
+        if let Some(correlation_id) = &command.correlation_id {
+            event = event.with_correlation(correlation_id.clone());
         }
+        event = event.with_causation(command.id.clone());
+        self.event_bus.emit_object(event);
+    }
 
+    pub(super) fn emit_scheduler_event(
+        &self,
+        command: &AppCommand,
+        job: &crate::infra::scheduler::SchedulerJob,
+        status: OperationStatus,
+    ) {
+        let mut event = ObjectEvent::new(
+            new_protocol_id("evt"),
+            "runtime.scheduler",
+            EventKind::StateChanged,
+        )
+        .with_target("ui.frontend")
+        .with_status(status)
+        .with_payload(serde_json::json!({
+            "event": "scheduler_job_updated",
+            "job": job,
+            "job_id": job.id.clone(),
+            "job_status": job.status.clone(),
+        }));
+        if let Some(correlation_id) = &command.correlation_id {
+            event = event.with_correlation(correlation_id.clone());
+        }
+        event = event.with_causation(command.id.clone());
+        self.event_bus.emit_object(event);
+    }
+
+    pub(super) fn idle_greeting_dialogue_payload(&self, command: &AppCommand) -> serde_json::Value {
         let Some(context) = self.idle_greeting_context(command) else {
-            return steps;
+            return serde_json::json!({
+                "text": "系统检测到一段空闲时间。请以当前角色身份发起一句轻量、不过度打扰的问候。",
+                "origin": "proactive",
+            });
         };
         let decision = command
             .payload
@@ -551,22 +411,18 @@ impl super::AppRuntime {
             context["absence_guidance"].as_str().unwrap_or("no absence guidance"),
             context["season_hint"].as_str().unwrap_or("no season hint"),
         );
-        for step in &mut steps {
-            if step.id == "proactive_greeting" {
-                step.payload["text"] = serde_json::Value::String(text.clone());
-                step.payload["origin"] = serde_json::Value::String("proactive".into());
-                step.payload["time_context"] = context.clone();
-                let config = self.current_runtime_config();
-                let tool_policy =
-                    idle_turn_policy(action, &config.companion.proactive_topic_research);
-                step.payload["turn_context"] = serde_json::json!({
-                    "origin": "idle_reflection",
-                    "proactive_kind": if action == "new_topic" { "explore_interest" } else { "check_on_user" },
-                    "tool_policy": tool_policy,
-                });
-            }
-        }
-        steps
+        let config = self.current_runtime_config();
+        let tool_policy = idle_turn_policy(action, &config.companion.proactive_topic_research);
+        serde_json::json!({
+            "text": text,
+            "origin": "proactive",
+            "time_context": context,
+            "turn_context": {
+                "origin": "idle_reflection",
+                "proactive_kind": if action == "new_topic" { "explore_interest" } else { "check_on_user" },
+                "tool_policy": tool_policy,
+            },
+        })
     }
 
     fn idle_greeting_context(&self, command: &AppCommand) -> Option<serde_json::Value> {
@@ -626,6 +482,21 @@ fn idle_turn_policy(
     }
 }
 
+fn proactive_policy_allows_auto_execute(mode: ProactiveModeId, job: &SchedulerJob) -> bool {
+    if job.status != SchedulerJobStatus::Enabled || !job.auto_execute {
+        return false;
+    }
+    match mode {
+        ProactiveModeId::Focus | ProactiveModeId::Quiet => false,
+        ProactiveModeId::Companion => !matches!(job.trigger, ScheduleTrigger::Manual),
+        ProactiveModeId::Maintenance => {
+            job.id.contains("self_check")
+                || job.id.contains("maintenance")
+                || job.id.contains("memory_consolidation")
+        }
+    }
+}
+
 fn life_intent_allowed_by_mode(mode: ProactiveModeId, intent: &LifeIntent) -> bool {
     match mode {
         ProactiveModeId::Focus | ProactiveModeId::Quiet => intent.priority >= 90,
@@ -641,87 +512,6 @@ fn life_intent_allowed_by_environment(
     !(policy.suppress_low_priority_interruptions
         && intent.priority < 90
         && intent.suggested_action.requires_user_attention)
-}
-
-fn life_intent_action_steps(
-    intent: &LifeIntent,
-    research_config: &crate::infra::loader::config::ProactiveTopicResearchConfig,
-) -> Vec<ActionStep> {
-    let task_context = serde_json::json!({
-        "life_intent_id": intent.id,
-        "life_intent_kind": intent.kind,
-        "source_state": intent.source_state,
-        "suggested_action": intent.suggested_action,
-    });
-    let mut steps = Vec::new();
-
-    if intent.suggested_action.requires_user_attention {
-        // Build the typed proactive-research tool policy for eligible
-        // topic-opening intents. greet/check_on_user/rest never carry a
-        // research policy, so they receive no proactive web tools
-        // regardless of the global setting.
-        let research_policy = if intent.kind.is_eligible_for_proactive_research() {
-            crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::for_proactive_research(
-                research_config,
-            )
-        } else {
-            None
-        };
-        let mut dialogue_payload = serde_json::json!({
-            "text": intent.suggested_action.dialogue_seed,
-            "task": task_context,
-            // Typed turn context so the dialogue service can narrow tools
-            // and route the follow-up. origin=life_intent marks this as a
-            // proactive topic turn; proactive_kind identifies the intent.
-            "turn_context": {
-                "origin": "life_intent",
-                "proactive_kind": intent.kind.as_str(),
-            },
-        });
-        if let Some(policy) = research_policy.as_ref() {
-            dialogue_payload["turn_context"]["tool_policy"] =
-                serde_json::to_value(policy).unwrap_or(serde_json::Value::Null);
-        } else {
-            // Eligibility aside, attach an explicit no-tools policy so an
-            // ineligible proactive turn never inherits the direct-dialogue
-            // tool set. This keeps greetings/check-ins/rest tool-free.
-            dialogue_payload["turn_context"]["tool_policy"] = serde_json::to_value(
-                crate::service::dialogue::turn_policy::DialogueTurnToolPolicy::no_tools(),
-            )
-            .unwrap_or(serde_json::Value::Null);
-        }
-        steps.push(ActionStep {
-            id: "life_intent_dialogue".into(),
-            modality: "dialogue".into(),
-            target: "engine.dialogue".into(),
-            command_kind: "dialogue_send_text".into(),
-            payload: dialogue_payload,
-            status: ActionStepStatus::Pending,
-            result: None,
-            error: None,
-        });
-    }
-
-    steps.push(ActionStep {
-        id: "life_intent_memory_writeback".into(),
-        modality: "memory".into(),
-        target: "runtime.elaina".into(),
-        command_kind: "settings_write".into(),
-        payload: serde_json::json!({
-            "action": "record_memory_audit",
-            "event_type": "life_intent",
-            "summary": format!(
-                "Life intent '{}' resolved through action queue",
-                intent.kind.as_str()
-            ),
-            "task": task_context,
-        }),
-        status: ActionStepStatus::Pending,
-        result: None,
-        error: None,
-    });
-
-    steps
 }
 
 #[cfg(test)]

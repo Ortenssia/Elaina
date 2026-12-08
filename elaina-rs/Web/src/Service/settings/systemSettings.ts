@@ -2,14 +2,9 @@ import { useRef, useState } from "react";
 import { createSettingsReadRegistry, requireSettingsSlices } from "./refreshSettingsSlices";
 import {
   commandBus,
-  type ActionPlan,
-  type DiagnosticsBundle,
   type ProactiveModeId,
-  type ProactiveOsSnapshot,
-  type ReadinessGate,
   type SchedulerJob,
   type SchedulerState,
-  type TaskRecord,
 } from "../commandBus";
 import type { NoticeFn } from "./settingsControllerTypes";
 
@@ -21,43 +16,25 @@ export function useSystemSettings({
   showSystemNotice,
 }: UseSystemSettingsParams) {
   const settingsReads = useRef(createSettingsReadRegistry()).current;
-  const [readinessGate, setReadinessGate] = useState<ReadinessGate | null>(null);
-  const [tasks, setTasks] = useState<TaskRecord[]>([]);
-  const [actionPlans, setActionPlans] = useState<ActionPlan[]>([]);
   const [schedulerJobs, setSchedulerJobs] = useState<SchedulerJob[]>([]);
   const [schedulerState, setSchedulerState] = useState<SchedulerState | null>(null);
-  const [proactiveOs, setProactiveOs] = useState<ProactiveOsSnapshot | null>(null);
-  const [diagnosticsBundle, setDiagnosticsBundle] = useState<DiagnosticsBundle | null>(null);
+  const [proactiveMode, setProactiveModeState] = useState<ProactiveModeId>("companion");
 
   const refreshSystem = async () => requireSettingsSlices([
-    { name: "就绪状态", refresh: () => settingsReads.read("就绪状态", () => commandBus.getReadinessGate(), setReadinessGate) },
-    { name: "任务", refresh: () => settingsReads.read("任务", () => commandBus.listTasks(), setTasks) },
-    { name: "行动计划", refresh: () => settingsReads.read("行动计划", () => commandBus.listActionPlans(), setActionPlans) },
     { name: "调度", refresh: () => settingsReads.read("调度", commandBus.getSchedulerState, (scheduler) => {
       setSchedulerState(scheduler);
       setSchedulerJobs(scheduler.jobs);
     }) },
-    { name: "主动状态", refresh: () => settingsReads.read("主动状态", () => commandBus.getProactiveOs(), setProactiveOs) },
-    { name: "诊断", refresh: () => settingsReads.read("诊断", () => commandBus.getDiagnosticsBundle(), setDiagnosticsBundle) },
+    { name: "主动模式", refresh: () => settingsReads.read("主动模式", () => commandBus.getProactiveMode(), (res) => setProactiveModeState(res.mode)) },
   ]);
 
   const setProactiveMode = async (mode: ProactiveModeId) => {
     try {
-      const snapshot = await commandBus.setProactiveMode(mode);
-      settingsReads.publish("主动状态", snapshot, setProactiveOs);
-      showSystemNotice(`主动模式已切换为 ${mode}。`, 2500);
+      const res = await commandBus.setProactiveMode(mode);
+      setProactiveModeState(res.mode);
+      showSystemNotice(`主动模式已切换为 ${res.mode}。`, 2500);
     } catch (err) {
       showSystemNotice(`主动模式切换失败: ${err}`, 5000);
-    }
-  };
-
-  const writeDiagnosticsBundle = async () => {
-    try {
-      const result = await commandBus.writeDiagnosticsBundle();
-      settingsReads.publish("诊断", result.bundle, setDiagnosticsBundle);
-      showSystemNotice(`诊断包已写入: ${result.path}`, 6000);
-    } catch (err) {
-      showSystemNotice(`诊断包导出失败: ${err}`, 6000);
     }
   };
 
@@ -102,16 +79,11 @@ export function useSystemSettings({
   };
 
   return {
-    readinessGate,
-    tasks,
-    actionPlans,
     schedulerJobs,
     schedulerState,
-    proactiveOs,
-    diagnosticsBundle,
+    proactiveMode,
     refreshSystem,
     setProactiveMode,
-    writeDiagnosticsBundle,
     runSchedulerJob,
     enableSchedulerJob,
     disableSchedulerJob,

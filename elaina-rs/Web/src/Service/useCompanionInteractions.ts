@@ -258,8 +258,8 @@ export const useCompanionInteractions = ({
       if (mediaBusy || settingsOpen) return;
       const generation = captureProactiveDialogueGeneration();
       try {
-        const proactiveOs = await commandBus.getProactiveOs();
-        if (proactiveOs.current_mode !== "companion") return;
+        const proactive = await commandBus.getProactiveMode();
+        if (proactive.mode !== "companion") return;
       } catch (err) {
         console.warn("Timed roast skipped because proactive mode could not be read:", err);
         return;

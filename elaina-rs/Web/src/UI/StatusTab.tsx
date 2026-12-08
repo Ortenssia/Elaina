@@ -22,7 +22,7 @@ export default function StatusTab(props: StatusTabProps) {
   } = props;
 
   return (
-    <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] rounded-2xl p-4 backdrop-blur-xl">
+    <div className="flex flex-col gap-3.5 text-xs text-[#F5F0E8] bg-[#26202F]/85 border border-[#C4A265]/22 rounded-xl p-4">
       <div className="flex justify-between items-center bg-[var(--elaina-bg-surface)]/40 border border-[var(--elaina-border-glass)] px-3.5 py-2.5 rounded-xl">
         <span className="text-[var(--elaina-text-muted)] font-medium">关系档位:</span>
         <span className="font-bold text-[var(--elaina-gold)] drop-shadow-[0_0_6px_var(--elaina-gold-glow)]">
@@ -54,13 +54,13 @@ export default function StatusTab(props: StatusTabProps) {
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="flex flex-col items-end">
-                    <span className={`text-[10px] font-bold tracking-wider ${service.online ? "text-emerald-400 drop-shadow-[0_0_4px_rgba(52,211,153,0.3)]" : "text-rose-400/90"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
+                    <span className={`text-[10px] font-semibold tracking-wider ${service.online ? "text-[#B8DEC9]" : "text-[#EAB6BE]"}`}>{service.online ? "● 运行中" : "○ 未监听"}</span>
                     {service.model_status && service.model_status !== "unloaded" && (
                       <span className={`text-[9px] ${
-                        service.model_status === "ready" ? "text-emerald-400/70" :
-                        service.model_status === "failed" ? "text-rose-400/70" :
-                        service.model_status === "loading" ? "text-amber-400/70" :
-                        "text-[var(--elaina-text-muted)]/60"
+                        service.model_status === "ready" ? "text-[#B8DEC9]/80" :
+                        service.model_status === "failed" ? "text-[#EAB6BE]/80" :
+                        service.model_status === "loading" ? "text-[#F0D8A6]/80" :
+                        "text-[#9E94AA]"
                       }`}>
                         {service.model_status === "ready" ? "模型就绪" :
                          service.model_status === "failed" ? "模型失败" :
@@ -104,8 +104,8 @@ export default function StatusTab(props: StatusTabProps) {
               onClick={() => onForceMood(m)}
               className={`px-3 py-1 rounded-lg text-[10px] transition-all ${
                 currentMood === m
-                  ? "bg-gradient-to-r from-[var(--elaina-primary)] to-[var(--elaina-primary-light)] border border-[var(--elaina-primary-light)]/20 text-white font-bold shadow-[0_0_8px_rgba(124,92,191,0.4)]"
-                  : "bg-[var(--elaina-bg-deep)]/60 hover:bg-[var(--elaina-primary)]/20 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] font-semibold"
+                  ? "bg-[linear-gradient(145deg,#464B89_0%,#322F61_100%)] border border-[#DFC086]/46 text-[#FAF5EB] font-semibold"
+                  : "bg-[#18141F] hover:bg-[#C4A265]/14 border border-[#C4A265]/24 text-[#DDD5E4] font-medium"
               }`}
             >
               {m}

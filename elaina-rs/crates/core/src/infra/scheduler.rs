@@ -4,7 +4,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::RwLock;
 
-use crate::domain::task::{ActionStep, ActionStepStatus};
 use crate::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,11 +41,10 @@ pub struct SchedulerJob {
     pub idle_after_minutes: Option<i64>,
     #[serde(default)]
     pub auto_execute: bool,
+    #[serde(default)]
     pub required_capabilities: Vec<String>,
+    #[serde(default)]
     pub memory_context: serde_json::Value,
-    pub steps: Vec<ActionStep>,
-    pub last_task_id: Option<String>,
-    pub last_plan_id: Option<String>,
     pub last_run_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -101,7 +99,7 @@ impl SchedulerStore {
             std::fs::create_dir_all(parent)?;
         }
         let state = SchedulerStateFile {
-            version: "scheduler-state-v1".into(),
+            version: "scheduler-state-v2".into(),
             jobs: self.list(),
         };
         let bytes = serde_json::to_vec_pretty(&state)?;
@@ -140,12 +138,10 @@ impl SchedulerStore {
         Some(job.clone())
     }
 
-    pub fn mark_run(&self, id: &str, task_id: &str, plan_id: &str) -> Option<SchedulerJob> {
+    pub fn mark_run(&self, id: &str) -> Option<SchedulerJob> {
         let mut jobs = self.jobs.write().unwrap();
         let job = jobs.iter_mut().find(|job| job.id == id)?;
         let now = Utc::now();
-        job.last_task_id = Some(task_id.to_string());
-        job.last_plan_id = Some(plan_id.to_string());
         job.last_run_at = Some(now);
         job.updated_at = now;
         if job.trigger == ScheduleTrigger::Startup {
@@ -154,7 +150,7 @@ impl SchedulerStore {
         Some(job.clone())
     }
 
-    /// Record a considered idle opportunity without creating a fake task.
+    /// Record a considered idle opportunity without triggering speech.
     pub fn mark_skipped(&self, id: &str) -> Option<SchedulerJob> {
         let mut jobs = self.jobs.write().ok()?;
         let job = jobs.iter_mut().find(|job| job.id == id)?;
@@ -193,25 +189,12 @@ impl Default for SchedulerStore {
     }
 }
 
-pub fn reset_steps_for_run(steps: &[ActionStep]) -> Vec<ActionStep> {
-    steps
-        .iter()
-        .cloned()
-        .map(|mut step| {
-            step.status = ActionStepStatus::Pending;
-            step.result = None;
-            step.error = None;
-            step
-        })
-        .collect()
-}
-
 fn default_scheduler_jobs() -> Vec<SchedulerJob> {
     let now = Utc::now();
     vec![
         SchedulerJob {
             id: "startup_self_check".into(),
-            title: "启动自检：检查服务、记忆和权限账本".into(),
+            title: "启动自检：检查服务与记忆状态".into(),
             trigger: ScheduleTrigger::Startup,
             status: SchedulerJobStatus::Enabled,
             priority: 95,
@@ -223,42 +206,13 @@ fn default_scheduler_jobs() -> Vec<SchedulerJob> {
                 "purpose": "boot_readiness",
                 "os_layer": "runtime.scheduler"
             }),
-            steps: vec![
-                scheduler_step(
-                    "readiness_gate",
-                    "kernel",
-                    "runtime.elaina",
-                    "settings_read",
-                    serde_json::json!({ "scope": "readiness_gate" }),
-                ),
-                scheduler_step(
-                    "speech_service_status",
-                    "service",
-                    "service.tts",
-                    "speech_service_status",
-                    serde_json::json!({}),
-                ),
-                scheduler_step(
-                    "self_check_audit",
-                    "memory",
-                    "runtime.elaina",
-                    "settings_write",
-                    serde_json::json!({
-                        "action": "record_memory_audit",
-                        "event_type": "scheduler",
-                        "summary": "Scheduler queued startup self-check"
-                    }),
-                ),
-            ],
-            last_task_id: None,
-            last_plan_id: None,
             last_run_at: None,
             created_at: now,
             updated_at: now,
         },
         SchedulerJob {
             id: "daily_memory_consolidation".into(),
-            title: "每日记忆整理：汇总可写记忆层和行动回写".into(),
+            title: "每日记忆整理：记录记忆检查点".into(),
             trigger: ScheduleTrigger::Interval,
             status: SchedulerJobStatus::Enabled,
             priority: 70,
@@ -270,28 +224,6 @@ fn default_scheduler_jobs() -> Vec<SchedulerJob> {
                 "purpose": "memory_consolidation",
                 "layers": ["episodic_memory", "semantic_memory", "preference_memory"]
             }),
-            steps: vec![
-                scheduler_step(
-                    "memory_profile",
-                    "memory",
-                    "runtime.elaina",
-                    "settings_read",
-                    serde_json::json!({ "scope": "memory_profile" }),
-                ),
-                scheduler_step(
-                    "consolidation_audit",
-                    "memory",
-                    "runtime.elaina",
-                    "settings_write",
-                    serde_json::json!({
-                        "action": "record_memory_audit",
-                        "event_type": "scheduler",
-                        "summary": "Scheduler queued daily memory consolidation checkpoint"
-                    }),
-                ),
-            ],
-            last_task_id: None,
-            last_plan_id: None,
             last_run_at: None,
             created_at: now,
             updated_at: now,
@@ -310,68 +242,6 @@ fn default_scheduler_jobs() -> Vec<SchedulerJob> {
                 "purpose": "proactive_presence",
                 "tone": "soft_check_in"
             }),
-            steps: vec![
-                scheduler_step(
-                    "relationship_state",
-                    "memory",
-                    "runtime.elaina",
-                    "settings_read",
-                    serde_json::json!({ "scope": "status" }),
-                ),
-                scheduler_step(
-                    "proactive_greeting",
-                    "dialogue",
-                    "engine.dialogue",
-                    "dialogue_send_text",
-                    serde_json::json!({
-                        "text": "系统检测到一段空闲时间。请以当前角色身份发起一句轻量、不过度打扰的问候。"
-                    }),
-                ),
-            ],
-            last_task_id: None,
-            last_plan_id: None,
-            last_run_at: None,
-            created_at: now,
-            updated_at: now,
-        },
-        SchedulerJob {
-            id: "vision_follow_up".into(),
-            title: "视觉回访：把桌面/摄像头上下文纳入后续行动".into(),
-            trigger: ScheduleTrigger::Manual,
-            status: SchedulerJobStatus::Enabled,
-            priority: 60,
-            interval_minutes: None,
-            idle_after_minutes: None,
-            auto_execute: false,
-            required_capabilities: vec![
-                "capability.desktop_capture".into(),
-                "capability.vision_analysis".into(),
-            ],
-            memory_context: serde_json::json!({
-                "purpose": "visual_context_follow_up",
-                "capture": "desktop_or_camera"
-            }),
-            steps: vec![
-                scheduler_step(
-                    "desktop_capture",
-                    "vision",
-                    "capability.desktop_capture",
-                    "desktop_capture",
-                    serde_json::json!({ "include_mascot": false }),
-                ),
-                scheduler_step(
-                    "vision_analysis",
-                    "vision",
-                    "engine.multimodal",
-                    "vision_analyze",
-                    serde_json::json!({
-                        "instruction": "分析最近的视觉上下文，找出是否有需要后续提醒或协助的事项。",
-                        "image_paths": []
-                    }),
-                ),
-            ],
-            last_task_id: None,
-            last_plan_id: None,
             last_run_at: None,
             created_at: now,
             updated_at: now,
@@ -391,9 +261,6 @@ fn merge_scheduler_jobs(
 
     for default_job in defaults {
         if let Some(mut persisted_job) = persisted_by_id.remove(&default_job.id) {
-            if persisted_job.steps.is_empty() {
-                persisted_job.steps = default_job.steps;
-            }
             if persisted_job.required_capabilities.is_empty() {
                 persisted_job.required_capabilities = default_job.required_capabilities;
             }
@@ -403,7 +270,6 @@ fn merge_scheduler_jobs(
         }
     }
 
-    merged.extend(persisted_by_id.into_values());
     merged
 }
 
@@ -420,25 +286,6 @@ fn preserve_corrupt_scheduler_state(path: &Path, reason: &str) {
             "Recovered corrupt scheduler state ({reason}); preserved copy at {}",
             backup_path.display()
         );
-    }
-}
-
-fn scheduler_step(
-    id: &str,
-    modality: &str,
-    target: &str,
-    command_kind: &str,
-    payload: serde_json::Value,
-) -> ActionStep {
-    ActionStep {
-        id: id.into(),
-        modality: modality.into(),
-        target: target.into(),
-        command_kind: command_kind.into(),
-        payload,
-        status: ActionStepStatus::Pending,
-        result: None,
-        error: None,
     }
 }
 
@@ -489,8 +336,6 @@ mod tests {
         let store = SchedulerStore::with_defaults();
         let job = store.mark_skipped("idle_proactive_greeting").unwrap();
         assert!(job.last_run_at.is_some());
-        assert!(job.last_task_id.is_none());
-        assert!(job.last_plan_id.is_none());
         assert!(!store
             .due_jobs(SchedulerTick::Idle, Utc::now(), Some(90))
             .iter()
@@ -507,9 +352,7 @@ mod tests {
         let store = SchedulerStore::with_defaults();
 
         store.set_enabled("idle_proactive_greeting", false).unwrap();
-        store
-            .mark_run("startup_self_check", "task_boot", "plan_boot")
-            .unwrap();
+        store.mark_run("startup_self_check").unwrap();
         store.persist_to_file(&path).unwrap();
 
         let restored = SchedulerStore::from_state_file(&path).unwrap();
@@ -517,8 +360,7 @@ mod tests {
         let startup = restored.get("startup_self_check").unwrap();
 
         assert_eq!(idle.status, SchedulerJobStatus::Disabled);
-        assert_eq!(startup.last_task_id.as_deref(), Some("task_boot"));
-        assert_eq!(startup.last_plan_id.as_deref(), Some("plan_boot"));
+        assert!(startup.last_run_at.is_some());
         assert!(restored
             .due_jobs(SchedulerTick::Startup, Utc::now(), None)
             .iter()
@@ -555,7 +397,7 @@ mod tests {
             });
         assert!(preserved.is_some());
 
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         if let Some(preserved) = preserved {
             let _ = std::fs::remove_file(preserved);
         }

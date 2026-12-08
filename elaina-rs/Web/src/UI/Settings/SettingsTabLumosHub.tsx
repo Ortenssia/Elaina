@@ -69,29 +69,29 @@ export function SettingsTabLumosHub(props: SettingsTabLumosHubProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--elaina-gold)]/25 bg-[var(--elaina-gold)]/5 p-4">
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C4A265]/26 bg-[#26202F]/90 p-4">
         <div>
-          <h3 className="text-sm font-bold text-[var(--elaina-gold)]">旅行手记</h3>
-          <p className="mt-1 text-xs text-[var(--elaina-text-muted)]">翻阅她的旅途、分别时的经历，以及留下的记忆。</p>
+          <h3 style={{ fontFamily: "var(--font-display)" }} className="text-[14.5px] font-semibold tracking-[0.06em] text-[#F2DFB6]">旅行手记</h3>
+          <p className="mt-0.5 text-xs text-[#A89EB3]">翻阅她的旅途、分别时的经历，以及留下的记忆。</p>
         </div>
         <button type="button" onClick={props.onOpenHandbook}
-          className="rounded-xl border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/10 px-4 py-2 text-xs font-bold text-[var(--elaina-gold)] hover:bg-[var(--elaina-gold)]/20">
+          className="rounded-lg border border-[#C4A265]/42 bg-[#C4A265]/14 px-4 py-1.5 text-xs font-semibold text-[#F0D8A6] hover:bg-[#C4A265]/24 transition-colors cursor-pointer">
           查看旅行手记
         </button>
       </section>
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-4 rounded-xl border border-[#C4A265]/20 bg-[#26202F]/80 p-1.5">
         {views.map((item) => (
           <button
             key={item.id}
             type="button"
             onClick={() => setView(item.id)}
-            className={`rounded-xl border px-3 py-2.5 text-left transition-all ${
+            className={`rounded-lg border px-3 py-2 text-left transition-all cursor-pointer ${
               view === item.id
-                ? "border-[var(--elaina-gold)]/55 bg-[var(--elaina-gold)]/10 text-white"
-                : "border-white/10 bg-white/[0.03] text-[var(--elaina-text-muted)] hover:bg-white/[0.06]"
+                ? "border-[#DFC086]/48 bg-[#322A3F] text-[#FAF5EB]"
+                : "border-transparent bg-transparent text-[#B0A7BA] hover:bg-[#2C2537] hover:text-[#F4EFE6]"
             }`}
           >
-            <span className="block text-xs font-bold">{item.label}</span>
+            <span className="block text-xs font-semibold">{item.label}</span>
             <span className="mt-0.5 block text-[10px] opacity-75">{item.hint}</span>
           </button>
         ))}

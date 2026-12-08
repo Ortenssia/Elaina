@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   playAudioWithLipSync,
   type AudioPlaybackHandle,
@@ -346,7 +346,7 @@ export const useCompanionAudio = () => {
 
   useEffect(() => () => { stopAudio("unmount", "all"); }, [stopAudio]);
 
-  return {
+  return useMemo(() => ({
     audioActive,
     beginPlaybackIntent,
     claimExpectedSpeech,
@@ -363,5 +363,22 @@ export const useCompanionAudio = () => {
     hasActiveAudio,
     getInterruptionRequest,
     transitionSpeechPlayback,
-  };
+  }), [
+    audioActive,
+    beginPlaybackIntent,
+    claimExpectedSpeech,
+    clearExpectedSpeech,
+    currentPlaybackIntent,
+    expectSpeech,
+    isPlaybackIntentCurrent,
+    mouthSignal,
+    playWav,
+    playWaitingCue,
+    cancelWaitingCue,
+    speechPhase,
+    stopAudio,
+    hasActiveAudio,
+    getInterruptionRequest,
+    transitionSpeechPlayback,
+  ]);
 };

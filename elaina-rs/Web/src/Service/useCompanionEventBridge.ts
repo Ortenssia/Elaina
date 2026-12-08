@@ -47,7 +47,7 @@ interface CompanionDialogueStreamController {
   setMood: (mood: string) => void;
   startReveal: (operationId: string) => void;
   updateRevealPacing: (operationId: string, currentTime: number, duration: number) => void;
-  revealFullText: () => void;
+  revealFullText: (afterSpeechPlayback?: boolean) => void;
   getCurrentTurnId: () => string | null;
 }
 
@@ -183,6 +183,7 @@ export const useCompanionEventBridge = ({
   const latestVoiceTextRef = useRef<VoiceTextOverride | null>(null);
   const activeSpeechOperationIdRef = useRef<string | null>(null);
   const activeSpeechIntentEpochRef = useRef<number | null>(null);
+  const speechAudioDispatchedIdRef = useRef<string | null>(null);
   const latestOriginRef = useRef<string>("unknown");
   const voiceOutcomeConsumedRef = useRef<boolean>(false);
   const voiceEnabledRef = useRef(voiceEnabled);
@@ -223,6 +224,7 @@ export const useCompanionEventBridge = ({
     latestVoiceTextRef.current = null;
     activeSpeechOperationIdRef.current = null;
     activeSpeechIntentEpochRef.current = null;
+    speechAudioDispatchedIdRef.current = null;
     voiceOutcomeConsumedRef.current = false;
     latestOriginRef.current = "unknown";
     incrementalRef.current = null;
@@ -240,6 +242,7 @@ export const useCompanionEventBridge = ({
     if (speechId) void commandBus.cancelSpeech(speechId, turnId);
     activeSpeechOperationIdRef.current = null;
     activeSpeechIntentEpochRef.current = null;
+    speechAudioDispatchedIdRef.current = null;
     incrementalRef.current = null;
     awaitingVoiceTextRef.current = false;
     audio.stopAudio(reason, "companion");
@@ -323,9 +326,9 @@ export const useCompanionEventBridge = ({
       activeSpeechOperationIdRef.current = null;
       activeSpeechIntentEpochRef.current = null;
     }
-    if (playbackTurnId) dialogueStream.revealFullText();
+    if (playbackTurnId) dialogueStream.revealFullText(true);
     setStatusText("ready");
-    if (!playbackTurnId) bubbles.scheduleBubbleHide();
+    if (!playbackTurnId) bubbles.scheduleBubbleHide(4000);
   };
 
   const submitProactiveTimedRoast = async (
@@ -336,9 +339,9 @@ export const useCompanionEventBridge = ({
     try {
       const generation = takeProactiveVisionFollowUpGeneration();
       if (generation === null) return;
-      const proactiveOs = await commandBus.getProactiveOs();
+      const proactive = await commandBus.getProactiveMode();
       if (
-        proactiveOs.current_mode !== "companion"
+        proactive.mode !== "companion"
         || !isProactiveDialogueGenerationCurrent(generation)
       ) return;
       showSystemNotice(noticeText, 2500);
@@ -496,8 +499,13 @@ export const useCompanionEventBridge = ({
         void commandBus.cancelSpeech(effect.operationId, effect.turnId);
         return;
       }
+      if (!voiceEnabledRef.current) {
+        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+        return;
+      }
       activeSpeechOperationIdRef.current = effect.operationId;
       activeSpeechIntentEpochRef.current = intentEpoch;
+      speechAudioDispatchedIdRef.current = null;
       // Confirms that this turn's voice is being synthesized, so waiting
       // cues may keep covering the first inference after reply text.
       if (effect.turnId === currentTurnId && voiceEnabledRef.current) {
@@ -513,8 +521,29 @@ export const useCompanionEventBridge = ({
         awaitingVoiceTextRef.current = false;
         if (finishedStreamTurnRef.current === currentTurnId) dialogueStream.markFinalized();
       }
-      if (!voiceEnabledRef.current) {
-        void commandBus.cancelSpeech(effect.operationId, effect.turnId);
+    }
+    if (
+      effect.role === "speech"
+      && effect.phase === "finished"
+      && activeSpeechOperationIdRef.current === effect.operationId
+    ) {
+      const inc = incrementalRef.current;
+      const hasDispatchedAudio =
+        speechAudioDispatchedIdRef.current === effect.operationId
+        || Boolean(inc && inc.speechId === effect.operationId && (inc.batch.pendingSegments > 0 || inc.batch.playbackStarted));
+      if (!hasDispatchedAudio) {
+        waitingSpeechRef.current?.answerReady();
+        activeSpeechOperationIdRef.current = null;
+        activeSpeechIntentEpochRef.current = null;
+        if (inc && inc.speechId === effect.operationId) {
+          inc.completed = true;
+        }
+        setStatusText("ready");
+        if (effect.turnId || dialogueStream.getCurrentTurnId()) {
+          dialogueStream.revealFullText(false);
+        } else {
+          bubbles.scheduleBubbleHide();
+        }
       }
     }
     if (currentSpeechFailure) {
@@ -665,8 +694,10 @@ export const useCompanionEventBridge = ({
           activeSpeechIntentEpochRef.current = null;
         }
         setStatusText("ready");
-        if (playbackTurnId) dialogueStream.revealFullText();
+        if (playbackTurnId) dialogueStream.revealFullText(false);
+        else bubbles.scheduleBubbleHide();
       } else {
+        speechAudioDispatchedIdRef.current = effect.operationId;
         bubbles.clearBubbleTimer();
         const playbackIntentEpoch = activeSpeechIntentEpochRef.current;
         if (playbackIntentEpoch === null) return;
@@ -687,9 +718,9 @@ export const useCompanionEventBridge = ({
             activeSpeechOperationIdRef.current = null;
             activeSpeechIntentEpochRef.current = null;
           }
-          if (playbackTurnId) dialogueStream.revealFullText();
+          if (playbackTurnId) dialogueStream.revealFullText(true);
           setStatusText("ready");
-          if (!playbackTurnId) bubbles.scheduleBubbleHide();
+          if (!playbackTurnId) bubbles.scheduleBubbleHide(4000);
         };
         // Voice-sync reveal starts only after audio playback actually
         // begins (via the onStart callback), not when the WAV arrives.
@@ -762,7 +793,13 @@ export const useCompanionEventBridge = ({
       if (activeSpeechOperationIdRef.current !== effect.operationId) return;
       const inc = incrementalRef.current;
       if (!inc || inc.speechId !== effect.operationId) return;
-      if (!effect.ttsSegmentWavPath || !voiceEnabledRef.current) return;
+      if (!voiceEnabledRef.current) {
+        retireCompanionSpeech("voice_disabled");
+        return;
+      }
+      if (!effect.ttsSegmentWavPath) return;
+      speechAudioDispatchedIdRef.current = effect.operationId;
+      bubbles.clearBubbleTimer();
       waitingSpeechRef.current?.answerReady();
       const sequence = effect.ttsSegmentSequence ?? 0;
       const readySegments = enqueueOrderedSpeechSegment(inc.ordered, sequence, {
@@ -889,16 +926,6 @@ export const useCompanionEventBridge = ({
 
     void wireCompanionEventBus({
       onObjectEvent: trackObjectEvent,
-      onTtsActivationState: (state) => {
-        if (state.phase === "ready") {
-          showSystemNotice(`语音引擎 [${state.target_provider}] 已完成启动与语音验证。`, 5000);
-        } else if (state.phase === "failed") {
-          showSystemNotice(
-            `语音引擎激活失败：${state.error_message || "未知错误"}${state.previous_provider ? `；仍使用 ${state.previous_provider}` : ""}`,
-            10000,
-          );
-        }
-      },
       onSemanticEvent: (event) => {
         if (sessionTransitioningRef.current) return;
         if (event.event_type === "reply_parsed") {
@@ -912,6 +939,9 @@ export const useCompanionEventBridge = ({
             latestOriginRef.current = reply.origin;
           }
           dialogueStream.replaceText(snapshot.zh, snapshot.ja, snapshot.en);
+          if (!streamOpenRef.current && !activeSpeechOperationIdRef.current) {
+            bubbles.scheduleBubbleHide();
+          }
           if (typeof reply?.mood === "string" && reply.mood) {
             dialogueStream.setMood(reply.mood);
             setMascotMood(reply.mood);

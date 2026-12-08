@@ -192,6 +192,29 @@ class ExpressiveBucketBatchSampler(BatchSampler):
         yield from batches
 
 
+def _per_example_kl(
+    z_p: torch.Tensor,
+    logs_q: torch.Tensor,
+    m_p: torch.Tensor,
+    logs_p: torch.Tensor,
+    z_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Compute per-example frame-normalized forward KL `[B]` cleanly in FP32."""
+    z_p_f = z_p.float()
+    logs_q_f = logs_q.float()
+    m_p_f = m_p.float()
+    logs_p_f = logs_p.float()
+    mask_f = z_mask.float()
+    kl_map = (
+        logs_p_f
+        - logs_q_f
+        - 0.5
+        + 0.5 * ((z_p_f - m_p_f) ** 2) * torch.exp(-2.0 * logs_p_f)
+    )
+    denom = (mask_f.sum(dim=[1, 2]) * float(z_p_f.size(1))).clamp_min(1.0)
+    return (kl_map * mask_f).sum(dim=[1, 2]) / denom
+
+
 def _apply_stage1_freeze_policy(net_u: SynthesizerTrnUnified, *, stage1: bool) -> None:
     """In Stage 1, freeze lexical text embeddings/encoder + `enc_q`/`dec` so style/dur/flow align first."""
     for name, param in net_u.named_parameters():
@@ -766,6 +789,8 @@ def run_unified_training(
         sampler.set_epoch(epoch)
         stage1 = epoch <= config.freeze_text_epochs
         _apply_stage1_freeze_policy(net_g, stage1=stage1)
+        if epoch == config.freeze_text_epochs + 1 and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
         net_g.train()
         net_d.train()
@@ -891,11 +916,13 @@ def run_unified_training(
             # Prior-Through-Vocoder & Contrastive Latent Emotion Supervision (active non-dropped rows)
             prior_w = warmup_weight(global_step, config.prior_loss_warmup_steps)
             need_prior = prior_w > 0.0 and (
-                config.c_z_prior > 0.0
+                config.c_kl_contrast > 0.0
+                or config.c_z_prior > 0.0
                 or config.c_z_contrast > 0.0
                 or config.c_mel_prior > 0.0
                 or config.c_wavlm_prior > 0.0
             )
+            loss_kl_contrast = torch.zeros((), device=device, dtype=torch.float32)
             loss_z_prior = torch.zeros((), device=device, dtype=torch.float32)
             loss_z_contrast = torch.zeros((), device=device, dtype=torch.float32)
             loss_mel_prior = torch.zeros((), device=device, dtype=torch.float32)
@@ -908,73 +935,130 @@ def run_unified_training(
                     else torch.ones(x.size(0), device=device, dtype=torch.bool)
                 )
                 if bool(torch.any(keep_mask)):
-                    with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    need_inv_prior = (
+                        config.c_z_prior > 0.0
+                        or config.c_z_contrast > 0.0
+                        or config.c_mel_prior > 0.0
+                        or config.c_wavlm_prior > 0.0
+                    )
+                    if config.c_kl_contrast > 0.0 and int(keep_mask.sum().item()) >= 2:
                         s_eff_active = net_g.prepare_s_eff(style_vec[keep_mask], emotion_intensity=1.0)
-                        z_prior = net_g.sample_prior_latent_aligned(
+                        kl_true_ex = _per_example_kl(
+                            z_p[keep_mask],
+                            logs_q[keep_mask],
                             m_p[keep_mask],
                             logs_p[keep_mask],
                             z_mask[keep_mask],
-                            g_spk[keep_mask].detach(),
-                            s_eff_active,
-                            noise_scale=config.prior_train_noise_scale,
                         )
-                    z_det = _z[keep_mask].detach().float()
-                    zm_k = z_mask[keep_mask].float()
-                    z_denom = (zm_k.sum(dim=[1, 2]) * float(z_det.size(1))).clamp_min(1.0)
-                    l1_true_ex = torch.abs(z_prior.float() - z_det).sum(dim=[1, 2]) / z_denom
-                    loss_z_prior = l1_true_ex.mean()
-
-                    if config.c_z_contrast > 0.0 and s_eff_active.size(0) >= 2:
-                        with torch.no_grad():
-                            s_shuf = torch.roll(s_eff_active, shifts=1, dims=0)
-                            with torch.amp.autocast(
-                                device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
-                            ):
-                                z_prior_shuf = net_g.sample_prior_latent_aligned(
-                                    m_p[keep_mask].detach(),
-                                    logs_p[keep_mask].detach(),
-                                    z_mask[keep_mask],
-                                    g_spk[keep_mask].detach(),
-                                    s_shuf,
-                                    noise_scale=config.prior_train_noise_scale,
-                                )
-                            l1_shuf_ex = (
-                                torch.abs(z_prior_shuf.float() - z_det).sum(dim=[1, 2]) / z_denom
-                            )
-                        loss_z_contrast = torch.nn.functional.relu(
-                            float(config.contrast_margin) + l1_true_ex - l1_shuf_ex.detach()
-                        ).mean()
-
-                    if config.c_mel_prior > 0.0 or (config.c_wavlm_prior > 0.0 and wavlm_loss is not None):
-                        z_prior_sl = commons.slice_segments(
-                            z_prior, ids_slice[keep_mask], config.segment_size // config.hop_length
-                        )
-                        prev_dec_grads = [p.requires_grad for p in net_g.base.dec.parameters()]
-                        for p in net_g.base.dec.parameters():
-                            p.requires_grad_(False)
+                        was_train = net_g.training
+                        net_g.eval()
                         try:
-                            with torch.amp.autocast(
-                                device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
-                            ):
-                                dec_dtype = next(net_g.base.dec.parameters()).dtype
-                                o_prior = net_g.base.dec(
-                                    z_prior_sl.to(dec_dtype),
-                                    g=g_spk[keep_mask].detach().to(dec_dtype),
+                            with torch.no_grad():
+                                s_shuf = torch.roll(s_eff_active, shifts=1, dims=0)
+                                with torch.amp.autocast(
+                                    device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
+                                ):
+                                    _, m_p_s, logs_p_s, _ = net_g.encode_text_styled(
+                                        x[keep_mask],
+                                        x_lengths[keep_mask],
+                                        tone[keep_mask],
+                                        language[keep_mask],
+                                        bert[keep_mask],
+                                        s_shuf,
+                                        g_spk[keep_mask].detach(),
+                                        pre_fused_192=False,
+                                    )
+                                    attn_k = _attn[keep_mask].detach().squeeze(1)
+                                    m_p_s_exp = torch.matmul(attn_k, m_p_s.transpose(1, 2)).transpose(1, 2)
+                                    logs_p_s_exp = torch.matmul(attn_k, logs_p_s.transpose(1, 2)).transpose(1, 2)
+                                    g_flow_s = net_g.compute_g_flow(g_spk[keep_mask].detach(), s_shuf)
+                                    z_p_s = net_g.base.flow(
+                                        _z[keep_mask].detach(),
+                                        z_mask[keep_mask],
+                                        g=g_flow_s,
+                                    )
+                                kl_shuf_ex = _per_example_kl(
+                                    z_p_s,
+                                    logs_q[keep_mask].detach(),
+                                    m_p_s_exp,
+                                    logs_p_s_exp,
+                                    z_mask[keep_mask],
                                 )
                         finally:
-                            for p, prev in zip(net_g.base.dec.parameters(), prev_dec_grads, strict=True):
-                                p.requires_grad_(prev)
+                            net_g.train(was_train)
+                        loss_kl_contrast = torch.nn.functional.relu(
+                            float(config.kl_contrast_margin) + kl_true_ex - kl_shuf_ex.detach()
+                        ).mean()
 
-                        y_slice_k = y_slice[keep_mask]
-                        if config.c_mel_prior > 0.0:
-                            loss_mel_prior, _ = mel_loss_fn(y_slice_k, o_prior)
-                        if config.c_wavlm_prior > 0.0 and wavlm_loss is not None:
-                            loss_wavlm_prior = wavlm_loss.feature_matching_only(
-                                y_slice_k.squeeze(1), o_prior.squeeze(1)
+                    if need_inv_prior:
+                        with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                            s_eff_active = net_g.prepare_s_eff(style_vec[keep_mask], emotion_intensity=1.0)
+                            z_prior = net_g.sample_prior_latent_aligned(
+                                m_p[keep_mask],
+                                logs_p[keep_mask],
+                                z_mask[keep_mask],
+                                g_spk[keep_mask].detach(),
+                                s_eff_active,
+                                noise_scale=config.prior_train_noise_scale,
                             )
+                        z_det = _z[keep_mask].detach().float()
+                        zm_k = z_mask[keep_mask].float()
+                        z_denom = (zm_k.sum(dim=[1, 2]) * float(z_det.size(1))).clamp_min(1.0)
+                        l1_true_ex = torch.abs(z_prior.float() - z_det).sum(dim=[1, 2]) / z_denom
+                        loss_z_prior = l1_true_ex.mean()
+
+                        if config.c_z_contrast > 0.0 and s_eff_active.size(0) >= 2:
+                            with torch.no_grad():
+                                s_shuf = torch.roll(s_eff_active, shifts=1, dims=0)
+                                with torch.amp.autocast(
+                                    device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
+                                ):
+                                    z_prior_shuf = net_g.sample_prior_latent_aligned(
+                                        m_p[keep_mask].detach(),
+                                        logs_p[keep_mask].detach(),
+                                        z_mask[keep_mask],
+                                        g_spk[keep_mask].detach(),
+                                        s_shuf,
+                                        noise_scale=config.prior_train_noise_scale,
+                                    )
+                                l1_shuf_ex = (
+                                    torch.abs(z_prior_shuf.float() - z_det).sum(dim=[1, 2]) / z_denom
+                                )
+                            loss_z_contrast = torch.nn.functional.relu(
+                                float(config.contrast_margin) + l1_true_ex - l1_shuf_ex.detach()
+                            ).mean()
+
+                        if config.c_mel_prior > 0.0 or (config.c_wavlm_prior > 0.0 and wavlm_loss is not None):
+                            z_prior_sl = commons.slice_segments(
+                                z_prior, ids_slice[keep_mask], config.segment_size // config.hop_length
+                            )
+                            prev_dec_grads = [p.requires_grad for p in net_g.base.dec.parameters()]
+                            for p in net_g.base.dec.parameters():
+                                p.requires_grad_(False)
+                            try:
+                                with torch.amp.autocast(
+                                    device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16
+                                ):
+                                    dec_dtype = next(net_g.base.dec.parameters()).dtype
+                                    o_prior = net_g.base.dec(
+                                        z_prior_sl.to(dec_dtype),
+                                        g=g_spk[keep_mask].detach().to(dec_dtype),
+                                    )
+                            finally:
+                                for p, prev in zip(net_g.base.dec.parameters(), prev_dec_grads, strict=True):
+                                    p.requires_grad_(prev)
+
+                            y_slice_k = y_slice[keep_mask]
+                            if config.c_mel_prior > 0.0:
+                                loss_mel_prior, _ = mel_loss_fn(y_slice_k, o_prior)
+                            if config.c_wavlm_prior > 0.0 and wavlm_loss is not None:
+                                loss_wavlm_prior = wavlm_loss.feature_matching_only(
+                                    y_slice_k.squeeze(1), o_prior.squeeze(1)
+                                )
 
             loss_prior_total = prior_w * (
-                config.c_z_prior * loss_z_prior
+                config.c_kl_contrast * loss_kl_contrast
+                + config.c_z_prior * loss_z_prior
                 + config.c_z_contrast * loss_z_contrast
                 + config.c_mel_prior * loss_mel_prior
                 + config.c_wavlm_prior * loss_wavlm_prior
@@ -1044,6 +1128,7 @@ def run_unified_training(
                     "lr_max": round(max(float(pg["lr"]) for pg in optim_g.param_groups), 7),
                     "loss_mel_raw": round(float(loss_mel_raw.detach().item()), 4),
                     "loss_mel_prior": round(float(loss_mel_prior.detach().item()), 4),
+                    "loss_kl_contrast": round(float(loss_kl_contrast.detach().item()), 4),
                     "loss_z_prior": round(float(loss_z_prior.detach().item()), 4),
                     "loss_z_contrast": round(float(loss_z_contrast.detach().item()), 4),
                     "loss_kl": round(float(loss_kl.detach().item()), 4),
@@ -1068,7 +1153,7 @@ def run_unified_training(
                 print(
                     f"[UNI-S{rec['stage']} E{epoch:03d} S{global_step:05d}] "
                     f"mel={rec['loss_mel_raw']:.4f} pmel={rec['loss_mel_prior']:.4f} "
-                    f"zp={rec['loss_z_prior']:.4f} zc={rec['loss_z_contrast']:.4f} "
+                    f"klc={rec['loss_kl_contrast']:.4f} zp={rec['loss_z_prior']:.4f} zc={rec['loss_z_contrast']:.4f} "
                     f"kl={rec['loss_kl']:.3f} dur={rec['loss_dur']:.3f} "
                     f"sproj={rec['style_proj_norm']:.3f} film={rec['film_norm']:.3f} "
                     f"sdp_c={rec['sdp_cond_norm']:.3f} dp_c={rec['dp_cond_norm']:.3f} "
@@ -1137,13 +1222,20 @@ def run_unified_training(
                 st["iteration"] = torch.LongTensor([epoch])
                 save_file(st, str(infer_path))
 
-            # Combined objective score: posterior + prior acoustic Mel L1 + KL - prior_mel_gain
-            cur_score = (
-                0.55 * ema_val["val_mel_ref"]
-                + 0.45 * ema_val["val_prior_mel_ref"]
-                + 0.015 * ema_val["val_kl_ref"]
-                - 0.25 * ema_val["prior_mel_gain"]
-            )
+            if config.c_mel_prior > 0.0:
+                cur_score = (
+                    0.55 * ema_val["val_mel_ref"]
+                    + 0.45 * ema_val["val_prior_mel_ref"]
+                    + 0.015 * ema_val["val_kl_ref"]
+                    - 0.25 * ema_val["prior_mel_gain"]
+                )
+            else:
+                cur_score = (
+                    ema_val["val_mel_ref"]
+                    + 0.02 * ema_val["val_kl_ref"]
+                    - 0.12 * ema_val["prosody_kl_gain"]
+                    - 0.5 * ema_val["prosody_dur_gain"]
+                )
             min_best_ep = max(config.freeze_text_epochs + 1, config.effective_min_best_epoch())
             best_eligible = (epoch >= min_best_ep) or (epoch == config.epochs and best_epoch == 0)
             is_best = best_eligible and (cur_score < best_score)

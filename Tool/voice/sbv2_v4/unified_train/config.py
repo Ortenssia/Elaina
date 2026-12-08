@@ -42,12 +42,15 @@ class UnifiedTrainConfig(Phase2L1Config):
     l1_warmstart_ckpt_path: Path | None = None
     reset_style_proj_zero: bool = True
 
-    # Prior-through-vocoder acoustic emotion supervision & contrastive latent margin
-    c_z_prior: float = 1.5
-    c_z_contrast: float = 1.0
+    # Prior-through-vocoder supervision disabled by default (pointwise inverse-flow losses cause metallic phase buzz);
+    # replaced with phase-free forward normalizing-flow contrastive KL supervision (`c_kl_contrast`).
+    c_z_prior: float = 0.0
+    c_z_contrast: float = 0.0
     contrast_margin: float = 0.06
-    c_mel_prior: float = 8.0
-    c_wavlm_prior: float = 2.0
+    c_mel_prior: float = 0.0
+    c_wavlm_prior: float = 0.0
+    c_kl_contrast: float = 0.75
+    kl_contrast_margin: float = 0.12
     prior_train_noise_scale: float = 0.55
     prior_loss_warmup_steps: int = 150
 

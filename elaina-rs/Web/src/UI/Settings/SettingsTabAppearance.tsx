@@ -3,7 +3,7 @@ import { Select } from "../ui/select";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { CharacterSummary, SkinInfo } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
-import { isGptSovitsProvider, isStyleBertProvider } from "../../Service/tts";
+import { NATIVE_TTS_PROVIDER, normalizeTtsProvider } from "../../Service/tts";
 
 export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
 
@@ -59,8 +59,8 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const [cacheRefreshError, setCacheRefreshError] = React.useState("");
   const [basePath, setBasePath] = React.useState("");
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
-  const isGptProvider = isGptSovitsProvider(currentProvider);
-  const usesStyleBert = isStyleBertProvider(currentProvider);
+  const isGptProvider = false;
+  const usesStyleBert = normalizeTtsProvider(currentProvider ?? "") === NATIVE_TTS_PROVIDER;
 
   const renderVoiceSlider = (
     field: Exclude<keyof NonNullable<OutfitProfileData["voice"]>, "default_mood">,
@@ -152,22 +152,22 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       case "previewing":
         return {
           text: wardrobeStatusText || "预览中",
-          className: "bg-blue-500/20 text-blue-300 border-blue-500/30",
+          className: "bg-[#464A87]/34 text-[#B8D7F0] border-[#7CC2F0]/36",
         };
       case "saving":
         return {
           text: "保存中...",
-          className: "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
+          className: "bg-[#C4A265]/18 text-[#F0D8A6] border-[#DFC086]/36",
         };
       case "conflict":
         return {
           text: wardrobeStatusText || "状态冲突",
-          className: "bg-red-500/20 text-red-300 border-red-500/30",
+          className: "bg-[#9E3B49]/20 text-[#EAB6BE] border-[#C87A86]/38",
         };
       case "error":
         return {
           text: wardrobeStatusText || "切换失败",
-          className: "bg-red-500/20 text-red-300 border-red-500/30",
+          className: "bg-[#9E3B49]/20 text-[#EAB6BE] border-[#C87A86]/38",
         };
       default:
         return selectedSkinPath === currentSkinPath
@@ -235,7 +235,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       </div>
 
       {skins.length > 0 && selectedSkinPath && (
-        <div className="w-full h-64 mt-1 rounded-2xl bg-white/[0.02] backdrop-blur-sm border border-[var(--elaina-border-glass)] overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.05),0_8px_20px_rgba(0,0,0,0.15)] group">
+        <div className="w-full h-64 mt-1 rounded-2xl bg-[#1A1622] border border-[#C4A265]/22 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(223,192,134,0.10)] group">
           {!previewImgPath ? (
             <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
               <span className="text-2xl animate-spin">🔍</span>
@@ -259,7 +259,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           <div className="absolute inset-0 pointer-events-none rounded-2xl ring-1 ring-inset ring-white/5 group-hover:ring-[var(--elaina-primary)]/30 transition-all duration-300"></div>
 
           {statusBadge && (
-            <div className={`absolute top-3 right-3 px-2 py-1 border rounded-md text-[10px] font-bold backdrop-blur-md ${statusBadge.className}`}>
+            <div className={`absolute top-3 right-3 px-2.5 py-0.5 border rounded-full text-[10px] font-semibold ${statusBadge.className}`}>
               {statusBadge.text}
             </div>
           )}

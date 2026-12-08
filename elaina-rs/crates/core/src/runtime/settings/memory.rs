@@ -30,20 +30,6 @@ impl super::super::AppRuntime {
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!([]))))
             }
-            "security_audit_log" => {
-                let limit = command
-                    .payload
-                    .get("limit")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(80) as usize;
-                Some(
-                    serde_json::to_value(self.repo.get_security_audit_log(limit).ok()?)
-                        .map_err(AppError::from),
-                )
-            }
-            "security_grants" => Some(
-                serde_json::to_value(self.repo.get_security_grants().ok()?).map_err(AppError::from),
-            ),
             _ => None,
         }
     }
@@ -97,7 +83,7 @@ impl super::super::AppRuntime {
 mod tests {
     use super::*;
     use crate::infra::database::{
-        postgres::PgExecutor, postgres_memory::PostgresMemoryRepository, MemoryRepo, SecurityLedger,
+        postgres::PgExecutor, postgres_memory::PostgresMemoryRepository, MemoryRepo,
     };
     use crate::interface::command::CommandKind;
     use std::sync::Arc;
@@ -136,14 +122,6 @@ mod tests {
                 serde_json::json!({"action":action,"job_id":job.id,"reason":"operator fixture"}),
             )
         };
-        let denied = runtime
-            .dispatch(make("mobile.fixture", "retry_memory_job"))
-            .await;
-        assert!(denied.is_err() || !denied.unwrap().ok);
-        assert_eq!(
-            repo.memory_consolidation_status(10).unwrap()["counts"]["failed"],
-            1
-        );
         let retried = runtime
             .dispatch(make("ui.frontend", "retry_memory_job"))
             .await
@@ -186,7 +164,6 @@ mod tests {
                 .len(),
             2
         );
-        assert!(!repo.get_security_audit_log(20).unwrap().is_empty());
         drop(runtime);
         let _ = std::fs::remove_dir_all(root);
     }

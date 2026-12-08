@@ -1,0 +1,1375 @@
+use crate::layout::{LoadedOutfit, PreparedLayer, VariantSprite};
+use std::f32::consts::PI;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbientPosture {
+    IdleCalm,
+    FocusedAccompany,
+    MusicSway,
+    LateNightDrowsy,
+    EyesClosed,
+    Listening,
+    CuriouslyWatching,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouthVowel {
+    Closed,
+    A,
+    I,
+    U,
+    E,
+    O,
+}
+
+impl MouthVowel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::A => "a",
+            Self::I => "i",
+            Self::U => "u",
+            Self::E => "e",
+            Self::O => "o",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MouthShapeFrame {
+    pub open: f32,
+    pub form: f32,
+}
+
+pub fn classify_mouth_vowel(open: f32, form: f32) -> MouthVowel {
+    if open <= 0.05 {
+        return MouthVowel::Closed;
+    }
+    if form <= -0.35 {
+        return if open > 0.46 {
+            MouthVowel::O
+        } else {
+            MouthVowel::U
+        };
+    }
+    if form >= 0.35 {
+        return if open > 0.44 {
+            MouthVowel::E
+        } else {
+            MouthVowel::I
+        };
+    }
+    MouthVowel::A
+}
+
+pub fn resolve_mouth_variant_key(vowel: MouthVowel, open: f32, smile: f32) -> &'static str {
+    if open < 0.045 {
+        if smile >= 0.58 {
+            return "smile";
+        }
+        if smile <= -0.42 {
+            return "pout";
+        }
+        return "closed";
+    }
+    vowel.as_str()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExpressionPose {
+    pub brow_left_y: f32,
+    pub brow_right_y: f32,
+    pub brow_left_tilt: f32,
+    pub brow_right_tilt: f32,
+    pub eye_left_open: f32,
+    pub eye_right_open: f32,
+}
+
+impl Default for ExpressionPose {
+    fn default() -> Self {
+        Self {
+            brow_left_y: 0.0,
+            brow_right_y: 0.0,
+            brow_left_tilt: 0.0,
+            brow_right_tilt: 0.0,
+            eye_left_open: 1.0,
+            eye_right_open: 1.0,
+        }
+    }
+}
+
+pub fn expression_pose_for_mood(mood: &str) -> ExpressionPose {
+    let base = ExpressionPose::default();
+    match mood {
+        "Happy" => ExpressionPose { brow_left_y: -0.022, brow_right_y: -0.022, eye_left_open: 0.94, eye_right_open: 0.94, ..base },
+        "Gentle" => ExpressionPose { brow_left_y: -0.014, brow_right_y: -0.014, eye_left_open: 0.92, eye_right_open: 0.92, ..base },
+        "Proud" => ExpressionPose { brow_left_y: -0.024, brow_right_y: -0.006, brow_left_tilt: -0.095, eye_left_open: 0.90, ..base },
+        "Smug" => ExpressionPose { brow_left_y: -0.028, brow_right_y: 0.008, brow_left_tilt: -0.115, eye_left_open: 0.82, eye_right_open: 0.86, ..base },
+        "Teasing" => ExpressionPose { brow_left_y: -0.026, brow_right_y: 0.006, brow_left_tilt: -0.105, eye_left_open: 0.84, ..base },
+        "Deadpan" => ExpressionPose { brow_left_y: 0.010, brow_right_y: 0.010, brow_left_tilt: 0.032, brow_right_tilt: -0.032, eye_left_open: 0.64, eye_right_open: 0.64 },
+        "Angry" => ExpressionPose { brow_left_y: 0.018, brow_right_y: 0.018, brow_left_tilt: 0.145, brow_right_tilt: -0.145, eye_left_open: 0.88, eye_right_open: 0.88 },
+        "Annoyed" => ExpressionPose { brow_left_y: 0.014, brow_right_y: 0.014, brow_left_tilt: 0.095, brow_right_tilt: -0.095, eye_left_open: 0.68, eye_right_open: 0.68 },
+        "Sigh" => ExpressionPose { brow_left_y: -0.010, brow_right_y: -0.010, brow_left_tilt: -0.075, brow_right_tilt: 0.075, eye_left_open: 0.58, eye_right_open: 0.58 },
+        "Sad" => ExpressionPose { brow_left_y: -0.014, brow_right_y: -0.014, brow_left_tilt: -0.115, brow_right_tilt: 0.115, eye_left_open: 0.86, eye_right_open: 0.86 },
+        "Depressed" => ExpressionPose { brow_left_y: 0.012, brow_right_y: 0.012, eye_left_open: 0.76, eye_right_open: 0.76, ..base },
+        "Sulking" => ExpressionPose { brow_left_y: 0.012, brow_right_y: 0.012, eye_left_open: 0.78, eye_right_open: 0.78, ..base },
+        "Surprised" => ExpressionPose { brow_left_y: -0.036, brow_right_y: -0.036, eye_left_open: 1.06, eye_right_open: 1.06, ..base },
+        "Embarrassed" => ExpressionPose { brow_left_y: -0.012, brow_right_y: -0.012, brow_left_tilt: -0.110, brow_right_tilt: 0.110, eye_left_open: 0.88, eye_right_open: 0.88 },
+        "Confused" => ExpressionPose { brow_left_y: -0.024, brow_right_y: 0.008, brow_left_tilt: -0.090, eye_left_open: 0.98, eye_right_open: 0.86, ..base },
+        "Curious" => ExpressionPose { brow_left_y: -0.026, brow_right_y: -0.016, eye_left_open: 1.05, eye_right_open: 1.05, ..base },
+        "Excited" => ExpressionPose { brow_left_y: -0.030, brow_right_y: -0.030, eye_left_open: 1.06, eye_right_open: 1.06, ..base },
+        "Tired" => ExpressionPose { brow_left_y: 0.012, brow_right_y: 0.012, eye_left_open: 0.74, eye_right_open: 0.74, ..base },
+        _ => base,
+    }
+}
+
+fn is_happy_mood(mood: &str) -> bool {
+    matches!(mood, "Happy" | "Gentle" | "Proud" | "Smug" | "Teasing" | "Excited")
+}
+
+fn mouth_smile_for_mood(mood: &str) -> f32 {
+    match mood {
+        "Happy" => 0.84,
+        "Gentle" => 0.78,
+        "Proud" => 0.74,
+        "Smug" => 0.78,
+        "Teasing" => 0.76,
+        "Excited" => 0.86,
+        "Normal" => 0.18,
+        "Curious" => 0.20,
+        "Surprised" => -0.05,
+        "Embarrassed" | "Confused" => -0.18,
+        "Sigh" => -0.25,
+        "Deadpan" => -0.32,
+        "Tired" => -0.22,
+        "Sad" => -0.58,
+        "Depressed" => -0.62,
+        "Sulking" => -0.56,
+        "Annoyed" => -0.52,
+        "Angry" => -0.72,
+        _ => 0.18,
+    }
+}
+
+fn mouth_form_bias_for_mood(mood: &str) -> f32 {
+    match mood {
+        "Happy" => 0.24,
+        "Gentle" => 0.16,
+        "Proud" => 0.18,
+        "Smug" => 0.28,
+        "Teasing" => 0.22,
+        "Excited" => 0.26,
+        "Surprised" => -0.48,
+        "Curious" => -0.22,
+        "Sigh" => -0.24,
+        "Deadpan" => 0.08,
+        "Sulking" => -0.30,
+        "Sad" => -0.16,
+        _ => 0.0,
+    }
+}
+
+fn mood_hold_duration_sec(mood: &str) -> f32 {
+    match mood {
+        "Embarrassed" => 35.0,
+        "Deadpan" | "Annoyed" => 30.0,
+        "Smug" | "Proud" | "Teasing" => 25.0,
+        "Normal" | "" => 0.0,
+        _ => 20.0,
+    }
+}
+
+pub fn resolve_eye_variant_for_mood(mood: &str) -> &'static str {
+    match mood {
+        "Deadpan" | "Annoyed" | "Sulking" => "jitome",
+        "Curious" | "Excited" => "starry",
+        "Embarrassed" => "avert",
+        "Smug" => "closed_smug",
+        _ => "normal",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleBeatKind {
+    None,
+    HeadTiltCurious,
+    GentleSighSettle,
+    LookAroundGlance,
+    HappySwayHum,
+    ArmAdjust,
+    WinkTease,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TextSyllable {
+    open: f32,
+    form: f32,
+    duration: f32,
+}
+
+fn build_text_syllables(text: &str) -> Vec<TextSyllable> {
+    let mut out = Vec::new();
+    let mut total_dur = 0.0f32;
+    for ch in text.trim().chars() {
+        if total_dur >= 4.2 {
+            break;
+        }
+        if ch.is_whitespace() {
+            continue;
+        }
+        if matches!(
+            ch,
+            '，' | '。' | '！' | '？' | '、' | '；' | '：' | '…' | ',' | '.' | '!' | '?' | ';' | ':' | '~' | '～' | '—' | '-'
+        ) {
+            let pause = if matches!(ch, '。' | '！' | '？' | '!' | '?' | '.' | '…') {
+                0.22
+            } else {
+                0.13
+            };
+            out.push(TextSyllable { open: 0.0, form: 0.0, duration: pause });
+            total_dur += pause;
+            continue;
+        }
+        let code = ch as u32;
+        let low = ch.to_ascii_lowercase();
+        let (open, form) = if matches!(low, 'o' | 'u') || matches!(ch, 'お' | 'う' | '哦' | '唔') {
+            (if low == 'u' || ch == 'う' { 0.30 } else { 0.48 }, -0.68)
+        } else if matches!(low, 'i' | 'e') || matches!(ch, 'い' | 'え' | '咦' | '呢') {
+            (if low == 'i' || ch == 'い' { 0.28 } else { 0.42 }, 0.62)
+        } else if low == 'a' || matches!(ch, 'あ' | '啊' | '哈') {
+            (0.56, 0.04)
+        } else {
+            match code % 5 {
+                0 => (0.52, 0.02),
+                1 => (0.30, 0.58),
+                2 => (0.28, -0.56),
+                3 => (0.42, 0.44),
+                _ => (0.46, -0.52),
+            }
+        };
+        let dur = 0.105 + (code % 3) as f32 * 0.015;
+        out.push(TextSyllable { open, form, duration: dur });
+        total_dur += dur;
+    }
+    out
+}
+
+/// Deterministic fast PRNG (xorshift32) for natural idle variation without pulling `rand`.
+struct SimpleRng(u32);
+impl SimpleRng {
+    fn next_f32(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        (x as f32) / (u32::MAX as f32)
+    }
+}
+
+/// Full Stage P1 companion motion state machine (ported from `MotionController.ts`).
+pub struct StageMotion {
+    time: f32,
+    rng: SimpleRng,
+    posture: AmbientPosture,
+    incoming_mood: String,
+    active_mood: String,
+    mood_hold_until: f32,
+    residual_blush: f32,
+    stage_zoom: f32,
+    expression: ExpressionPose,
+
+    // Cursor & fixation gaze
+    gaze_x: f32,
+    gaze_y: f32,
+    target_gaze_x: f32,
+    target_gaze_y: f32,
+    fixation_x: f32,
+    fixation_y: f32,
+    fixation_next_at: f32,
+    cursor_active: bool,
+
+    // Breath & blinks
+    breath_progress: f32,
+    blink_start: f32,
+    blink_duration: f32,
+    blink_next_at: f32,
+    eye_close_blend: f32,
+
+    // One-shot gesture
+    active_motion: String,
+    motion_start: f32,
+    motion_duration: f32,
+
+    // Autonomous idle life-beat
+    beat_kind: IdleBeatKind,
+    beat_start: f32,
+    beat_duration: f32,
+    beat_next_at: f32,
+    beat_dir: f32,
+    beat_last_kind: IdleBeatKind,
+
+    // Hierarchical kinematics & second-order springs
+    head_angle: f32,
+    prev_head_angle: f32,
+    body_angle: f32,
+    prev_body_angle: f32,
+    head_turn_x: f32,
+    head_turn_y: f32,
+    arm_left: f32,
+    arm_right: f32,
+    object_angle: f32,
+    hair_pos: f32,
+    hair_vel: f32,
+    skirt_pos: f32,
+    skirt_vel: f32,
+
+    // Mouth & lip-sync
+    mouth_open: f32,
+    mouth_form: f32,
+    mouth_smile: f32,
+    speech_energy: f32,
+    syllables: Vec<TextSyllable>,
+    syllable_cursor: usize,
+    syllable_elapsed: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MotionFrame {
+    pub breath_expand: f32,
+    pub body_angle: f32,
+    pub head_angle: f32,
+    pub head_turn_x: f32,
+    pub head_turn_y: f32,
+    pub head_y: f32,
+    pub body_y: f32,
+    pub blink_left: f32,
+    pub blink_right: f32,
+    pub gaze_x: f32,
+    pub gaze_y: f32,
+    pub hair_sway_front: f32,
+    pub hair_sway_back: f32,
+    pub skirt_sway: f32,
+    pub arm_left_angle: f32,
+    pub arm_right_angle: f32,
+    pub object_angle: f32,
+    pub expression: ExpressionPose,
+    pub mouth_open: f32,
+    pub mouth_form: f32,
+    pub mouth_smile: f32,
+    pub mouth_vowel: MouthVowel,
+    pub eye_variant: &'static str,
+    pub blush_intensity: f32,
+    pub stage_zoom: f32,
+    pub time: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Mat2D {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub tx: f32,
+    pub ty: f32,
+}
+
+impl Mat2D {
+    pub const IDENTITY: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        tx: 0.0,
+        ty: 0.0,
+    };
+
+    pub fn mul(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            tx: self.a * rhs.tx + self.c * rhs.ty + self.tx,
+            ty: self.b * rhs.tx + self.d * rhs.ty + self.ty,
+        }
+    }
+
+    pub fn translate(x: f32, y: f32) -> Self {
+        Self { tx: x, ty: y, ..Self::IDENTITY }
+    }
+
+    pub fn rotate_around(px: f32, py: f32, rad: f32) -> Self {
+        let (s, c) = rad.sin_cos();
+        Self::translate(px, py)
+            .mul(Self { a: c, b: s, c: -s, d: c, tx: 0.0, ty: 0.0 })
+            .mul(Self::translate(-px, -py))
+    }
+
+    pub fn scale_around(px: f32, py: f32, sx: f32, sy: f32) -> Self {
+        Self::translate(px, py)
+            .mul(Self { a: sx, b: 0.0, c: 0.0, d: sy, tx: 0.0, ty: 0.0 })
+            .mul(Self::translate(-px, -py))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MouthOverlayDraw {
+    pub variant_key: &'static str,
+    pub matrix: Mat2D,
+    pub rect: [f32; 4],
+    pub alpha: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LayerDrawParams {
+    pub matrix: Mat2D,
+    pub rect: [f32; 4],
+    pub alpha: f32,
+    pub soft_bend: f32,
+    pub wind_phase: f32,
+    pub mouth_overlay: Option<MouthOverlayDraw>,
+    pub eye_override_key: Option<(&'static str, bool)>, // (variant, is_left)
+}
+
+impl Default for StageMotion {
+    fn default() -> Self {
+        Self {
+            time: 0.0,
+            rng: SimpleRng(0xE1A1_4A01),
+            posture: AmbientPosture::IdleCalm,
+            incoming_mood: "Normal".into(),
+            active_mood: "Normal".into(),
+            mood_hold_until: 0.0,
+            residual_blush: 0.0,
+            stage_zoom: 1.0,
+            expression: ExpressionPose::default(),
+            gaze_x: 0.0,
+            gaze_y: 0.0,
+            target_gaze_x: 0.0,
+            target_gaze_y: 0.0,
+            fixation_x: 0.0,
+            fixation_y: 0.0,
+            fixation_next_at: 2.0,
+            cursor_active: false,
+            breath_progress: 0.15,
+            blink_start: 0.0,
+            blink_duration: 0.18,
+            blink_next_at: 2.2,
+            eye_close_blend: 0.0,
+            active_motion: "Idle".into(),
+            motion_start: 0.0,
+            motion_duration: 0.9,
+            beat_kind: IdleBeatKind::None,
+            beat_start: 0.0,
+            beat_duration: 3.0,
+            beat_next_at: 2.6,
+            beat_dir: 1.0,
+            beat_last_kind: IdleBeatKind::None,
+            head_angle: 0.0,
+            prev_head_angle: 0.0,
+            body_angle: 0.0,
+            prev_body_angle: 0.0,
+            head_turn_x: 0.0,
+            head_turn_y: 0.0,
+            arm_left: 0.0,
+            arm_right: 0.0,
+            object_angle: 0.0,
+            hair_pos: 0.0,
+            hair_vel: 0.0,
+            skirt_pos: 0.0,
+            skirt_vel: 0.0,
+            mouth_open: 0.0,
+            mouth_form: 0.0,
+            mouth_smile: 0.18,
+            speech_energy: 0.0,
+            syllables: Vec::new(),
+            syllable_cursor: 0,
+            syllable_elapsed: 0.0,
+        }
+    }
+}
+
+impl StageMotion {
+    pub fn set_mood(&mut self, mood: &str) {
+        self.incoming_mood = if mood.is_empty() {
+            "Normal".into()
+        } else {
+            mood.into()
+        };
+        if self.incoming_mood != "Normal" {
+            self.active_mood = self.incoming_mood.clone();
+            self.mood_hold_until = self.time + mood_hold_duration_sec(&self.active_mood);
+        }
+    }
+
+    pub fn active_mood(&self) -> &str {
+        &self.active_mood
+    }
+
+    pub fn set_posture(&mut self, posture: AmbientPosture) {
+        self.posture = posture;
+    }
+
+    pub fn trigger_motion(&mut self, motion_group: &str) {
+        self.active_motion = motion_group.into();
+        self.motion_start = self.time;
+        self.motion_duration = if motion_group == "Tap" {
+            0.82
+        } else if motion_group.starts_with("action_") {
+            1.25
+        } else {
+            0.90
+        };
+    }
+
+    pub fn push_speech_text(&mut self, text: &str) {
+        let next = build_text_syllables(text);
+        if next.is_empty() {
+            return;
+        }
+        self.syllables = next;
+        self.syllable_cursor = 0;
+        self.syllable_elapsed = 0.0;
+    }
+
+    pub fn set_cursor_normalized(&mut self, nx: f32, ny: f32, hovering: bool) {
+        self.target_gaze_x = nx.clamp(-1.0, 1.0);
+        self.target_gaze_y = ny.clamp(-1.0, 1.0);
+        self.cursor_active = hovering;
+    }
+
+    pub fn step(&mut self, dt: f32) -> MotionFrame {
+        self.step_with_audio(dt, MouthShapeFrame::default())
+    }
+
+    pub fn step_with_audio(&mut self, dt: f32, audio_mouth: MouthShapeFrame) -> MotionFrame {
+        let dt = dt.clamp(0.001, 0.05);
+        self.time += dt;
+        let now = self.time;
+
+        // Mood inertia & residual blush
+        if self.incoming_mood == "Normal" && now >= self.mood_hold_until {
+            self.active_mood.clear();
+            self.active_mood.push_str("Normal");
+        }
+        self.residual_blush *= (-dt / 22.0).exp();
+        let blush_target = match self.active_mood.as_str() {
+            "Embarrassed" => 0.75,
+            "Happy" | "Gentle" | "Teasing" => 0.30,
+            _ => 0.0,
+        };
+        if blush_target > self.residual_blush {
+            self.residual_blush += (blush_target - self.residual_blush) * (1.0 - (-dt / 0.25).exp());
+        }
+        let zoom_target = if matches!(self.active_mood.as_str(), "Curious" | "Excited") {
+            1.05
+        } else {
+            1.0
+        };
+        self.stage_zoom += (zoom_target - self.stage_zoom) * (1.0 - (-dt / 0.28).exp());
+
+        // Audio vs silent text syllable lip-sync
+        let mut text_mouth = 0.0f32;
+        let mut text_form = 0.0f32;
+        if audio_mouth.open > 0.02 {
+            self.syllables.clear();
+            self.syllable_cursor = 0;
+            self.syllable_elapsed = 0.0;
+        } else if self.syllable_cursor < self.syllables.len() {
+            self.syllable_elapsed += dt;
+            while self.syllable_cursor < self.syllables.len()
+                && self.syllable_elapsed >= self.syllables[self.syllable_cursor].duration
+            {
+                self.syllable_elapsed -= self.syllables[self.syllable_cursor].duration;
+                self.syllable_cursor += 1;
+            }
+            if self.syllable_cursor < self.syllables.len() {
+                let syl = self.syllables[self.syllable_cursor];
+                let p = (self.syllable_elapsed / syl.duration.max(0.01)).clamp(0.0, 1.0);
+                let env = (PI * p).sin().max(0.0).powf(1.35);
+                text_mouth = syl.open * env;
+                text_form = syl.form;
+            } else {
+                self.syllables.clear();
+                self.syllable_cursor = 0;
+                self.syllable_elapsed = 0.0;
+            }
+        }
+
+        let audio_dainty = if audio_mouth.open > 0.02 {
+            (audio_mouth.open.powf(0.92) * 0.82).clamp(0.0, 0.85)
+        } else {
+            0.0
+        };
+        let active_speech_mouth = audio_dainty.max(text_mouth);
+        let active_speech_form = if audio_mouth.open > 0.02 {
+            audio_mouth.form
+        } else {
+            text_form
+        };
+        let target_energy = if active_speech_mouth > 0.04 {
+            (0.35 + active_speech_mouth * 0.95).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let speech_tau = if target_energy > self.speech_energy { 0.14 } else { 0.55 };
+        self.speech_energy += (target_energy - self.speech_energy) * (1.0 - (-dt / speech_tau).exp());
+        let speech_energy = self.speech_energy;
+
+        // One-shot interaction gesture
+        let motion_elapsed = now - self.motion_start;
+        let motion_active =
+            motion_elapsed >= 0.0 && motion_elapsed < self.motion_duration && self.active_motion != "Idle";
+
+        // Autonomous idle life-beat
+        if self.posture == AmbientPosture::EyesClosed || motion_active || speech_energy > 0.25 {
+            if self.beat_kind != IdleBeatKind::None {
+                self.beat_kind = IdleBeatKind::None;
+                self.beat_next_at = now + 3.8 + self.rng.next_f32() * 3.5;
+            }
+        } else if self.beat_kind == IdleBeatKind::None && now >= self.beat_next_at {
+            let (kind, dur) = self.pick_next_idle_beat();
+            self.beat_kind = kind;
+            self.beat_start = now;
+            self.beat_duration = dur;
+            self.beat_dir = if self.rng.next_f32() < 0.5 { -1.0 } else { 1.0 };
+            self.beat_last_kind = kind;
+        }
+
+        let mut beat_env = 0.0f32;
+        let mut beat_progress = 0.0f32;
+        let mut beat_active = false;
+        if self.beat_kind != IdleBeatKind::None {
+            beat_progress = (now - self.beat_start) / self.beat_duration.max(0.1);
+            if beat_progress >= 1.0 {
+                self.beat_kind = IdleBeatKind::None;
+                self.beat_next_at = now + 4.2 + self.rng.next_f32() * 4.4;
+            } else {
+                beat_active = true;
+                beat_env = smooth_bell(beat_progress, 0.24, 0.28);
+            }
+        }
+
+        let (
+            mut beat_head_angle,
+            mut beat_body_angle,
+            mut beat_head_y,
+            mut beat_turn_x,
+            mut beat_turn_y,
+            mut beat_breath_boost,
+            mut beat_arm_l,
+            mut beat_arm_r,
+            mut beat_brow_l,
+            mut beat_brow_r,
+            mut beat_wink_l,
+            mut beat_eye_soft,
+        ) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+        if beat_active {
+            let d = self.beat_dir;
+            match self.beat_kind {
+                IdleBeatKind::HeadTiltCurious => {
+                    beat_head_angle = d * 0.068 * beat_env;
+                    beat_body_angle = d * 0.015 * beat_env;
+                    beat_turn_x = d * 0.52 * beat_env;
+                    beat_turn_y = -0.18 * beat_env;
+                    beat_brow_l = (if d > 0.0 { -0.012 } else { -0.005 }) * beat_env;
+                    beat_brow_r = (if d < 0.0 { -0.012 } else { -0.005 }) * beat_env;
+                    beat_arm_l = -d * 0.032 * beat_env;
+                    beat_arm_r = d * 0.022 * beat_env;
+                }
+                IdleBeatKind::GentleSighSettle => {
+                    let inhale = (PI * (beat_progress * 1.35).min(1.0)).sin();
+                    let exhale = (PI * ((beat_progress - 0.35) / 0.65).max(0.0)).sin().max(0.0);
+                    beat_breath_boost = 0.55 * inhale;
+                    beat_head_y = -1.6 * inhale + 2.2 * exhale;
+                    beat_head_angle = d * 0.028 * exhale;
+                    beat_turn_y = 0.24 * exhale;
+                    beat_eye_soft = 0.52 * exhale;
+                    beat_arm_l = -0.026 * inhale + 0.014 * exhale;
+                    beat_arm_r = 0.026 * inhale - 0.014 * exhale;
+                }
+                IdleBeatKind::LookAroundGlance => {
+                    let sweep = (PI * 2.0 * beat_progress).sin() * beat_env;
+                    beat_turn_x = d * 0.85 * sweep;
+                    beat_turn_y = -0.22 * (PI * beat_progress).sin() * beat_env;
+                    beat_head_angle = d * 0.046 * sweep;
+                    beat_body_angle = d * 0.012 * sweep;
+                    beat_arm_l = d * 0.024 * sweep;
+                    beat_arm_r = d * 0.020 * sweep;
+                }
+                IdleBeatKind::HappySwayHum => {
+                    let wave = (PI * 4.0 * beat_progress).sin() * beat_env;
+                    let wave_lag = (PI * 4.0 * beat_progress - 0.45).sin() * beat_env;
+                    beat_body_angle = 0.018 * wave;
+                    beat_head_angle = 0.048 * wave_lag;
+                    beat_head_y = -1.4 * wave.abs();
+                    beat_turn_x = 0.32 * wave_lag;
+                    beat_arm_l = -0.044 * wave;
+                    beat_arm_r = -0.044 * wave;
+                    beat_brow_l = -0.008 * beat_env;
+                    beat_brow_r = -0.008 * beat_env;
+                }
+                IdleBeatKind::ArmAdjust => {
+                    let lift = (PI * beat_progress).sin() * beat_env;
+                    beat_arm_l = if d > 0.0 { -0.062 * lift } else { 0.022 * lift };
+                    beat_arm_r = if d > 0.0 { -0.022 * lift } else { 0.062 * lift };
+                    beat_head_angle = d * 0.032 * lift;
+                    beat_turn_x = d * 0.36 * lift;
+                    beat_body_angle = -d * 0.009 * lift;
+                }
+                IdleBeatKind::WinkTease => {
+                    let wink = smooth_bell(beat_progress, 0.22, 0.30);
+                    beat_wink_l = wink;
+                    beat_head_angle = -0.056 * wink;
+                    beat_turn_x = -0.28 * wink;
+                    beat_brow_l = -0.012 * wink;
+                    beat_brow_r = -0.006 * wink;
+                    beat_arm_l = -0.038 * wink;
+                    beat_arm_r = 0.028 * wink;
+                }
+                IdleBeatKind::None => {}
+            }
+        }
+
+        // Smooth expression pose blend
+        let expr_k = 1.0 - (-dt / 0.20).exp();
+        let base_expr = expression_pose_for_mood(&self.active_mood);
+        let brow_talk = -speech_energy * (0.009 + 0.006 * (now * 6.4).sin());
+        let target_expr = ExpressionPose {
+            brow_left_y: base_expr.brow_left_y + beat_brow_l + brow_talk,
+            brow_right_y: base_expr.brow_right_y + beat_brow_r + brow_talk * 0.9,
+            brow_left_tilt: base_expr.brow_left_tilt,
+            brow_right_tilt: base_expr.brow_right_tilt,
+            eye_left_open: if self.posture == AmbientPosture::LateNightDrowsy {
+                base_expr.eye_left_open.min(0.85)
+            } else {
+                base_expr.eye_left_open
+            },
+            eye_right_open: if self.posture == AmbientPosture::LateNightDrowsy {
+                base_expr.eye_right_open.min(0.85)
+            } else {
+                base_expr.eye_right_open
+            },
+        };
+        self.expression.brow_left_y += (target_expr.brow_left_y - self.expression.brow_left_y) * expr_k;
+        self.expression.brow_right_y += (target_expr.brow_right_y - self.expression.brow_right_y) * expr_k;
+        self.expression.brow_left_tilt += (target_expr.brow_left_tilt - self.expression.brow_left_tilt) * expr_k;
+        self.expression.brow_right_tilt += (target_expr.brow_right_tilt - self.expression.brow_right_tilt) * expr_k;
+        self.expression.eye_left_open += (target_expr.eye_left_open - self.expression.eye_left_open) * expr_k;
+        self.expression.eye_right_open += (target_expr.eye_right_open - self.expression.eye_right_open) * expr_k;
+
+        // Gaze fixation + cursor tracking
+        if now >= self.fixation_next_at {
+            let bias_x = match self.posture {
+                AmbientPosture::FocusedAccompany => -0.35,
+                AmbientPosture::CuriouslyWatching => -0.48,
+                _ => 0.0,
+            };
+            let bias_y = match self.posture {
+                AmbientPosture::LateNightDrowsy => 0.26,
+                AmbientPosture::FocusedAccompany => 0.12,
+                _ => 0.0,
+            };
+            self.fixation_x = (bias_x + (self.rng.next_f32() - 0.5) * 0.58).clamp(-0.85, 0.85);
+            self.fixation_y = (bias_y + (self.rng.next_f32() - 0.5) * 0.34).clamp(-0.55, 0.55);
+            self.fixation_next_at = now + 1.8 + self.rng.next_f32() * 2.4;
+        }
+        let gaze_tx = if self.posture == AmbientPosture::EyesClosed {
+            0.0
+        } else if self.active_mood == "Embarrassed" && !self.cursor_active {
+            0.65
+        } else if self.cursor_active {
+            self.target_gaze_x
+        } else if beat_active && beat_turn_x.abs() > 0.05 {
+            (beat_turn_x * 1.12).clamp(-0.9, 0.9)
+        } else {
+            self.fixation_x
+        };
+        let gaze_ty = if self.posture == AmbientPosture::EyesClosed {
+            0.14
+        } else if self.active_mood == "Embarrassed" && !self.cursor_active {
+            0.24
+        } else if self.cursor_active {
+            self.target_gaze_y
+        } else if beat_active && beat_turn_y.abs() > 0.04 {
+            (beat_turn_y * 1.1).clamp(-0.6, 0.6)
+        } else {
+            self.fixation_y
+        };
+        let gaze_k = 1.0 - (-dt / 0.095).exp();
+        self.gaze_x += (gaze_tx - self.gaze_x) * gaze_k;
+        self.gaze_y += (gaze_ty - self.gaze_y) * gaze_k;
+
+        // Organic breath curve
+        let breath_period = match self.posture {
+            AmbientPosture::LateNightDrowsy | AmbientPosture::EyesClosed => 5.2,
+            AmbientPosture::FocusedAccompany => 4.4,
+            _ => 3.9,
+        };
+        self.breath_progress = (self.breath_progress + dt / breath_period) % 1.0;
+        let breath_expand = (organic_breath_wave(self.breath_progress) + beat_breath_boost).clamp(0.0, 1.45);
+
+        // Asymmetric natural blink + double-blink
+        let mut transient_blink = 0.0f32;
+        if self.posture != AmbientPosture::EyesClosed {
+            if self.blink_start == 0.0 && now >= self.blink_next_at {
+                self.blink_start = now;
+                self.blink_duration = if self.posture == AmbientPosture::LateNightDrowsy {
+                    0.25 + self.rng.next_f32() * 0.06
+                } else {
+                    0.17 + self.rng.next_f32() * 0.04
+                };
+            }
+            if self.blink_start > 0.0 {
+                let p = (now - self.blink_start) / self.blink_duration.max(0.01);
+                if p < 1.0 {
+                    transient_blink = if p < 0.36 {
+                        ((p / 0.36) * (PI * 0.5)).sin()
+                    } else {
+                        (((p - 0.36) / 0.64) * (PI * 0.5)).cos()
+                    };
+                } else {
+                    self.blink_start = 0.0;
+                    let double_blink = self.rng.next_f32() < 0.16;
+                    self.blink_next_at = now
+                        + if double_blink {
+                            0.18 + self.rng.next_f32() * 0.1
+                        } else {
+                            2.6 + self.rng.next_f32() * 3.0
+                        };
+                }
+            }
+        }
+        let target_closed = if self.posture == AmbientPosture::EyesClosed { 1.0 } else { 0.0 };
+        self.eye_close_blend += (target_closed - self.eye_close_blend) * (1.0 - (-dt / 0.14).exp());
+
+        // One-shot gestures
+        let (mut g_head_a, mut g_body_a, mut g_head_y, mut g_body_y, mut g_arm_l, mut g_arm_r, mut g_squint) =
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        if motion_active {
+            let progress = motion_elapsed / self.motion_duration.max(0.01);
+            let env = (PI * progress).sin() * (-progress * 0.95).exp();
+            match self.active_motion.as_str() {
+                "Tap" => {
+                    g_head_y = -4.2 * env;
+                    g_body_y = -1.6 * env;
+                    g_head_a = 0.052 * (PI * 2.0 * progress).sin() * env;
+                    g_body_a = 0.014 * (PI * 2.0 * progress).sin() * env;
+                    g_arm_l = -0.058 * env;
+                    g_arm_r = 0.058 * env;
+                    g_squint = 0.85 * (PI * progress).sin();
+                }
+                mg if mg == "Flick" || mg.starts_with("action_shake") => {
+                    g_head_a = 0.064 * (PI * 3.0 * progress).sin() * env;
+                    g_arm_l = -0.032 * (PI * 3.0 * progress).sin() * env;
+                    g_arm_r = -0.032 * (PI * 3.0 * progress).sin() * env;
+                }
+                mg if mg.starts_with("action_nod") => {
+                    g_head_y = 3.6 * (PI * 2.0 * progress).sin() * env;
+                    g_head_a = 0.028 * (PI * 2.0 * progress).sin() * env;
+                }
+                "action_puff_proud" | "smile_proud" => {
+                    g_head_y = -9.0 * env;
+                    g_body_y = -4.5 * env;
+                    g_head_a = 0.070 * env;
+                    g_arm_l = -0.072 * env;
+                    g_arm_r = 0.072 * env;
+                    g_squint = 0.92 * env;
+                }
+                "action_head_tilt" | "deadpan_tilt" => {
+                    g_head_a = 0.148 * (PI * (progress * 1.1).min(1.0)).sin();
+                    g_body_a = 0.020 * env;
+                }
+                "action_sigh_sink" | "sigh" => {
+                    let inhale = if progress < 0.4 { (PI * (progress * 2.2).min(1.0)).sin() } else { 0.0 };
+                    let sink = if progress >= 0.3 { (PI * ((progress - 0.3) / 0.7)).sin() } else { 0.0 };
+                    g_head_y = -3.0 * inhale + 12.0 * sink;
+                    g_body_y = -1.2 * inhale + 5.5 * sink;
+                    g_head_a = 0.042 * sink;
+                    g_squint = 0.65 * sink;
+                }
+                "action_flinch" | "flustered" => {
+                    let shudder = if progress < 0.28 { (progress * PI * 12.0).sin() } else { 0.0 };
+                    g_body_y = 3.2 * env;
+                    g_head_y = 4.0 * env;
+                    g_head_a = 0.055 * shudder;
+                    g_arm_l = 0.055 * env;
+                    g_arm_r = -0.055 * env;
+                }
+                mg if mg.starts_with("action_wave") => {
+                    g_head_a = 0.048 * (PI * 2.0 * progress).sin() * env;
+                    g_head_y = -2.0 * env;
+                    g_arm_l = -0.068 * (PI * 3.0 * progress).sin() * env;
+                    g_arm_r = 0.045 * env;
+                    g_squint = 0.55 * env;
+                }
+                _ => {
+                    g_head_y = -1.6 * env;
+                    g_arm_l = -0.025 * env;
+                    g_arm_r = 0.025 * env;
+                }
+            }
+        }
+
+        let blink_right = transient_blink
+            .max(self.eye_close_blend)
+            .max(beat_eye_soft)
+            .max(g_squint)
+            .clamp(0.0, 1.0);
+        let blink_left = blink_right.max(beat_wink_l).clamp(0.0, 1.0);
+
+        // Conversational speech gestures
+        let talk_head_a = speech_energy * (0.036 * (now * 3.1).sin() + 0.018 * (now * 5.3).sin());
+        let talk_head_y = speech_energy * (1.8 * (now * 6.2).sin());
+        let talk_body_a = speech_energy * (0.009 * (now * 2.4 - 0.4).sin());
+        let talk_arm_l = speech_energy * (-0.042 * (now * 2.8).sin() - 0.018 * (now * 4.7).sin());
+        let talk_arm_r = speech_energy * (0.038 * (now * 2.8 + 0.8).sin() + 0.015 * (now * 4.3).sin());
+
+        let cursor_tilt_x = if self.cursor_active { self.target_gaze_x } else { 0.0 };
+        let mut target_head_a = cursor_tilt_x * 0.048 + g_head_a + beat_head_angle + talk_head_a;
+        let mut target_body_a = cursor_tilt_x * 0.012 + g_body_a + beat_body_angle + talk_body_a;
+        let mut head_y = g_head_y + beat_head_y + talk_head_y;
+        let body_y = g_body_y;
+
+        match self.posture {
+            AmbientPosture::MusicSway => {
+                target_head_a += 0.046 * (now * 2.0).sin();
+                target_body_a += 0.014 * (now * 2.0 - 0.35).sin();
+                head_y += 1.2 * (now * 4.0).sin();
+            }
+            AmbientPosture::LateNightDrowsy => {
+                target_head_a += 0.024 * (now * 0.55).sin();
+                head_y += 1.8 + 0.7 * (now * 0.6).sin();
+            }
+            AmbientPosture::CuriouslyWatching => {
+                target_head_a += -0.042 + 0.012 * (now * 0.9).sin();
+            }
+            AmbientPosture::FocusedAccompany => {
+                target_head_a += -0.018 + 0.008 * (now * 0.5).sin();
+            }
+            _ => {
+                target_head_a += 0.020 * (now * 0.68).sin() + 0.009 * (now * 1.19).sin();
+                target_body_a += 0.007 * (now * 0.48).sin() + 0.003 * (now * 0.87).sin();
+            }
+        }
+
+        let head_k = 1.0 - (-dt / 0.18).exp();
+        self.prev_head_angle = self.head_angle;
+        self.prev_body_angle = self.body_angle;
+        self.head_angle += (target_head_a - self.head_angle) * head_k;
+        self.body_angle += (target_body_a - self.body_angle) * head_k;
+
+        let target_turn_x = if self.cursor_active {
+            self.target_gaze_x
+        } else {
+            (beat_turn_x + self.gaze_x * 0.42 + speech_energy * 0.22 * (now * 2.1).sin()).clamp(-1.0, 1.0)
+        };
+        let target_turn_y = if self.cursor_active {
+            self.target_gaze_y
+        } else {
+            (beat_turn_y + self.gaze_y * 0.36 + speech_energy * 0.14 * (now * 4.8).sin()).clamp(-1.0, 1.0)
+        };
+        let turn_k = 1.0 - (-dt / 0.22).exp();
+        self.head_turn_x += (target_turn_x - self.head_turn_x) * turn_k;
+        self.head_turn_y += (target_turn_y - self.head_turn_y) * turn_k;
+
+        let breath_shoulder = (breath_expand - 0.5) * 0.016;
+        let idle_arm_l = -0.016 * (now * 0.72 + 0.3).sin() - breath_shoulder;
+        let idle_arm_r = 0.015 * (now * 0.64 + 1.5).sin() + breath_shoulder;
+        let arm_k = 1.0 - (-dt / 0.19).exp();
+        self.arm_left += ((idle_arm_l + beat_arm_l + talk_arm_l + g_arm_l).clamp(-0.075, 0.075) - self.arm_left) * arm_k;
+        self.arm_right += ((idle_arm_r + beat_arm_r + talk_arm_r + g_arm_r).clamp(-0.075, 0.075) - self.arm_right) * arm_k;
+
+        // Second-order spring physics for hair & skirt
+        let head_ang_vel = (self.head_angle - self.prev_head_angle) / dt;
+        let body_ang_vel = (self.body_angle - self.prev_body_angle) / dt;
+        let breeze = 0.011 * (now * 1.12).sin() + 0.0055 * (now * 2.15 + 0.9).sin() + 0.003 * (now * 0.47 + 2.1).sin();
+        let hair_target = -self.head_angle * 0.48 - head_ang_vel * 0.045 + breeze;
+        let hair_acc = (hair_target - self.hair_pos) * 34.0 - self.hair_vel * 7.6;
+        self.hair_vel += hair_acc * dt;
+        self.hair_pos += self.hair_vel * dt;
+
+        let skirt_target = -self.body_angle * 0.55 - body_ang_vel * 0.06 + breeze * 0.85;
+        let skirt_acc = (skirt_target - self.skirt_pos) * 26.0 - self.skirt_vel * 6.2;
+        self.skirt_vel += skirt_acc * dt;
+        self.skirt_pos += self.skirt_vel * dt;
+
+        let obj_target = (self.skirt_pos * 0.95 + self.body_angle * 0.35).clamp(-0.045, 0.045);
+        self.object_angle += (obj_target - self.object_angle) * (1.0 - (-dt / 0.24).exp());
+
+        // Mouth smoothing
+        let target_open = active_speech_mouth.clamp(0.0, 0.85);
+        let mouth_tau = if target_open > self.mouth_open { 0.036 } else { 0.068 };
+        self.mouth_open += (target_open - self.mouth_open) * (1.0 - (-dt / mouth_tau).exp());
+
+        let mood_bias = mouth_form_bias_for_mood(&self.active_mood);
+        let target_form = if active_speech_mouth > 0.03 {
+            (active_speech_form * 0.85 + mood_bias * 0.25).clamp(-1.0, 1.0)
+        } else {
+            mood_bias.clamp(-1.0, 1.0)
+        };
+        self.mouth_form += (target_form - self.mouth_form) * (1.0 - (-dt / 0.075).exp());
+
+        let target_smile = (mouth_smile_for_mood(&self.active_mood)
+            + if g_squint > 0.1 { 0.45 } else { 0.0 })
+        .clamp(-1.0, 1.0);
+        self.mouth_smile += (target_smile - self.mouth_smile) * (1.0 - (-dt / 0.18).exp());
+
+        let mouth_vowel = classify_mouth_vowel(self.mouth_open, self.mouth_form);
+
+        MotionFrame {
+            breath_expand,
+            body_angle: self.body_angle,
+            head_angle: self.head_angle,
+            head_turn_x: self.head_turn_x,
+            head_turn_y: self.head_turn_y,
+            head_y,
+            body_y,
+            blink_left,
+            blink_right,
+            gaze_x: self.gaze_x,
+            gaze_y: self.gaze_y,
+            hair_sway_front: (self.hair_pos * 0.78).clamp(-0.048, 0.048),
+            hair_sway_back: (self.hair_pos * 1.32).clamp(-0.072, 0.072),
+            skirt_sway: self.skirt_pos.clamp(-0.032, 0.032),
+            arm_left_angle: self.arm_left,
+            arm_right_angle: self.arm_right,
+            object_angle: self.object_angle,
+            expression: self.expression,
+            mouth_open: self.mouth_open,
+            mouth_form: self.mouth_form,
+            mouth_smile: self.mouth_smile,
+            mouth_vowel,
+            eye_variant: resolve_eye_variant_for_mood(&self.active_mood),
+            blush_intensity: self.residual_blush,
+            stage_zoom: self.stage_zoom,
+            time: now,
+        }
+    }
+
+    fn pick_next_idle_beat(&mut self) -> (IdleBeatKind, f32) {
+        let mut pool: Vec<(IdleBeatKind, f32)> = match self.posture {
+            AmbientPosture::LateNightDrowsy => vec![
+                (IdleBeatKind::GentleSighSettle, 4.0),
+                (IdleBeatKind::HeadTiltCurious, 3.6),
+            ],
+            AmbientPosture::FocusedAccompany => vec![
+                (IdleBeatKind::HeadTiltCurious, 3.2),
+                (IdleBeatKind::GentleSighSettle, 3.5),
+                (IdleBeatKind::ArmAdjust, 2.8),
+            ],
+            _ => vec![
+                (IdleBeatKind::HeadTiltCurious, 3.2),
+                (IdleBeatKind::GentleSighSettle, 3.6),
+                (IdleBeatKind::LookAroundGlance, 3.8),
+                (IdleBeatKind::HappySwayHum, 4.2),
+                (IdleBeatKind::ArmAdjust, 2.9),
+                (IdleBeatKind::WinkTease, 1.9),
+            ],
+        };
+        if is_happy_mood(&self.active_mood) {
+            pool.push((IdleBeatKind::WinkTease, 1.9));
+            pool.push((IdleBeatKind::HappySwayHum, 4.2));
+        }
+        let filtered: Vec<_> = pool
+            .iter()
+            .copied()
+            .filter(|(k, _)| *k != self.beat_last_kind)
+            .collect();
+        let choices = if filtered.is_empty() { &pool } else { &filtered };
+        let idx = ((self.rng.next_f32() * choices.len() as f32) as usize).min(choices.len() - 1);
+        choices[idx]
+    }
+}
+
+fn organic_breath_wave(phase01: f32) -> f32 {
+    let u = ((phase01 % 1.0) + 1.0) % 1.0;
+    if u < 0.38 {
+        let t = u / 0.38;
+        return 0.5 - 0.5 * (PI * t.powf(0.92)).cos();
+    }
+    if u < 0.48 {
+        let t = (u - 0.38) / 0.10;
+        return 1.0 - 0.04 * (t * t);
+    }
+    let t = (u - 0.48) / 0.52;
+    0.96 * (0.5 + 0.5 * (PI * t.powf(0.88)).cos())
+}
+
+fn smooth_bell(progress01: f32, attack: f32, release: f32) -> f32 {
+    let p = progress01.clamp(0.0, 1.0);
+    if p < attack {
+        let t = p / attack;
+        return t * t * (3.0 - 2.0 * t);
+    }
+    if p > 1.0 - release {
+        let t = (1.0 - p) / release;
+        return t * t * (3.0 - 2.0 * t);
+    }
+    1.0
+}
+
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(0.0001)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Compute hierarchical transform, expression adjustments, mouth/eye variant swap & soft-mesh bend
+/// inside a character sub-rectangle `[vx, vy, vw, vh]` of the render target.
+pub fn compute_layer_draw(
+    outfit: &LoadedOutfit,
+    layer: &PreparedLayer,
+    motion: &MotionFrame,
+    char_viewport: [f32; 4],
+) -> LayerDrawParams {
+    let [vx, vy, viewport_w, viewport_h] = char_viewport;
+    let padding = 0.04;
+    let scale = ((viewport_w * (1.0 - padding)) / outfit.bounds.width.max(1.0))
+        .min((viewport_h * (1.0 - padding)) / outfit.bounds.height.max(1.0));
+    let offset_x = vx + viewport_w * 0.5 - outfit.bounds.center_x * scale;
+    let offset_y = vy + viewport_h * 0.5 - outfit.bounds.center_y * scale;
+
+    let feet_pivot_x = offset_x + outfit.bounds.center_x * scale;
+    let feet_pivot_y = offset_y + outfit.bounds.max_y * scale;
+    let (neck_pivot_x, neck_pivot_y) = if let Some([fx, fy, fw, fh]) = outfit.face_rect {
+        (offset_x + (fx + fw * 0.5) * scale, offset_y + (fy + fh * 0.96) * scale)
+    } else {
+        (feet_pivot_x, offset_y + (outfit.bounds.min_y + outfit.bounds.height * 0.24) * scale)
+    };
+
+    let breath_scale_y = 1.0 + motion.breath_expand * 0.0068;
+    let breath_scale_x = 1.0 + motion.breath_expand * 0.0028;
+    let upper_rise_y = -motion.breath_expand * outfit.bounds.height * 0.0046 * scale;
+
+    let f = &layer.flags;
+    let focus_depth = 0.55;
+    let shift_x = (focus_depth - layer.shift_depth) * 4.5 * (motion.gaze_x * 0.65);
+    let shift_y = (focus_depth - layer.shift_depth) * 3.0 * (motion.gaze_y * 0.65);
+
+    let (turn_px, turn_py) = if f.is_face_feature {
+        (motion.head_turn_x * 3.4 * scale, motion.head_turn_y * 2.1 * scale)
+    } else if f.is_front_hair || f.is_headwear {
+        (motion.head_turn_x * 4.2 * scale, motion.head_turn_y * 2.4 * scale)
+    } else if f.is_ear || f.is_back_hair {
+        (-motion.head_turn_x * 2.4 * scale, -motion.head_turn_y * 1.2 * scale)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let mut dx = offset_x + (layer.x + shift_x) * scale + turn_px;
+    let mut dy = offset_y + (layer.y + shift_y) * scale + turn_py;
+    let dw = layer.width * scale;
+    let mut dh = layer.height * scale;
+
+    if f.is_head_layer {
+        dy += upper_rise_y + motion.head_y * scale;
+    } else if !f.is_lower_body {
+        dy += motion.body_y * scale;
+    }
+
+    let eye_close = if f.is_left { motion.blink_left } else { motion.blink_right };
+    if f.is_eyebrow {
+        let brow_y = if f.is_left {
+            motion.expression.brow_left_y
+        } else {
+            motion.expression.brow_right_y
+        };
+        dy += brow_y * outfit.face_height * scale;
+        dy += eye_close * outfit.face_height * 0.014 * scale;
+    }
+
+    let mut alpha = layer.opacity;
+    if f.is_eye {
+        let open_ratio = if f.is_left {
+            motion.expression.eye_left_open
+        } else {
+            motion.expression.eye_right_open
+        };
+        let close = eye_close.clamp(0.0, 1.0);
+        let orig_dy = dy;
+        let orig_dh = dh;
+        if f.is_iris || f.is_eye_white {
+            alpha = layer.opacity * (1.0 - smoothstep(0.32, 0.78, close));
+            let lid_scale = (open_ratio * (1.0 - close * 0.42)).max(0.55);
+            let anchor_y = orig_dy + orig_dh * 0.62;
+            dh = orig_dh * lid_scale;
+            dy = anchor_y - dh * 0.62;
+            if f.is_iris {
+                dx += motion.gaze_x * (dw * 0.085).min(2.5 * scale);
+                dy += motion.gaze_y * (dh * 0.075).min(1.4 * scale);
+            }
+        } else if f.is_eyelash {
+            let lash_scale = (open_ratio * (1.0 - close * 0.68)).max(0.22);
+            let anchor_y = orig_dy + orig_dh * 0.68;
+            dh = orig_dh * lash_scale;
+            dy = anchor_y - dh * 0.52;
+        }
+    }
+
+    // 0. Subtle camera zoom centered on face
+    let mut mat = if (motion.stage_zoom - 1.0).abs() > 0.002 {
+        let cam_y = outfit
+            .face_rect
+            .map(|[_, fy, _, fh]| offset_y + (fy + fh * 0.65) * scale)
+            .unwrap_or(viewport_h * 0.38);
+        Mat2D::scale_around(neck_pivot_x, cam_y, motion.stage_zoom, motion.stage_zoom)
+    } else {
+        Mat2D::IDENTITY
+    };
+
+    // 1. Feet-anchored body sway + upper-body chest breathing
+    mat = mat.mul(Mat2D::rotate_around(feet_pivot_x, feet_pivot_y, motion.body_angle));
+    if f.is_body && !f.is_lower_body {
+        mat = mat.mul(Mat2D::scale_around(feet_pivot_x, feet_pivot_y, breath_scale_x, breath_scale_y));
+    }
+    // 2. Shoulder-pivoted arms
+    if f.is_arm {
+        let sx = if f.is_left { dx + dw * 0.18 } else { dx + dw * 0.82 };
+        let sy = dy + dh * 0.09;
+        let angle = if f.is_left { motion.arm_left_angle } else { motion.arm_right_angle };
+        mat = mat.mul(Mat2D::rotate_around(sx, sy, angle));
+    }
+    // 3. Waist-anchored skirt sway
+    if f.is_skirt {
+        mat = mat.mul(Mat2D::rotate_around(dx + dw * 0.5, dy + dh * 0.08, motion.skirt_sway * 0.55));
+    }
+    // 4. Held objects
+    if f.is_object {
+        mat = mat.mul(Mat2D::rotate_around(dx + dw * 0.5, dy + dh * 0.12, motion.object_angle));
+    }
+    // 5. Neck-pivoted head rotation
+    if f.is_head_layer {
+        mat = mat.mul(Mat2D::rotate_around(neck_pivot_x, neck_pivot_y, motion.head_angle));
+    }
+    // 6. Eyebrow expression tilt
+    if f.is_eyebrow {
+        let tilt = if f.is_left {
+            motion.expression.brow_left_tilt
+        } else {
+            motion.expression.brow_right_tilt
+        };
+        if tilt.abs() > 0.001 {
+            mat = mat.mul(Mat2D::rotate_around(dx + dw * 0.5, dy + dh * 0.5, tilt));
+        }
+    }
+
+    // Mouth sprite variant swap: keep the original artist's hand-drawn closed mouth (`15_mouth.png`)
+    // intact whenever idle (`mouth_open < 0.045`), and smoothly crossfade to vowel sprites only while speaking.
+    let mut mouth_overlay = None;
+    if f.is_mouth && motion.mouth_open >= 0.045 {
+        let variant_key = resolve_mouth_variant_key(motion.mouth_vowel, motion.mouth_open, motion.mouth_smile);
+        if let Some(sprite) = outfit.mouth_variants.get(variant_key) {
+            let blend = smoothstep(0.045, 0.20, motion.mouth_open);
+            alpha = layer.opacity * (1.0 - blend);
+            mouth_overlay = Some(build_mouth_overlay(
+                variant_key,
+                sprite,
+                dx,
+                dy,
+                dw,
+                dh,
+                scale * 0.84,
+                mat,
+                outfit.face_rest_roll,
+                blend * layer.opacity,
+            ));
+        }
+    }
+
+    let eye_override_key = if f.is_eye && !f.is_eye_white && !f.is_eyelash && motion.eye_variant != "normal" {
+        Some((motion.eye_variant, f.is_left))
+    } else {
+        None
+    };
+
+    let soft_bend = if f.is_front_hair || f.is_headwear {
+        motion.hair_sway_front * 1.15
+    } else if f.is_back_hair {
+        motion.hair_sway_back * 1.25
+    } else if f.is_skirt {
+        motion.skirt_sway * 0.85
+    } else {
+        0.0
+    };
+
+    LayerDrawParams {
+        matrix: mat,
+        rect: [dx, dy, dw, dh],
+        alpha,
+        soft_bend,
+        wind_phase: motion.time * 2.1 + layer.z_index as f32 * 0.37,
+        mouth_overlay,
+        eye_override_key,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_mouth_overlay(
+    variant_key: &'static str,
+    sprite: &VariantSprite,
+    dx: f32,
+    dy: f32,
+    dw: f32,
+    dh: f32,
+    scale: f32,
+    head_mat: Mat2D,
+    face_rest_roll: f32,
+    alpha: f32,
+) -> MouthOverlayDraw {
+    let full_w = sprite.natural_width * scale;
+    let full_h = sprite.natural_height * scale;
+    let cx = dx + dw * 0.5;
+    let cy = dy + dh * 0.5;
+    let ox = cx - full_w * 0.5 + sprite.crop_x * scale;
+    let oy = cy - full_h * 0.5 + sprite.crop_y * scale;
+    let ow = sprite.crop_w * scale;
+    let oh = sprite.crop_h * scale;
+    let matrix = if face_rest_roll.abs() > 0.001 {
+        head_mat.mul(Mat2D::rotate_around(cx, cy, face_rest_roll))
+    } else {
+        head_mat
+    };
+    MouthOverlayDraw {
+        variant_key,
+        matrix,
+        rect: [ox, oy, ow, oh],
+        alpha,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motion_steps_stay_bounded_trigger_blink_and_mood_inertia() {
+        let mut motion = StageMotion::default();
+        motion.set_mood("Embarrassed");
+        motion.trigger_motion("Tap");
+        motion.push_speech_text("你好呀，我是灰之魔女伊蕾娜！");
+        motion.set_cursor_normalized(0.5, -0.3, true);
+        let mut max_blink = 0.0f32;
+        let mut max_mouth = 0.0f32;
+        for _ in 0..300 {
+            let f = motion.step(1.0 / 60.0);
+            assert!(f.breath_expand.is_finite());
+            assert!(f.hair_sway_back.abs() < 0.25);
+            max_blink = max_blink.max(f.blink_left.max(f.blink_right));
+            max_mouth = max_mouth.max(f.mouth_open);
+        }
+        assert_eq!(motion.active_mood(), "Embarrassed");
+        assert!(max_blink > 0.80, "expected natural blink within 5 seconds");
+        assert!(max_mouth > 0.20, "expected text syllable lip-sync mouth movement");
+    }
+
+    #[test]
+    fn mouth_variant_resolution_handles_smile_pout_and_vowels() {
+        assert_eq!(resolve_mouth_variant_key(MouthVowel::Closed, 0.0, 0.8), "smile");
+        assert_eq!(resolve_mouth_variant_key(MouthVowel::Closed, 0.0, -0.6), "pout");
+        assert_eq!(resolve_mouth_variant_key(MouthVowel::Closed, 0.0, 0.1), "closed");
+        assert_eq!(resolve_mouth_variant_key(MouthVowel::A, 0.4, 0.2), "a");
+        assert_eq!(resolve_mouth_variant_key(MouthVowel::O, 0.6, 0.0), "o");
+    }
+}

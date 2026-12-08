@@ -600,14 +600,9 @@ impl LumosEngine {
     pub fn mark_life_intent_queued(
         &mut self,
         intent_id: &str,
-        task_id: String,
-        action_plan_id: String,
         policy: String,
     ) -> Result<bool, String> {
-        let changed = self
-            .state
-            .intents
-            .mark_queued(intent_id, task_id, action_plan_id, policy);
+        let changed = self.state.intents.mark_queued(intent_id, policy);
         if changed {
             self.persist_state()?;
         }
@@ -627,15 +622,15 @@ impl LumosEngine {
         changed
     }
 
-    pub fn mark_life_intent_task_outcome(
+    pub fn mark_life_intent_outcome(
         &mut self,
-        task_id: &str,
+        intent_id: &str,
         status: LifeIntentStatus,
     ) -> bool {
         let changed = self
             .state
             .intents
-            .mark_task_outcome(task_id, status, Utc::now());
+            .mark_intent_outcome(intent_id, status, Utc::now());
         if changed {
             if let Err(error) = self.persist_state() {
                 tracing::warn!("Failed to persist life intent outcome: {error}");

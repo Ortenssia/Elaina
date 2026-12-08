@@ -2,8 +2,6 @@ pub mod domain;
 pub mod engine;
 pub mod infra;
 pub mod interface;
-pub mod ops;
-pub mod plugin;
 pub mod renderer;
 pub mod runtime;
 pub mod service;

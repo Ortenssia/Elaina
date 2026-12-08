@@ -4,6 +4,5 @@ pub mod life;
 pub mod perception;
 pub mod prompt_security;
 pub mod stage;
-pub mod task;
 
 pub mod memory;

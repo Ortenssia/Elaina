@@ -1,5 +1,4 @@
-/* The UI typeface ships with the app (unicode-range subsets load on demand). */
-@import "@fontsource-variable/noto-serif-sc";
+/* Local open-source SIL OFL fonts load at runtime from Data/Fonts/ via App.tsx (zero binary bloat). */
 @import "tailwindcss";
 @import "./styles/elaina_settei_tokens.css";
 
@@ -75,28 +74,35 @@ html, body, #root {
   overflow: hidden;
   /* Crisp geometric sans for UI chrome; literary serif applied explicitly to prose/dialogue. */
   font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   user-select: none;
 }
 
-/* Custom Scrollbar */
+/* Custom Scrollbar — keep ::-webkit-scrollbar active in Chromium/WebView2 without native arrow tracks */
 ::-webkit-scrollbar, *::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-button, *::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 ::-webkit-scrollbar-track, *::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb, *::-webkit-scrollbar-thumb {
-  background: rgba(102, 91, 86, 0.32);
+  background: linear-gradient(180deg, rgba(223, 192, 134, 0.36), rgba(124, 194, 240, 0.28));
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover, *::-webkit-scrollbar-thumb:hover {
-  background: rgba(196, 162, 101, 0.62);
+  background: linear-gradient(180deg, rgba(223, 192, 134, 0.72), rgba(124, 194, 240, 0.56));
 }
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(102, 91, 86, 0.32) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(196, 162, 101, 0.42) transparent;
+  }
 }
 
 @keyframes scaleUp {
@@ -117,35 +123,6 @@ html, body, #root {
   animation: magicFloat 3.5s ease-in-out infinite;
 }
 
-@keyframes starShimmer {
-  0% { opacity: 0.7; transform: scale(0.95); filter: brightness(1); }
-  50% { opacity: 1; transform: scale(1.1); filter: brightness(1.4) drop-shadow(0 0 10px var(--elaina-star-bright)); }
-  100% { opacity: 0.7; transform: scale(0.95); filter: brightness(1); }
-}
-
-.animate-starShimmer {
-  animation: starShimmer 2.5s ease-in-out infinite;
-}
-
-@keyframes cosmicAura {
-  0% { box-shadow: 0 0 20px var(--elaina-purple-glow), inset 0 0 15px rgba(196,168,245,0.05); }
-  50% { box-shadow: 0 0 40px var(--elaina-indigo-glow), inset 0 0 25px rgba(196,168,245,0.15); }
-  100% { box-shadow: 0 0 20px var(--elaina-purple-glow), inset 0 0 15px rgba(196,168,245,0.05); }
-}
-
-.animate-cosmicAura {
-  animation: cosmicAura 4s ease-in-out infinite;
-}
-
-@keyframes goldPulse {
-  0%, 100% { box-shadow: 0 0 12px var(--elaina-gold-glow); transform: scale(1.1); border-color: var(--elaina-gold); }
-  50% { box-shadow: 0 0 24px var(--elaina-star-bright); transform: scale(1.15); border-color: var(--elaina-star-bright); }
-}
-
-.animate-goldPulse {
-  animation: goldPulse 2s ease-in-out infinite;
-}
-
 @keyframes fadeInUp {
   from {
     opacity: 0;
@@ -164,17 +141,17 @@ html, body, #root {
 /* Opaque Warm Obsidian Robe & Antique Gold scope for SettingsPanel — zero bleed-through over desktop windows. */
 .elaina-settings {
   color-scheme: dark;
-  --elaina-bg-deep: #1e1a22;
-  --elaina-bg-surface: #25202a;
-  --elaina-bg-glass: #25202a;
-  --elaina-border-glass: rgba(196, 162, 101, 0.24);
-  --elaina-primary: #3b66b8;
+  --elaina-bg-deep: #18141f;
+  --elaina-bg-surface: #251f2e;
+  --elaina-bg-glass: #251f2e;
+  --elaina-border-glass: rgba(196, 162, 101, 0.22);
+  --elaina-primary: #464b89;
   --elaina-primary-light: #7cc2f0;
-  --elaina-gold: #c4a265;
-  --elaina-gold-glow: rgba(196, 162, 101, 0.30);
+  --elaina-gold: #dfc086;
+  --elaina-gold-glow: rgba(196, 162, 101, 0.28);
   --elaina-star-bright: #dfc086;
   --elaina-text-main: #f5f0e8;
-  --elaina-text-muted: #c8c4ce;
+  --elaina-text-muted: #b0a7ba;
 }
 .elaina-settings input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .elaina-settings input[type="number"]::-webkit-inner-spin-button,

@@ -7,6 +7,8 @@ interface Props extends HTMLAttributes<HTMLDivElement> {
   /** Register only these descendants, leaving transparent gaps passthrough. */
   regionSelector?: string;
   elementRef?: RefObject<HTMLDivElement | null>;
+  /** Changing this key immediately flushes recalculated bounds to the native hit-region registry. */
+  syncKey?: string | number;
 }
 
 /** DOM interaction entry for the transparent companion window.
@@ -14,11 +16,12 @@ interface Props extends HTMLAttributes<HTMLDivElement> {
  * Ordinary opaque managed windows do not need this container.
  */
 export default function InteractiveSurface({
-  regionId, active = true, regionSelector, elementRef, style, ...props
+  regionId, active = true, regionSelector, elementRef, syncKey, style, ...props
 }: Props) {
   const internalRef = useRef<HTMLDivElement>(null);
   const surfaceRef = elementRef ?? internalRef;
   const regions = useCallback(() => {
+    void syncKey;
     const root = surfaceRef.current;
     if (!root) return [];
     const elements = regionSelector ? [...root.querySelectorAll<HTMLElement>(regionSelector)] : [root];
@@ -36,7 +39,7 @@ export default function InteractiveSurface({
         behavior: "interactive" as const,
       }];
     });
-  }, [surfaceRef, regionId, regionSelector]);
+  }, [surfaceRef, regionId, regionSelector, syncKey]);
   useRegisterHitRegion(regionId, active, regions);
 
   return <div {...props} ref={surfaceRef} data-native-interactive={regionId}

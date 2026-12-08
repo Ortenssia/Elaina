@@ -1,94 +1,10 @@
-use crate::infra::loader::paths::get_project_root;
-use crate::infra::providers::local_tts::service::{
-    get_python_executable, TtsServiceSpec, TTS_SERVICES,
-};
 use crate::interface::platform::CapabilitySupportStatus;
 
 pub fn check_tts_engines_preflight() -> CapabilitySupportStatus {
-    let mut details = Vec::new();
-    let mut supported_count = 0;
-    let mut total_count = 0;
-
-    for spec in TTS_SERVICES {
-        total_count += 1;
-        match check_single_engine(spec) {
-            Ok(_) => {
-                supported_count += 1;
-                details.push(format!("{}: OK", spec.label));
-            }
-            Err(err) => {
-                details.push(format!("{}: Failed ({})", spec.label, err));
-            }
-        }
+    CapabilitySupportStatus {
+        status: "unsupported".to_string(),
+        detail: "Local Python TTS engines have been removed; use a remote TTS API or native ONNX (elaina-tts-native).".to_string(),
     }
-
-    if supported_count == total_count {
-        CapabilitySupportStatus {
-            status: "supported".to_string(),
-            detail: format!(
-                "All local TTS engines passed preflight: {}",
-                details.join("; ")
-            ),
-        }
-    } else if supported_count > 0 {
-        CapabilitySupportStatus {
-            status: "degraded".to_string(),
-            detail: format!("Some engines missing: {}", details.join("; ")),
-        }
-    } else {
-        CapabilitySupportStatus {
-            status: "unsupported".to_string(),
-            detail: format!("No local TTS engines available: {}", details.join("; ")),
-        }
-    }
-}
-
-fn check_single_engine(spec: &TtsServiceSpec) -> Result<(), String> {
-    let root = get_project_root();
-    let engine_dir = root.join(spec.working_dir_rel);
-    if !engine_dir.is_dir() {
-        return Err("Engine directory not found".into());
-    }
-
-    let python_path = get_python_executable(&spec.env_type, &engine_dir, &root);
-
-    if !python_path.exists() {
-        return Err(format!(
-            "Python executable not found at {}",
-            python_path.display()
-        ));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(&python_path) {
-            if metadata.permissions().mode() & 0o111 == 0 {
-                return Err("Python executable lacks execution permissions".into());
-            }
-        }
-    }
-
-    // Check model files
-    match spec.id {
-        "style-bert-vits2-jpextra" => {
-            let sb_assets = engine_dir.join("model_assets");
-            if !sb_assets.is_dir() {
-                return Err("model_assets folder missing".into());
-            }
-        }
-        "gpt-sovits-v5dev" | "gpt-sovits-v5turbo" => {
-            let suffix = spec.id.strip_prefix("gpt-sovits-").unwrap();
-            let gpt = engine_dir.join(format!("GPT_weights_{suffix}"));
-            let sovits = engine_dir.join(format!("SoVITS_weights_{suffix}"));
-            if !gpt.is_dir() || !sovits.is_dir() {
-                return Err(format!("Weights folder(s) for {suffix} missing"));
-            }
-        }
-        _ => {}
-    }
-
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

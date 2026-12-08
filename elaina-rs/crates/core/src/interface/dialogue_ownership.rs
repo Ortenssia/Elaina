@@ -21,7 +21,6 @@ pub fn resolve_dialogue_owner(command: &AppCommand) -> Result<Option<OwnedDialog
         CommandKind::DialogueSendText
             | CommandKind::DialogueSendAudio
             | CommandKind::DialogueInterrupt
-            | CommandKind::DialogueCustomAgent
     ) {
         return Ok(None);
     }

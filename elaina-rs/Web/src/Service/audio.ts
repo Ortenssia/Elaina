@@ -54,20 +54,25 @@ export const installAudioGestureUnlock = () => {
 export async function blobTo16kPcm(blob: Blob): Promise<Uint8Array> {
   const arrayBuffer = await blob.arrayBuffer();
   const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-  const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
-  const input = decoded.getChannelData(0);
-  const ratio = decoded.sampleRate / 16000;
-  const outputLength = Math.floor(input.length / ratio);
-  const pcm = new Int16Array(outputLength);
+  try {
+    const decoded = await audioContext.decodeAudioData(arrayBuffer.slice(0));
+    const input = decoded.getChannelData(0);
+    const ratio = decoded.sampleRate / 16000;
+    const outputLength = Math.floor(input.length / ratio);
+    const pcm = new Int16Array(outputLength);
 
-  for (let i = 0; i < outputLength; i++) {
-    const sourceIndex = Math.min(input.length - 1, Math.floor(i * ratio));
-    const sample = Math.max(-1, Math.min(1, input[sourceIndex]));
-    pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    for (let i = 0; i < outputLength; i++) {
+      const sourceIndex = Math.min(input.length - 1, Math.floor(i * ratio));
+      const sample = Math.max(-1, Math.min(1, input[sourceIndex]));
+      pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
+
+    return new Uint8Array(pcm.buffer);
+  } finally {
+    if (audioContext.state !== "closed") {
+      await audioContext.close().catch(() => {});
+    }
   }
-
-  await audioContext.close();
-  return new Uint8Array(pcm.buffer);
 }
 
 export const playAudioWithLipSync = (
@@ -118,6 +123,17 @@ export const playAudioWithLipSync = (
     audio.ontimeupdate = null;
     audio.onended = null;
     audio.onerror = null;
+    if (result.status !== "completed" && typeof audio.pause === "function") {
+      audio.pause();
+    }
+    if (typeof audio.removeAttribute === "function") {
+      audio.removeAttribute("src");
+    } else {
+      audio.src = "";
+    }
+    if (typeof audio.load === "function") {
+      audio.load();
+    }
     source.disconnect();
     analyser.disconnect();
     audioContext.removeEventListener("statechange", handleContextStateChange);

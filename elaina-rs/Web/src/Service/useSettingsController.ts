@@ -14,7 +14,6 @@ import { useSettingsAutosave } from "./settings/useSettingsAutosave";
 import { useMemorySettings } from "./settings/memorySettings";
 import { useModelSettings, MODEL_PRESETS } from "./settings/modelSettings";
 import { useProviderSettings } from "./settings/providerSettings";
-import { useSecuritySettings } from "./settings/securitySettings";
 import { useSystemSettings } from "./settings/systemSettings";
 import type { UseSettingsControllerParams } from "./settings/settingsControllerTypes";
 import { useTtsServiceSettings } from "./settings/ttsServiceSettings";
@@ -88,11 +87,6 @@ export const useSettingsController = ({
     confirmAction,
   });
 
-  const security = useSecuritySettings({
-    setMemoryCounts,
-    showSystemNotice,
-  });
-
   const appearance = useAppearanceSettings({
     selectedSkinPath,
     runtimeConfig,
@@ -118,8 +112,6 @@ export const useSettingsController = ({
 
   const refreshSchedulerCrossDomain = async () => refreshSettingsSlices([
     { name: "记忆档案", refresh: () => settingsReads.read("记忆档案", () => commandBus.getMemoryProfile(), memory.setMemoryProfile) },
-    { name: "安全审计", refresh: () => settingsReads.read("安全审计", () => commandBus.getSecurityAuditLog(), security.setSecurityAuditLog) },
-    { name: "安全授权", refresh: () => settingsReads.read("安全授权", () => commandBus.getSecurityGrants(), security.setSecurityGrants) },
     { name: "记忆统计", refresh: () => settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)) },
   ]);
 
@@ -198,9 +190,6 @@ export const useSettingsController = ({
         { name: "语音提供方", refresh: () => settingsReads.read("语音提供方", () => commandBus.getTtsProviderMatrix(), setTtsProviderMatrix) },
       ]);
       if (failures.length) showSystemNotice(`部分设置读取失败：${failures.join("；")}`, 5000);
-      void commandBus.getTtsModels()
-        .then((data) => models.mergeTtsCatalog(data))
-        .catch((err) => console.error("Failed to fetch local TTS models:", err));
     };
 
     fetchSettingsData();
@@ -236,20 +225,10 @@ export const useSettingsController = ({
         console.error("Failed to lazy-load memory settings:", err);
       }
     };
-    const loadSecuritySlice = async () => {
-      if (loadedSettingsSlicesRef.current.security) return;
-      loadedSettingsSlicesRef.current.security = true;
-      try {
-        await security.refreshSecurityAuditLog();
-      } catch (err) {
-        console.error("Failed to lazy-load security settings:", err);
-      }
-    };
 
     if (settingsTab === "system") void loadSystemSlice();
     if (settingsTab === "life") void loadLumosSlice();
     if (settingsTab === "memory") void loadMemorySlice();
-    if (settingsTab === "security" || settingsTab === "extensions") void loadSecuritySlice();
   }, [showSettings, settingsTab]);
 
   // ── Return section objects ────────────────────────────────────────
@@ -260,7 +239,6 @@ export const useSettingsController = ({
     providers,
     tts,
     memory,
-    security,
     appearance,
     system,
     lumos,

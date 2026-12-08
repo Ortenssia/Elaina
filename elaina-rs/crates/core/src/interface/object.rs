@@ -17,7 +17,6 @@ pub enum ObjectType {
     Knowledge,
     State,
     Window,
-    Plugin,
     Repository,
     Component,
     Unknown,
@@ -63,10 +62,6 @@ pub trait AppObject: Send + Sync {
     }
 
     fn as_command_handler(&self) -> Option<&dyn crate::interface::command::CommandHandler> {
-        None
-    }
-
-    fn as_lifecycle(&self) -> Option<&dyn crate::interface::lifecycle::Lifecycle> {
         None
     }
 

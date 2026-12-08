@@ -44,12 +44,6 @@ const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
     emoji: "🔍",
     category: "world",
   },
-  "capability.manage_todos": {
-    label: "管理待办",
-    emoji: "✅",
-    category: "world",
-  },
-
   // ── Web ─────────────────────────────────────────────────────────────
   "capability.web_search": {
     label: "搜索网络",
@@ -88,11 +82,6 @@ const CAPABILITY_LABELS: Record<string, CapabilityLabel> = {
   },
 
   // ── System ──────────────────────────────────────────────────────────
-  "capability.read_file": {
-    label: "读取文件",
-    emoji: "📁",
-    category: "system",
-  },
   "capability.set_system_volume": {
     label: "调节音量",
     emoji: "🔊",

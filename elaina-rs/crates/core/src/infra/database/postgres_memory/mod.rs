@@ -9,14 +9,8 @@ use crate::interface::memory_types::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::domain::task::{ActionPlan, TaskRecord};
 use crate::infra::database::models::*;
-use crate::infra::database::social_account_ledger::SocialAccountLedger;
-use crate::infra::database::{MemoryRepo, SecurityLedger, TaskLedger};
-use crate::interface::command::CommandKind;
-use crate::interface::social_account::{
-    ConnectorPolicy, ConnectorStatus, SocialAuditEntry, SocialInboundEvent, SocialOutboundDraft,
-};
+use crate::infra::database::MemoryRepo;
 use crate::interface::{AppObject, ObjectMetadata, ObjectType};
 use crate::{AppError, Result};
 
@@ -256,57 +250,23 @@ impl PostgresMemoryRepository {
         Ok(rows.into_iter().map(dialogue_from_row_without_id).collect())
     }
 
-    fn count(&self, table: &'static str) -> Result<i64> {
-        let allowed = [
-            "dialogue_history",
-            "user_facts",
-            "episodic_milestones",
-            "world_book",
-            "security_audit_log",
-            "security_grants",
-        ];
-        if !allowed.contains(&table) {
-            return Err(AppError::Database(format!("invalid count table: {table}")));
-        }
-        let mut conn = self.database.connection()?;
-        Ok(conn
-            .query_one(
-                &format!(
-                    "SELECT count(*)::bigint FROM {table}{}",
-                    if table == "dialogue_history" {
-                        " WHERE mood_state <> 'stardust_room'"
-                    } else {
-                        ""
-                    }
-                ),
-                &[],
-            )?
-            .get(0))
-    }
-
     fn memory_counts(&self) -> Result<HashMap<String, i64>> {
         let mut conn = self.database.connection()?;
-        let custom: i64 = conn
-            .query_one(
-                "SELECT count(*)::bigint FROM world_book
-                 WHERE source NOT LIKE 'canon.character.%'",
-                &[],
-            )?
-            .get(0);
+        let row = conn.query_one(
+            "SELECT
+                (SELECT count(*)::bigint FROM dialogue_history WHERE mood_state <> 'stardust_room'),
+                (SELECT count(*)::bigint FROM user_facts),
+                (SELECT count(*)::bigint FROM episodic_milestones),
+                (SELECT count(*)::bigint FROM world_book),
+                (SELECT count(*)::bigint FROM world_book WHERE source NOT LIKE 'canon.character.%')",
+            &[],
+        )?;
         Ok(HashMap::from([
-            ("dialogue_history".into(), self.count("dialogue_history")?),
-            ("user_facts".into(), self.count("user_facts")?),
-            (
-                "episodic_milestones".into(),
-                self.count("episodic_milestones")?,
-            ),
-            ("world_book_total".into(), self.count("world_book")?),
-            (
-                "security_audit_log".into(),
-                self.count("security_audit_log")?,
-            ),
-            ("security_grants".into(), self.count("security_grants")?),
-            ("world_book_custom".into(), custom),
+            ("dialogue_history".into(), row.get(0)),
+            ("user_facts".into(), row.get(1)),
+            ("episodic_milestones".into(), row.get(2)),
+            ("world_book_total".into(), row.get(3)),
+            ("world_book_custom".into(), row.get(4)),
         ]))
     }
 }
@@ -626,8 +586,6 @@ impl MemoryRepo for PostgresMemoryRepository {
             "user_facts": facts,
             "episodic_milestones": milestones,
             "world_book": lore,
-            "security_audit_log": self.get_security_audit_log(limit)?,
-            "security_grants": self.get_security_grants()?,
         }))
     }
 
@@ -841,292 +799,12 @@ impl MemoryRepo for PostgresMemoryRepository {
     }
 }
 
-impl SecurityLedger for PostgresMemoryRepository {
-    fn append_security_audit(
-        &self,
-        decision: &crate::interface::security::SecurityDecision,
-        correlation_id: Option<&str>,
-        causation_id: Option<&str>,
-    ) -> Result<()> {
-        let mut conn = self.database.connection()?;
-        let kind = serde_json::to_string(&decision.kind)?;
-        let allowed_sources = serde_json::to_string(&decision.allowed_sources)?;
-        conn.execute("INSERT INTO security_audit_log(command_id,correlation_id,causation_id,source,target,kind,protected,allowed,reason,allowed_sources) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", &[&decision.command_id,&correlation_id.unwrap_or(""),&causation_id.unwrap_or(""),&decision.source,&decision.target,&kind,&decision.protected,&decision.allowed,&decision.reason,&allowed_sources])?;
-        Ok(())
-    }
-
-    fn get_security_audit_log(&self, limit: usize) -> Result<Vec<serde_json::Value>> {
-        let mut conn = self.database.connection()?;
-        Ok(conn.query("SELECT id,timestamp,command_id,correlation_id,causation_id,source,target,kind,protected,allowed,reason,allowed_sources FROM security_audit_log ORDER BY id DESC LIMIT $1", &[&(limit as i64)])?.into_iter().map(|r| serde_json::json!({"id":r.get::<_,i64>(0),"timestamp":r.get::<_,String>(1),"command_id":r.get::<_,String>(2),"correlation_id":r.get::<_,String>(3),"causation_id":r.get::<_,String>(4),"source":r.get::<_,String>(5),"target":r.get::<_,String>(6),"kind":r.get::<_,String>(7),"protected":r.get::<_,bool>(8),"allowed":r.get::<_,bool>(9),"reason":r.get::<_,String>(10),"allowed_sources":r.get::<_,String>(11)})).collect())
-    }
-
-    fn get_security_grants(&self) -> Result<Vec<SecurityGrant>> {
-        let mut conn = self.database.connection()?;
-        Ok(conn.query("SELECT id,source,target,kind,allowed,reason,scope_json,expires_at,granted_by,created_at,updated_at FROM security_grants ORDER BY updated_at DESC,id DESC", &[])?.into_iter().map(security_grant_from_row).collect())
-    }
-
-    fn get_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: &CommandKind,
-    ) -> Result<Option<SecurityGrant>> {
-        Ok(self
-            .get_security_grant_candidates(source, target, kind)?
-            .into_iter()
-            .next())
-    }
-
-    fn get_security_grant_candidates(
-        &self,
-        source: &str,
-        target: &str,
-        kind: &CommandKind,
-    ) -> Result<Vec<SecurityGrant>> {
-        let kind = command_kind_key(kind)?;
-        let mut conn = self.database.connection()?;
-        Ok(conn.query("SELECT id,source,target,kind,allowed,reason,scope_json,expires_at,granted_by,created_at,updated_at FROM security_grants WHERE source=$1 AND target=$2 AND allowed AND (kind='' OR kind=$3) AND (expires_at IS NULL OR expires_at='' OR expires_at > elaina_utc_now()) ORDER BY CASE WHEN kind=$3 THEN 0 ELSE 1 END,updated_at DESC LIMIT 8", &[&source,&target,&kind])?.into_iter().map(security_grant_from_row).collect())
-    }
-
-    fn upsert_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: Option<&CommandKind>,
-        reason: &str,
-        scope_json: &serde_json::Value,
-        expires_at: Option<&str>,
-        granted_by: &str,
-    ) -> Result<SecurityGrant> {
-        let kind = kind.map(command_kind_key).transpose()?.unwrap_or_default();
-        let mut conn = self.database.connection()?;
-        let row = conn.query_one("INSERT INTO security_grants(source,target,kind,allowed,reason,scope_json,expires_at,granted_by,created_at,updated_at) VALUES($1,$2,$3,TRUE,$4,$5,$6,$7,elaina_utc_now(),elaina_utc_now()) ON CONFLICT(source,target,kind) DO UPDATE SET allowed=TRUE,reason=excluded.reason,scope_json=excluded.scope_json,expires_at=excluded.expires_at,granted_by=excluded.granted_by,updated_at=excluded.updated_at RETURNING id,source,target,kind,allowed,reason,scope_json,expires_at,granted_by,created_at,updated_at", &[&source,&target,&kind,&reason,&scope_json,&expires_at,&granted_by])?;
-        Ok(security_grant_from_row(row))
-    }
-
-    fn revoke_security_grant(
-        &self,
-        source: &str,
-        target: &str,
-        kind: Option<&CommandKind>,
-    ) -> Result<()> {
-        let kind = kind.map(command_kind_key).transpose()?.unwrap_or_default();
-        self.database.connection()?.execute("UPDATE security_grants SET allowed=FALSE,updated_at=elaina_utc_now() WHERE source=$1 AND target=$2 AND kind=$3", &[&source,&target,&kind])?;
-        Ok(())
-    }
-}
-
-impl TaskLedger for PostgresMemoryRepository {
-    fn upsert_task_record(&self, task: &TaskRecord) -> Result<()> {
-        let payload = serde_json::to_value(task)?;
-        let status = serde_json::to_value(&task.status)?
-            .as_str()
-            .unwrap_or("pending")
-            .to_string();
-        self.database.connection()?.execute("INSERT INTO task_records(id,status,priority,payload_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET status=excluded.status,priority=excluded.priority,payload_json=excluded.payload_json,updated_at=excluded.updated_at", &[&task.id,&status,&task.priority,&payload,&task.created_at.to_rfc3339(),&task.updated_at.to_rfc3339()])?;
-        Ok(())
-    }
-    fn list_task_records(&self) -> Result<Vec<TaskRecord>> {
-        let mut c = self.database.connection()?;
-        c.query(
-            "SELECT payload_json FROM task_records ORDER BY priority DESC,created_at",
-            &[],
-        )?
-        .into_iter()
-        .map(|row| serde_json::from_value(row.get(0)).map_err(AppError::from))
-        .collect()
-    }
-    fn get_task_record(&self, id: &str) -> Result<Option<TaskRecord>> {
-        let mut c = self.database.connection()?;
-        c.query_opt("SELECT payload_json FROM task_records WHERE id=$1", &[&id])?
-            .map(|row| serde_json::from_value(row.get(0)).map_err(AppError::from))
-            .transpose()
-    }
-    fn upsert_action_plan(&self, plan: &ActionPlan) -> Result<()> {
-        let payload = serde_json::to_value(plan)?;
-        let status = serde_json::to_value(&plan.status)?
-            .as_str()
-            .unwrap_or("planned")
-            .to_string();
-        self.database.connection()?.execute("INSERT INTO action_plans(id,task_id,status,payload_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET task_id=excluded.task_id,status=excluded.status,payload_json=excluded.payload_json,updated_at=excluded.updated_at",&[&plan.id,&plan.task_id,&status,&payload,&plan.created_at.to_rfc3339(),&plan.updated_at.to_rfc3339()])?;
-        Ok(())
-    }
-    fn list_action_plans(&self) -> Result<Vec<ActionPlan>> {
-        let mut c = self.database.connection()?;
-        c.query(
-            "SELECT payload_json FROM action_plans ORDER BY created_at",
-            &[],
-        )?
-        .into_iter()
-        .map(|row| serde_json::from_value(row.get(0)).map_err(AppError::from))
-        .collect()
-    }
-    fn get_action_plan(&self, id: &str) -> Result<Option<ActionPlan>> {
-        let mut c = self.database.connection()?;
-        c.query_opt("SELECT payload_json FROM action_plans WHERE id=$1", &[&id])?
-            .map(|row| serde_json::from_value(row.get(0)).map_err(AppError::from))
-            .transpose()
-    }
-}
-
-impl SocialAccountLedger for PostgresMemoryRepository {
-    fn save_social_connector_policy(&self, p: &ConnectorPolicy) -> Result<()> {
-        let j = serde_json::to_value(p)?;
-        self.database.connection()?.execute("INSERT INTO social_connector_policy(connector_id,platform,policy_json,updated_at) VALUES($1,$2,$3,elaina_utc_now()) ON CONFLICT(connector_id) DO UPDATE SET platform=excluded.platform,policy_json=excluded.policy_json,updated_at=excluded.updated_at",&[&p.connector_id,&p.platform,&j])?;
-        Ok(())
-    }
-    fn get_social_connector_policy(&self, id: &str) -> Result<Option<ConnectorPolicy>> {
-        json_opt(self.database.connection()?.query_opt(
-            "SELECT policy_json FROM social_connector_policy WHERE connector_id=$1",
-            &[&id],
-        )?)
-    }
-    fn list_social_connector_ids(&self) -> Result<Vec<String>> {
-        Ok(self
-            .database
-            .connection()?
-            .query("SELECT connector_id FROM social_connector_policy", &[])?
-            .into_iter()
-            .map(|r| r.get(0))
-            .collect())
-    }
-    fn save_social_connector_status(&self, s: &ConnectorStatus) -> Result<()> {
-        let j = serde_json::to_value(s)?;
-        self.database.connection()?.execute("INSERT INTO social_connector_status(connector_id,platform,status_json,updated_at) VALUES($1,$2,$3,elaina_utc_now()) ON CONFLICT(connector_id) DO UPDATE SET platform=excluded.platform,status_json=excluded.status_json,updated_at=excluded.updated_at",&[&s.connector_id,&s.platform,&j])?;
-        Ok(())
-    }
-    fn get_social_connector_status(&self, id: &str) -> Result<Option<ConnectorStatus>> {
-        json_opt(self.database.connection()?.query_opt(
-            "SELECT status_json FROM social_connector_status WHERE connector_id=$1",
-            &[&id],
-        )?)
-    }
-    fn delete_social_connector(&self, id: &str) -> Result<()> {
-        let mut c = self.database.connection()?;
-        let mut t = c.transaction()?;
-        t.execute(
-            "DELETE FROM social_connector_policy WHERE connector_id=$1",
-            &[&id],
-        )?;
-        t.execute(
-            "DELETE FROM social_connector_status WHERE connector_id=$1",
-            &[&id],
-        )?;
-        t.commit()?;
-        Ok(())
-    }
-    fn save_social_inbox_event(&self, e: &SocialInboundEvent) -> Result<()> {
-        let j = serde_json::to_value(e)?;
-        self.database.connection()?.execute("INSERT INTO social_inbox(event_id,connector_id,platform,conversation_id,sender_id,event_json,received_at) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&e.event_id,&e.connector_id,&e.platform,&e.conversation_id,&e.sender_id,&j,&e.received_at.to_rfc3339()])?;
-        Ok(())
-    }
-    fn list_social_inbox(&self, id: &str) -> Result<Vec<SocialInboundEvent>> {
-        json_list(self.database.connection()?.query("SELECT event_json FROM social_inbox WHERE connector_id=$1 ORDER BY received_at DESC LIMIT 200",&[&id])?)
-    }
-    fn count_social_inbox(&self, id: &str) -> Result<u64> {
-        count_where(&self.database, "social_inbox", id)
-    }
-    fn trim_social_inbox(&self, id: &str, n: usize) -> Result<usize> {
-        Ok(self.database.connection()?.execute("DELETE FROM social_inbox WHERE event_id IN(SELECT event_id FROM social_inbox WHERE connector_id=$1 ORDER BY received_at LIMIT $2)",&[&id,&(n as i64)])? as usize)
-    }
-    fn purge_social_inbox(&self, id: &str) -> Result<usize> {
-        Ok(self
-            .database
-            .connection()?
-            .execute("DELETE FROM social_inbox WHERE connector_id=$1", &[&id])? as usize)
-    }
-    fn save_social_draft(&self, d: &SocialOutboundDraft) -> Result<()> {
-        let j = serde_json::to_value(d)?;
-        self.database.connection()?.execute("INSERT INTO social_drafts(draft_id,connector_id,platform,conversation_id,draft_json) VALUES($1,$2,$3,$4,$5) ON CONFLICT(draft_id) DO UPDATE SET connector_id=excluded.connector_id,platform=excluded.platform,conversation_id=excluded.conversation_id,draft_json=excluded.draft_json",&[&d.draft_id,&d.connector_id,&d.platform,&d.conversation_id,&j])?;
-        Ok(())
-    }
-    fn get_social_draft(&self, id: &str) -> Result<Option<SocialOutboundDraft>> {
-        json_opt(self.database.connection()?.query_opt(
-            "SELECT draft_json FROM social_drafts WHERE draft_id=$1",
-            &[&id],
-        )?)
-    }
-    fn list_social_drafts(&self, id: &str) -> Result<Vec<SocialOutboundDraft>> {
-        json_list(self.database.connection()?.query("SELECT draft_json FROM social_drafts WHERE connector_id=$1 ORDER BY created_at DESC LIMIT 200",&[&id])?)
-    }
-    fn count_social_drafts(&self, id: &str) -> Result<u64> {
-        count_where(&self.database, "social_drafts", id)
-    }
-    fn purge_social_drafts(&self, id: &str) -> Result<usize> {
-        Ok(self
-            .database
-            .connection()?
-            .execute("DELETE FROM social_drafts WHERE connector_id=$1", &[&id])?
-            as usize)
-    }
-    fn save_social_audit_entry(&self, e: &SocialAuditEntry) -> Result<()> {
-        let j = serde_json::to_value(e)?;
-        self.database.connection()?.execute("INSERT INTO social_audit(audit_id,connector_id,platform,entry_json,created_at) VALUES($1,$2,$3,$4,$5)",&[&e.audit_id,&e.connector_id,&e.platform,&j,&e.created_at])?;
-        Ok(())
-    }
-    fn list_social_audit(&self, id: &str) -> Result<Vec<SocialAuditEntry>> {
-        json_list(self.database.connection()?.query("SELECT entry_json FROM social_audit WHERE connector_id=$1 ORDER BY created_at DESC LIMIT 500",&[&id])?)
-    }
-    fn count_social_audit(&self, id: &str) -> Result<u64> {
-        count_where(&self.database, "social_audit", id)
-    }
-    fn trim_social_audit(&self, id: &str, n: usize) -> Result<usize> {
-        Ok(self.database.connection()?.execute("DELETE FROM social_audit WHERE audit_id IN(SELECT audit_id FROM social_audit WHERE connector_id=$1 ORDER BY created_at LIMIT $2)",&[&id,&(n as i64)])? as usize)
-    }
-    fn purge_social_audit(&self, id: &str) -> Result<usize> {
-        Ok(self
-            .database
-            .connection()?
-            .execute("DELETE FROM social_audit WHERE connector_id=$1", &[&id])? as usize)
-    }
-}
-
 impl AppObject for PostgresMemoryRepository {
     fn metadata(&self) -> &ObjectMetadata {
         &self.metadata
     }
 }
 
-fn json_opt<T: serde::de::DeserializeOwned>(row: Option<tokio_postgres::Row>) -> Result<Option<T>> {
-    row.map(|r| serde_json::from_value(r.get(0)).map_err(Into::into))
-        .transpose()
-}
-fn json_list<T: serde::de::DeserializeOwned>(rows: Vec<tokio_postgres::Row>) -> Result<Vec<T>> {
-    rows.into_iter()
-        .map(|r| serde_json::from_value(r.get(0)).map_err(Into::into))
-        .collect()
-}
-fn count_where(db: &PostgresDatabase, table: &'static str, id: &str) -> Result<u64> {
-    let allowed = ["social_inbox", "social_drafts", "social_audit"];
-    if !allowed.contains(&table) {
-        return Err(AppError::Database("invalid social count table".into()));
-    }
-    let mut c = db.connection()?;
-    Ok(c.query_one(
-        &format!("SELECT count(*)::bigint FROM {table} WHERE connector_id=$1"),
-        &[&id],
-    )?
-    .get::<_, i64>(0) as u64)
-}
-fn command_kind_key(kind: &CommandKind) -> Result<String> {
-    kind.validate_unambiguous()?;
-    Ok(serde_json::to_string(kind)?)
-}
-fn security_grant_from_row(row: tokio_postgres::Row) -> SecurityGrant {
-    SecurityGrant {
-        id: row.get(0),
-        source: row.get(1),
-        target: row.get(2),
-        kind: row.get(3),
-        allowed: row.get(4),
-        reason: row.get(5),
-        scope_json: row.get(6),
-        expires_at: row.get(7),
-        granted_by: row.get(8),
-        created_at: row.get(9),
-        updated_at: row.get(10),
-    }
-}
 fn lore_from_row(row: tokio_postgres::Row) -> LoreEntry {
     LoreEntry {
         key: row.get(0),

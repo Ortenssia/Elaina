@@ -83,14 +83,6 @@ const RULES = [
     pcre2: true,
   },
   {
-    id: "domain-task-concrete-layer",
-    name: "domain/task references runtime/service/infra",
-    target: "domain/task.rs",
-    pattern: crateReferencePattern("runtime|service|infra"),
-    multiline: true,
-    pcre2: true,
-  },
-  {
     id: "domain-ops",
     name: "domain references ops",
     target: "domain",
@@ -122,17 +114,10 @@ const KNOWN_DEBT = [].map(([ruleId, path, line, source]) => ({
 // These include line identity: moving or changing one fails closed and requires
 // an explicit review instead of silently broadening the exception.
 const TEST_ONLY_MATCHES = [
-  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 308, "let clean = crate::service::speech::tts_preflight::clean_voice_text("],
-  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 349, "use crate::service::dialogue::companion_stream::CompanionBeatStreamParser;"],
-  ["infra-provider-concrete-layer", "infra/providers/local_tts/tests.rs", 475, "let clean = crate::service::speech::tts_preflight::clean_voice_text(input);"],
-  ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 120, "runtime: Arc<crate::runtime::AppRuntime>,"],
-  ["service-concrete-layer", "service/agent/runtime/intent_acceptance.rs", 132, "let runtime = Arc::new(crate::runtime::AppRuntime::new_with_root("],
-  ["engine-raw-external-io", "engine/life/mod.rs", 920, 'std::fs::create_dir_all(&path).expect("create test dir");'],
-  ["engine-raw-external-io", "engine/life/mod.rs", 981, "std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();"],
-  ["engine-raw-external-io", "engine/life/mod.rs", 983, "std::fs::write(&state_path, future).unwrap();"],
-  ["engine-raw-external-io", "engine/life/mod.rs", 992, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
-  ["service-concrete-layer", "service/social_account/tests.rs", 22, "use crate::runtime::AppRuntime;"],
-  ["service-concrete-layer", "service/agent/tool_adapter.rs", 292, "use crate::runtime::AppRuntime;"],
+  ["engine-raw-external-io", "engine/life/mod.rs", 915, 'std::fs::create_dir_all(&path).expect("create test dir");'],
+  ["engine-raw-external-io", "engine/life/mod.rs", 976, "std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();"],
+  ["engine-raw-external-io", "engine/life/mod.rs", 978, "std::fs::write(&state_path, future).unwrap();"],
+  ["engine-raw-external-io", "engine/life/mod.rs", 987, "assert_eq!(std::fs::read(&state_path).unwrap(), future);"],
 ].map(([ruleId, path, line, source]) => ({
   ruleId,
   path,

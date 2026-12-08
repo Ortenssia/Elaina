@@ -1,4 +1,3 @@
-pub mod agent_profile_store;
 pub mod audio;
 pub mod database;
 pub mod embedding;
@@ -8,6 +7,5 @@ pub mod loader;
 pub mod providers;
 pub mod public_page;
 pub mod scheduler;
-pub mod supervisor;
 pub mod tool_discovery;
 pub mod vfs;

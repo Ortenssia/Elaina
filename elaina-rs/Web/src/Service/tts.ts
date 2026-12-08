@@ -1,59 +1,13 @@
 
+export const NATIVE_TTS_PROVIDER = "elaina-native-tts";
+
 export const LOCAL_TTS_PROVIDERS = [
-  "GPT-SoVITS-V5Dev",
-  "GPT-SoVITS-V5Turbo",
-  "Style-Bert-VITS2-JPEXTRA",
+  NATIVE_TTS_PROVIDER,
 ];
 
-export type VoiceRuntimeMode = "balanced" | "performance";
-
-export interface VoiceRuntimeModeStatus {
-  service: string;
-  available: boolean;
-  unavailable_reason: string | null;
-  policy: {
-    saved_mode: VoiceRuntimeMode;
-    requested_mode: VoiceRuntimeMode;
-    effective_mode: VoiceRuntimeMode;
-    performance_available: boolean;
-    reason: string | null;
-    override_mode: VoiceRuntimeMode | null;
-  } | null;
-  running_mode: VoiceRuntimeMode | null;
-  running_reason: string | null;
-  online: boolean;
-  restart_required: boolean;
-  restart_available: boolean;
-}
-
 export const TTS_MODEL_PRESETS: Record<string, string[]> = {
-  "GPT-SoVITS-V5Dev": [],
-  "GPT-SoVITS-V5Turbo": [],
-  "Style-Bert-VITS2-JPEXTRA": ["Elaina/Elaina_e100_s41000", "default"],
+  [NATIVE_TTS_PROVIDER]: ["default"],
 };
-
-export type TtsModelCatalogEntry =
-  | {
-      type: "style-bert";
-      provider: string;
-      models: string[];
-      runtime?: "onnx" | "torch" | "unavailable";
-      unavailable_models?: string[];
-      convertible_models?: string[];
-      unavailable_reason?: string | null;
-      supported_languages: string[];
-      is_ready: boolean;
-    }
-  | {
-      type: "gpt-sovits";
-      provider: string;
-      gpt_weights: string[];
-      sovits_weights: string[];
-      supported_languages: string[];
-      default_or_recommended_pair: [string, string] | null;
-      is_ready: boolean;
-      missing_folders: string[];
-    };
 
 export type InteractionLanguage = "zh" | "ja" | "bilingual";
 export type EmotionDecorationStyle = "restrained" | "natural" | "lively";
@@ -223,41 +177,15 @@ export interface TtsServiceStatus {
   log_path?: string | null;
 }
 
-export interface TtsActivationState {
-  operation_id: string;
-  target_provider: string;
-  previous_provider?: string;
-  phase: string;
-  active_provider?: string;
-  model_status: string;
-  switch_allowed: boolean;
-  rollback_status?: string;
-  error_code?: string;
-  error_message?: string;
-}
-
-export interface TtsActivationResult {
-  operation_id: string;
-  provider: string;
-  model: string;
-  voice_language: string;
-}
-
 export function normalizeTtsProvider(provider: string) {
   const normalized = provider.trim().toLowerCase().replace(/_/g, "-");
-  if (normalized === "gpt-sovits-v5dev" || normalized === "gpt-sovits-v5-dev") {
-    return "GPT-SoVITS-V5Dev";
-  }
-  if (normalized === "gpt-sovits-v5turbo" || normalized === "gpt-sovits-v5-turbo") {
-    return "GPT-SoVITS-V5Turbo";
-  }
   if (
-    normalized === "style-bert-vits2-jpextra" ||
-    normalized === "style-bert-vits2-extra" ||
-    normalized === "style-bert-vits2" ||
-    normalized === "style-bert-vits"
+    normalized === "elaina-native-tts" ||
+    normalized === "elaina-trt" ||
+    normalized === "tts-trt" ||
+    normalized === "elaina-native"
   ) {
-    return "Style-Bert-VITS2-JPEXTRA";
+    return NATIVE_TTS_PROVIDER;
   }
   return provider;
 }
@@ -277,26 +205,18 @@ export function fetchedModelsForProvider(
 }
 
 export function preferredModelForProvider(
-  provider: string,
+  _provider: string,
   modelOptions: string[],
   currentModel?: string,
 ): string {
   if (currentModel && currentModel !== "default" && modelOptions.includes(currentModel)) {
     return currentModel;
   }
-  if (isGptSovitsProvider(provider)) {
-    return modelOptions.find((model) => model.includes("|")) ?? "default";
-  }
   return modelOptions.find((model) => model !== "default") ?? modelOptions[0] ?? "default";
 }
 
-export function isStyleBertProvider(provider?: string) {
-  const normalized = normalizeTtsProvider(provider ?? "").toLowerCase();
-  return normalized.includes("style-bert-vits2");
-}
-
 export function isJapaneseOnlyTtsProvider(provider?: string) {
-  return isStyleBertProvider(provider);
+  return normalizeTtsProvider(provider ?? "") === NATIVE_TTS_PROVIDER;
 }
 
 const TTS_SPEECH_LANGUAGE_LABELS: Record<string, string> = {
@@ -403,61 +323,7 @@ export function normalizeRuntimeConfig(config: RuntimeConfig): RuntimeConfig {
 }
 
 export function ttsServiceIdForProvider(provider: string) {
-  const normalized = normalizeTtsProvider(provider).toLowerCase();
-  if (normalized === "style-bert-vits2-jpextra") return "style-bert-vits2-jpextra";
-  if (normalized === "gpt-sovits-v5dev") return "gpt-sovits-v5dev";
-  if (normalized === "gpt-sovits-v5turbo") return "gpt-sovits-v5turbo";
-  return "style-bert-vits2-jpextra";
-}
-
-// ── GPT-SoVITS model helpers ──
-
-export function isGptSovitsProvider(provider?: string): boolean {
-  const normalized = normalizeTtsProvider(provider ?? "").toLowerCase();
-  return normalized.startsWith("gpt-sovits");
-}
-
-export interface GptSovitsWeights {
-  gptWeight: string;
-  sovitsWeight: string;
-}
-
-export function parseGptSovitsModel(model: string): GptSovitsWeights {
-  if (!model || model === "default" || !model.includes("|")) {
-    return { gptWeight: "default", sovitsWeight: "default" };
-  }
-  const parts = model.split("|").map((s) => s.trim());
-  return {
-    gptWeight: parts[0] || "default",
-    sovitsWeight: parts[1] || "default",
-  };
-}
-
-export function joinGptSovitsModel(gptWeight: string, sovitsWeight: string): string {
-  if (gptWeight === "default" && sovitsWeight === "default") return "default";
-  if (!gptWeight || gptWeight === "default") return "default";
-  if (!sovitsWeight || sovitsWeight === "default") return "default";
-  return `${gptWeight} | ${sovitsWeight}`;
-}
-
-export function gptWeightOptions(modelOptions: string[]): string[] {
-  const set = new Set<string>();
-  for (const opt of modelOptions) {
-    if (opt === "default" || !opt.includes("|")) continue;
-    const gpt = opt.split("|")[0].trim();
-    if (gpt) set.add(gpt);
-  }
-  return Array.from(set);
-}
-
-export function sovitsWeightOptions(modelOptions: string[]): string[] {
-  const set = new Set<string>();
-  for (const opt of modelOptions) {
-    if (opt === "default" || !opt.includes("|")) continue;
-    const sovits = opt.split("|")[1]?.trim();
-    if (sovits) set.add(sovits);
-  }
-  return Array.from(set);
+  return normalizeTtsProvider(provider);
 }
 
 interface TtsProviderCapability {
@@ -484,14 +350,4 @@ interface TtsProviderRuntimeStatus {
 export interface TtsProviderMatrixEntry {
   capability: TtsProviderCapability;
   status: TtsProviderRuntimeStatus;
-}
-
-export interface TtsExportStatus {
-  id: string;
-  model: string;
-  status: "running" | "finished" | "failed" | "cancelled";
-  phase: string;
-  message: string;
-  log_path: string;
-  log_tail: string;
 }

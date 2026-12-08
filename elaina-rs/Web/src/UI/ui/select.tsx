@@ -39,7 +39,7 @@ const EMPTY = "\u0000empty";
 const encode = (value: string) => (value === "" ? EMPTY : value);
 const decode = (value: string) => (value === EMPTY ? "" : value);
 
-const itemClass = "relative flex w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-control px-2.5 py-1.5 text-left font-sans text-xs text-ink-muted outline-none transition duration-150 ease-standard data-[highlighted]:bg-white/[0.08] data-[highlighted]:text-ink data-[state=checked]:bg-accent-soft data-[state=checked]:font-medium data-[state=checked]:text-white data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40";
+const itemClass = "relative flex w-full cursor-pointer select-none items-center justify-between gap-2.5 rounded-control px-2.5 py-1.5 text-left font-sans text-xs text-[#C8C0D2] outline-none transition duration-150 ease-standard data-[highlighted]:bg-[#C4A265]/14 data-[highlighted]:text-[#FAF5EB] data-[state=checked]:bg-[#434884]/36 data-[state=checked]:font-medium data-[state=checked]:text-[#FAF5EB] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40";
 
 function Item({ option }: { option: SelectOption }) {
   return (
@@ -63,18 +63,18 @@ export function Select({ value, onChange, options, groups, "aria-label": ariaLab
         data-value={value}
         title={title}
         className={cn(
-          "flex h-8 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-control border border-line bg-field px-2.5 font-sans text-xs font-medium text-ink transition duration-150 ease-standard hover:border-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/35 disabled:cursor-not-allowed disabled:opacity-40 data-[placeholder]:text-ink-subtle",
+          "flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[#C4A265]/26 bg-[#18141F] px-3 font-sans text-xs font-medium text-[#F5F0E8] transition duration-150 ease-standard hover:border-[#DFC086]/44 focus:outline-none focus-visible:border-[#DFC086]/62 focus-visible:ring-1 focus-visible:ring-[#DFC086]/34 disabled:cursor-not-allowed disabled:opacity-40 data-[placeholder]:text-[#9A90A6]",
           className,
         )}
       >
         <span className="truncate">{shown}</span>
-        <SelectPrimitive.Icon className="shrink-0 text-[10px] text-ink-subtle">▾</SelectPrimitive.Icon>
+        <SelectPrimitive.Icon className="shrink-0 text-[10px] text-[#C4A265]">▾</SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content
           position="popper"
           sideOffset={6}
-          className="z-50 max-h-[min(20rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-panel border border-line bg-surface-raised/98 p-1 font-sans shadow-popover backdrop-blur-2xl"
+          className="z-50 max-h-[min(20rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-[#C4A265]/34 bg-[#221D2B] p-1 font-sans shadow-[0_14px_34px_rgba(8,6,14,0.68)]"
         >
           <SelectPrimitive.Viewport className="space-y-0.5">
             {options?.map((option) => <Item key={option.value} option={option} />)}

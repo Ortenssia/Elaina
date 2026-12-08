@@ -108,19 +108,13 @@ impl LifeIntentState {
         }
     }
 
-    pub fn mark_queued(
-        &mut self,
-        intent_id: &str,
-        task_id: String,
-        action_plan_id: String,
-        policy: String,
-    ) -> bool {
+    pub fn mark_queued(&mut self, intent_id: &str, policy: String) -> bool {
         let Some(intent) = self.active.iter_mut().find(|intent| intent.id == intent_id) else {
             return false;
         };
         intent.status = LifeIntentStatus::Queued;
-        intent.scheduler_task_id = Some(task_id);
-        intent.action_plan_id = Some(action_plan_id);
+        intent.scheduler_task_id = None;
+        intent.action_plan_id = None;
         intent.queue_policy = Some(policy);
         true
     }
@@ -136,22 +130,18 @@ impl LifeIntentState {
         true
     }
 
-    pub fn mark_task_outcome(
+    pub fn mark_intent_outcome(
         &mut self,
-        task_id: &str,
+        intent_id: &str,
         status: LifeIntentStatus,
         now: DateTime<Utc>,
     ) -> bool {
-        let Some(position) = self
-            .active
-            .iter()
-            .position(|intent| intent.scheduler_task_id.as_deref() == Some(task_id))
-        else {
+        let Some(position) = self.active.iter().position(|intent| intent.id == intent_id) else {
             return false;
         };
         let mut intent = self.active.remove(position);
         intent.status = status;
-        self.push_history(intent, now, "task_outcome");
+        self.push_history(intent, now, "intent_outcome");
         true
     }
 

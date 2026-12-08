@@ -163,17 +163,6 @@ impl<B: Backend, H: Clone> Registry<B, H> {
             .requested = requested.into();
     }
 
-    pub fn reject(
-        &mut self,
-        id: &str,
-        requested: &str,
-        registration: &str,
-        message: String,
-    ) -> ShortcutStatus {
-        self.record_request(id, requested);
-        self.set_result(id, registration, message)
-    }
-
     pub fn bind(&mut self, id: &str, requested: &str, handler: H) -> ShortcutStatus {
         self.record_request(id, requested);
 
@@ -429,17 +418,5 @@ mod tests {
         assert!(registry.validate("ask", "Ctrl+Shift+Space").is_ok());
         assert!(registry.snapshot().is_empty());
         assert!(registry.backend.operations.is_empty());
-    }
-
-    #[test]
-    fn reserved_request_rejection_preserves_active_handler_and_native_ownership() {
-        let mut registry = registry();
-        registry.bind("quick_ask", "Ctrl+Shift+Space", 20);
-        let operations = registry.backend.operations.clone();
-        let status = registry.reject("quick_ask", "Control+Space", "conflict", "reserved".into());
-        assert_eq!(status.registration, "conflict");
-        assert_eq!(status.active.as_deref(), Some("Ctrl+Shift+Space"));
-        assert_eq!(registry.routes(), HashMap::from([(2, 20)]));
-        assert_eq!(registry.backend.operations, operations);
     }
 }

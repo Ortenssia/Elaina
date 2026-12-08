@@ -3,7 +3,7 @@ import { commandBus, type OfflineTravelBridgeSnapshot, type RuntimeStatus } from
 import { selectStartupJourney } from "./offlineJourney";
 import { getRandomOpening } from "./openingGenerator";
 import { prepareOpeningReserve, selectCachedOpening } from "./openingAudio";
-import { normalizeRuntimeConfig, ttsServiceIdForProvider, type RuntimeConfig, type TtsServiceStatus } from "./tts";
+import { normalizeRuntimeConfig, type RuntimeConfig, type TtsServiceStatus } from "./tts";
 
 export interface BootstrapStep {
   id: string;
@@ -27,7 +27,7 @@ const initialBootstrapSteps = (): BootstrapStep[] => [
   { id: "backend", label: "后台引擎连接", sublabel: "连接 Rust 核心服务", status: "loading" },
   { id: "journey", label: "旅途手记整理", sublabel: "回想这段时间的旅程", status: "loading", background: true },
   { id: "config", label: "运行配置加载", sublabel: "读取 setting.yaml", status: "pending" },
-  { id: "tts", label: "语音引擎就绪", sublabel: "Style-Bert-VITS2 / TTS", status: "pending", background: true },
+  { id: "tts", label: "语音路由就绪", sublabel: "Remote API / Native ONNX", status: "pending", background: true },
   { id: "persona", label: "角色人格唤醒", sublabel: "初始化伊蕾娜人格模块", status: "pending" },
 ];
 
@@ -163,36 +163,19 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
       setStartupOpening(selectedOpening);
       safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
 
-      safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在启动语音服务，准备模型与试合成..." });
-      const configuredProvider = loadedConfig?.tts_primary.provider ?? "Style-Bert-VITS2-JPEXTRA";
-      const configuredServiceId = ttsServiceIdForProvider(configuredProvider);
-      let probing = true;
-      const pollService = async () => {
-        try {
-          const services = await commandBus.getTtsServiceStatus();
-          if (disposed || !probing) return;
-          actions.setTtsServices(services);
-          const service = services.find(item => item.service === configuredServiceId);
-          safeUpdateLoadingStep("tts", { status: "loading", sublabel: service?.online
-            ? `${service.label} 服务已连接，正在加载模型并验证语音合成...`
-            : `正在启动 ${service?.label ?? configuredProvider}...` });
-        } catch { /* The readiness request owns the terminal error. */ }
-        if (!disposed && probing) statusPollTimer = window.setTimeout(() => { void pollService(); }, 1000);
-      };
-      void pollService();
+      safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在检查语音路由状态..." });
+      const configuredProvider = loadedConfig?.tts_primary.provider ?? "elaina-native-tts";
       try {
-        if (!loadedConfig) throw new Error("运行配置未加载，无法验证语音模型");
-        // A listening port is not model readiness. This only succeeds after an
-        // uncached silent synthesis from this exact primary route has passed.
-        await commandBus.prepareTtsService(configuredServiceId, loadedConfig.tts_primary.model);
-        safeUpdateLoadingStep("tts", { status: "done", sublabel: `${configuredProvider} 模型已就绪，语音试合成通过` });
-        void prepareOpeningReserve(loadedConfig.companion.tts_speech_language || "ja", selectedOpening, () => disposed)
-          .catch(error => console.warn("Opening audio reserve preparation failed:", error));
+        const services = await commandBus.getTtsServiceStatus();
+        if (disposed) return;
+        actions.setTtsServices(services);
+        safeUpdateLoadingStep("tts", { status: "done", sublabel: `${configuredProvider} 语音路由已就绪` });
+        if (loadedConfig) {
+          void prepareOpeningReserve(loadedConfig.companion.tts_speech_language || "ja", selectedOpening, () => disposed)
+            .catch(error => console.warn("Opening audio reserve preparation failed:", error));
+        }
       } catch (error) {
-        safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音模型尚未就绪：${shortError(error)}` });
-      } finally {
-        probing = false;
-        window.clearTimeout(statusPollTimer);
+        safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音状态检查失败：${shortError(error)}` });
       }
     };
 

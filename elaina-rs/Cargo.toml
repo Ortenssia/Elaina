@@ -4,12 +4,20 @@ members = [
     "crates/core",
     "crates/tauri",
     "crates/tts-native",
+    "crates/companion-stage",
 ]
 
 # The single product version. Crates inherit it, Tauri reads it from the
 # crate, and Web/package.json must match (checked by the release gate).
 [workspace.package]
 version = "0.2.0"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = 0
 
 [profile.release]
 opt-level = 3

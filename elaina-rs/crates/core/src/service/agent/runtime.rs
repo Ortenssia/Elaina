@@ -39,15 +39,9 @@
 //! ```
 
 mod streaming;
-mod explicit;
-mod journal;
-mod action_review;
-#[cfg(test)]
-mod intent_acceptance;
 
 use std::collections::{HashMap, HashSet};
 pub(crate) use super::tool_outcome::{ToolReceipt, ToolStatus};
-pub(crate) use journal::{ExplicitAgentCancellation, ExplicitAgentEvent, ExplicitAgentLimits, ExplicitAgentOutcome, ExplicitToolCall};
 use std::time::Instant;
 
 use futures::future::BoxFuture;
@@ -137,11 +131,6 @@ pub struct AgentRuntime {
     /// Tools marked single-use (only execute once per turn).
     single_use_tools: Vec<String>,
 
-    /// When set, the explicit loop returns failed and needs-input receipts to
-    /// the model instead of stopping; the set names the read-only tools, whose
-    /// unknown outcomes count as failures because they cannot have an effect.
-    failure_feedback: Option<HashSet<String>>,
-
     // ── Runtime state (reset per run()) ──
     executed_tool_calls: usize,
     executed_tool_names: Vec<String>,
@@ -171,20 +160,12 @@ impl AgentRuntime {
             turn_budget,
             required_first_tool: required_first_tool.map(|s| s.to_string()),
             single_use_tools: single_use_tools.to_vec(),
-            failure_feedback: None,
             executed_tool_calls: 0,
             executed_tool_names: Vec::new(),
             successful_tool_names: Vec::new(),
             start_time: None,
             receipts: Vec::new(), delivered_calls: HashMap::new(), uncertain_tools: HashSet::new(), model_requests: 0, tools_blocked: false,
         }
-    }
-
-    /// Lets the explicit loop continue after a failed call (see
-    /// `failure_feedback`); `read_only` names tools as their schemas do.
-    pub(crate) fn with_failure_feedback(mut self, read_only: &[String]) -> Self {
-        self.failure_feedback = Some(read_only.iter().cloned().collect());
-        self
     }
 
     /// Return the number of executed tool calls so far.
@@ -378,9 +359,6 @@ impl AgentRuntime {
             message["content"] = Value::Null;
             // Append only native proposals; hidden planning prose is discarded.
             messages.push(message);
-            if !self.review_companion_actions(client, route, system_prompt, messages, tools, tool_calls).await {
-                return Ok(self.build_result());
-            }
             if self
                 .execute_tool_batch(messages, tool_calls, dispatch_tool)
                 .await

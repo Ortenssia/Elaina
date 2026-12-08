@@ -11,8 +11,9 @@ import type { CapabilityBubbleData } from "./CapabilityBubble";
 import ChatPanel from "./ChatPanel";
 import ControlBar from "./ControlBar";
 import HeaderBadges from "./HeaderBadges";
-import LumosHandbook from "./LumosHandbook";
-import StarBroochArc from "./StarBroochArc";
+import StarBroochArc, { type BroochAnchorSide, type BroochMenuAlign } from "./StarBroochArc";
+
+const LumosHandbook = React.lazy(() => import("./LumosHandbook"));
 import { useDirectGpuDrag } from "./useDirectGpuDrag";
 import { listenForMainHandbookRequests, onHandbookRequest } from "../Service/lumosHandbook";
 import type { BootstrapStep } from "../Service/useRuntimeBootstrap";
@@ -83,6 +84,7 @@ export interface CompanionStageActions {
   onMascotHoverChange: (hovered: boolean) => void;
   onMascotPartClick: (partName: string) => void;
   onHideBubble: () => void;
+  onBubbleHoverChange?: (hovered: boolean) => void;
   onPromptChange: (value: string) => void;
   onRecallInput: (direction: -1 | 1) => void;
   onSendPrompt: () => void;
@@ -292,9 +294,9 @@ function DraggableWrapper({
     id === "badges" || id === "controlBar"
       ? "rounded-full"
       : id === "userBubble"
-        ? "rounded-2xl"
-        : "rounded-3xl";
-  const isCompactOverlay = id === "badges" || (targetRect !== null && targetRect.height < 44);
+        ? "rounded-[16px]"
+        : "rounded-[18px]";
+  const isCenteredLabel = id === "controlBar";
 
   return (
     <InteractiveSurface
@@ -303,15 +305,15 @@ function DraggableWrapper({
       active={isEditable || activeInteraction}
       regionSelector={isEditable ? (interactionQuery ? ":scope > .border-dashed" : undefined) : interactionQuery}
       style={{
-        left: `${baseRect.left + offset.x}px`,
-        top: `${baseRect.top + offset.y}px`,
-        width: `${baseRect.width * currentScale}px`,
-        ...(id === "mascot" ? { height: `${baseRect.height * currentScale}px` } : {}),
+        left: `${Math.round(baseRect.left + offset.x)}px`,
+        top: `${Math.round(baseRect.top + offset.y)}px`,
+        width: `${Math.round(baseRect.width * currentScale)}px`,
+        ...(id === "mascot" ? { height: `${Math.round(baseRect.height * currentScale)}px` } : {}),
       }}
       className={`absolute ${className}`}
     >
       {isEditable && (
-        <div 
+        <div
           data-no-drag
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -324,13 +326,13 @@ function DraggableWrapper({
             width: `${targetRect.width}px`,
             height: `${targetRect.height}px`,
           } : undefined}
-          className={`absolute ${targetRect ? "" : "inset-0 "}bg-[#231F27]/30 border-2 border-dashed border-[#C4A265]/85 ${overlayShape} flex ${isCompactOverlay ? "flex-row gap-1.5 px-2" : "flex-col"} items-center justify-center cursor-move z-[999] pointer-events-auto shadow-[0_0_16px_rgba(196,162,101,0.30)] animate-pulse`}
+          className={`absolute ${targetRect ? "" : "inset-0 "}border-[1.5px] border-dashed border-[#DFC086]/82 bg-[#DFC086]/[0.05] ${overlayShape} cursor-move z-[999] pointer-events-auto shadow-[0_0_16px_rgba(196,162,101,0.22)] transition-colors hover:bg-[#DFC086]/[0.10]`}
         >
-          <span className="text-[10px] font-bold text-[#231F27] bg-[#DFC086]/95 px-2 py-0.5 rounded-lg shadow-md font-sans tracking-wider select-none">
-            {label}
-          </span>
-          <span className={`text-[8px] text-[#FAF7F2] ${isCompactOverlay ? "" : "mt-1 "}select-none font-sans font-semibold`}>
-            拖动以移动位置
+          <span
+            style={{ fontFamily: "var(--font-display)" }}
+            className={`pointer-events-none absolute -top-3 ${isCenteredLabel ? "left-1/2 -translate-x-1/2" : "left-3"} whitespace-nowrap rounded-full border border-[#DFC086]/65 bg-[#1D1826]/96 px-2.5 py-0.5 text-[10px] font-medium tracking-[0.08em] text-[#F2D9A2] shadow-[0_4px_12px_rgba(8,6,14,0.52)] select-none`}
+          >
+            ✦ {label} · 拖动
           </span>
         </div>
       )}
@@ -429,13 +431,26 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   const [isLayoutEditable, setIsLayoutEditable] = useState(false);
   const [broochOpen, setBroochOpen] = useState(false);
+  const [pinnedBrooch, setPinnedBrooch] = useState<{
+    leftPx: number;
+    topPx: number;
+    side: BroochAnchorSide;
+    menuAlign: BroochMenuAlign;
+  } | null>(null);
   const broochRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isControlsVisible || isLayoutEditable) {
       setBroochOpen(false);
+      setPinnedBrooch(null);
     }
   }, [isControlsVisible, isLayoutEditable]);
+
+  useEffect(() => {
+    if (!broochOpen) {
+      setPinnedBrooch(null);
+    }
+  }, [broochOpen]);
 
   useEffect(() => {
     if (!broochOpen) return;
@@ -520,6 +535,46 @@ export default function CompanionStage(props: CompanionStageProps) {
     width: Math.max(window.innerWidth || 0, 1),
     height: Math.max(window.innerHeight || 0, 1),
   }));
+
+  const resolvePinnedBrooch = useCallback(
+    (clientX: number, clientY: number) => {
+      const originX = viewportSize.width * (1 - sceneScale) + scenePosition.x;
+      const originY = viewportSize.height * (1 - sceneScale) + scenePosition.y;
+
+      const folioW = 242 * sceneScale;
+      const folioH = 408 * sceneScale;
+      const leftSpace = clientX;
+      const rightSpace = viewportSize.width - clientX;
+      const side: BroochAnchorSide =
+        leftSpace >= folioW + 28
+          ? "left"
+          : rightSpace >= folioW + 28
+            ? "right"
+            : rightSpace > leftSpace
+              ? "right"
+              : "left";
+
+      const spaceBelow = viewportSize.height - clientY;
+      const spaceAbove = clientY;
+      let menuAlign: BroochMenuAlign = "top";
+      if (spaceBelow < folioH - 16) {
+        menuAlign = spaceAbove >= folioH - 24 ? "bottom" : "center";
+      }
+
+      const minScreenX = side === "left" ? folioW + 14 : 16;
+      const maxScreenX = side === "right" ? viewportSize.width - folioW - 58 : viewportSize.width - 58;
+      const clampedScreenX = Math.min(Math.max(clientX - 22, minScreenX), Math.max(minScreenX, maxScreenX));
+      const clampedScreenY = Math.min(Math.max(clientY - 22, 56), Math.max(56, viewportSize.height - 64));
+
+      return {
+        leftPx: (clampedScreenX - originX) / sceneScale,
+        topPx: (clampedScreenY - originY) / sceneScale,
+        side,
+        menuAlign,
+      };
+    },
+    [scenePosition.x, scenePosition.y, sceneScale, viewportSize.height, viewportSize.width],
+  );
 
   useEffect(() => {
     const handleResize = () => {
@@ -730,6 +785,63 @@ export default function CompanionStage(props: CompanionStageProps) {
 
   const chromeExpanded = broochOpen || isLayoutEditable;
 
+  const mascotSceneLeft = baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0);
+  const mascotSceneTop = baseRects.mascot.top + (visibleOffsets.mascot?.y ?? 0);
+  const mascotSceneWidth = baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1);
+  const mascotSceneHeight = baseRects.mascot.height * (visibleOffsets.mascot?.scale ?? 1);
+  const broochOffset = visibleOffsets.brooch ?? { x: 0, y: 0 };
+
+  const defaultBroochAnchor = useMemo(() => {
+    const originX = viewportSize.width * (1 - sceneScale) + scenePosition.x;
+    const originY = viewportSize.height * (1 - sceneScale) + scenePosition.y;
+    const mascotScreenLeft = originX + mascotSceneLeft * sceneScale;
+    const mascotScreenRight = originX + (mascotSceneLeft + mascotSceneWidth) * sceneScale;
+    const folioNeeded = 250 * sceneScale;
+    const hasCustomOffset = Math.abs(broochOffset.x) > 0.5 || Math.abs(broochOffset.y) > 0.5;
+
+    const autoSide: BroochAnchorSide =
+      mascotScreenLeft < folioNeeded && viewportSize.width - mascotScreenRight >= folioNeeded
+        ? "right"
+        : "left";
+    // Hug Elaina's actual shoulder/sleeve silhouette (~75px inside the 330px mascot box)
+    // when at default offset; apply user's saved custom brooch offset when adjusted.
+    const baseLeftPx = autoSide === "left" ? mascotSceneLeft + 26 : mascotSceneLeft + mascotSceneWidth - 70;
+    const baseTopPx = mascotSceneTop + mascotSceneHeight * 0.24;
+    const leftPx = baseLeftPx + broochOffset.x;
+    const topPx = baseTopPx + broochOffset.y;
+
+    const anchorScreenX = originX + leftPx * sceneScale;
+    const anchorScreenY = originY + topPx * sceneScale;
+    const mascotCenterX = mascotSceneLeft + mascotSceneWidth * 0.5;
+    let side: BroochAnchorSide = autoSide;
+    if (hasCustomOffset) {
+      const preferRight = leftPx + 22 > mascotCenterX;
+      if (preferRight) {
+        side = viewportSize.width - (anchorScreenX + 44 * sceneScale) >= folioNeeded ? "right" : "left";
+      } else {
+        side = anchorScreenX >= folioNeeded ? "left" : "right";
+      }
+    }
+
+    const menuAlign: BroochMenuAlign =
+      viewportSize.height - anchorScreenY < 400 * sceneScale ? "bottom" : "top";
+    return { leftPx, topPx, side, menuAlign };
+  }, [
+    broochOffset.x,
+    broochOffset.y,
+    mascotSceneHeight,
+    mascotSceneLeft,
+    mascotSceneTop,
+    mascotSceneWidth,
+    scenePosition.x,
+    scenePosition.y,
+    sceneScale,
+    viewportSize.height,
+    viewportSize.width,
+  ]);
+
+  const activeBroochAnchor = pinnedBrooch ?? defaultBroochAnchor;
+
   return (companionCaptureSuppressed || theaterOpen) ? null : (
     <InteractiveSurface
       regionId="companion_window"
@@ -743,41 +855,57 @@ export default function CompanionStage(props: CompanionStageProps) {
         <InteractiveSurface regionId="companion_zoom_controls" data-no-drag data-companion-zoom-hud
           onPointerDownCapture={() => { zoomPointerHeld.current = true; clearZoomTimer(); }}
           onKeyDownCapture={showZoomControls}
-          className={`absolute ${viewportSize.width < 760 ? "top-20" : keyboardOpen || isLayoutEditable ? "bottom-36" : "bottom-4"} left-4 z-[10000] flex items-center gap-2 rounded-xl border border-white/15 bg-slate-950/85 px-3 py-2 text-xs text-violet-100 pointer-events-auto`}>
-          <label htmlFor="mascot-size">整体大小</label>
+          className={`absolute ${viewportSize.width < 760 ? "top-20" : keyboardOpen || isLayoutEditable ? "bottom-36" : "bottom-4"} left-4 z-[10000] flex items-center gap-2.5 rounded-full border border-[#C4A265]/48 bg-[linear-gradient(155deg,rgba(27,22,36,0.96),rgba(20,16,28,0.95))] px-3.5 py-2 text-xs text-[#F2D9A2] shadow-[inset_0_1px_0_rgba(223,192,134,0.2),0_10px_28px_rgba(8,6,14,0.52)] pointer-events-auto`}>
+          <label htmlFor="mascot-size" style={{ fontFamily: "var(--font-display)" }} className="tracking-[0.08em]">整体大小</label>
           <input id="mascot-size" type="range" min="25" max="300" step="1"
-            className="w-28 accent-violet-400" aria-label="整体大小"
+            className="w-28 accent-[#DFC086]" aria-label="整体大小"
             value={Math.round(sceneScale * 100)}
             onChange={event => handleScaleChange(Number(event.target.value) / 100)} />
-          <output htmlFor="mascot-size" className="w-10 text-right tabular-nums">
+          <output htmlFor="mascot-size" className="w-10 text-right tabular-nums text-[#F6F1E7]">
             {Math.round(sceneScale * 100)}%
           </output>
-          <button type="button" className="rounded px-1.5 py-1 hover:bg-white/15"
+          <button type="button" className="rounded-full border border-[#C4A265]/32 px-2 py-0.5 text-[11px] text-[#DDD6DF] hover:border-[#DFC086]/60 hover:bg-[#C4A265]/18 hover:text-[#F6F1E7] cursor-pointer"
             onClick={() => handleScaleChange(1)} title="恢复整体默认大小">重置</button>
         </InteractiveSurface>
       )}
       {isLayoutEditable && !mascotOnlyCapture && (
-        <InteractiveSurface regionId="companion_layout_controls" data-no-drag style={{ top: controlArea.y + 16, right: Math.max(16, viewportSize.width - controlArea.x - controlArea.width + 16) }} className="fixed top-4 right-4 z-[10000] flex flex-wrap items-center gap-2 pointer-events-auto rounded-full bg-slate-950/90 p-1">
+        <InteractiveSurface regionId="companion_layout_controls" data-no-drag style={{ top: controlArea.y + 16, right: Math.max(16, viewportSize.width - controlArea.x - controlArea.width + 16) }} className="fixed top-4 right-4 z-[10000] flex flex-wrap items-center gap-2 pointer-events-auto rounded-full border border-[#C4A265]/48 bg-[linear-gradient(155deg,rgba(27,22,36,0.96),rgba(20,16,28,0.95))] px-2 py-1.5 shadow-[inset_0_1px_0_rgba(223,192,134,0.2),0_12px_30px_rgba(8,6,14,0.52)]">
           <button
             onClick={handleResetLayout}
-            className="px-4 py-2 bg-zinc-800/90 hover:bg-zinc-700/90 backdrop-blur-md border border-white/10 text-white text-xs font-bold rounded-full shadow-xl transition-all cursor-pointer hover:scale-105 active:scale-95"
+            style={{ fontFamily: "var(--font-display)" }}
+            className="px-3.5 py-1.5 bg-[#261F31]/90 hover:bg-[#C4A265]/18 border border-[#C4A265]/34 hover:border-[#DFC086]/60 text-[#E6DFEE] hover:text-[#F6F1E7] text-xs tracking-[0.06em] rounded-full transition-all cursor-pointer active:scale-95"
           >
             重置默认布局
           </button>
           <button
             onClick={() => setIsLayoutEditable(false)}
-            className="px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold rounded-full shadow-xl transition-all flex items-center gap-1.5 cursor-pointer hover:scale-105 active:scale-95"
+            style={{ fontFamily: "var(--font-display)" }}
+            className="px-3.5 py-1.5 bg-[linear-gradient(145deg,#4D5193_0%,#353166_100%)] hover:brightness-115 border border-[#DFC086]/58 text-[#FAF5EB] text-xs tracking-[0.08em] rounded-full shadow-[inset_0_1px_0_rgba(223,192,134,0.28),0_4px_14px_rgba(53,49,102,0.45)] transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
           >
-            🔒 保存并锁定布局
+            <span className="text-[#DFC086]" aria-hidden="true">✦</span>
+            保存并锁定布局
           </button>
           <WindowControls onQuit={onQuit} />
         </InteractiveSurface>
       )}
 
       <div data-companion-scene data-companion-zoom={sceneScale}
-        className="absolute left-0 top-0 pointer-events-none"
-        style={{ width: viewportSize.width, height: viewportSize.height,
-          transform: `translate(${scenePosition.x}px, ${scenePosition.y}px) scale(${sceneScale})`, transformOrigin: "right bottom" }}>
+        className="absolute pointer-events-none"
+        style={Math.abs(sceneScale - 1) < 0.001
+          ? {
+              left: `${Math.round(scenePosition.x)}px`,
+              top: `${Math.round(scenePosition.y)}px`,
+              width: viewportSize.width,
+              height: viewportSize.height,
+            }
+          : {
+              left: 0,
+              top: 0,
+              width: viewportSize.width,
+              height: viewportSize.height,
+              transform: `translate(${Math.round(scenePosition.x)}px, ${Math.round(scenePosition.y)}px) scale(${sceneScale})`,
+              transformOrigin: "right bottom",
+            }}>
       {!mascotOnlyCapture && (
       <DraggableWrapper
         {...draggableProps("badges", "顶部徽章")}
@@ -805,14 +933,16 @@ export default function CompanionStage(props: CompanionStageProps) {
       {!mascotOnlyCapture && (
         <DraggableWrapper
           {...draggableProps("bubble", "魔女气泡")}
-          activeInteraction={bubbleVisible}
+          activeInteraction={bubbleVisible && !broochOpen}
         >
           <SpeechBubble
             bubbleVisible={bubbleVisible || isLayoutEditable}
+            yielded={broochOpen && !isLayoutEditable}
             bubbleText={bubbleText || (isLayoutEditable ? "这是一条魔女气泡示例，用于调整布局位置。" : "")}
             subtitleText={bubbleSubtitleText}
             actionText={bubbleActionText}
             onHide={actions.onHideBubble}
+            onHoverChange={actions.onBubbleHoverChange}
             onStopAudio={actions.onStopAudio}
             hasActiveAudio={model.hasActiveAudio}
           />
@@ -850,39 +980,17 @@ export default function CompanionStage(props: CompanionStageProps) {
               if (!isLayoutEditable && !mascotOnlyCapture) {
                 e.preventDefault();
                 onControlBarHoverChange(true);
-                setBroochOpen((prev) => !prev);
+                setPinnedBrooch(resolvePinnedBrooch(e.clientX, e.clientY));
+                setBroochOpen(true);
               }
             }}
-            title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，右键展开星辰胸针菜单"}
+            title={isLayoutEditable ? "拖动人物调整位置，滚轮整体缩放" : "拖动人物移动，右键任意位置立即展开星辰胸针手帖"}
           >
             {!mascotOnlyCapture && (
               <MicroThoughtBubble
                 text={microThought}
                 closeEyes={closeEyes}
                 suppressed={bubbleVisible}
-              />
-            )}
-            {!mascotOnlyCapture && (
-              <StarBroochArc
-                visible={isControlsVisible && !isLayoutEditable}
-                open={broochOpen}
-                onOpenChange={setBroochOpen}
-                containerRef={broochRef}
-                micActive={micActive}
-                keyboardOpen={keyboardOpen}
-                voiceEnabled={voiceEnabled}
-                closeEyes={closeEyes}
-                theaterOpen={theaterOpen}
-                mediaBusy={mediaBusy}
-                onHoverChange={onControlBarHoverChange}
-                onToggleMic={onToggleMic}
-                onToggleKeyboard={onToggleKeyboard}
-                onToggleVoice={onToggleVoice}
-                onToggleCloseEyes={onToggleCloseEyes}
-                onOpenHandbook={() => setHandbookOpen(true)}
-                onToggleTheater={onToggleTheater}
-                onDesktopVision={onDesktopVision}
-                onToggleSettings={onToggleSettings}
               />
             )}
             <MascotCanvas
@@ -913,6 +1021,40 @@ export default function CompanionStage(props: CompanionStageProps) {
             />
           </div>
       </DraggableWrapper>
+
+      {!mascotOnlyCapture && (
+        <StarBroochArc
+          visible={isControlsVisible || isLayoutEditable}
+          open={broochOpen && !isLayoutEditable}
+          onOpenChange={setBroochOpen}
+          containerRef={broochRef}
+          anchorSide={activeBroochAnchor.side}
+          anchorLeftPx={activeBroochAnchor.leftPx}
+          anchorTopPx={activeBroochAnchor.topPx}
+          menuVerticalAlign={activeBroochAnchor.menuAlign}
+          isEditable={isLayoutEditable}
+          broochOffsetX={broochOffset.x}
+          broochOffsetY={broochOffset.y}
+          coordinateScale={sceneScale}
+          onBroochOffsetCommit={(nextX, nextY) => handleOffsetChange("brooch", { x: nextX, y: nextY })}
+          micActive={micActive}
+          keyboardOpen={keyboardOpen}
+          voiceEnabled={voiceEnabled}
+          closeEyes={closeEyes}
+          theaterOpen={theaterOpen}
+          mediaBusy={mediaBusy}
+          onHoverChange={onControlBarHoverChange}
+          onToggleMic={onToggleMic}
+          onToggleKeyboard={onToggleKeyboard}
+          onToggleVoice={onToggleVoice}
+          onToggleCloseEyes={onToggleCloseEyes}
+          onOpenHandbook={() => setHandbookOpen(true)}
+          onToggleTheater={onToggleTheater}
+          onDesktopVision={onDesktopVision}
+          onToggleSettings={onToggleSettings}
+          onQuit={onQuit}
+        />
+      )}
 
       {!mascotOnlyCapture && props.renderAside?.({
         left: baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0),
@@ -953,11 +1095,12 @@ export default function CompanionStage(props: CompanionStageProps) {
       <DraggableWrapper
         {...draggableProps("controlBar", "控制栏")}
         activeInteraction={isControlsVisible}
+        isEditable={false}
         interactionQuery="[data-control-bar-hit]"
       >
         <ControlBar
           panelRef={controlBarRef}
-          isControlsVisible={chromeExpanded}
+          isControlsVisible={false}
           minimalWindowShell
           keyboardOpen={keyboardOpen}
           voiceEnabled={voiceEnabled}
@@ -996,18 +1139,25 @@ export default function CompanionStage(props: CompanionStageProps) {
       />
       )}
 
-      <LumosHandbook open={handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings}
-        request={handbookRequest}
-        intimacy={intimacy}
-        closeEyes={closeEyes}
-        onToggleCloseEyes={onToggleCloseEyes}
-        onOpenSettings={onToggleSettings}
-        onAskAbout={actions.onAskAboutJournal}
-        onClose={() => setHandbookOpen(false)} anchor={{
-          left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
-          right: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0) + baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1)) * sceneScale,
-          top: viewportSize.height * (1 - sceneScale) + scenePosition.y + (baseRects.mascot.top + (visibleOffsets.mascot?.y ?? 0)) * sceneScale,
-        }} />
+      {handbookOpen && !mascotOnlyCapture && !companionCaptureSuppressed && !showSettings && (
+        <React.Suspense fallback={null}>
+          <LumosHandbook
+            open
+            request={handbookRequest}
+            intimacy={intimacy}
+            closeEyes={closeEyes}
+            onToggleCloseEyes={onToggleCloseEyes}
+            onOpenSettings={onToggleSettings}
+            onAskAbout={actions.onAskAboutJournal}
+            onClose={() => setHandbookOpen(false)}
+            anchor={{
+              left: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0)) * sceneScale,
+              right: viewportSize.width * (1 - sceneScale) + scenePosition.x + (baseRects.mascot.left + (visibleOffsets.mascot?.x ?? 0) + baseRects.mascot.width * (visibleOffsets.mascot?.scale ?? 1)) * sceneScale,
+              top: viewportSize.height * (1 - sceneScale) + scenePosition.y + (baseRects.mascot.top + (visibleOffsets.mascot?.y ?? 0)) * sceneScale,
+            }}
+          />
+        </React.Suspense>
+      )}
     </InteractiveSurface>
   );
 }

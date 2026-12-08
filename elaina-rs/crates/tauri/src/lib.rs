@@ -1,4 +1,5 @@
 mod pointer_capture;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use elaina_core::infra::loader::bootstrap::bootstrap;
@@ -16,20 +17,10 @@ use tokio::sync::broadcast;
 mod commands;
 #[cfg(target_os = "windows")]
 mod audio_identity;
-#[cfg(all(debug_assertions, target_os = "windows"))]
-mod settings_window_smoke;
 mod memory_release;
-#[cfg(debug_assertions)]
-mod render_memory_smoke;
-#[cfg(debug_assertions)]
-mod e5_memory_smoke;
-#[cfg(debug_assertions)]
-pub use e5_memory_smoke::run as run_e5_memory_smoke;
-#[cfg(debug_assertions)]
-pub use render_memory_smoke::run as run_render_memory_smoke;
+mod native_stage;
 mod companion_shortcuts;
 mod global_shortcuts;
-pub mod mobile_server;
 pub mod window_manager;
 
 pub struct AppState {
@@ -37,12 +28,26 @@ pub struct AppState {
     pub bootstrap_error: Option<String>,
     pub event_bus: EventBus,
     pub window_manager: Option<Arc<window_manager::WindowManager>>,
-    pub last_pointer_position: Option<(i32, i32)>,
-    pub webview_css_pixel_ratio: Option<f64>,
     pub low_memory_sleeping: bool,
 }
 
 pub type ManagedAppState = Mutex<AppState>;
+
+/// Lock-free storage of the latest webview CSS pixel ratio (`0` = unset, else `f64::to_bits`).
+static WEBVIEW_CSS_PIXEL_RATIO_BITS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set_webview_css_pixel_ratio(ratio: f64) {
+    WEBVIEW_CSS_PIXEL_RATIO_BITS.store(ratio.to_bits(), Ordering::Relaxed);
+}
+
+fn load_webview_css_pixel_ratio() -> Option<f64> {
+    let bits = WEBVIEW_CSS_PIXEL_RATIO_BITS.load(Ordering::Relaxed);
+    if bits == 0 {
+        None
+    } else {
+        Some(f64::from_bits(bits))
+    }
+}
 
 const ELAINA_TRAY_ID: &str = "elaina-tray";
 
@@ -209,6 +214,7 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     if let Some(window_manager) = window_manager {
         window_manager.close_all_windows();
     }
+    app_handle.state::<native_stage::NativeStageBridge>().shutdown();
     if let Some(window) = app_handle.get_webview_window("main") {
         let _ = window.close();
     }
@@ -218,9 +224,6 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     if let Some(context) = app_context {
         let release = context.memory_service.release_transient_caches();
         tracing::info!(local_e5 = release.local_e5_release, "Released transient memory for low-memory sleep");
-        tauri::async_runtime::spawn(async move {
-            context.process_supervisor.stop_all().await;
-        });
     }
 }
 
@@ -251,30 +254,6 @@ fn refresh_sleeping_intent_hint(runtime: &AppRuntime, app_handle: &tauri::AppHan
     } else {
         set_tray_tooltip(app_handle, "Elaina（低内存休眠中）");
     }
-}
-
-fn low_memory_discovery_ready(runtime: &AppRuntime) -> bool {
-    runtime
-        .lumos
-        .read()
-        .map(|engine| {
-            low_memory_discovery_state_ready(
-                engine.state.energy.level,
-                engine.state.time_context.phase,
-            )
-        })
-        .unwrap_or(false)
-}
-
-fn low_memory_discovery_state_ready(
-    energy_level: f64,
-    phase: elaina_core::domain::life::time_awareness::TimePhase,
-) -> bool {
-    energy_level > 0.35
-        && !matches!(
-            phase,
-            elaina_core::domain::life::time_awareness::TimePhase::Night
-        )
 }
 
 fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) {
@@ -315,7 +294,7 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
             let companion_mode = runtime
                 .proactive_mode
                 .read()
-                .map(|mode| *mode == elaina_core::service::proactive_os::ProactiveModeId::Companion)
+                .map(|mode| *mode == elaina_core::runtime::ProactiveModeId::Companion)
                 .unwrap_or(false);
             let decision = if idle_due
                 && companion_mode
@@ -349,41 +328,6 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 .await
             {
                 tracing::warn!("Idle scheduler tick failed: {error}");
-            }
-
-            if (sleeping || idle_minutes >= 30) && low_memory_discovery_ready(&runtime) {
-                match context
-                    .autonomous_discovery_service
-                    .discover_if_due()
-                    .await
-                {
-                    Ok(
-                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::Learned {
-                            title,
-                            source_url,
-                        },
-                    ) => {
-                        let short_title: String = title.chars().take(36).collect();
-                        set_tray_tooltip(
-                            &app_handle,
-                            &format!("Elaina 刚了解到：{short_title}（点击唤醒）"),
-                        );
-                        tracing::info!(title, source_url, "Low-memory autonomous discovery stored");
-                    }
-                    Ok(
-                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::Degraded {
-                            reason,
-                        },
-                    ) => {
-                        tracing::warn!(reason, "Low-memory autonomous discovery is degraded");
-                    }
-                    Ok(
-                        elaina_core::service::agent::autonomous_discovery::DiscoveryOutcome::NotDue,
-                    ) => {}
-                    Err(error) => {
-                        tracing::warn!("Low-memory autonomous discovery failed: {error}");
-                    }
-                }
             }
         }
     });
@@ -795,7 +739,7 @@ fn collect_system_stats_windows() -> String {
 #[cfg(test)]
 mod system_stats_collector_tests {
     use super::{
-        compute_prewake_point, low_memory_discovery_state_ready, run_system_stats_collector,
+        compute_prewake_point, run_system_stats_collector,
         CLICK_THROUGH_POLL_MS, CLICK_THROUGH_PREWAKE_MAX_PX, SYSTEM_STATS_FALLBACK,
     };
     use elaina_core::domain::life::time_awareness::TimePhase;
@@ -867,6 +811,7 @@ async fn get_system_stats() -> std::result::Result<String, String> {
 
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
+    app.state::<native_stage::NativeStageBridge>().shutdown();
     app.exit(0);
 }
 
@@ -912,10 +857,9 @@ pub fn run() {
             bootstrap_error: None,
             event_bus: forward_bus,
             window_manager: None,
-            last_pointer_position: None,
-            webview_css_pixel_ratio: None,
             low_memory_sleeping: false,
         }))
+        .manage(native_stage::NativeStageBridge::new())
         .setup(move |app| {
             tracing::info!("Tauri setup entered");
             let app_handle = app.handle().clone();
@@ -959,7 +903,6 @@ pub fn run() {
                                     "TTS disabled for the low-memory session; silent discovery remains active"
                                 );
                             }
-                            let scheduler_runtime = ctx.runtime.clone();
                             let state = app_handle.state::<ManagedAppState>();
                             if let Ok(mut s) = state.lock() {
                                 s.app_context = Some(ctx.clone());
@@ -973,11 +916,6 @@ pub fn run() {
                                     organize_startup_offline_story(&context).await;
                                 }
                             });
-
-                            // Start mobile HTTP command relay if configured.
-                            mobile_server::start_mobile_server_if_configured(
-                                scheduler_runtime.clone(),
-                            );
 
                             start_scheduler_loop(ctx.clone(), app_handle.clone());
 
@@ -1091,7 +1029,9 @@ pub fn run() {
                                 let mut last_button_down: Option<bool> = None;
                                 let mut last_ignore: Option<bool> = None;
                                 let mut idle_ticks: u32 = 0;
-                                let mut cached_app_ctx: Option<Arc<AppContext>> = None;
+                                let mut cached_hit_sources: Option<
+                                    Vec<Arc<dyn elaina_core::interface::renderer::HitTestSource>>,
+                                > = None;
                                 let mut cached_scale_factor: Option<f64> = None;
 
                                 loop {
@@ -1133,20 +1073,18 @@ pub fn run() {
                                     last_cursor_pos = Some((cx, cy));
                                     last_button_down = primary_down;
 
-                                    if cursor_moved || cached_app_ctx.is_none() || cached_scale_factor.is_none() {
-                                        if let Ok(mut s) =
+                                    if cached_hit_sources.is_none() {
+                                        if let Ok(s) =
                                             app_handle_for_loop.state::<ManagedAppState>().lock()
                                         {
-                                            if cursor_moved {
-                                                s.last_pointer_position = Some((cx, cy));
-                                            }
-                                            if cached_app_ctx.is_none() {
-                                                cached_app_ctx = s.app_context.clone();
-                                            }
-                                            if let Some(ratio) = s.webview_css_pixel_ratio {
-                                                cached_scale_factor = Some(ratio);
+                                            if let Some(ctx) = &s.app_context {
+                                                cached_hit_sources =
+                                                    Some(ctx.hit_test_sources.clone());
                                             }
                                         }
+                                    }
+                                    if let Some(ratio) = load_webview_css_pixel_ratio() {
+                                        cached_scale_factor = Some(ratio);
                                     }
 
                                     let ((client_x, client_y), (client_w, client_h)) =
@@ -1189,26 +1127,15 @@ pub fn run() {
                                         };
                                         last_rel_point = Some((point.x, point.y));
 
-                                        if let Some(ctx) = &cached_app_ctx {
-                                            if let Ok(objects) = ctx.object_registry.list_objects() {
-                                                for obj_meta in objects {
-                                                    if let Ok(Some(obj)) =
-                                                        ctx.object_registry.get_object(&obj_meta.id)
-                                                    {
-                                                        if let Some(hit_source) = obj.as_hit_test()
-                                                        {
-                                                            if hit_source.hit_test(point).is_some()
-                                                                || prewake_point.is_some_and(|pw| {
-                                                                    hit_source
-                                                                        .hit_test(pw)
-                                                                        .is_some()
-                                                                })
-                                                            {
-                                                                hit = true;
-                                                                break;
-                                                            }
-                                                        }
-                                                    }
+                                        if let Some(sources) = &cached_hit_sources {
+                                            for hit_source in sources {
+                                                if hit_source.hit_test(point).is_some()
+                                                    || prewake_point.is_some_and(|pw| {
+                                                        hit_source.hit_test(pw).is_some()
+                                                    })
+                                                {
+                                                    hit = true;
+                                                    break;
                                                 }
                                             }
                                         }
@@ -1255,18 +1182,16 @@ pub fn run() {
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
 
-                    let (event_type, payload) = match &event {
-                        AppEvent::Dialogue(d) => ("dialogue-event", serde_json::to_string(d).ok()),
-                        AppEvent::Multimodal(m) => {
-                            ("multimodal-event", serde_json::to_string(m).ok())
+                    // Forward only the unified object-event & semantic-event streams directly
+                    // as typed JSON payloads (no duplicate legacy channels or double JSON encoding).
+                    match &event {
+                        AppEvent::Object(o) => {
+                            let _ = app_handle.emit("object-event", o);
                         }
-                        AppEvent::Ui(u) => ("ui-event", serde_json::to_string(u).ok()),
-                        AppEvent::Object(o) => ("object-event", serde_json::to_string(o).ok()),
-                        AppEvent::Semantic(s) => ("semantic-event", serde_json::to_string(s).ok()),
-                    };
-
-                    if let (et, Some(json)) = (event_type, payload) {
-                        let _ = app_handle.emit(et, json);
+                        AppEvent::Semantic(s) => {
+                            let _ = app_handle.emit("semantic-event", s);
+                        }
+                        AppEvent::Dialogue(_) | AppEvent::Multimodal(_) | AppEvent::Ui(_) => {}
                     }
                 }
             });
@@ -1297,28 +1222,18 @@ pub fn run() {
             quit_app,
             get_my_label,
             commands::protocol::dispatch_app_command,
-            commands::protocol::dispatch_mobile_command,
             commands::protocol::prewarm_tts,
             commands::status::get_registered_objects,
             commands::status::get_registered_capabilities,
             commands::status::get_registered_providers,
             get_system_stats,
             memory_release::release_memory,
+            native_stage::native_mascot_stage_sync,
+            native_stage::native_mascot_stage_hide,
         ])
         .build(tauri_context)
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
-            if let tauri::RunEvent::Exit = event {
-                use tauri::Manager;
-                if let Ok(state) = _app_handle.state::<ManagedAppState>().lock() {
-                    if let Some(ctx) = &state.app_context {
-                        tauri::async_runtime::block_on(async {
-                            ctx.process_supervisor.stop_all().await;
-                        });
-                    }
-                }
-            }
-        });
+        .run(|_app_handle, _event| {});
 }
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
@@ -1367,7 +1282,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_or_recreate_main_window(app),
             "sleep" => enter_low_memory_sleep(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                app.state::<native_stage::NativeStageBridge>().shutdown();
+                app.exit(0);
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -1396,14 +1314,4 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 #[cfg(all(debug_assertions, target_os = "windows"))]
-pub fn run_settings_window_smoke() -> i32 {
-    settings_window_smoke::run()
-}
-
-#[cfg(all(debug_assertions, target_os = "windows"))]
 pub fn run_shortcut_smoke() -> i32 { global_shortcuts::smoke() }
-
-#[cfg(all(debug_assertions, target_os = "windows"))]
-mod companion_layout_smoke;
-#[cfg(all(debug_assertions, target_os = "windows"))]
-pub fn run_companion_layout_smoke() -> i32 { companion_layout_smoke::run() }

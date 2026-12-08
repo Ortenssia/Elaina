@@ -191,9 +191,8 @@ fn run_psd_cache_generator(
     skin_path_relative: &str,
     force: bool,
 ) -> Result<()> {
-    // Fast-path: when a valid v3 cache already exists on disk and regeneration was
-    // not explicitly requested, skip spawning Python completely so outfit switching
-    // is instantaneous and resilient to missing system Python aliases.
+    // Only pre-exported v3 PNG layer caches are supported at runtime; Python PSD
+    // conversion has been removed to keep the desktop runtime Python-free.
     if !force {
         if let Ok(cache_dir) = psd_cache_dir_for_character(character_id, skin_path_relative) {
             if cache_dir.join("model_layout.json").is_file() {
@@ -202,156 +201,9 @@ fn run_psd_cache_generator(
         }
     }
 
-    let root = crate::infra::loader::paths::get_project_root();
-
-    ensure_psd_dependencies(&root)?;
-
-    let python_exe = resolve_python_exe(&root);
-
-    let script_path = root
-        .join("Tool")
-        .join("image")
-        .join("psd")
-        .join("generate_cache.py");
-    if !script_path.exists() {
-        return Err(crate::AppError::NotFound(format!(
-            "Cache generator script not found at {:?}",
-            script_path
-        )));
-    }
-
-    let mut cmd = std::process::Command::new(&python_exe);
-    cmd.arg(&script_path)
-        .arg(skin_path_relative)
-        .arg(character_id)
-        .current_dir(&root);
-    if force {
-        cmd.arg("--force");
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-
-    let output = cmd.output()?;
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(crate::AppError::Other(format!(
-            "PSD cache generator failed with exit code {:?}.\nStdout: {}\nStderr: {}",
-            output.status.code(),
-            stdout,
-            stderr
-        )));
-    }
-
-    Ok(())
-}
-
-/// Resolve a real Python executable: prefer project-local conda/venv, then
-/// mise-managed installations on Windows (avoiding the Microsoft Store stub),
-/// falling back to `python` on PATH.
-fn resolve_python_exe(root: &Path) -> std::path::PathBuf {
-    #[cfg(target_os = "windows")]
-    let local_candidates = [
-        root.join(".conda").join("envs").join("Elaina").join("python.exe"),
-        root.join(".venv").join("Scripts").join("python.exe"),
-    ];
-    #[cfg(not(target_os = "windows"))]
-    let local_candidates = [
-        root.join(".conda").join("envs").join("Elaina").join("bin").join("python"),
-        root.join(".venv").join("bin").join("python"),
-    ];
-
-    for candidate in local_candidates {
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            let mise_python_root = Path::new(&local_app_data)
-                .join("mise")
-                .join("installs")
-                .join("python");
-            if let Ok(entries) = std::fs::read_dir(&mise_python_root) {
-                let mut versions: Vec<std::path::PathBuf> = entries
-                    .filter_map(|entry| entry.ok().map(|e| e.path().join("python.exe")))
-                    .filter(|exe| exe.is_file())
-                    .collect();
-                versions.sort();
-                if let Some(latest) = versions.pop() {
-                    return latest;
-                }
-            }
-        }
-    }
-
-    std::path::PathBuf::from("python")
-}
-
-/// Ensure the bundled Python environment has the required packages for PSD processing.
-/// If packages are missing, attempt to install them automatically via pip.
-fn ensure_psd_dependencies(root: &Path) -> Result<()> {
-    let python_exe = resolve_python_exe(root);
-    let requirements = root.join("requirements-psd.txt");
-
-    // Quick check: try importing psd_tools
-    let mut check_cmd = std::process::Command::new(&python_exe);
-    check_cmd.args(["-c", "import psd_tools, numpy"]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        check_cmd.creation_flags(0x08000000);
-    }
-    let check_result = check_cmd.output();
-
-    match check_result {
-        Ok(output) if output.status.success() => return Ok(()),
-        Err(e) => {
-            tracing::warn!(
-                "Failed to run Python for PSD dependency check: {}. Will attempt pip install.",
-                e
-            );
-        }
-        _ => {}
-    }
-
-    // Auto-install missing dependencies
-    tracing::info!(
-        "Python PSD dependencies missing, installing from {:?}...",
-        requirements
-    );
-
-    let mut cmd = std::process::Command::new(&python_exe);
-    cmd.args(["-m", "pip", "install", "-r"]).arg(&requirements);
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-
-    let output = cmd
-        .output()
-        .map_err(|e| crate::AppError::Other(format!("Failed to run pip install: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(crate::AppError::Other(format!(
-            "Failed to install PSD dependencies. Please run manually:\n  '{}' -m pip install -r '{}'\n\nStderr: {}",
-            python_exe.display(),
-            requirements.display(),
-            stderr
-        )));
-    }
-
-    tracing::info!("Python PSD dependencies installed successfully.");
-    Ok(())
+    Err(crate::AppError::Unsupported(format!(
+        "Runtime Python PSD conversion has been removed; pre-export '{skin_path_relative}' offline into its *_cache_v3 PNG layer folder."
+    )))
 }
 
 #[cfg(test)]

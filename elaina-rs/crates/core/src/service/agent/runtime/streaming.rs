@@ -416,22 +416,6 @@ impl AgentRuntime {
             if is_cancelled() {
                 return Err(AppError::Api("Streaming agent turn cancelled".into()));
             }
-            if !self
-                .review_companion_actions(
-                    client,
-                    route,
-                    system_prompt,
-                    messages,
-                    tools,
-                    &tool_calls,
-                )
-                .await
-            {
-                continue;
-            }
-            if is_cancelled() {
-                return Err(AppError::Api("Streaming agent turn cancelled".into()));
-            }
             if self
                 .execute_tool_batch(messages, &tool_calls, dispatch_tool)
                 .await

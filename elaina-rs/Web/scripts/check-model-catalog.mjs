@@ -207,20 +207,17 @@ selectFor(chooser("reason_primary", false)).props.onChange("");
 assert.equal(runtimeConfig.reason_primary, previousPrimary, "required reasoning route cannot be disabled accidentally");
 runtimeConfig = { ...runtimeConfig, providers: { ...runtimeConfig.providers, Unsaved: oldConnection } };
 assert.deepEqual(render().routeModelGroups("vision_primary").find((group) => group.provider === "Unsaved").models, [], "grouped choices must drop old-source models immediately");
-// Local engine categories never expose individual weights in the top-level select.
+// Native ONNX TTS keeps localWeights mode while remote API providers select models directly.
 let voiceSelection;
-const voiceProps = { name: "tts_primary_model", route: { provider: "style-bert-vits2-jpextra", model: "Elaina/stale" },
-  groups: [{ provider: "Style-Bert-VITS2-JPEXTRA", models: [{ id: "Elaina/ready" }, { id: "Elaina/other" }] },
-    { provider: "GPT-SoVITS-V5Dev", models: [{ id: "voice.ckpt | voice.pth" }] }],
+const voiceProps = { name: "tts_primary_model", route: { provider: "elaina-native-tts", model: "default" },
+  groups: [{ provider: "elaina-native-tts", models: [{ id: "default" }] },
+    { provider: "OpenAI", models: [{ id: "tts-1" }] }],
   localWeights: true, onChange: (route) => { voiceSelection = route; } };
 const voiceHtml = renderToStaticMarkup(React.createElement(ModelRouteSelect, voiceProps));
 assert.match(voiceHtml, /模型大类/);
-assert(!voiceHtml.includes("Elaina/ready") && !voiceHtml.includes("voice.ckpt"));
-assert.equal(selectFor(voiceProps).props.value, "Style-Bert-VITS2-JPEXTRA");
-selectFor(voiceProps).props.onChange("GPT-SoVITS-V5Dev");
-assert.deepEqual(voiceSelection, { provider: "GPT-SoVITS-V5Dev", model: "voice.ckpt | voice.pth" });
-selectFor(voiceProps).props.onChange("Style-Bert-VITS2-JPEXTRA");
-assert.equal(voiceSelection.model, "Elaina/stale", "rendering/reselecting must not silently replace saved weights");
+assert.equal(selectFor(voiceProps).props.value, "elaina-native-tts");
+selectFor(voiceProps).props.onChange("OpenAI");
+assert.deepEqual(voiceSelection, { provider: "OpenAI", model: "tts-1" });
 
 const unavailable = renderToStaticMarkup(React.createElement(ModelRouteSelect, chooser("vision_primary")));
 assert.match(unavailable, /当前绑定，未在列表中/);
@@ -243,8 +240,8 @@ assert.equal(TAB_DEFINITIONS.models.label, "魔力回路");
 const { SettingsTabGeneral } = pure("src/UI/Settings/SettingsTabGeneral.tsx");
 const html = renderToStaticMarkup(React.createElement(SettingsTabGeneral, {
   tab: "models", runtimeConfig, registeredProviders: [], registeredCapabilities: [], catalogLoading: false,
-  syncingAll: false, syncingState: {}, ttsProviderMatrix: [], ttsActivationState: null,
-  catalogEntryFor: () => newEntry, getTtsCatalogEntry: () => undefined,
+  syncingAll: false, syncingState: {}, ttsProviderMatrix: [], ttsServiceBusy: false,
+  catalogEntryFor: () => newEntry,
   onRouteModelGroups: (key) => render().routeModelGroups(key), onRouteModelOptions: () => ["brand-new-model"],
 }));
 assert.match(html, /接口地址/);
@@ -282,17 +279,11 @@ assert.deepEqual(runtimeConfig.memory_primary, { provider: "", model: "" }, "a r
   assert.equal(rebound.narrative_primary.provider, "New", "provider rename carries role routes");
 }
 
-// Local speech synthesis keeps both real Style-Bert models and explicit GPT pairs.
-render().mergeTtsCatalog([
-  { type: "style-bert", provider: "Style-Bert-VITS2-JPEXTRA", models: ["voice-a", "voice-b"], supported_languages: ["ja"], is_ready: true },
-  { type: "gpt-sovits", provider: "GPT-SoVITS-V5Dev", gpt_weights: ["voice.ckpt"], sovits_weights: ["voice.pth"],
-    default_or_recommended_pair: ["voice.ckpt", "voice.pth"], supported_languages: ["ja"], is_ready: true, missing_folders: [] },
-]);
+// Speech synthesis routes expose configured remote API providers plus native Rust ONNX.
 const speechGroups = render().routeModelGroups("tts_primary");
-assert.deepEqual(speechGroups.find((group) => group.provider === "Style-Bert-VITS2-JPEXTRA").models.map((model) => model.id), ["voice-a", "voice-b"]);
-assert.equal(speechGroups.find((group) => group.provider === "GPT-SoVITS-V5Dev").models[0].id, "voice.ckpt | voice.pth");
-render().updateRoute("tts_primary", { provider: "Style-Bert-VITS2-JPEXTRA", model: "voice-b" });
-assert.equal(runtimeConfig.tts_primary.model, "voice-b", "an explicit selection must not be replaced with the recommended model");
+assert(speechGroups.some((group) => group.provider === "elaina-native-tts"), "native ONNX TTS must remain selectable");
+render().updateRoute("tts_primary", { provider: "elaina-native-tts", model: "default" });
+assert.equal(runtimeConfig.tts_primary.provider, "elaina-native-tts");
 
 // Execute actual input callbacks. Disabled routes must never request hardware or commands.
 const mediaHarness = hookHarness();
@@ -447,47 +438,4 @@ for (const [route, matching, label] of [
 console.log("provider rebinding and shared capability policy checks passed");
 
 // Voice runtime settings must follow the selected engine, including A/B/A races.
-const modeHarness = hookHarness();
-const styleService = "style-bert-vits2-jpextra";
-const gptService = "gpt-sovits-v5dev";
-const modeReads = { [styleService]: deferred(), [gptService]: deferred() };
-const modeCalls = [];
-const modeStatus = (service, mode = "balanced") => ({
-  service, available: true, unavailable_reason: null, online: true,
-  policy: { saved_mode: mode, requested_mode: mode, effective_mode: mode,
-    performance_available: true, reason: null, override_mode: null },
-  running_mode: mode, running_reason: null, restart_required: false, restart_available: true,
-});
-const modeBus = {
-  getVoiceRuntimeMode(service) { modeCalls.push(["read", service]); return modeReads[service].promise; },
-  async setVoiceRuntimeMode(mode, service) { modeCalls.push(["save", service, mode]); return modeStatus(service, mode); },
-  async restartTtsService(service) { modeCalls.push(["restart", service]); },
-};
-const { useVoiceRuntimeModeSettings } = loader({ react: modeHarness.api, "../commandBus": { commandBus: modeBus } })(
-  "src/Service/settings/voiceRuntimeModeSettings.ts",
-);
-const renderModeHook = () => modeHarness.render(() => useVoiceRuntimeModeSettings(() => {}));
-const modeActions = renderModeHook();
-const readStyle = modeActions.refresh(styleService);
-const readGpt = modeActions.refresh(gptService);
-const readStyleAgain = modeActions.refresh(styleService);
-await tick();
-assert.deepEqual(modeCalls, [["read", styleService], ["read", gptService]]);
-modeReads[styleService].resolve(modeStatus(styleService));
-await Promise.all([readStyle, readStyleAgain]);
-modeReads[gptService].resolve(modeStatus(gptService));
-await readGpt;
-assert.equal(renderModeHook().status.service, styleService);
-assert.equal(renderModeHook().busy, false);
-await modeActions.save("performance", gptService);
-assert.deepEqual(modeCalls.at(-1), ["save", gptService, "performance"]);
-modeBus.getVoiceRuntimeMode = async (service) => modeStatus(service, "performance");
-await modeActions.restart(gptService);
-assert.deepEqual(modeCalls.at(-1), ["restart", gptService]);
-const { VoiceRuntimeModeSettings } = pure("src/UI/Settings/VoiceRuntimeModeSettings.tsx");
-const renderMode = (service, status) => renderToStaticMarkup(React.createElement(VoiceRuntimeModeSettings, {
-  service, serviceBusy: false, settings: { ...renderModeHook(), status },
-}));
-assert.match(renderMode(gptService, modeStatus(gptService, "performance")), /已保存：性能/);
-assert.doesNotMatch(renderMode(gptService, modeStatus(styleService, "performance")), /已保存：性能/);
-console.log("Voice runtime modes passed: per-engine save/restart, A/B/A completion order, stale status isolation.");
+

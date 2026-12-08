@@ -236,13 +236,19 @@ impl AppRuntime {
             ));
         }
 
-        let tasks = self.tasks.list();
-        let mut tasks_context = String::new();
-        for task in tasks {
-            tasks_context.push_str(&format!(
-                "- Title: {}, Status: {:?}, Priority: {}, Last Error: {:?}\n",
-                task.title, task.status, task.priority, task.last_error
-            ));
+        let milestones = self
+            .repo
+            .get_recent_memory_milestones(8)
+            .unwrap_or_default();
+        let mut milestones_context = String::new();
+        for item in milestones {
+            if let Some(desc) = item.get("description").and_then(serde_json::Value::as_str) {
+                let kind = item
+                    .get("event_type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("event");
+                milestones_context.push_str(&format!("- [{}] {}\n", kind, desc));
+            }
         }
 
         // 2. Build time context for template placeholders
@@ -276,11 +282,11 @@ impl AppRuntime {
 - 只输出正文内容，不要输出页面标题或完整 HTML"##;
 
         let user_prompt = format!(
-            "今天是：{}\n\n以下是今天与旅行者的对话历史：\n{}\n\n以下是今天的内心独白流：\n{}\n\n以下是今天的任务/行事记录：\n{}\n\n请写下你今天的日记正文。记住：每句话都要用 <span> 标注情绪和语速，段落用 <p> 包裹。",
+            "今天是：{}\n\n以下是今天与旅行者的对话历史：\n{}\n\n以下是今天的内心独白流：\n{}\n\n以下是近期的记忆片段与经历：\n{}\n\n请写下你今天的日记正文。记住：每句话都要用 <span> 标注情绪和语速，段落用 <p> 包裹。",
             today_str,
             if dialogue_context.is_empty() { "[无对话]" } else { &dialogue_context },
             if monologue_context.is_empty() { "[无独白]" } else { &monologue_context },
-            if tasks_context.is_empty() { "[无任务记录]" } else { &tasks_context }
+            if milestones_context.is_empty() { "[无额外记录]" } else { &milestones_context }
         );
 
         // 4. Retrieve LLM Client
@@ -672,8 +678,11 @@ fn apply_diary_narration_rewrite(
 
 /// Parse `<span data-mood="..." data-speed="...">text</span>` from diary content.
 fn parse_annotated_spans(html: &str) -> Vec<NarratedSegment> {
-    let re = Regex::new(r#"<span\s+data-mood="([^"]*)"\s+data-speed="([^"]*)"\s*>(.*?)</span>"#)
-        .expect("span regex should compile");
+    static SPAN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = SPAN_RE.get_or_init(|| {
+        Regex::new(r#"<span\s+data-mood="([^"]*)"\s+data-speed="([^"]*)"\s*>(.*?)</span>"#)
+            .expect("span regex should compile")
+    });
     let mut segments = Vec::new();
     for cap in re.captures_iter(html) {
         let mood = cap.get(1).map(|m| m.as_str()).unwrap_or("Normal");

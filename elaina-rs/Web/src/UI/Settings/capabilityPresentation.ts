@@ -33,12 +33,6 @@ const CAPABILITY_BILINGUAL_MAP: Record<string, CapabilityPresentation> = {
     descZh: "按关键词快速搜索本地保存的 Elaina 行为与世界产物。",
     descEn: "Searches Elaina-created World artifacts by keyword under Characters/Elaina/World/Artifacts."
   },
-  "capability.manage_todos": {
-    nameZh: "待办事项管理",
-    nameEn: "Manage TODOs",
-    descZh: "管理并同步本地的 Markdown 待办事项清单（增删改查及勾选任务）。",
-    descEn: "Manages Elaina's local Markdown TODO checklist file under Characters/Elaina/World/TODO.md."
-  },
   "capability.web_search": {
     nameZh: "互联网搜索",
     nameEn: "Web Search",
@@ -80,12 +74,6 @@ const CAPABILITY_BILINGUAL_MAP: Record<string, CapabilityPresentation> = {
     nameEn: "Clear Page Cache",
     descZh: "清理 Elaina 网络检索时留下的文本缓存，释放本地磁盘空间。",
     descEn: "Clears Elaina's lightweight web page text cache under page_cache folder."
-  },
-  "capability.read_file": {
-    nameZh: "读取受控文件",
-    nameEn: "Read Controlled File",
-    descZh: "读取处于安全授权白名单范围内的项目源文件、配置文件或文档。",
-    descEn: "Reads a text file under an approved project source/config/docs/test area."
   },
   "capability.set_system_volume": {
     nameZh: "系统音量调节",

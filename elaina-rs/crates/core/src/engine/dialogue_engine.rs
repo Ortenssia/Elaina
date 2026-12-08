@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::{oneshot, Notify, Semaphore};
+use tokio::sync::{Notify, Semaphore};
 
 pub struct DialogueInput {
     pub user_input: String,
@@ -31,17 +31,6 @@ pub trait DialogueExecutor: Send + Sync {
         bus: EventBus,
         cancel: Arc<AtomicBool>,
     ) -> BoxFuture<'a, Result<()>>;
-    fn custom<'a>(
-        &'a self,
-        provider: String,
-        model: String,
-        prompt: String,
-        messages: Vec<serde_json::Value>,
-        schema: Option<serde_json::Value>,
-        conversation: Option<String>,
-        participant: Option<String>,
-        cancel: Arc<AtomicBool>,
-    ) -> BoxFuture<'a, Result<String>>;
 }
 impl DialogueExecutor for LumosDialogueService {
     fn execute<'a>(
@@ -60,30 +49,6 @@ impl DialogueExecutor for LumosDialogueService {
                 bus,
                 input.turn_context,
                 cancel,
-            )
-            .await
-        })
-    }
-    fn custom<'a>(
-        &'a self,
-        provider: String,
-        model: String,
-        prompt: String,
-        messages: Vec<serde_json::Value>,
-        schema: Option<serde_json::Value>,
-        conversation: Option<String>,
-        participant: Option<String>,
-        _cancel: Arc<AtomicBool>,
-    ) -> BoxFuture<'a, Result<String>> {
-        Box::pin(async move {
-            self.chat_custom(
-                &provider,
-                &model,
-                &prompt,
-                &messages,
-                schema.as_ref(),
-                conversation.as_deref(),
-                participant.as_deref(),
             )
             .await
         })
@@ -118,19 +83,6 @@ impl Cancellation {
                 return;
             }
             notified.await;
-        }
-    }
-}
-struct RequestCancellation(Option<Arc<Cancellation>>);
-impl RequestCancellation {
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-impl Drop for RequestCancellation {
-    fn drop(&mut self) {
-        if let Some(token) = &self.0 {
-            token.cancel();
         }
     }
 }
@@ -272,20 +224,6 @@ pub enum DialogueCommand {
         session_id: String,
         audio_context: String,
         turn_context: DialogueTurnContext,
-    },
-    CustomAgent {
-        causation_id: String,
-        correlation_id: CorrelationId,
-        provider: String,
-        model: String,
-        system_prompt: String,
-        messages: Vec<serde_json::Value>,
-        output_schema: Option<serde_json::Value>,
-        conversation_id: Option<String>,
-        participant_id: Option<String>,
-        session_id: String,
-        subsystem: &'static str,
-        response_tx: oneshot::Sender<Result<String>>,
     },
 }
 pub struct DialogueEngine {
@@ -494,12 +432,6 @@ impl DialogueEngine {
                 correlation_id,
                 session_id,
                 ..
-            }
-            | DialogueCommand::CustomAgent {
-                causation_id,
-                correlation_id,
-                session_id,
-                ..
             } => (
                 causation_id.clone(),
                 correlation_id.clone(),
@@ -515,11 +447,7 @@ impl DialogueEngine {
                     message: "Owned dialogue queue is full".into(),
                     details: serde_json::json!({"retryable":true}),
                 })?;
-        let (owner, default_subsystem, surface) = self.names();
-        let subsystem = match &command {
-            DialogueCommand::CustomAgent { subsystem, .. } => *subsystem,
-            _ => default_subsystem,
-        };
+        let (owner, subsystem, surface) = self.names();
         let lane_key = format!("{subsystem}\0{session}");
         let id = OperationIdentity {
             owner,
@@ -697,36 +625,6 @@ impl DialogueEngine {
                             )
                             .await
                     }
-                    DialogueCommand::CustomAgent {
-                        provider,
-                        model,
-                        system_prompt,
-                        messages,
-                        output_schema,
-                        conversation_id,
-                        participant_id,
-                        response_tx,
-                        ..
-                    } => {
-                        let result = executor
-                            .custom(
-                                provider,
-                                model,
-                                system_prompt,
-                                messages,
-                                output_schema,
-                                conversation_id,
-                                participant_id,
-                                token.flag.clone(),
-                            )
-                            .await;
-                        let status = result
-                            .as_ref()
-                            .map(|_| ())
-                            .map_err(|e| AppError::Other(e.to_string()));
-                        let _ = response_tx.send(result);
-                        status
-                    }
                 }
             };
             let result = tokio::select! {biased;_ = token.cancelled()=>Err(AppError::Other("cancelled".into())),result=run=>result};
@@ -864,91 +762,6 @@ impl CommandHandler for DialogueEngine {
                         .and_then(|v| v.as_str())
                         .map(str::to_owned),
                 ),
-                crate::interface::CommandKind::DialogueCustomAgent => {
-                    let conversation = command
-                        .payload
-                        .get("conversation_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    let participant = command
-                        .payload
-                        .get("participant_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    match (conversation.as_deref(), participant.as_deref()) {
-                        (None, None) => {}
-                        (Some(c), Some(p)) => {
-                            crate::interface::validate_route_id("room conversation_id", c)?;
-                            crate::interface::validate_route_id("room participant_id", p)?;
-                            if resolved
-                                .session_id
-                                .as_deref()
-                                .is_some_and(|session| session != c)
-                            {
-                                return Err(AppError::Parse(
-                                    "Room and transport session routes must agree".into(),
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(AppError::Parse(
-                                "Room conversation_id and participant_id must be supplied together"
-                                    .into(),
-                            ))
-                        }
-                    }
-                    if self.owner == BusinessOwner::Lumos
-                        && (conversation.is_some() || participant.is_some())
-                    {
-                        return Err(AppError::Unsupported(
-                            "Room execution belongs to Stardust".into(),
-                        ));
-                    }
-                    let (tx, rx) = oneshot::channel();
-                    let token = self.enqueue(DialogueCommand::CustomAgent {
-                        causation_id: command.id.clone(),
-                        correlation_id: turn,
-                        provider: command
-                            .payload
-                            .get("provider")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .into(),
-                        model: command
-                            .payload
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .into(),
-                        system_prompt: command
-                            .payload
-                            .get("system_prompt")
-                            .and_then(|v| v.as_str())
-                            .ok_or_else(|| AppError::Parse("Missing system_prompt".into()))?
-                            .into(),
-                        messages: serde_json::from_value(
-                            command
-                                .payload
-                                .get("messages")
-                                .cloned()
-                                .ok_or_else(|| AppError::Parse("Missing messages".into()))?,
-                        )?,
-                        output_schema: command.payload.get("output_schema").cloned(),
-                        session_id: resolved.session_id.unwrap_or_else(|| {
-                            conversation.clone().unwrap_or_else(|| "custom".into())
-                        }),
-                        subsystem: self.names().1,
-                        conversation_id: conversation,
-                        participant_id: participant,
-                        response_tx: tx,
-                    })?;
-                    let mut request = RequestCancellation(Some(token));
-                    let response = rx.await;
-                    request.disarm();
-                    let reply = response
-                        .map_err(|_| AppError::Other("Custom operation cancelled".into()))??;
-                    return Ok(CommandResult::finished(&command, serde_json::json!(reply)));
-                }
                 _ => {
                     return Err(AppError::Unsupported(
                         "Command is unsupported by owned dialogue engine".into(),

@@ -18,10 +18,10 @@ import {
 
 interface PresenceInfo { label: string; color: string; desc: string; pulse: boolean }
 const PRESENCE_CONFIG: Record<string, PresenceInfo> = {
-  active: { label: "活跃", color: "text-violet-400 border-violet-400/35 bg-violet-950/20", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
-  passive: { label: "消极", color: "text-amber-400 border-amber-400/35 bg-amber-950/20", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
-  away: { label: "暂离", color: "text-zinc-400 border-zinc-500/30 bg-zinc-900/10", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
-  returning: { label: "返回中", color: "text-emerald-400 border-emerald-400/35 bg-emerald-950/20", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
+  active: { label: "活跃", color: "text-[#B8D7F0] border-[#7CC2F0]/34 bg-[#464A87]/22", desc: "检测到近期用户输入，正处于专注互动状态。", pulse: true },
+  passive: { label: "静候", color: "text-[#F0D8A6] border-[#DFC086]/34 bg-[#C4A265]/14", desc: "屏幕点亮但无输入。可能在阅读、看视频或短暂离开。", pulse: false },
+  away: { label: "暂离", color: "text-[#A69DB2] border-[#C4A265]/20 bg-[#282232]", desc: "无输入时间已达5分钟，判定用户目前已离开电脑前。", pulse: false },
+  returning: { label: "返回中", color: "text-[#B8DEC9] border-[#8FBFA6]/34 bg-[#8FBFA6]/12", desc: "刚从暂离状态恢复输入，正在重新连接交互。", pulse: true },
 };
 
 interface SettingsTabLumosProps {
@@ -84,14 +84,15 @@ export const SettingsTabLumos = ({
         title="Environmental OS / 环境感知"
         actions={
           <button
+            type="button"
             onClick={() => onSetEnvironmentPermission(!environmentState?.permission_granted)}
-            className={`px-3 py-1.5 rounded-lg text-[10px] font-black transition-all border cursor-pointer ${
+            className={`px-3 py-1 rounded-lg text-[10.5px] font-semibold transition-colors border cursor-pointer ${
               environmentState?.permission_granted
-                ? "bg-rose-500/10 border-rose-500/30 text-rose-300 hover:bg-rose-500/20"
-                : "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25"
+                ? "bg-[#9E3B49]/14 border-[#C87A86]/36 text-[#EAB6BE] hover:bg-[#9E3B49]/26"
+                : "bg-[#C4A265]/14 border-[#C4A265]/40 text-[#F0D8A6] hover:bg-[#C4A265]/24"
             }`}
           >
-            {environmentState?.permission_granted ? "禁用窗口嗅探" : "启用窗口嗅探"}
+            {environmentState?.permission_granted ? "停用窗口感知" : "启用窗口感知"}
           </button>
         }
       >
@@ -237,21 +238,23 @@ export const SettingsTabLumos = ({
         actions={
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={onForceLifeTick}
-              className="rounded bg-violet-600/30 hover:bg-violet-600/50 border border-violet-500/30 px-2 py-1 text-[9px] font-black text-violet-200 cursor-pointer"
+              className="rounded-lg bg-[#C4A265]/14 hover:bg-[#C4A265]/24 border border-[#C4A265]/36 px-2.5 py-1 text-[10px] font-semibold text-[#F0D8A6] cursor-pointer transition-colors"
             >
-              ⚡ 强制Tick
+              推进心智周期
             </button>
             {developerMode && (
               <button
+                type="button"
                 onClick={onResetLifeState}
-                className="rounded bg-rose-600/20 hover:bg-rose-600/40 border border-rose-500/25 px-2 py-1 text-[9px] font-black text-rose-200 cursor-pointer"
+                className="rounded-lg bg-[#9E3B49]/14 hover:bg-[#9E3B49]/26 border border-[#C87A86]/34 px-2.5 py-1 text-[10px] font-semibold text-[#EAB6BE] cursor-pointer transition-colors"
               >
-                🔄 重置生命
+                重置生命状态
               </button>
             )}
-            <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
-              {lifeState?.energy.can_be_proactive ? "PROACTIVE OK" : "LOW ENERGY"}
+            <span className={`rounded-full border px-2 py-0.5 text-[9.5px] font-semibold ${statusTone(Boolean(lifeState?.energy.can_be_proactive))}`}>
+              {lifeState?.energy.can_be_proactive ? "精力充沛" : "需要休息"}
             </span>
           </div>
         }
@@ -273,15 +276,15 @@ export const SettingsTabLumos = ({
             </div>
             
             <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3">
-              <ProgressBar label="Curiosity" percentage={lifePct(lifeState?.needs.curiosity)} color="bg-emerald-400" />
-              <ProgressBar label="Expression" percentage={lifePct(lifeState?.needs.expression)} color="bg-pink-400" />
-              <ProgressBar label="Connection" percentage={lifePct(lifeState?.needs.connection)} color="bg-amber-400" />
-              <ProgressBar label="Rest" percentage={lifePct(lifeState?.needs.rest)} color="bg-blue-400" />
-              <div className="col-span-2 border-t border-[var(--elaina-border-glass)] pt-3 mt-1" />
-              <ProgressBar label="Valence" percentage={lifePct((lifeState?.emotion.valence ?? 0) / 2 + 0.5)} color="bg-purple-400" />
-              <ProgressBar label="Arousal" percentage={lifePct(lifeState?.emotion.arousal)} color="bg-rose-400" />
-              <ProgressBar label={`Energy (${lifeState?.energy.label ?? ""})`} percentage={lifePct(lifeState?.energy.level)} color="bg-yellow-400" />
-              <ProgressBar label="Proactive" percentage={lifePct(lifeState?.time.rhythm?.proactive_weight)} color="bg-cyan-400" />
+              <ProgressBar label="好奇心" percentage={lifePct(lifeState?.needs.curiosity)} color="bg-[#DFC086]" />
+              <ProgressBar label="倾诉欲" percentage={lifePct(lifeState?.needs.expression)} color="bg-[#B47A96]" />
+              <ProgressBar label="亲近感" percentage={lifePct(lifeState?.needs.connection)} color="bg-[#C4A265]" />
+              <ProgressBar label="休整需求" percentage={lifePct(lifeState?.needs.rest)} color="bg-[#6F78B8]" />
+              <div className="col-span-2 border-t border-[#C4A265]/16 pt-3 mt-1" />
+              <ProgressBar label="心境效价" percentage={lifePct((lifeState?.emotion.valence ?? 0) / 2 + 0.5)} color="bg-[#9E8AC9]" />
+              <ProgressBar label="情绪唤醒" percentage={lifePct(lifeState?.emotion.arousal)} color="bg-[#C28191]" />
+              <ProgressBar label={`魔力精力 (${lifeState?.energy.label ?? ""})`} percentage={lifePct(lifeState?.energy.level)} color="bg-[#E4C284]" />
+              <ProgressBar label="主动权重" percentage={lifePct(lifeState?.time.rhythm?.proactive_weight)} color="bg-[#7CC2F0]" />
             </div>
           </div>
 

@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::task::TaskStatus;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
 use crate::infra::loader::config::RuntimeConfig;
 use crate::interface::command::{AppCommand, CommandKind, CommandResult};
@@ -8,73 +7,9 @@ use crate::interface::OperationStatus;
 use crate::interface::{
     Capability, CapabilityDescriptor, CapabilityKind, CapabilityOutput, ProtocolErrorKind,
 };
-use crate::service::memory::profile_builder::build_memory_profile;
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
-
-struct SecurityContextProbe {
-    metadata: ObjectMetadata,
-    descriptor: CapabilityDescriptor,
-    seen_context: Mutex<Option<Value>>,
-}
-
-impl SecurityContextProbe {
-    fn new() -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "capability.camera_capture",
-                ObjectType::Capability,
-                "Camera Capture Probe",
-            ),
-            descriptor: CapabilityDescriptor {
-                id: "capability.camera_capture".into(),
-                kind: CapabilityKind::CameraCapture,
-                name: "Camera Capture Probe".into(),
-                input_schema: Value::Null,
-                output_schema: Value::Null,
-                description: String::new(),
-                extra: serde_json::json!({ "source": "test.security" }),
-            },
-            seen_context: Mutex::new(None),
-        }
-    }
-
-    fn seen_security(&self) -> Option<Value> {
-        self.seen_context
-            .lock()
-            .ok()
-            .and_then(|context| context.clone())
-            .and_then(|context| context.get("security").cloned())
-    }
-}
-
-impl AppObject for SecurityContextProbe {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-}
-
-impl Capability for SecurityContextProbe {
-    fn descriptor(&self) -> &CapabilityDescriptor {
-        &self.descriptor
-    }
-
-    fn execute<'a>(&'a self, input: CapabilityInput) -> BoxFuture<'a, Result<CapabilityOutput>> {
-        Box::pin(async move {
-            *self.seen_context.lock().unwrap() = Some(input.context);
-            Ok(CapabilityOutput {
-                payload: serde_json::json!({"ok": true}),
-                artifacts: Vec::new(),
-            })
-        })
-    }
-}
-
-struct AsyncAcceptedHandler {
-    metadata: ObjectMetadata,
-    event_bus: EventBus,
-}
 
 struct ImmediateCommandHandler {
     metadata: ObjectMetadata,
@@ -109,58 +44,6 @@ impl CommandHandler for ImmediateCommandHandler {
     }
 }
 
-impl AsyncAcceptedHandler {
-    fn new(event_bus: EventBus) -> Self {
-        Self {
-            metadata: ObjectMetadata::new(
-                "engine.async_test",
-                ObjectType::Engine,
-                "Async Test Engine",
-            ),
-            event_bus,
-        }
-    }
-}
-
-impl AppObject for AsyncAcceptedHandler {
-    fn metadata(&self) -> &ObjectMetadata {
-        &self.metadata
-    }
-
-    fn as_command_handler(&self) -> Option<&dyn CommandHandler> {
-        Some(self)
-    }
-}
-
-impl CommandHandler for AsyncAcceptedHandler {
-    fn handle_command<'a>(&'a self, command: AppCommand) -> BoxFuture<'a, Result<CommandResult>> {
-        Box::pin(async move {
-            let event_bus = self.event_bus.clone();
-            let correlation_id = command.correlation_id.clone();
-            let causation_id = command.id.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                let mut event = ObjectEvent::new(
-                    new_protocol_id("evt"),
-                    "engine.async_test",
-                    EventKind::CapabilityFinished,
-                )
-                .with_target("runtime.action_loop")
-                .with_status(OperationStatus::Finished)
-                .with_causation(causation_id)
-                .with_payload(serde_json::json!({
-                    "async_terminal": true
-                }));
-                if let Some(correlation_id) = correlation_id {
-                    event = event.with_correlation(correlation_id);
-                }
-                event_bus.emit_object(event);
-            });
-            Ok(CommandResult::accepted(&command))
-        })
-    }
-}
-
 fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent>) {
     let root = std::env::temp_dir().join(format!(
         "elaina_runtime_test_{}",
@@ -171,9 +54,6 @@ fn test_runtime() -> (Arc<AppRuntime>, tokio::sync::broadcast::Receiver<AppEvent
 
 #[path = "tests/model_catalog.rs"]
 mod model_catalog;
-
-#[path = "tests/tts_export.rs"]
-mod tts_export;
 
 fn test_runtime_at(
     root: &std::path::Path,
@@ -279,13 +159,8 @@ async fn dialogue_interrupt_records_relationship_once_and_creates_one_cue() {
         "engine.dialogue",
         CommandKind::DialogueInterrupt,
     );
-    let decision = runtime.authorize_command_with_audit(&command);
-    assert!(decision.allowed);
 
-    let result = runtime
-        .dispatch_authorized(command, decision)
-        .await
-        .unwrap();
+    let result = runtime.dispatch(command).await.unwrap();
     assert!(result.ok);
 
     let after = runtime.life_state_snapshot().unwrap();
@@ -348,11 +223,7 @@ async fn non_social_interruptions_have_zero_relationship_impact() {
             "turn_id": "turn-test",
             "played_ratio": 0.1,
         }));
-        let decision = runtime.authorize_command_with_audit(&command);
-        let result = runtime
-            .dispatch_authorized(command, decision)
-            .await
-            .unwrap();
+        let result = runtime.dispatch(command).await.unwrap();
         assert!(result.ok);
         assert!(result.payload["visible_intimacy"].is_null());
     }
@@ -407,7 +278,7 @@ async fn settings_read_internal_monologue_filters_private_entries() {
 fn focus_mode_suppresses_non_critical_life_intents() {
     let (runtime, _rx) = test_runtime();
     if let Ok(mut mode) = runtime.proactive_mode.write() {
-        *mode = crate::service::proactive_os::ProactiveModeId::Focus;
+        *mode = crate::runtime::ProactiveModeId::Focus;
     }
     {
         let now = chrono::Utc::now();
@@ -420,11 +291,7 @@ fn focus_mode_suppresses_non_critical_life_intents() {
     runtime.tick_lumos();
     let snapshot = runtime.life_intents_snapshot(5).unwrap();
 
-    assert!(runtime
-        .tasks
-        .list()
-        .iter()
-        .all(|task| task.source != "runtime.life_intent"));
+    assert!(runtime.queued_life_intent_for_wake().is_none());
     assert!(snapshot["history"].as_array().unwrap().iter().any(|entry| {
         entry["intent"]["kind"] == "greet" && entry["intent"]["status"] == "suppressed"
     }));
@@ -456,11 +323,7 @@ fn editor_environment_suppresses_low_priority_companion_intent() {
 
     runtime.enqueue_life_intents(intents);
 
-    assert!(runtime
-        .tasks
-        .list()
-        .iter()
-        .all(|task| task.source != "runtime.life_intent"));
+    assert!(runtime.queued_life_intent_for_wake().is_none());
     let snapshot = runtime.life_intents_snapshot(10).unwrap();
     assert!(snapshot["history"].as_array().unwrap().iter().any(|entry| {
         entry["intent"]["queue_policy"] == "suppressed_by_environment_editor_focus"
@@ -493,166 +356,32 @@ fn low_memory_wake_selects_a_persisted_queued_life_intent() {
     let intent = seed_single_life_intent(&runtime);
     runtime.enqueue_life_intents(vec![intent.clone()]);
 
-    let (intent_id, plan_id) = runtime
+    let intent_id = runtime
         .queued_life_intent_for_wake()
         .expect("queued autonomous intent should remain resumable while the UI sleeps");
 
     assert_eq!(intent_id, intent.id);
-    assert!(!plan_id.trim().is_empty());
-    assert_eq!(
-        runtime
-            .lumos
-            .read()
-            .unwrap()
-            .state
-            .intents
-            .active
-            .first()
-            .and_then(|queued| queued.action_plan_id.as_deref()),
-        Some(plan_id.as_str())
-    );
 }
 
 #[test]
-fn expired_queued_life_intent_cancels_unstarted_task_and_plan() {
-    let (runtime, _rx) = test_runtime();
-    let intent = seed_single_life_intent(&runtime);
-    runtime.enqueue_life_intents(vec![intent]);
-    let queued = runtime
-        .lumos
-        .read()
-        .unwrap()
-        .state
-        .intents
-        .active
-        .first()
-        .cloned()
-        .unwrap();
-
-    runtime
-        .reconcile_expired_life_intents(std::slice::from_ref(&queued))
-        .unwrap();
-
-    let task = runtime
-        .tasks
-        .get(queued.scheduler_task_id.as_deref().unwrap())
-        .unwrap();
-    let plan = runtime
-        .action_plans
-        .get(queued.action_plan_id.as_deref().unwrap())
-        .unwrap();
-    assert_eq!(task.status, TaskStatus::Cancelled);
-    assert_eq!(
-        plan.status,
-        crate::domain::task::ActionPlanStatus::Cancelled
-    );
-    assert!(plan
-        .steps
-        .iter()
-        .all(|step| step.status == crate::domain::task::ActionStepStatus::Skipped));
-}
-
-#[test]
-fn expired_queued_life_intent_preserves_running_work_with_annotation() {
-    let (runtime, _rx) = test_runtime();
-    let intent = seed_single_life_intent(&runtime);
-    runtime.enqueue_life_intents(vec![intent]);
-    let queued = runtime
-        .lumos
-        .read()
-        .unwrap()
-        .state
-        .intents
-        .active
-        .first()
-        .cloned()
-        .unwrap();
-    let task_id = queued.scheduler_task_id.as_deref().unwrap();
-    let plan_id = queued.action_plan_id.as_deref().unwrap();
-    runtime.tasks.update(
-        task_id,
-        crate::domain::task::TaskPatch {
-            status: Some(TaskStatus::Running),
-            ..crate::domain::task::TaskPatch::default()
-        },
-    );
-    runtime.action_plans.start(plan_id);
-
-    runtime
-        .reconcile_expired_life_intents(std::slice::from_ref(&queued))
-        .unwrap();
-
-    let task = runtime.tasks.get(task_id).unwrap();
-    let plan = runtime.action_plans.get(plan_id).unwrap();
-    assert_eq!(task.status, TaskStatus::Running);
-    assert_eq!(
-        task.memory_context["life_intent_expired_while_running"],
-        true
-    );
-    assert_eq!(plan.status, crate::domain::task::ActionPlanStatus::Running);
-}
-
-#[test]
-fn restart_reconciliation_fails_queued_intent_with_missing_work() {
-    let root = std::env::temp_dir().join(format!(
-        "elaina_life_intent_restart_{}",
-        crate::interface::new_protocol_id("root")
-    ));
-    let (runtime, _rx) = test_runtime_at(&root);
-    let intent = seed_single_life_intent(&runtime);
-    let intent_id = intent.id.clone();
-    runtime.enqueue_life_intents(vec![intent]);
-    drop(runtime);
-    let (restored, _rx) = test_runtime_at(&root);
-    let state = &restored.lumos.read().unwrap().state.intents;
-    assert!(state.active.iter().all(|intent| intent.id != intent_id));
-    let reconciled = state
-        .history
-        .iter()
-        .find(|entry| entry.intent.id == intent_id)
-        .unwrap();
-    assert_eq!(
-        reconciled.intent.status,
-        crate::domain::life::intent::LifeIntentStatus::Failed
-    );
-    assert_eq!(
-        reconciled.intent.queue_policy.as_deref(),
-        Some("missing_linked_runtime_work")
-    );
-    assert_eq!(reconciled.reason, "restart_reconciliation");
-}
-
-#[tokio::test]
-async fn idle_greeting_adapts_to_rhythm_and_absence() {
+fn idle_greeting_adapts_to_rhythm_and_absence() {
     use crate::domain::life::time_awareness::{AbsenceLevel, TimePhase};
 
     let (runtime, _rx) = test_runtime();
-
-    let result = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_idle_greeting",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "run_scheduler_job",
-                "id": "idle_proactive_greeting",
-                "execute": false,
-                "idle_minutes": 3 * 1440
-            })),
-        )
-        .await
-        .unwrap();
-
-    assert!(result.ok);
-    let steps = result.payload["plan"]["steps"].as_array().unwrap();
-    let greeting = steps
-        .iter()
-        .find(|step| step["id"] == "proactive_greeting")
-        .expect("missing proactive greeting step");
-    let context = &greeting["payload"]["time_context"];
+    let command = AppCommand::new(
+        "cmd_idle_greeting",
+        "ui.frontend",
+        "runtime.elaina",
+        CommandKind::SettingsWrite,
+    )
+    .with_payload(serde_json::json!({
+        "action": "run_scheduler_job",
+        "id": "idle_proactive_greeting",
+        "execute": false,
+        "idle_minutes": 3 * 1440
+    }));
+    let payload = runtime.idle_greeting_dialogue_payload(&command);
+    let context = &payload["time_context"];
     assert_eq!(context["absence"], "MultiDayAbsence");
     assert_eq!(context["minutes_since_last_interaction"], 3 * 1440);
     assert_eq!(context["days_since_last_interaction"], 3);
@@ -664,322 +393,9 @@ async fn idle_greeting_adapts_to_rhythm_and_absence() {
     assert_eq!(context["rhythm_id"], rhythm.id);
     assert_eq!(context["rhythm_label"], rhythm.label);
     assert_eq!(context["dialogue_tone"], rhythm.dialogue_tone);
-    let prompt = greeting["payload"]["text"].as_str().unwrap();
+    let prompt = payload["text"].as_str().unwrap();
     assert!(prompt.contains(absence_guidance));
     assert!(prompt.contains(rhythm.label));
-}
-
-#[tokio::test]
-async fn plugin_invoke_rejects_claimed_source_or_kind_that_disagrees_with_binding() {
-    let (runtime, _rx) = test_runtime();
-    runtime
-        .registry
-        .register_object(Arc::new(crate::interface::DescriptorObject::new(
-            ObjectMetadata::new("plugin.weather", ObjectType::Plugin, "Weather Plugin"),
-        )))
-        .unwrap();
-    let mut bound_probe = SecurityContextProbe::new();
-    bound_probe.descriptor.extra = serde_json::json!({
-        "plugin": {
-            "id": "weather",
-            "source_id": "plugin.weather"
-        }
-    });
-    let probe = Arc::new(bound_probe);
-    runtime.registry.register_capability(probe.clone()).unwrap();
-
-    for payload in [
-        serde_json::json!({
-            "source": "plugin.attacker",
-            "target": "capability.camera_capture",
-            "kind": "camera_capture",
-            "payload": {"user_confirmed": true}
-        }),
-        serde_json::json!({
-            "source": "plugin.weather",
-            "target": "capability.camera_capture",
-            "kind": "desktop_capture",
-            "payload": {"user_confirmed": true}
-        }),
-    ] {
-        let command = AppCommand::new(
-            new_protocol_id("cmd_plugin_binding_spoof"),
-            "ui.frontend",
-            "runtime.elaina",
-            CommandKind::PluginInvoke,
-        )
-        .with_payload(payload);
-
-        let error = runtime.dispatch(command).await.unwrap_err();
-        assert!(matches!(error, crate::AppError::PermissionDenied(_)));
-    }
-    assert!(probe.seen_security().is_none());
-}
-
-#[tokio::test]
-async fn runtime_closes_multimodal_action_loop_into_memory() {
-    let (runtime, _rx) = test_runtime();
-    let create_task = AppCommand::new(
-        "cmd_loop_task",
-        "ui.frontend",
-        "runtime.elaina",
-        CommandKind::SettingsWrite,
-    )
-    .with_payload(serde_json::json!({
-        "action": "create_task",
-        "id": "task_loop",
-        "title": "Observe the desktop and answer aloud",
-        "required_capabilities": [
-            "capability.vision_analysis",
-            "capability.speech_synthesis",
-            "capability.world_book_search"
-        ],
-        "memory_context": {"source": "integration_test"}
-    }));
-    runtime.handle_command(create_task).await.unwrap();
-
-    let create_plan = AppCommand::new(
-        "cmd_loop_plan",
-        "ui.frontend",
-        "runtime.elaina",
-        CommandKind::SettingsWrite,
-    )
-    .with_payload(serde_json::json!({
-        "action": "create_action_plan",
-        "id": "plan_loop",
-        "task_id": "task_loop"
-    }));
-    let plan_result = runtime.handle_command(create_plan).await.unwrap();
-    let steps: Vec<crate::domain::task::ActionStep> =
-        serde_json::from_value(plan_result.payload["steps"].clone()).unwrap();
-    assert!(steps.iter().any(|step| step.modality == "vision"));
-    assert!(steps.iter().any(|step| step.modality == "speech"));
-    assert!(steps.iter().any(|step| step.modality == "dialogue"));
-    assert_eq!(steps.last().unwrap().id, "memory_writeback");
-
-    let start_plan = AppCommand::new(
-        "cmd_loop_start",
-        "ui.frontend",
-        "runtime.elaina",
-        CommandKind::SettingsWrite,
-    )
-    .with_payload(serde_json::json!({
-        "action": "start_action_plan",
-        "id": "plan_loop"
-    }));
-    runtime.handle_command(start_plan).await.unwrap();
-
-    let mut final_plan = serde_json::Value::Null;
-    for step in steps {
-        let complete_step = AppCommand::new(
-            format!("cmd_complete_{}", step.id),
-            "ui.frontend",
-            "runtime.elaina",
-            CommandKind::SettingsWrite,
-        )
-        .with_payload(serde_json::json!({
-            "action": "complete_action_step",
-            "plan_id": "plan_loop",
-            "step_id": step.id,
-            "result": {"ok": true}
-        }));
-        final_plan = runtime.handle_command(complete_step).await.unwrap().payload;
-    }
-
-    assert_eq!(final_plan["status"], "completed");
-    let task = runtime.tasks.get("task_loop").unwrap();
-    assert_eq!(task.status, TaskStatus::Completed);
-
-    let profile = build_memory_profile(runtime.repo.as_ref()).unwrap();
-    assert!(profile.audit.iter().any(|item| {
-        item.kind == "action_loop"
-            && item
-                .summary
-                .contains("Action loop completed for task 'Observe the desktop and answer aloud'")
-    }));
-}
-
-#[tokio::test]
-async fn runtime_execute_action_plan_dispatches_steps_and_persists() {
-    let (runtime, _rx) = test_runtime();
-    runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_task_exec",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "create_task",
-                "id": "task_exec",
-                "title": "Run internal action loop"
-            })),
-        )
-        .await
-        .unwrap();
-
-    runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_plan_exec",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "create_action_plan",
-                "id": "plan_exec",
-                "task_id": "task_exec",
-                "steps": [
-                    {
-                        "id": "memory_context",
-                        "modality": "memory",
-                        "target": "runtime.elaina",
-                        "command_kind": "settings_read",
-                        "payload": {"scope": "memory_profile"},
-                        "status": "pending",
-                        "result": null,
-                        "error": null
-                    },
-                    {
-                        "id": "memory_writeback",
-                        "modality": "memory",
-                        "target": "runtime.elaina",
-                        "command_kind": "settings_write",
-                        "payload": {
-                            "action": "record_memory_audit",
-                            "event_type": "action_loop",
-                            "summary": "Executor completed internal plan"
-                        },
-                        "status": "pending",
-                        "result": null,
-                        "error": null
-                    }
-                ]
-            })),
-        )
-        .await
-        .unwrap();
-
-    let executed = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_execute_plan",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "execute_action_plan",
-                "id": "plan_exec"
-            })),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(executed.payload["status"], "completed");
-    assert_eq!(
-        runtime.tasks.get("task_exec").unwrap().status,
-        TaskStatus::Completed
-    );
-    assert_eq!(
-        runtime
-            .repo
-            .get_action_plan("plan_exec")
-            .unwrap()
-            .unwrap()
-            .status,
-        crate::domain::task::ActionPlanStatus::Completed
-    );
-    assert!(build_memory_profile(runtime.repo.as_ref())
-        .unwrap()
-        .audit
-        .iter()
-        .any(|item| item.summary == "Executor completed internal plan"));
-}
-
-#[tokio::test]
-async fn runtime_executor_waits_for_async_terminal_event_before_completing_step() {
-    let (runtime, _rx) = test_runtime();
-    runtime
-        .registry
-        .register_object(Arc::new(AsyncAcceptedHandler::new(
-            runtime.event_bus.clone(),
-        )))
-        .unwrap();
-    runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_task_async",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "create_task",
-                "id": "task_async",
-                "title": "Wait for async terminal event"
-            })),
-        )
-        .await
-        .unwrap();
-    runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_plan_async",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_payload(serde_json::json!({
-                "action": "create_action_plan",
-                "id": "plan_async",
-                "task_id": "task_async",
-                "steps": [
-                    {
-                        "id": "async_engine",
-                        "modality": "engine",
-                        "target": "engine.async_test",
-                        "command_kind": "custom_async",
-                        "payload": {},
-                        "status": "pending",
-                        "result": null,
-                        "error": null
-                    }
-                ]
-            })),
-        )
-        .await
-        .unwrap();
-
-    let executed = runtime
-        .handle_command(
-            AppCommand::new(
-                "cmd_execute_async_plan",
-                "ui.frontend",
-                "runtime.elaina",
-                CommandKind::SettingsWrite,
-            )
-            .with_correlation("task_async_corr")
-            .with_payload(serde_json::json!({
-                "action": "execute_action_plan",
-                "id": "plan_async",
-                "async_step_timeout_ms": 500
-            })),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(executed.payload["status"], "completed");
-    assert_eq!(
-        executed.payload["steps"][0]["result"]["payload"]["async_terminal"],
-        true
-    );
-    assert_eq!(
-        runtime.tasks.get("task_async").unwrap().status,
-        TaskStatus::Completed
-    );
 }
 
 

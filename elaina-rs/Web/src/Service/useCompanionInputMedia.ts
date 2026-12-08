@@ -26,6 +26,8 @@ export const useCompanionInputMedia = ({
   const micStreamRef = useRef<MediaStream | null>(null);
   const micStartedAtRef = useRef<number>(0);
   const silenceFrameRef = useRef<number | null>(null);
+  const silenceAudioCtxRef = useRef<AudioContext | null>(null);
+  const silenceSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStartingRef = useRef(false);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -51,10 +53,33 @@ export const useCompanionInputMedia = ({
     setCameraOpen(false);
   }, [visionEnabled]);
 
+  const teardownSilenceMonitor = () => {
+    if (silenceFrameRef.current !== null) {
+      cancelAnimationFrame(silenceFrameRef.current);
+      silenceFrameRef.current = null;
+    }
+    if (silenceSourceRef.current) {
+      try {
+        silenceSourceRef.current.disconnect();
+      } catch {
+        // Ignore already-disconnected source node
+      }
+      silenceSourceRef.current = null;
+    }
+    const ctx = silenceAudioCtxRef.current;
+    if (ctx) {
+      silenceAudioCtxRef.current = null;
+      if (ctx.state !== "closed") {
+        void ctx.close().catch(() => {});
+      }
+    }
+  };
+
   useEffect(() => {
     if (asrEnabled) return;
     ++asrGeneration.current;
     micChunksRef.current = [];
+    teardownSilenceMonitor();
     if (mediaRecorderRef.current?.state === "recording") mediaRecorderRef.current.stop();
     micStreamRef.current?.getTracks().forEach((track) => track.stop());
     micStreamRef.current = null;
@@ -81,7 +106,7 @@ export const useCompanionInputMedia = ({
       ++cameraGeneration.current;
       ++asrGeneration.current;
       cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-      if (silenceFrameRef.current !== null) cancelAnimationFrame(silenceFrameRef.current);
+      teardownSilenceMonitor();
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
       if (mediaRecorderRef.current?.state === "recording") {
         mediaRecorderRef.current.stop();
@@ -98,23 +123,31 @@ export const useCompanionInputMedia = ({
   };
 
   const armSilenceAutoStop = (stream: MediaStream) => {
+    teardownSilenceMonitor();
     const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioContextCtor) return;
 
     const audioContext = new AudioContextCtor();
-    const source = audioContext.createMediaStreamSource(stream);
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 1024;
-    source.connect(analyser);
+    silenceAudioCtxRef.current = audioContext;
+    let source: MediaStreamAudioSourceNode;
+    let analyser: AnalyserNode;
+    try {
+      source = audioContext.createMediaStreamSource(stream);
+      silenceSourceRef.current = source;
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+    } catch {
+      teardownSilenceMonitor();
+      return;
+    }
     const data = new Uint8Array(analyser.fftSize);
     let quietSince = 0;
 
     const tick = () => {
       const recorder = mediaRecorderRef.current;
       if (!recorder || recorder.state !== "recording") {
-        source.disconnect();
-        void audioContext.close();
-        silenceFrameRef.current = null;
+        teardownSilenceMonitor();
         return;
       }
 
@@ -133,10 +166,12 @@ export const useCompanionInputMedia = ({
         quietSince = 0;
       }
       if (quietSince && now - quietSince > 1400) {
+        teardownSilenceMonitor();
         stopMicRecording();
         return;
       }
       if (elapsed > 30_000) {
+        teardownSilenceMonitor();
         stopMicRecording();
         return;
       }
@@ -278,10 +313,7 @@ export const useCompanionInputMedia = ({
       recorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
         if (mediaRecorderRef.current !== recorder) return;
-        if (silenceFrameRef.current !== null) {
-          cancelAnimationFrame(silenceFrameRef.current);
-          silenceFrameRef.current = null;
-        }
+        teardownSilenceMonitor();
         micStreamRef.current = null;
         mediaRecorderRef.current = null;
         // 同步更新 ref，state 异步更新
