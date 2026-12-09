@@ -5,6 +5,7 @@ use reqwest::RequestBuilder;
 use serde_json::{json, Value};
 
 pub(super) mod streaming;
+pub(crate) mod vertex_auth;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,22 @@ pub(crate) fn base(api: Api, url: &str) -> String {
             if reqwest::Url::parse(url).is_ok_and(|u| u.path().is_empty() || u.path() == "/") =>
         {
             format!("{url}/v1beta")
+        }
+        Api::VertexAi => {
+            let trimmed = url.strip_suffix("/models").unwrap_or(url);
+            if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+                let path = parsed.path().trim_end_matches('/');
+                if path.is_empty() {
+                    return format!("{trimmed}/v1/publishers/google");
+                }
+                if path == "/v1" || path == "/v1beta1" {
+                    return format!("{trimmed}/publishers/google");
+                }
+                if path.contains("/locations/") && !path.contains("/publishers/") {
+                    return format!("{trimmed}/publishers/google");
+                }
+            }
+            trimmed.to_string()
         }
         Api::Ollama => url.strip_suffix("/api").unwrap_or(url).to_string(),
         Api::AzureOpenai
@@ -43,8 +60,44 @@ pub(crate) fn authenticate(api: Api, request: RequestBuilder, key: &str) -> Requ
     match api {
         Api::Anthropic => request.header("x-api-key", key.trim()),
         Api::Gemini => request.header("x-goog-api-key", key.trim()),
+        Api::VertexAi => {
+            let trimmed = key.trim();
+            if let Some(rest) = trimmed
+                .strip_prefix("Bearer ")
+                .or_else(|| trimmed.strip_prefix("bearer "))
+            {
+                request.bearer_auth(rest.trim())
+            } else if trimmed.starts_with("ya29.") {
+                request.bearer_auth(trimmed)
+            } else {
+                request.header("x-goog-api-key", trimmed)
+            }
+        }
         _ => request.bearer_auth(key.trim()),
     }
+}
+
+/// Async authentication boundary that supports Vertex AI Service Account JSON
+/// OAuth2 token exchange in addition to API keys and static Bearer tokens.
+/// Returns the authenticated request builder and an optional dynamically minted
+/// secret value so callers can redact it from error responses.
+pub(crate) async fn apply_auth(
+    http: &reqwest::Client,
+    api: Api,
+    request: RequestBuilder,
+    key: &str,
+) -> Result<(RequestBuilder, Option<String>)> {
+    if api == Api::VertexAi {
+        let resolved = vertex_auth::resolve_vertex_auth(http, key).await?;
+        let secret = resolved.secret_value().map(str::to_string);
+        let req = match resolved {
+            vertex_auth::VertexAuthHeader::None => request,
+            vertex_auth::VertexAuthHeader::ApiKey(k) => request.header("x-goog-api-key", k),
+            vertex_auth::VertexAuthHeader::Bearer(t) => request.bearer_auth(t),
+        };
+        return Ok((req, secret));
+    }
+    Ok((authenticate(api, request, key), None))
 }
 
 fn invalid(message: &str) -> AppError {
@@ -87,7 +140,7 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
             vec![]
         } else {
             vec![match api {
-                Api::Gemini => json!({"text":s}),
+                Api::Gemini | Api::VertexAi => json!({"text":s}),
                 Api::OpenaiResponses => {
                     json!({"type":"input_text","text":s})
                 }
@@ -97,7 +150,7 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
     }
     array(content).iter().map(|part| match text(&part["type"]) {
         "text" => Ok(match api {
-            Api::Gemini => json!({"text":part["text"]}),
+            Api::Gemini | Api::VertexAi => json!({"text":part["text"]}),
             Api::OpenaiResponses => json!({"type":"input_text","text":part["text"]}),
             _ => part.clone(),
         }),
@@ -107,7 +160,7 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
                 Api::OpenaiResponses => json!({"type":"input_image","image_url":url}),
                 Api::Anthropic if !url.starts_with("data:") => json!({"type":"image","source":{"type":"url","url":url}}),
                 Api::Anthropic => { let (mime, data) = image_data(url)?; json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}) },
-                Api::Gemini => { let (mime, data) = image_data(url)?; json!({"inlineData":{"mimeType":mime,"data":data}}) },
+                Api::Gemini | Api::VertexAi => { let (mime, data) = image_data(url)?; json!({"inlineData":{"mimeType":mime,"data":data}}) },
                 _ => return Err(invalid("Unsupported image protocol")),
             })
         },
@@ -117,7 +170,10 @@ fn parts(api: Api, content: &Value) -> Result<Vec<Value>> {
 
 /// The model occupies one path segment, never an arbitrary URL/query supplied by a model ID.
 pub(crate) fn gemini_endpoint(base: &str, model: &str, method: &str) -> Result<String> {
-    let name = model.strip_prefix("models/").unwrap_or(model);
+    let name = model
+        .strip_prefix("publishers/google/models/")
+        .or_else(|| model.strip_prefix("models/"))
+        .unwrap_or(model);
     if name.is_empty() || name.contains(['/', '?', '#', '\\']) || name == "." || name == ".." {
         return Err(invalid("Gemini model ID must be a single model name"));
     }
@@ -255,7 +311,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
             }
             Ok((format!("{base}/messages"), out))
         }
-        Api::Gemini => {
+        Api::Gemini | Api::VertexAi => {
             let mut turns: Vec<Value> = vec![];
             for m in messages.iter().filter(|m| m["role"] != "system") {
                 let role = if m["role"] == "assistant" {
@@ -293,17 +349,44 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     turns.push(json!({"role":role,"parts":content}));
                 }
             }
-            let mut out = json!({
-                "systemInstruction":{"parts":[{"text":system}]},
-                "contents":turns,
-                "generationConfig":{"maxOutputTokens":body["max_tokens"],"temperature":body["temperature"]},
-                "safetySettings":[
-                    {"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"},
-                    {"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"},
-                    {"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"BLOCK_NONE"},
-                    {"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"BLOCK_NONE"}
-                ]
+            let safety_threshold = if api == Api::VertexAi {
+                "OFF"
+            } else {
+                "BLOCK_NONE"
+            };
+            let mut safety_settings = vec![
+                json!({"category":"HARM_CATEGORY_HARASSMENT","threshold":safety_threshold}),
+                json!({"category":"HARM_CATEGORY_HATE_SPEECH","threshold":safety_threshold}),
+                json!({"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":safety_threshold}),
+                json!({"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":safety_threshold}),
+            ];
+            if api == Api::VertexAi {
+                safety_settings.push(json!({
+                    "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                    "threshold": "OFF"
+                }));
+            }
+            let mut generation_config = json!({
+                "maxOutputTokens": body["max_tokens"],
+                "temperature": body["temperature"]
             });
+            if !body["top_p"].is_null() {
+                generation_config["topP"] = body["top_p"].clone();
+            }
+            if !body["top_k"].is_null() {
+                generation_config["topK"] = body["top_k"].clone();
+            }
+            if let Some(stop) = body["stop"].as_array().filter(|s| !s.is_empty()) {
+                generation_config["stopSequences"] = json!(stop);
+            }
+            let mut out = json!({
+                "contents": turns,
+                "generationConfig": generation_config,
+                "safetySettings": safety_settings,
+            });
+            if !system.trim().is_empty() {
+                out["systemInstruction"] = json!({"parts":[{"text":system}]});
+            }
             if !tools.is_empty() {
                 out["tools"] = json!([{"functionDeclarations":tools.iter().map(|t| json!({"name":t["function"]["name"],"description":t["function"]["description"],"parametersJsonSchema":t["function"]["parameters"]})).collect::<Vec<_>>()}]);
             }
@@ -453,7 +536,7 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
                 ));
             }
         }
-        Api::Gemini => {
+        Api::Gemini | Api::VertexAi => {
             if let Some(block_reason) = data["promptFeedback"]["blockReason"].as_str() {
                 return Err(invalid(&format!(
                     "Gemini blocked the request (blockReason: {block_reason})"
@@ -524,9 +607,24 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
     if !reasoning.is_empty() {
         message["reasoning_content"] = json!(reasoning);
     }
-    Ok(
-        json!({"choices":[{"index":0,"message":message,"finish_reason":reason}],"usage":data["usage"]}),
-    )
+    let normalized_usage = if matches!(api, Api::Gemini | Api::VertexAi)
+        && data["usageMetadata"].is_object()
+    {
+        data["usageMetadata"].clone()
+    } else if api == Api::Ollama
+        && (data["prompt_eval_count"].is_u64() || data["eval_count"].is_u64())
+    {
+        json!({
+            "prompt_tokens": data["prompt_eval_count"].as_u64().unwrap_or(0),
+            "completion_tokens": data["eval_count"].as_u64().unwrap_or(0),
+        })
+    } else {
+        data["usage"].clone()
+    };
+    Ok(json!({
+        "choices": [{"index": 0, "message": message, "finish_reason": reason}],
+        "usage": normalized_usage
+    }))
 }
 
 pub(super) fn embeddings_request(
@@ -545,6 +643,10 @@ pub(super) fn embeddings_request(
             gemini_endpoint(&base, model, "batchEmbedContents")?,
             json!({"requests":inputs.iter().map(|s|json!({"model":format!("models/{}",model.trim_start_matches("models/")),"content":{"parts":[{"text":s}]}})).collect::<Vec<_>>()}),
         )),
+        Api::VertexAi => Ok((
+            gemini_endpoint(&base, model, "predict")?,
+            json!({"instances":inputs.iter().map(|s|json!({"content":s})).collect::<Vec<_>>()}),
+        )),
         Api::Ollama => Ok((
             format!("{base}/api/embed"),
             json!({"model":model,"input":inputs,"truncate":false}),
@@ -556,6 +658,18 @@ pub(super) fn embeddings_request(
     }
 }
 pub(super) fn embeddings_response(api: Api, data: Value) -> Result<Value> {
+    if api == Api::VertexAi {
+        let predictions = data["predictions"]
+            .as_array()
+            .ok_or_else(|| invalid("Vertex AI returned no predictions array"))?;
+        return Ok(json!({
+            "data": predictions
+                .iter()
+                .enumerate()
+                .map(|(i, v)| json!({"index": i, "embedding": &v["embeddings"]["values"]}))
+                .collect::<Vec<_>>()
+        }));
+    }
     if !matches!(api, Api::Gemini | Api::Ollama) {
         return Ok(data);
     }

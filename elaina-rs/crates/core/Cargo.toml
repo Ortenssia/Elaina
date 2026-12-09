@@ -19,6 +19,7 @@ fancy-regex = "0.14"
 futures = "0.3"
 tracing = "0.1"
 base64 = "0.22"
+ring = "0.17"
 crc32fast = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 async-trait = "0.1.80"

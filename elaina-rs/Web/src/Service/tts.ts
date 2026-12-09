@@ -47,7 +47,7 @@ export interface ModelRoute {
   streaming_tools?: boolean;
 }
 
-export type ProviderApiType = "openai_chat" | "openai_responses" | "anthropic" | "gemini" | "ollama" | "azure_openai";
+export type ProviderApiType = "openai_chat" | "openai_responses" | "anthropic" | "gemini" | "vertex_ai" | "ollama" | "azure_openai";
 
 export interface ModelRequestParameters {
   max_tokens?: number;

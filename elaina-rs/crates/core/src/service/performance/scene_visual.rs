@@ -16,7 +16,7 @@ use crate::domain::stage::{SceneCacheEntry, SceneCacheKey, SceneCacheManifest, S
 use crate::infra::loader::config::RuntimeConfig;
 use crate::infra::loader::settei::{ElainaSetteiCompiler, SetteiRenderMode};
 use crate::infra::providers::image_generation::{
-    generate_with_references, DrawingOptions, DrawingRoute,
+    generate_with_references, DrawingOptions, DrawingRoute, ReferenceImageInput,
 };
 use crate::{AppError, Result};
 
@@ -33,6 +33,14 @@ pub struct SceneVisualResolution {
     pub cache_key: String,
     pub image_path: Option<PathBuf>,
     pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SceneGenerationParams {
+    pub route_override: Option<DrawingRoute>,
+    pub use_elaina_settei: bool,
+    pub force_regenerate: bool,
+    pub extra_references: Vec<ReferenceImageInput>,
 }
 
 pub struct SceneVisualService {
@@ -78,32 +86,74 @@ impl SceneVisualService {
         prompt: &str,
         options: &DrawingOptions,
     ) -> Result<SceneVisualResolution> {
+        self.resolve_or_generate_with_params(
+            config,
+            key,
+            prompt,
+            options,
+            &SceneGenerationParams {
+                use_elaina_settei: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Extended scene/CG generation supporting per-session route override,
+    /// opt-out of Elaina settei (for external Chara Cards), extra reference images,
+    /// and forced regeneration (`重绘`) with cache-busting filenames.
+    pub async fn resolve_or_generate_with_params(
+        &self,
+        config: &RuntimeConfig,
+        key: &SceneCacheKey,
+        prompt: &str,
+        options: &DrawingOptions,
+        params: &SceneGenerationParams,
+    ) -> Result<SceneVisualResolution> {
         let digest = key.digest();
-        if let Some(path) = self.lookup_cached(key) {
-            return Ok(SceneVisualResolution {
-                status: SceneVisualStatus::CacheHit,
-                cache_key: digest,
-                image_path: Some(path),
-                detail: None,
-            });
+        if !params.force_regenerate {
+            if let Some(path) = self.lookup_cached(key) {
+                return Ok(SceneVisualResolution {
+                    status: SceneVisualStatus::CacheHit,
+                    cache_key: digest,
+                    image_path: Some(path),
+                    detail: None,
+                });
+            }
         }
 
-        if !config.image_primary.is_enabled() {
+        let effective_route = params
+            .route_override
+            .clone()
+            .filter(|r| !r.provider.trim().is_empty() && !r.model.trim().is_empty())
+            .or_else(|| {
+                config.image_primary.is_enabled().then(|| DrawingRoute {
+                    provider: config.image_primary.provider.clone(),
+                    model: config.image_primary.model.clone(),
+                })
+            });
+
+        let Some(route) = effective_route else {
             return Ok(SceneVisualResolution {
                 status: SceneVisualStatus::DegradedUnconfigured,
                 cache_key: digest,
                 image_path: None,
-                detail: Some("image_primary is not configured; using fallback stage backdrop".into()),
+                detail: Some("未配置绘图模型，请在插画工坊或魔力回路中选择图片生成模型".into()),
             });
-        }
+        };
 
-        // Deduplicate concurrent generation for identical scene keys.
+        // Deduplicate concurrent generation for identical scene keys (bypassed on explicit redraw).
+        let flight_key = if params.force_regenerate {
+            format!("{digest}#regen_{}", Utc::now().timestamp_millis())
+        } else {
+            digest.clone()
+        };
         let waiter = {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = map.get(&digest) {
+            if let Some(existing) = map.get(&flight_key) {
                 Some(existing.clone())
             } else {
-                map.insert(digest.clone(), Arc::new(Notify::new()));
+                map.insert(flight_key.clone(), Arc::new(Notify::new()));
                 None
             }
         };
@@ -124,14 +174,14 @@ impl SceneVisualService {
         }
 
         let result = self
-            .generate_and_store(config, key, &digest, prompt, options)
+            .generate_and_store(config, &route, key, &digest, prompt, options, params)
             .await;
 
         if let Some(notify) = self
             .in_flight
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&digest)
+            .remove(&flight_key)
         {
             notify.notify_waiters();
         }
@@ -141,37 +191,47 @@ impl SceneVisualService {
     async fn generate_and_store(
         &self,
         config: &RuntimeConfig,
+        route: &DrawingRoute,
         key: &SceneCacheKey,
         digest: &str,
         prompt: &str,
         options: &DrawingOptions,
+        params: &SceneGenerationParams,
     ) -> Result<SceneVisualResolution> {
-        let route = DrawingRoute {
-            provider: config.image_primary.provider.clone(),
-            model: config.image_primary.model.clone(),
+        let compiled = if params.use_elaina_settei {
+            ElainaSetteiCompiler::try_load_from_root(&self.runtime_root)?.map(|compiler| {
+                let lighting =
+                    ElainaSetteiCompiler::infer_lighting(Some(key.lighting.as_str()), prompt);
+                match key.kind {
+                    SceneVisualKind::Background => {
+                        compiler.compile_empty_backdrop(prompt.trim(), lighting)
+                    }
+                    SceneVisualKind::EventCg => {
+                        compiler.compile_elaina_scene(None, SetteiRenderMode::EventCg, prompt.trim())
+                    }
+                }
+            })
+        } else {
+            None
         };
-        let compiled = ElainaSetteiCompiler::try_load_from_root(&self.runtime_root)?.map(|compiler| {
-            let lighting =
-                ElainaSetteiCompiler::infer_lighting(Some(key.lighting.as_str()), prompt);
-            match key.kind {
-                SceneVisualKind::Background => {
-                    compiler.compile_empty_backdrop(prompt.trim(), lighting)
-                }
-                SceneVisualKind::EventCg => {
-                    compiler.compile_elaina_scene(None, SetteiRenderMode::EventCg, prompt.trim())
-                }
-            }
-        });
-        let (effective_prompt, references) = match compiled.as_ref() {
+        let (effective_prompt, references): (&str, &[ReferenceImageInput]) = match compiled.as_ref()
+        {
             Some(spec) => (spec.compiled_prompt.as_str(), spec.references.as_slice()),
-            None => (prompt.trim(), &[][..]),
+            None => (prompt.trim(), params.extra_references.as_slice()),
         };
         let generated =
-            generate_with_references(config, &route, options, effective_prompt, references)
-                .await?;
+            generate_with_references(config, route, options, effective_prompt, references).await?;
         std::fs::create_dir_all(&self.cache_dir)?;
 
-        let file_name = format!("{digest}.{}", generated.extension);
+        let file_name = if params.force_regenerate {
+            format!(
+                "{digest}_{}.{}",
+                Utc::now().timestamp_millis(),
+                generated.extension
+            )
+        } else {
+            format!("{digest}.{}", generated.extension)
+        };
         let file_path = self.cache_dir.join(&file_name);
         let tmp_path = self.cache_dir.join(format!("{file_name}.tmp"));
         std::fs::write(&tmp_path, &generated.bytes)?;
@@ -342,6 +402,27 @@ mod tests {
         assert_eq!(second.status, SceneVisualStatus::CacheHit);
         assert_eq!(second.image_path, first.image_path);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Forced regeneration must bypass disk cache, call provider again, and use a new filename.
+        let regen = service
+            .resolve_or_generate_with_params(
+                &config,
+                &key,
+                "cozy rainy inn room redraw",
+                &DrawingOptions::default(),
+                &SceneGenerationParams {
+                    route_override: None,
+                    use_elaina_settei: false,
+                    force_regenerate: true,
+                    extra_references: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(regen.status, SceneVisualStatus::Generated);
+        assert!(regen.image_path.as_ref().unwrap().is_file());
+        assert_ne!(regen.image_path, first.image_path);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
 
         server.abort();
         let _ = std::fs::remove_dir_all(root);

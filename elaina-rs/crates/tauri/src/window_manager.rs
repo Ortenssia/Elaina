@@ -50,6 +50,16 @@ pub fn is_cloak_reusable(_id: &str) -> bool {
     false
 }
 
+fn should_hide_main_taskbar_for_window(id: &str, visible: bool) -> bool {
+    id == "theater" && visible
+}
+
+fn sync_main_taskbar_visibility(app_handle: &AppHandle, skip_taskbar: bool) {
+    if let Some(main) = app_handle.get_webview_window("main") {
+        let _ = main.set_skip_taskbar(skip_taskbar);
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) -> bool {
     use windows::Win32::Foundation::HWND;
@@ -113,6 +123,9 @@ impl WindowManager {
                 }
                 let _ = set_window_cloaked(&window, false);
                 present_existing(&window, visible)?;
+                if should_hide_main_taskbar_for_window(&descriptor.id, visible) {
+                    sync_main_taskbar_visibility(&self.app_handle, true);
+                }
                 return Ok(());
             }
         }
@@ -181,6 +194,9 @@ impl WindowManager {
         }
 
         let window = builder.build().map_err(|e| e.to_string())?;
+        if should_hide_main_taskbar_for_window(&descriptor.id, visible) {
+            sync_main_taskbar_visibility(&self.app_handle, true);
+        }
         let app_handle = self.app_handle.clone();
         let window_id = descriptor.id.clone();
         window.on_window_event(move |event| {
@@ -189,6 +205,8 @@ impl WindowManager {
                     if let Some(child) = app_handle.get_webview_window("provider_setup") {
                         let _ = child.destroy();
                     }
+                } else if window_id == "theater" {
+                    sync_main_taskbar_visibility(&app_handle, false);
                 }
                 let _ = app_handle.emit_to(
                     "main",
@@ -227,6 +245,9 @@ impl WindowManager {
         if let Some(window) = self.app_handle.get_webview_window(id) {
             let _ = window.close();
         }
+        if id == "theater" {
+            sync_main_taskbar_visibility(&self.app_handle, false);
+        }
         if let Ok(mut cloaked) = self.cloaked_windows.lock() {
             cloaked.remove(id);
         }
@@ -247,11 +268,15 @@ impl WindowManager {
         if let Ok(mut managed) = self.managed_windows.lock() {
             managed.clear();
         }
+        let restoring_main_taskbar = ids.contains("theater");
         for id in ids {
             if let Some(window) = self.app_handle.get_webview_window(&id) {
                 let _ = set_window_cloaked(&window, false);
                 let _ = window.destroy();
             }
+        }
+        if restoring_main_taskbar {
+            sync_main_taskbar_visibility(&self.app_handle, false);
         }
     }
 }
@@ -306,6 +331,14 @@ mod tests {
         assert!(descriptor("settings").uses_native_shadow());
         assert!(descriptor("provider_setup").uses_native_shadow());
         assert!(descriptor("main").uses_native_shadow());
+    }
+
+    #[test]
+    fn theater_window_hides_main_taskbar_only_when_visible() {
+        assert!(should_hide_main_taskbar_for_window("theater", true));
+        assert!(!should_hide_main_taskbar_for_window("theater", false));
+        assert!(!should_hide_main_taskbar_for_window("settings", true));
+        assert!(!should_hide_main_taskbar_for_window("provider_setup", true));
     }
 
     #[test]

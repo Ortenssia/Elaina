@@ -20,6 +20,7 @@ fn post_history_user_instruction_stays_after_current_input_in_all_protocols() {
         Api::OpenaiResponses,
         Api::Anthropic,
         Api::Gemini,
+        Api::VertexAi,
         Api::Ollama,
     ] {
         let (_, adapted) = request(api, "http://example.invalid", &body).unwrap();
@@ -27,7 +28,7 @@ fn post_history_user_instruction_stays_after_current_input_in_all_protocols() {
             Api::OpenaiChat | Api::AzureOpenai | Api::Ollama => adapted["messages"].to_string(),
             Api::OpenaiResponses => adapted["input"].to_string(),
             Api::Anthropic => adapted["messages"].to_string(),
-            Api::Gemini => adapted["contents"].to_string(),
+            Api::Gemini | Api::VertexAi => adapted["contents"].to_string(),
         };
         let input = material.find("CURRENT_INPUT").unwrap();
         let post = material.find("POST_INSTRUCTIONS").unwrap();
@@ -36,7 +37,7 @@ fn post_history_user_instruction_stays_after_current_input_in_all_protocols() {
         let instructions = match api {
             Api::OpenaiResponses => adapted["instructions"].to_string(),
             Api::Anthropic => adapted["system"].to_string(),
-            Api::Gemini => adapted["systemInstruction"].to_string(),
+            Api::Gemini | Api::VertexAi => adapted["systemInstruction"].to_string(),
             _ => adapted["messages"][0]["content"].to_string(),
         };
         assert!(instructions.contains("fixed platform contract"));
@@ -672,4 +673,167 @@ fn native_stream_decoders_emit_usage_and_cache_hit_metadata() {
         .unwrap_err()
         .to_string();
     assert!(safety_err.contains("SAFETY"), "{safety_err}");
+}
+
+#[tokio::test]
+async fn vertex_ai_protocol_urls_safety_off_auth_modes_streaming_and_embeddings() {
+    // 1. Base URL normalization across Express Mode and GCP project/location forms.
+    assert_eq!(
+        base(Api::VertexAi, "https://aiplatform.googleapis.com"),
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    );
+    assert_eq!(
+        base(Api::VertexAi, "https://aiplatform.googleapis.com/v1"),
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    );
+    assert_eq!(
+        base(
+            Api::VertexAi,
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1"
+        ),
+        "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1/publishers/google"
+    );
+    assert_eq!(
+        base(
+            Api::VertexAi,
+            "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/publishers/google/models"
+        ),
+        "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/publishers/google"
+    );
+
+    // 2. Request body: OFF safetySettings (5 categories), omitted empty systemInstruction, sampling forwarded.
+    let (endpoint, body_no_sys) = request(
+        Api::VertexAi,
+        "https://aiplatform.googleapis.com",
+        &json!({
+            "model": "publishers/google/models/gemini-2.5-pro",
+            "max_tokens": 4096,
+            "temperature": 0.9,
+            "top_p": 0.95,
+            "top_k": 40,
+            "stop": ["###"],
+            "stream": true,
+            "messages": [{"role": "user", "content": "你好"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        endpoint,
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    );
+    assert!(body_no_sys.get("systemInstruction").is_none());
+    assert_eq!(body_no_sys["generationConfig"]["topP"], 0.95);
+    assert_eq!(body_no_sys["generationConfig"]["topK"], 40);
+    assert_eq!(body_no_sys["generationConfig"]["stopSequences"], json!(["###"]));
+    let safety = body_no_sys["safetySettings"].as_array().unwrap();
+    assert_eq!(safety.len(), 5);
+    assert!(safety.iter().all(|s| s["threshold"] == "OFF"));
+
+    // 3. Streaming decoder handles VertexAi identically (thoughts + prose + usageMetadata).
+    let mut dec = streaming::Decoder::new(Api::VertexAi);
+    let events = dec
+        .push(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"plan\",\"thought\":true},{\"text\":\"hello\"}]}}]}\n\n\
+              data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":5000,\"cachedContentTokenCount\":4000,\"candidatesTokenCount\":100,\"thoughtsTokenCount\":200}}\n\n",
+        )
+        .unwrap();
+    assert!(events.iter().any(|e| matches!(e, ChatStreamEvent::ReasoningDelta { text, .. } if text == "plan")));
+    assert!(events.iter().any(|e| matches!(e, ChatStreamEvent::ContentDelta { text, .. } if text == "hello")));
+    assert!(events.iter().any(|e| matches!(e, ChatStreamEvent::Usage(u) if u["cachedContentTokenCount"] == 4000)));
+
+    // 4. Express API key (`x-goog-api-key`) and OAuth2 Bearer (`ya29.`) routing through OpenAiCompatClient.
+    let ok_reply = json!({"candidates":[{"content":{"parts":[{"text":"vertex-ok"}]},"finishReason":"STOP"}]}).to_string();
+    let embed_reply = json!({"predictions":[{"embeddings":{"values":[0.25, 0.75]}}]}).to_string();
+    let (url, task) = server(vec![ok_reply.clone(), ok_reply, embed_reply]).await;
+
+    let express_client = OpenAiCompatClient::new(url.clone(), "AQ.express-secret".into(), 5, 128, 0.7)
+        .with_api_type(Api::VertexAi);
+    assert_eq!(
+        express_client.chat("gemini-2.5-flash", "sys", "hi").await.unwrap(),
+        "vertex-ok"
+    );
+
+    let bearer_client = OpenAiCompatClient::new(url.clone(), "ya29.oauth-secret".into(), 5, 128, 0.7)
+        .with_api_type(Api::VertexAi);
+    assert_eq!(
+        bearer_client.chat("gemini-2.5-flash", "sys", "hi").await.unwrap(),
+        "vertex-ok"
+    );
+    let vecs = bearer_client.embeddings_batch("text-embedding-005", &["hello"]).await.unwrap();
+    assert_eq!(vecs, vec![vec![0.25_f32, 0.75_f32]]);
+
+    let captured = task.await.unwrap();
+    assert_eq!(captured.len(), 3);
+    assert!(
+        captured[0].0.to_ascii_lowercase().contains("x-goog-api-key: aq.express-secret"),
+        "{}",
+        captured[0].0
+    );
+    assert!(
+        captured[0].0.contains("/v1/publishers/google/models/gemini-2.5-flash:generateContent"),
+        "{}",
+        captured[0].0
+    );
+    assert!(
+        captured[1].0.to_ascii_lowercase().contains("authorization: bearer ya29.oauth-secret"),
+        "{}",
+        captured[1].0
+    );
+    assert!(
+        captured[2].0.contains("/v1/publishers/google/models/text-embedding-005:predict"),
+        "{}",
+        captured[2].0
+    );
+
+    // 5. Credential validation & redaction.
+    let http = reqwest::Client::new();
+    let bad_sa = vertex_auth::resolve_vertex_auth(&http, "{\"not_sa\": true}")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(bad_sa.contains("Service Account JSON"), "{bad_sa}");
+    let redacted = vertex_auth::redact_secrets(
+        "upstream echoed AQ.secret and ya29.minted",
+        "AQ.secret",
+        Some("ya29.minted"),
+    );
+    assert!(!redacted.contains("AQ.secret"));
+    assert!(!redacted.contains("ya29.minted"));
+
+    // 6. One-shot non-streaming `chat_raw_messages_once` preserves reasoning & Gemini/Vertex usageMetadata.
+    let once_reply = json!({
+        "candidates": [{
+            "content": {"parts": [{"text": "deep thought", "thought": true}, {"text": "完整一页正文"}]},
+            "finishReason": "STOP"
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 12000,
+            "cachedContentTokenCount": 9600,
+            "candidatesTokenCount": 320,
+            "thoughtsTokenCount": 180
+        }
+    })
+    .to_string();
+    let (once_url, once_task) = server(vec![once_reply]).await;
+    let once_client = OpenAiCompatClient::new(once_url, "AQ.once-key".into(), 5, 4096, 0.8)
+        .with_api_type(Api::VertexAi);
+    let reply = once_client
+        .chat_raw_messages_once(
+            "gemini-2.5-pro",
+            &[
+                json!({"role": "system", "content": "sys"}),
+                json!({"role": "user", "content": "继续"}),
+            ],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.content, "完整一页正文");
+    assert_eq!(reply.reasoning.as_deref(), Some("deep thought"));
+    let u = reply.usage.expect("non-streaming usageMetadata");
+    assert_eq!(u["cachedContentTokenCount"], 9600);
+    let reqs = once_task.await.unwrap();
+    assert!(reqs[0].0.contains(":generateContent"));
+    assert!(!reqs[0].0.contains(":streamGenerateContent"));
 }

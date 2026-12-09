@@ -67,6 +67,223 @@ pub struct PromptAssemblyInput<'a> {
     pub author_note: &'a str,
     pub author_note_depth: usize,
     pub author_note_role: PromptRole,
+    pub prune_old_status_blocks: bool,
+    pub keep_recent_status_turns: usize,
+    pub hidden_archived_turns: usize,
+}
+
+fn is_box_drawing_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '┌' | '┐'
+            | '└'
+            | '┘'
+            | '├'
+            | '┤'
+            | '┬'
+            | '┴'
+            | '┼'
+            | '─'
+            | '│'
+            | '╔'
+            | '╗'
+            | '╚'
+            | '╝'
+            | '╠'
+            | '╣'
+            | '╦'
+            | '╩'
+            | '╬'
+            | '═'
+            | '║'
+            | '╭'
+            | '╮'
+            | '╰'
+            | '╯'
+            | '━'
+            | '┃'
+    )
+}
+
+fn looks_like_status_panel_body(body: &str) -> bool {
+    let mut box_lines = 0usize;
+    let mut kv_lines = 0usize;
+    let mut code_lines = 0usize;
+    let mut non_border_lines = 0usize;
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let box_count = trimmed.chars().filter(|&c| is_box_drawing_char(c)).count();
+        let starts_or_ends_pipe = trimmed.starts_with('│')
+            || trimmed.starts_with('┃')
+            || trimmed.starts_with('║')
+            || trimmed.ends_with('│')
+            || trimmed.ends_with('┃')
+            || trimmed.ends_with('║');
+        if box_count >= 2 || starts_or_ends_pipe {
+            box_lines += 1;
+        }
+
+        let inner = trimmed
+            .trim_matches(|c: char| is_box_drawing_char(c) || c.is_whitespace())
+            .trim();
+        if inner.is_empty() || inner.chars().all(|c| matches!(c, '-' | '=' | '_' | '*' | '#' | '~' | '·')) {
+            continue;
+        }
+        non_border_lines += 1;
+
+        let lower = inner.to_ascii_lowercase();
+        if lower.starts_with("fn ")
+            || lower.starts_with("pub fn ")
+            || lower.starts_with("def ")
+            || lower.starts_with("class ")
+            || lower.starts_with("const ")
+            || lower.starts_with("let ")
+            || lower.starts_with("import ")
+            || lower.starts_with("return ")
+            || lower.starts_with("function ")
+            || lower.starts_with("#include")
+            || inner.contains("=>")
+            || inner.ends_with(';')
+            || inner.ends_with('{')
+        {
+            code_lines += 1;
+            continue;
+        }
+
+        if let Some(colon_idx) = inner.find(':').or_else(|| inner.find('：')) {
+            let key = inner[..colon_idx].trim();
+            let key_chars = key.chars().count();
+            if (1..=32).contains(&key_chars)
+                && !key.contains('{')
+                && !key.contains('}')
+                && !key.contains("::")
+                && !key.contains("//")
+                && !key.contains("http")
+            {
+                kv_lines += 1;
+            }
+        }
+    }
+
+    if code_lines >= 2 && box_lines < 3 {
+        return false;
+    }
+    if box_lines >= 3 && non_border_lines >= 2 && (kv_lines >= 1 || body.contains('✦') || body.contains("状态")) {
+        return true;
+    }
+    kv_lines >= 3 && code_lines == 0
+}
+
+fn strip_unfenced_box_status_blocks(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut keep = vec![true; lines.len()];
+    let mut i = 0usize;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        let is_top_border = (t.starts_with('┌') || t.starts_with('╭') || t.starts_with('╔'))
+            && t.chars().filter(|&c| is_box_drawing_char(c)).count() >= 4;
+        if !is_top_border {
+            i += 1;
+            continue;
+        }
+        // Scan forward while lines belong to the box frame or short blank gaps between stacked boxes
+        let mut end = i;
+        let mut j = i + 1;
+        while j < lines.len() {
+            let lt = lines[j].trim();
+            let has_box = lt.chars().any(is_box_drawing_char);
+            let is_kv_in_box = lt.contains(':') || lt.contains('：') || lt.contains('✦');
+            if has_box || (lt.is_empty() && j + 1 < lines.len() && lines[j + 1].trim().chars().any(is_box_drawing_char)) {
+                end = j;
+                j += 1;
+            } else if is_kv_in_box && end + 1 == j && j + 1 < lines.len() && lines[j + 1].trim().chars().any(is_box_drawing_char) {
+                end = j;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if end > i + 1 {
+            let slice = lines[i..=end].join("\n");
+            if looks_like_status_panel_body(&slice) {
+                for slot in &mut keep[i..=end] {
+                    *slot = false;
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| keep[idx].then_some(*line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Strip `[STATUS]...[/STATUS]`, `<status>...</status>`, `<details>` status panels,
+/// ```` ```status...``` ````, bare fenced Unicode box-drawing / KV status blocks,
+/// unfenced box-drawing status panels, and trailing `【状态栏】` sections from older
+/// historical assistant replies before sending them to the LLM so repeated status cards
+/// do not bloat context or confuse numeric continuity.
+pub fn strip_status_blocks_for_prompt(prose: &str) -> String {
+    static STATUS_PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    static FENCED_GENERIC_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static MULTI_BLANK_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    let patterns = STATUS_PATTERNS.get_or_init(|| {
+        [
+            r"(?is)\[(?:status|stats|state|statusbar|状态栏|状态)\][\s\S]*?\[/(?:status|stats|state|statusbar|状态栏|状态)\]",
+            r"(?is)<(?:status|stats|state|statusbar|状态栏)(?:\s[^>]*)?>[\s\S]*?</(?:status|stats|state|statusbar|状态栏)>",
+            r"(?is)<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>[^<]*(?:状态|属性|面板|档案|status|stats)[^<]*</summary>[\s\S]*?</details>",
+            r"(?is)```(?:status|stats|state|statusbar|状态栏)\s*\r?\n[\s\S]*?(?:```|$)",
+            r"(?m)(?:^|\n)\s*【(?:状态栏|当前状态|角色状态|属性状态)】\s*\n(?:[^\n]*[:：][^\n]+\n?){2,}",
+            r"(?is)\n?\[(?:status|stats|state|statusbar|状态栏|状态)\][\s\S]*$",
+            r"(?is)\n?<(?:status|stats|state|statusbar|状态栏)(?:\s[^>]*)?>[\s\S]*$",
+        ]
+        .iter()
+        .filter_map(|p| regex::Regex::new(p).ok())
+        .collect()
+    });
+    let fenced_generic = FENCED_GENERIC_RE.get_or_init(|| {
+        regex::Regex::new(r"(?is)```(?:text|txt|plain|markdown|md|yaml|ascii)?[ \t]*\r?\n([\s\S]*?)(?:```|$)")
+            .expect("valid fenced status regex")
+    });
+    let multi_blank = MULTI_BLANK_RE
+        .get_or_init(|| regex::Regex::new(r"\n{3,}").expect("valid blank line regex"));
+
+    let mut cleaned = prose.to_string();
+    for re in patterns {
+        if re.is_match(&cleaned) {
+            cleaned = re.replace_all(&cleaned, "").into_owned();
+        }
+    }
+    if cleaned.contains("```") {
+        cleaned = fenced_generic
+            .replace_all(&cleaned, |caps: &regex::Captures<'_>| {
+                let inner = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                if looks_like_status_panel_body(inner) {
+                    String::new()
+                } else {
+                    caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
+                }
+            })
+            .into_owned();
+    }
+    if cleaned.chars().any(is_box_drawing_char) {
+        cleaned = strip_unfenced_box_status_blocks(&cleaned);
+    }
+    multi_blank.replace_all(&cleaned, "\n\n").trim().to_string()
 }
 
 pub fn assemble_theater_prompt(
@@ -382,6 +599,7 @@ pub fn assemble_theater_prompt(
     let mut selected_history: Vec<DraftMessage> = Vec::new();
     let mut used_history_chars = 0usize;
     let mut history_turns_included = 0usize;
+    let mut pruned_status_turns = 0usize;
 
     for (rev_idx, pair) in input.history.iter().rev().enumerate() {
         let mut turn_msgs = Vec::new();
@@ -395,8 +613,21 @@ pub fn assemble_theater_prompt(
         }
         let assistant_trimmed = pair.assistant_text.trim();
         if !assistant_trimmed.is_empty() {
+            let candidate_text = if input.prune_old_status_blocks
+                && rev_idx >= input.keep_recent_status_turns
+            {
+                let stripped = strip_status_blocks_for_prompt(assistant_trimmed);
+                if stripped.len() < assistant_trimmed.len() && !stripped.is_empty() {
+                    pruned_status_turns += 1;
+                    stripped
+                } else {
+                    assistant_trimmed.to_string()
+                }
+            } else {
+                assistant_trimmed.to_string()
+            };
             let rx = apply_regex_scripts(
-                assistant_trimmed,
+                &candidate_text,
                 input.regex_scripts,
                 RegexPlacement::PromptOnly,
                 false,
@@ -419,6 +650,12 @@ pub fn assemble_theater_prompt(
         }
     }
     selected_history.reverse();
+    if input.hidden_archived_turns > 0 {
+        applied_regex_names.push(format!("卷宗归档隐藏 ({} 幕)", input.hidden_archived_turns));
+    }
+    if pruned_status_turns > 0 {
+        applied_regex_names.push(format!("旧状态块减脂 ({} 轮)", pruned_status_turns));
+    }
 
     // Append current user turn
     if !effective_user_text.trim().is_empty() {
@@ -839,18 +1076,7 @@ fn extract_xml_attr(attrs: &str, name: &str) -> Option<String> {
 
 fn extract_dialogue_for_tts(prose: &str) -> String {
     // Strip [STATUS]...[/STATUS] or <status>...</status> before TTS extraction
-    let mut without_status = prose.to_string();
-    for pat in [
-        r"(?is)\[STATUS\][\s\S]*?\[/STATUS\]",
-        r"(?is)<status>[\s\S]*?</status>",
-        r"(?is)```status[\s\S]*?```",
-        r"(?is)\[STATUS\][\s\S]*$",
-        r"(?is)<status>[\s\S]*$",
-    ] {
-        if let Ok(re) = regex::Regex::new(pat) {
-            without_status = re.replace_all(&without_status, "").into_owned();
-        }
-    }
+    let without_status = strip_status_blocks_for_prompt(prose);
     // Prefer quoted speech lines (`「...」` or `“...”`), fallback to cleaned narration
     let mut quoted = Vec::new();
     if let Ok(re) = regex::Regex::new(r#"[「“"]([^「」“”"\n]{2,140})[」”"]"#) {
@@ -968,6 +1194,9 @@ mod tests {
                 author_note: "",
                 author_note_depth: 4,
                 author_note_role: PromptRole::System,
+                prune_old_status_blocks: false,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
             },
             &ctx,
             &mut state,
@@ -1071,6 +1300,9 @@ mod tests {
                 author_note: "本幕保持黄昏微雨的细腻抒情节奏，侧重心理博弈。",
                 author_note_depth: 2,
                 author_note_role: PromptRole::System,
+                prune_old_status_blocks: true,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 0,
             },
             &ctx,
             &mut state,
@@ -1097,5 +1329,97 @@ mod tests {
             .expect("current user input should be present");
         // Depth 2 inserts 2 messages before the end of history+current_user
         assert!(an_pos < last_user_pos);
+    }
+
+    #[test]
+    fn prunes_old_status_blocks_while_keeping_recent_turns_intact() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                user_text: Some("第一句".into()),
+                assistant_text: "第一段正文。\n[STATUS]\n好感: 10\n[/STATUS]".into(),
+            },
+            HistoryTurnPair {
+                user_text: Some("第二句".into()),
+                assistant_text: "第二段正文。\n[STATUS]\n好感: 20\n[/STATUS]".into(),
+            },
+            HistoryTurnPair {
+                user_text: Some("第三句".into()),
+                assistant_text: "第三段正文。\n[STATUS]\n好感: 30\n[/STATUS]".into(),
+            },
+        ];
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "旅人",
+            session_id: "sess_prune",
+            turn_index: 3,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            global_vars: &mut global,
+            last_user_message: "第三句",
+            last_char_message: "第三段正文。",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "第四句",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
+                prune_old_status_blocks: true,
+                keep_recent_status_turns: 2,
+                hidden_archived_turns: 4,
+            },
+            &ctx,
+            &mut state,
+        );
+        let all_assistant: Vec<&str> = assembled
+            .trace
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(all_assistant.len(), 3);
+        // Oldest turn (#0) had its [STATUS] pruned; two newest turns kept theirs!
+        assert!(all_assistant[0].contains("第一段正文") && !all_assistant[0].contains("好感: 10"));
+        assert!(all_assistant[1].contains("好感: 20"));
+        assert!(all_assistant[2].contains("好感: 30"));
+        assert!(assembled
+            .trace
+            .applied_regex_names
+            .iter()
+            .any(|n| n.contains("旧状态块减脂 (1 轮)")));
+        assert!(assembled
+            .trace
+            .applied_regex_names
+            .iter()
+            .any(|n| n.contains("卷宗归档隐藏 (4 幕)")));
+    }
+
+    #[test]
+    fn strips_bare_fenced_unicode_box_status_panels_while_preserving_code() {
+        let box_turn = "她轻声合上门。\n\n```\n┌────────────────────────────────────┐\n│ ✦ 旅 伴   艾 莉 ✦                  │\n├────────────────────────────────────┤\n│ 🔥 警觉度 (内敛): 15%               │\n│ 🔗 队伍信任阶段: 初识同行           │\n│ 🎭 情绪与内心波动: 冷静观察         │\n└────────────────────────────────────┘\n```";
+        let stripped = strip_status_blocks_for_prompt(box_turn);
+        assert_eq!(stripped, "她轻声合上门。");
+
+        let code_turn = "这里有一段示例代码：\n```rust\nfn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n```";
+        let kept = strip_status_blocks_for_prompt(code_turn);
+        assert!(kept.contains("fn main()"));
     }
 }

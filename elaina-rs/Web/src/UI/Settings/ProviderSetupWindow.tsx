@@ -122,8 +122,8 @@ export default function ProviderSetupWindow() {
             <div><label htmlFor="provider-url" className="mb-2 block text-xs font-semibold">接口地址</label>
               <input id="provider-url" className={settingsInput} type="url" value={config.base_url} onChange={(e) => { setPresetName(""); setConfig({ ...config, base_url: e.target.value }); }} placeholder={providerApiInfo(config.api_type).baseUrl || "https://你的资源名.openai.azure.com/openai/v1"} spellCheck={false} autoComplete="off" />
               <p className="mt-1.5 text-[10px] text-[var(--elaina-text-muted)]">填写服务商提供的 Base URL，本地服务也可使用 HTTP 地址。</p></div>
-            <div><label htmlFor="provider-key" className="mb-2 block text-xs font-semibold">API 密钥 <span className="font-normal text-[var(--elaina-text-muted)]">· 可选</span></label>
-              <div className="flex gap-2"><input id="provider-key" className={settingsInput} type={showKey ? "text" : "password"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} placeholder="无需认证的本地服务可留空" autoComplete="new-password" spellCheck={false} />
+            <div><label htmlFor="provider-key" className="mb-2 block text-xs font-semibold">{config.api_type === "vertex_ai" ? "密钥 / 凭证" : "API 密钥"} <span className="font-normal text-[var(--elaina-text-muted)]">· 可选</span></label>
+              <div className="flex gap-2"><input id="provider-key" className={settingsInput} type={showKey ? "text" : "password"} value={config.api_key} onChange={(e) => setConfig({ ...config, api_key: e.target.value })} placeholder={config.api_type === "vertex_ai" ? "AQ.…（Express）/ ya29.… / Service Account JSON 或 .json 路径" : "无需认证的本地服务可留空"} autoComplete="new-password" spellCheck={false} />
                 <button type="button" aria-label={showKey ? "隐藏密钥" : "显示密钥"} onClick={() => setShowKey(!showKey)} className="shrink-0 rounded-lg border border-[var(--elaina-border-glass)] px-3 text-xs text-[var(--elaina-gold)] hover:bg-white/5">{showKey ? "隐藏" : "显示"}</button></div></div>
             <p className="text-[10px] text-[var(--elaina-text-muted)]">启用模型后，可在「星仪调律 → 对话预算」分别调整每个模型的请求参数。</p>
           </fieldset>

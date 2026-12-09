@@ -9,6 +9,7 @@ pub enum ProviderApiType {
     OpenaiResponses,
     Anthropic,
     Gemini,
+    VertexAi,
     Ollama,
     AzureOpenai,
 }
@@ -20,6 +21,7 @@ impl ProviderApiType {
             Self::OpenaiResponses => "openai_responses",
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
+            Self::VertexAi => "vertex_ai",
             Self::Ollama => "ollama",
             Self::AzureOpenai => "azure_openai",
         }

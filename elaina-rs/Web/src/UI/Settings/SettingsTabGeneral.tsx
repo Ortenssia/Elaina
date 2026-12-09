@@ -949,13 +949,17 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         value={provider.base_url}
                         onChange={(e) => onUpdateProvider(name, { base_url: e.target.value })}
                         className={modelInputClass}
-                        placeholder="例如 https://api.deepseek.com 或 http://127.0.0.1:1234/v1"
+                        placeholder={
+                          provider.api_type === "vertex_ai"
+                            ? "Express: https://aiplatform.googleapis.com/v1/publishers/google 或 GCP projects/{id}/locations/global"
+                            : "例如 https://api.deepseek.com 或 http://127.0.0.1:1234/v1"
+                        }
                         title="接口地址 Base URL；接口类型改变后请核对地址"
                       />
                     </label>
                     <label className="min-w-0">
                       <span className="mb-1.5 block text-[11px] font-semibold tracking-[0.04em] text-[#7A5E38]">
-                        密钥
+                        {provider.api_type === "vertex_ai" ? "密钥 / 凭证" : "密钥"}
                       </span>
                       <input
                         type="password"
@@ -963,8 +967,16 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         value={provider.api_key}
                         onChange={(e) => onUpdateProvider(name, { api_key: e.target.value })}
                         className={modelInputClass}
-                        placeholder="例如 sk-...；本地服务可填 lm-studio"
-                        title="API Key；本地服务可填占位值"
+                        placeholder={
+                          provider.api_type === "vertex_ai"
+                            ? "AQ.… / ya29.… / Service Account JSON 或 .json 路径"
+                            : "例如 sk-...；本地服务可填 lm-studio"
+                        }
+                        title={
+                          provider.api_type === "vertex_ai"
+                            ? "支持 Vertex Express API Key（AQ.…）、OAuth Bearer（ya29.…）或粘贴 Service Account JSON / 填写本地 .json 文件路径（自动换取并续期）"
+                            : "API Key；本地服务可填占位值"
+                        }
                       />
                     </label>
                   </div>

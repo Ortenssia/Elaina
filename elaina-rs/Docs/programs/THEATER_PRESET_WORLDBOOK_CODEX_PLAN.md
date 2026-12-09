@@ -315,6 +315,248 @@ Remaining risks:
     - `node elaina-rs/Web/scripts/check-theater-stage.mjs` & rendered Playwright checks (`check-settings-appearance.mjs`, `check-loading-readiness.mjs` 13/13, `check-window-controls-ui.mjs`) — PASS.
   - Remaining risks:
     - Live desktop confirmation against Google's official `gemini-4-argon` endpoint remains for user runtime verification; Google's non-configurable `PROHIBITED_CONTENT` policy remains provider-enforced and now surfaces transparently when triggered.
+- Phase 18 Plan — Native Google Vertex AI Dual-Mode Provider (`vertex_ai`, Express API Key + Standard GCP OAuth2 Service Account / Bearer):
+  - Scope:
+    - Add `ProviderApiType::VertexAi` (`vertex_ai`) across Rust config, protocol translation, streaming, embeddings, model catalog, ASR, theater summary, and frontend settings/presets/vendor logo.
+    - Dual-mode credential handling in `crates/core/src/infra/providers/openai_compat_client/protocol/vertex_auth.rs` using workspace-existing `ring` (`0.17`) + `base64` + `sha2` (no heavy external JWT crate):
+      1. Express Mode API Key (`AQ.…` or general API key) -> `x-goog-api-key`.
+      2. Explicit OAuth2 Access Token (`ya29.…` or `Bearer …`) -> `Authorization: Bearer`.
+      3. Service Account JSON (pasted JSON content or local `.json` file path) -> RS256 JWT assertion exchanged at `token_uri` (`https://oauth2.googleapis.com/token`), cached in-process and auto-refreshed 5 minutes before expiry; redact raw credentials and minted bearer tokens from all provider error messages.
+    - URL normalization in `protocol::base(Api::VertexAi, url)` supporting bare Express origin (`https://aiplatform.googleapis.com` -> `/v1/publishers/google`), versioned Express URL (`/v1` -> `/v1/publishers/google`), project/location URL (`.../projects/{p}/locations/{l}` -> `.../publishers/google`), and full publisher URL (`.../publishers/google`).
+    - Reuse native Gemini request/response/SSE streaming/thinking/usageMetadata pipeline for `Api::VertexAi`, with Vertex-specific `safetySettings` threshold `"OFF"` (5 categories including `HARM_CATEGORY_CIVIC_INTEGRITY`), omitting empty `systemInstruction` for Vertex strictness, forwarding `topP`/`topK`/`stopSequences` into `generationConfig`, and supporting Vertex `:predict` embeddings.
+    - Model catalog refresh (`model_catalog.rs`): validate/authenticate against the endpoint first; if a standard Vertex publisher endpoint returns 404/400/403 (no flat public model listing API on Vertex Express/publisher endpoints), populate a curated Vertex Gemini model catalog while preserving manual model ID entry and `enabled_models` filtering.
+    - Frontend (`tts.ts`, `providerApiTypes.ts`, `ProviderSetupWindow.tsx`, `SettingsTabGeneral.tsx`, `TheaterVendorLogo.tsx`, `check-model-catalog.mjs`): expose `Google · Vertex AI` API type and `Vertex AI` quick preset with Express/GCP endpoint hints and credential placeholders, and map `vertex` to the Google emblem.
+  - Compatibility & Risks:
+    - Cross-platform file reading for `.json` Service Account paths via `std::fs::read_to_string` (zero OS-specific hardcoding); `ring` RS256 works identically on Windows/Linux/macOS.
+    - Live GCP/Vertex round-trip depends on user's own Vertex Express key or GCP Service Account credentials; automated verification covers unit + local mock HTTP/OAuth2 token-exchange integration tests, frontend gates, and Startup debug deployment.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib "infra::providers::openai_compat_client"`
+    - `cargo test -p elaina-core --lib "infra::providers::model_catalog"`
+    - `cargo test -p elaina-core --lib "service::speech::asr"`
+    - `cargo test -p elaina-core --lib theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-model-catalog.mjs`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 18 Results — Native Google Vertex AI Dual-Mode Provider (`vertex_ai`, verified & deployed):
+  - Changed:
+    - `crates/core/Cargo.toml` & `crates/core/src/infra/loader/config/api_type.rs`: added `ProviderApiType::VertexAi` (`vertex_ai`) and wired workspace-existing `ring = "0.17"` into `elaina-core`.
+    - `crates/core/src/infra/providers/openai_compat_client/protocol/vertex_auth.rs`: implemented dual-mode Vertex AI credential resolution supporting Express API Key (`x-goog-api-key`), OAuth2 Bearer (`ya29.…` / `Bearer …`), and Google Service Account JSON (inline JSON or local `.json` path -> RS256 JWT assertion via `ring` -> `https://oauth2.googleapis.com/token` exchange with in-process expiry cache & 5-minute early refresh), plus secret redaction helper.
+    - `crates/core/src/infra/providers/openai_compat_client/protocol.rs`, `protocol/streaming.rs`, `openai_compat_client.rs`, `protocol/tests.rs`: added `Api::VertexAi` URL normalization (Express origin, `/v1`, `projects/{id}/locations/{loc}`, full publisher URL, trailing `/models`), `apply_auth` async authentication with minted-token redaction, Vertex `safetySettings` (`OFF` across 5 categories), omission of empty `systemInstruction`, `topP`/`topK`/`stopSequences` forwarding, `:predict` embeddings support, and reused Gemini streaming + `usageMetadata` / `cachedContentTokenCount` + abort diagnostics.
+    - `crates/core/src/infra/providers/model_catalog.rs`, `service/speech/asr_provider.rs`, `runtime/theater.rs`: wired `ProviderApiType::VertexAi` across model catalog refresh (with curated Gemini fallback when Vertex publisher/Express endpoints return 400/403/404 after credential check), ASR multimodal audio transcription, and Theater summary thinking-mode isolation.
+    - `Web/src/Service/tts.ts`, `Web/src/Service/settings/providerApiTypes.ts`, `Web/src/UI/Settings/ProviderSetupWindow.tsx`, `Web/src/UI/Settings/SettingsTabGeneral.tsx`, `Web/src/UI/Theater/TheaterVendorLogo.tsx`, `Web/scripts/check-model-catalog.mjs`: added `Google · Vertex AI` API type, `Vertex AI` quick preset, Vertex-specific endpoint/credential placeholders & hints, Google emblem mapping, and catalog identity tests.
+  - Verified:
+    - `cargo test -p elaina-core --lib "infra::providers::openai_compat_client"` (16/16 passed, including `vertex_ai_protocol_urls_safety_off_auth_modes_streaming_and_embeddings`) — PASS.
+    - `cargo test -p elaina-core --lib "infra::providers::model_catalog"` (5/5 passed, including `vertex_ai_catalog_falls_back_on_publisher_404_and_rejects_bad_sa_json`) — PASS.
+    - `cargo test -p elaina-core --lib "service::speech::asr"` (6/6 passed, 1 live ignored) — PASS.
+    - `cargo test -p elaina-core --lib theater` (12/12 passed) — PASS.
+    - `node elaina-rs/Web/scripts/check-model-catalog.mjs` & `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.40s, `cargo build -p elaina-tauri` with 0 warnings in `elaina-core`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `2138A27A6750DFE11219C5CCFC8384F33E6FD83B6E5B6CFA0DA2FE42CF21F047`) — PASS.
+  - Remaining risks:
+    - Live round-trip against Google's remote Vertex AI endpoint (both Vertex Express `AQ.` key and real GCP Service Account RS256 OAuth2 token exchange) remains for desktop runtime verification with the user's own credentials.
+- Phase 19 Plan — Preserve Manuscript Scroll Position After Streaming Finalizes:
+  - Scope:
+    - Fix the forced jump to `scrollTop = 0` in `Web/src/UI/Theater/TheaterWindow.tsx` when `isLiveStreamingTurn` transitions `true -> false` on single-beat direct prose turns (`clampedBeatIndex === 0`).
+    - Track `wasLiveStreamingRef` and `lastScrolledPageKeyRef` (`sessionId:isViewingHistory:activePageIndex:turnId`) so:
+      1. During live streaming: only follow bottom when `isUserNearBottomRef.current` is `true` (never fight manual upward scrolling).
+      2. On streaming finalization (`true -> false`) across send / regenerate / continue: preserve the user's scroll position (stay at bottom if near bottom, stay put if scrolled up) and adopt the finalized page key without resetting `scrollTop = 0`.
+      3. Only reset `scrollTop = 0` when genuinely switching pages, history pages, or sessions (or starting a brand new non-continued turn).
+  - Verification Commands:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 19 Results — Preserve Manuscript Scroll Position After Streaming Finalizes (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: added `wasLiveStreamingRef`, `lastScrolledPageKeyRef`, and `lastScrolledBeatRef` to the manuscript scroll `useEffect` so finalizing a live-streamed turn (`isLiveStreamingTurn: true -> false`) preserves the reader's scroll position (staying at bottom if near bottom, or staying put if scrolled up) instead of forcing `scrollTop = 0`; `scrollTop = 0` now runs only when genuinely switching pages, history pages, or sessions.
+  - Verified:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.53s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `2A15CAC66450147719D40A5749106805A2D30525F1E2AB5A0D90770200A62853`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Interactive scrolling ergonomics during live streaming and finalization remain for live desktop confirmation.
+- Phase 20 Plan — Restore Composer Draft on Send Error & Immediately Update Top User Quote/CAPUT While Streaming:
+  - Scope:
+    - `Web/src/UI/Theater/TheaterWindow.tsx`:
+      1. Pass `restoreDraft?: { id: number; text: string } | null` into `TheaterQuillComposer`; on `handleSend` error, restore the failed user text into the composer (when composer is empty) and focus the textarea so user input is never lost.
+      2. Add `pendingUserPrompt` and `pendingNewPage` state in `TheaterWindow` across `handleSend`, `handleRegenerateCurrentPage`, and `handleContinueCurrentPage` so `displayedUserPrompt` and `CAPUT` chapter numbering immediately show the newly submitted text and chapter number while waiting for and streaming the next page (never showing the previous page's user prompt).
+  - Verification Commands:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 20 Results — Restore Composer Draft on Send Error & Immediately Update Top User Quote/CAPUT While Streaming (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterWindow.tsx`:
+      - Added `restoreDraft?: { id: number; text: string } | null` to `TheaterQuillComposer`; on `handleSend` error, restores the failed user text into the composer (without overwriting newly typed content) and focuses the textarea with caret at end.
+      - Added `pendingUserPrompt` and `pendingNewPage` state across `handleSend`, `handleRegenerateCurrentPage`, and `handleContinueCurrentPage` so `displayedUserPrompt` and `CAPUT` chapter numbers update immediately upon submission and stay synced throughout waiting/streaming (instead of showing the previous page's user quote).
+  - Verified:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.75s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `A00800C1F6F2AC02E2B0F19952FC1E4CED17C118C77125FDE30A781C8CB3B58A`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop confirmation of draft restoration on real provider error and immediate quote/CAPUT update during streaming remains for user runtime verification.
+- Phase 21 Plan — Cache-Friendly Long-Term RP Compression (Batch Small/Grand Chronicles, Covered-Turn Hiding, Old `[STATUS]` Pruning & Worldbook Promotion):
+  - Scope:
+    - Rust core (`crates/core/src/runtime/theater.rs`, `crates/core/src/service/performance/prompt_assembler.rs`):
+      1. Add serde-defaulted `TheaterChronicleEntry` (`small` / `grand`, `covered_node_ids`, `start_chapter..end_chapter`, `hide_covered_turns`, `enabled`) and `TheaterCompactionSettings` (`prune_old_status_blocks`, `keep_recent_status_turns`, `keep_recent_raw_chapters`, `archive_batch_size`, `summary_provider`, `summary_model`, `auto_archive_enabled`) to `TheaterSession` (100% backward-compatible with existing `catalog.json`).
+      2. Branch-aware chronicle activation: only chronicles whose `covered_node_ids` all lie on the active story-tree path are injected (in locked chronological order into `pre_history`) and hide their covered story nodes from `chatHistory`, preserving exact prefix stability for cloud Prompt Cache while preventing cross-branch timeline leakage.
+      3. Automatic old `[STATUS]` / `<status>` / ```` ```status ```` block pruning (`strip_status_blocks_for_prompt`) on history turns older than `keep_recent_status_turns` (default 2) before sending to LLM (leaving persisted prose untouched) and logging the savings in `PromptAssemblyTrace`.
+      4. Add commands: `theater_archive_batch` (batch small summary + hide covered nodes), `theater_consolidate_chronicles` (merge >=2 small chronicles into 1 grand arc summary), `theater_update_chronicle`, `theater_delete_chronicle`, `theater_promote_chronicle_to_worldbook` (solidify a chronicle into a session-mounted memory worldbook entry), and `compaction` updates in `theater_update_settings`; optional non-blocking background auto-archive when opted in (`auto_archive_enabled: true`, guarded per-session against concurrent duplicate runs).
+    - Frontend (`Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Extend TypeScript types & API wrappers for chronicles, compaction settings, batch archive, grand consolidation, chronicle edit/toggle/delete, and worldbook promotion.
+      2. Upgrade the right `✦ 剧情备忘与人设笺` slide-over with sunlit Grimoire sub-tabs (`◆ 人设与作者注` | `✦ 剧情卷宗与压缩`, zero accordions): live archive meter, one-click batch small summary & grand consolidation buttons, editable chronicle cards with hide/show & promote-to-worldbook actions, old-status pruning & opt-in auto-archive checkboxes, batch/keep-recent ledger inputs, and dedicated lightweight summarizer model selector.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib theater`
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 21 Results — Cache-Friendly Long-Term RP Compression (Batch Small/Grand Chronicles, Covered-Turn Hiding, Old `[STATUS]` Pruning & Worldbook Promotion, verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/prompt_assembler.rs` & `mod.rs`: added `strip_status_blocks_for_prompt` (compiled once via `OnceLock`) and wired `prune_old_status_blocks`, `keep_recent_status_turns`, and `hidden_archived_turns` into `assemble_theater_prompt`, stripping `[STATUS]` / `<status>` / ```` ```status ```` from historical turns older than the newest `keep_recent_status_turns` turns while surfacing compression savings in `PromptAssemblyTrace.applied_regex_names`; added regression unit test `prunes_old_status_blocks_while_keeping_recent_turns_intact`.
+    - `crates/core/src/runtime/theater.rs`: added serde-defaulted `TheaterChronicleEntry` (`small` / `grand`, `covered_node_ids`, `start_chapter..end_chapter`, `hide_covered_turns`, `enabled`) and `TheaterCompactionSettings` (`prune_old_status_blocks`, `keep_recent_status_turns`, `keep_recent_raw_chapters`, `archive_batch_size`, `summary_provider`, `summary_model`, `auto_archive_enabled`) to `TheaterSession`; implemented branch-aware chronicle filtering & covered-node hiding in `build_turn_assembly`, `archive_batch`, `consolidate_chronicles`, `update_chronicle`, `delete_chronicle`, `promote_chronicle_to_worldbook`, `update_session_compaction`, opt-in non-blocking background auto-archive guarded by `archiving_sessions`, and unit test `chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbook`.
+    - `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`: wired all 5 new chronicle commands + `compaction` persistence and `chronicle_archived` live refresh event; upgraded the right `✦ 剧情备忘与长篇卷宗` slide-over into Grimoire sub-tabs (`✦ 卷宗压缩` | `◆ 人设 · 作者注 · 手记`, zero accordions) with live archive meter, one-click batch small summary & grand arc consolidation, inline chronicle edit/hide-toggle/worldbook-promotion/delete, old-status pruning & opt-in auto-archive toggles, and dedicated lightweight summarizer model selector; added subtle `·可归档` badge on top-bar `备忘` button when unarchived chapters hit batch threshold.
+  - Verified:
+    - `cargo test -p elaina-core --lib prompt_assembler` (all passed including `prunes_old_status_blocks_while_keeping_recent_turns_intact`) — PASS.
+    - `cargo test -p elaina-core --lib theater` (13/13 passed including `chronicles_respect_branch_isolation_hide_covered_turns_and_promote_to_worldbook`) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.17s, `cargo build -p elaina-tauri` with 0 warnings in `elaina-core`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `5A762F24A411E98E9E6A6D1853E7612A5520EBA2C1CFB911E293D4438F535EEA`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - End-to-end live LLM quality of generated `small` / `grand` chronicles and real cloud Prompt Cache hit rate improvement across >16 chapters remain for desktop runtime verification.
+- Phase 22 Plan — Native One-Shot (Non-Streaming) Mode, Full-Height Polish Editor & Zero-Flash Post-Stream Scroll Fix:
+  - Scope:
+    - Rust core (`crates/core/src/infra/providers/openai_compat_client.rs`, `protocol.rs`, `protocol/tests.rs`, `runtime/theater.rs`):
+      1. Normalize `usageMetadata` (Gemini/Vertex) and Ollama eval counts inside `protocol::response` so non-streaming replies report real token & Prompt Cache hit metrics.
+      2. Add `OpenAiCompatClient::chat_raw_messages_once` (`stream: false`) preserving native multi-turn `messages[]`, sampling params, thinking capture, and real usage payload.
+      3. Add serde-defaulted `stream_output: bool` (default `true`) on `TheaterSession` (persisted via `theater_update_settings`), and honor it across `send_turn_with_parent`, `regenerate_node`, and `continue_node` (also upgrading the unsupported-stream fallback to use `chat_raw_messages_once` instead of flattening messages).
+    - Frontend (`Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Expose 1-click `流式逐字输出` (`● 流式` / `○ 一次性`) toggle in the bottom-bar `✦ 剧场设定` popover with clear waiting copy when one-shot mode is active.
+      2. Expand the inline `润色` manuscript editor container to fill the full reading pane height (`flex-1 min-h-0 flex flex-col`, textarea `flex-1 min-h-[360px]`) using sunlit Grimoire ledger styling.
+      3. Eliminate the post-streaming flash and scroll-to-top reset by: unifying `TheaterInkBleedText` run keys (`${beatKey}-r-${idx}`) across streaming & finalized branches, computing `isCompletedStream` synchronously during render (preventing 1-frame DOM teardown and `beatRevealDone` flicker), ignoring late-arriving `prose_delta` events for already-finalized turns, and switching manuscript scroll restoration to `useLayoutEffect` with explicit `lastKnownScrollTopRef` preservation.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib "infra::providers::openai_compat_client"`
+    - `cargo test -p elaina-core --lib theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 22 Results — Native One-Shot (Non-Streaming) Mode, Full-Height Polish Editor & Zero-Flash Post-Stream Scroll Fix (verified & deployed):
+  - Changed:
+    - `crates/core/src/infra/providers/openai_compat_client/protocol.rs`, `openai_compat_client.rs`, `protocol/tests.rs`: normalized Gemini/Vertex `usageMetadata` and Ollama eval counts inside `protocol::response`; added `OpenAiCompatClient::chat_raw_messages_once` (`stream: false`) returning `OneShotChatReply { content, reasoning, usage }`; extended protocol tests verifying non-streaming `:generateContent` reasoning + `cachedContentTokenCount`.
+    - `crates/core/src/runtime/theater.rs`: added serde-defaulted `stream_output: bool` (default `true`) to `TheaterSession` and `update_session_stream_output` wired through `theater_update_settings`; honored `stream_output` across `send_turn_with_parent`, `regenerate_node`, and `continue_node`, and upgraded unsupported-stream fallback to `chat_raw_messages_once`.
+    - `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`:
+      - Added 1-click `生成方式` (`● 流式` / `◆ 一次性`) toggle inside bottom-bar `✦ 剧场设定` popover and waiting copy for one-shot mode.
+      - Expanded the inline `润色` manuscript editor to fill the full reading pane height (`flex-1 min-h-0 flex flex-col`, `min-h-[380px] flex-1`) with Grimoire ledger styling and `<GrimoireButton>` actions.
+      - Eliminated the post-stream flash and scroll-to-top snap by unifying `TheaterInkBleedText` run keys (`${beatKey}-r-${idx}`) across streaming & finalized branches, computing `isCompletedStream` synchronously in render, guarding against late Tauri `prose_delta` events via `sendingRef`, avoiding `beatRevealDone` flicker via `streamedTurnIdRef`, and preserving `lastKnownScrollTopRef` synchronously in `useLayoutEffect`.
+  - Verified:
+    - `cargo test -p elaina-core --lib "infra::providers::openai_compat_client"` (16/16 passed) & `cargo test -p elaina-core --lib theater` (13/13 passed) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 4.13s, `cargo build -p elaina-tauri` with 0 warnings in `elaina-core`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `436FD6EBFC25F598E6DADBBA7A52A5FC11DE58ED2739F7EB46D3464C3708DAF0`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop confirmation of zero-flash post-stream scrolling, one-shot non-streaming UX, and full-height `润色` editor ergonomics remains for user runtime verification.
+- Phase 23 Plan — Single Taskbar Window in Theater, Atomic Post-Stream Finalization (True Scroll-to-Top Fix) & Deliberate Page-Turning Ergonomics:
+  - Scope:
+    - Tauri shell (`crates/tauri/src/window_manager.rs`):
+      1. When the managed `theater` window opens visibly (fresh build or `present_existing`), call `set_skip_taskbar(true)` on the `main` companion overlay window so Windows taskbar groups only a single entry (`Elaina · 妮可冒险谭`) instead of showing both `Elaina - イレイナ (Rust)` and Theater side-by-side.
+      2. Restore `main.set_skip_taskbar(false)` automatically when `theater` is destroyed, closed via `close_window("theater")`, or torn down via `close_all_windows()`; add unit test for the taskbar visibility policy.
+    - Frontend (`Web/src/UI/Theater/theaterTypography.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Eliminate the true remaining root cause of post-stream scroll-to-top reset: in `handleSend`, `handleRegenerateCurrentPage`, and `handleContinueCurrentPage`, synchronously batch `setSending(false)`, `setPendingUserPrompt(null)`, and `setPendingNewPage(false)` alongside `setStreamingTurn(null)` and `setActiveSession(res.session)` BEFORE running background `theaterApi.getState()` refresh (previously `sending` stayed `true` while `streamingTurn` became `null` during `await getState()`, flipping `isWaitingFirstStreamBeat = true` and unmounting the entire manuscript DOM & collapsing `scrollTop` to `0`).
+      2. Guard `stage_beat`, `turn_started`, and `turn_finished` event listeners with `sendingRef.current` so late Tauri IPC events cannot resurrect `streamingTurn` after finalization; also forbid `useLayoutEffect` from resetting `scrollTop = 0` when `!isViewingHistory` and `displayedStageTurn.id === streamedTurnIdRef.current`.
+      3. Stop accidental mouse-wheel page flipping while reading: add persisted `wheelPageFlip` (default `false`) to `TheaterTypographyConfig` and expose `滚轮切页` in `✦ 剧场设定`; support `Alt + 滚轮` anytime for intentional wheel flips; when bare-wheel edge flipping is opted in, require a `500ms` edge-dwell pause + `360px` overscroll threshold + `850ms` cooldown; add subtle serif `‹` / `›` page-turn controls flanking `CAPUT` in the right folio rubric bar.
+  - Verification Commands:
+    - `cargo test -p elaina-tauri window_manager`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 23 Results — Single Taskbar Window in Theater, Atomic Post-Stream Finalization (True Scroll-to-Top Fix) & Deliberate Page-Turning Ergonomics (verified & deployed):
+  - Changed:
+    - `crates/tauri/src/window_manager.rs`: added `should_hide_main_taskbar_for_window` and `sync_main_taskbar_visibility` so opening the `theater` window visibly hides `main` from the OS taskbar (`set_skip_taskbar(true)`), keeping only `Elaina · 妮可冒险谭` in the taskbar group, and automatically restores `main.set_skip_taskbar(false)` on `WindowEvent::Destroyed`, `close_window("theater")`, and `close_all_windows()`; added unit test `theater_window_hides_main_taskbar_only_when_visible`.
+    - `Web/src/UI/Theater/theaterTypography.ts`: added persisted `wheelPageFlip: boolean` (default `false`) to `TheaterTypographyConfig`.
+    - `Web/src/UI/Theater/TheaterWindow.tsx`:
+      - Fixed the true remaining root cause of post-stream flash/scroll-to-top reset across `handleSend`, `handleRegenerateCurrentPage`, and `handleContinueCurrentPage` by synchronously batching `setStreamingTurn(null)`, `setActiveSession(res.session)`, `setPendingUserPrompt(null)`, `setPendingNewPage(false)`, and `setSending(false)` BEFORE background `theaterApi.getState()` refresh (eliminating the transient `sending=true && streamingTurn=null` render that triggered `isWaitingFirstStreamBeat=true` and unmounted the manuscript DOM).
+      - Guarded `turn_started`, `stage_beat`, and `turn_finished` event listeners with `sendingRef.current` so late Tauri IPC events cannot resurrect `streamingTurn` post-finalization, and prevented `useLayoutEffect` from resetting `scrollTop = 0` when `!isViewingHistory && displayedStageTurn?.id === streamedTurnIdRef.current`.
+      - Disabled bare-wheel accidental page flipping by default (`wheelPageFlip: false`), added always-available `Alt + 滚轮` page turning, added `500ms` edge-dwell lock + `360px` overscroll threshold + `850ms` cooldown when opt-in `滚轮切页` (`✦ 剧场设定`) is enabled, and added serif `‹` / `›` page-turn buttons flanking `CAPUT` in the right folio header.
+  - Verified:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates including `check:window-shell`, `tsc`, `vite build` 3.04s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `48631F15347528BD9D0656D71D2A62690D3904DAAE603E8073F4C638B57730A0`) — PASS.
+    - `cargo test -p elaina-tauri window_manager` (4/4 passed including `theater_window_hides_main_taskbar_only_when_visible`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live Windows taskbar single-entry behavior, zero-jump post-stream scroll preservation, and header `‹` / `›` + `Alt + 滚轮` paging ergonomics remain for desktop runtime verification.
+- Phase 24 Plan — Multi-Provider Image Generation Compatibility (OpenAI / Gemini / Vertex AI) & Theater Illustration Studio Overhaul:
+  - Scope:
+    - Rust core providers & catalog (`crates/core/src/infra/providers/image_generation.rs`, `image_generation_tests.rs`, `model_catalog.rs`):
+      1. Extend `image_generation.rs` beyond `OpenaiChat | OpenaiResponses` to natively support `ProviderApiType::Gemini` and `ProviderApiType::VertexAi` via `protocol::base` + `protocol::apply_auth` (reusing Express `AQ.`, OAuth Bearer, and Service Account JSON auto-refresh + secret redaction): auto-route `*imagen*` models to `:predict` (`instances` / `parameters.aspectRatio` / `predictions[0].bytesBase64Encoded`) and Gemini native image models (e.g. `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`) to `:generateContent` (`responseModalities: ["TEXT", "IMAGE"]`, `imageConfig.aspectRatio`, 5-category `safetySettings: OFF`, and native `inlineData` multi-reference image parts).
+      2. Update `model_catalog.rs` `CAPABILITY_RULES` to classify Gemini image models (`flash-image`, `pro-image`, `image-preview`, `qwen-image`, `kontext`) as `capability.image_generation` and add curated Vertex AI image models (`gemini-2.5-flash-image`, `imagen-3.0-generate-002`) to `curated_vertex_ai_models()`.
+      3. Update `image_generation_tests.rs` (switch unsupported `api_type` check to `Anthropic` and add tests covering Gemini `:generateContent` with reference images, Vertex AI `AQ.` `:generateContent`, and Imagen `:predict`).
+    - Rust core scene & theater (`crates/core/src/service/performance/scene_visual.rs`, `crates/core/src/runtime/theater.rs`):
+      1. Add `SceneGenerationParams` & `resolve_or_generate_with_params` to `SceneVisualService`: gate `ElainaSetteiCompiler` strictly on `use_elaina_settei == true` (preventing external Chara Cards from being hijacked by Elaina's character sheet/reference images), support per-request `route_override`, `extra_references`, and `force_regenerate` (bypassing cache hit so `重绘` produces a genuinely fresh illustration).
+      2. Add serde-defaulted `TheaterDrawingConfig` on `TheaterSession` (`provider`, `model`, `size`, `quality`, `style_prefix`, `distill_prompt_with_llm`, `use_card_reference`, `auto_backdrop` default `false`) persisted via `theater_update_settings`.
+      3. Stop silent per-turn auto-backdrop spam: only run `dispatch_async_backdrop` when `session.drawing.auto_backdrop == true`, fix invalid `"1344x768"` size to valid `"1536x1024"`, and scope `use_elaina_settei` to `companion.elaina`.
+      4. Add `theater_draft_cg_prompt` (strips `[STATUS]`/`<think>`, optionally distills visual prompt with active LLM with deterministic fallback) and upgrade `theater_generate_cg` to accept optional `{ prompt, force, size, quality, provider, model, use_card_reference }` while attaching external card avatar as reference image when opted in.
+    - Frontend (`Web/src/Service/settings/providerApiTypes.ts`, `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Update Gemini / Vertex AI provider descriptions to reflect native image generation support.
+      2. Wire `TheaterDrawingConfig`, `draftTheaterCgPrompt`, and extended `generateTheaterCg` payload.
+      3. Build a sunlit Grimoire **「✦ 本幕插画工坊」** modal in `TheaterWindow.tsx` (zero accordions) for selecting drawing provider/model (global `image_primary` or session override across OpenAI / Gemini / Vertex AI), aspect ratio (`1536x1024` / `1024x1536` / `1024x1024` / `auto`), quality, style prefix, reference-portrait & auto-backdrop switches, AI prompt distillation & editable prompt preview, and one-click draw / forced redraw.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib image_generation`
+    - `cargo test -p elaina-core --lib model_catalog`
+    - `cargo test -p elaina-core --lib scene_visual`
+    - `cargo test -p elaina-core --lib theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 24 Results — Multi-Provider Image Generation Compatibility (OpenAI / Gemini / Vertex AI) & Theater Illustration Studio Overhaul (verified & deployed):
+  - Changed:
+    - `crates/core/src/infra/providers/image_generation.rs` & `image_generation_tests.rs`: extended image generation beyond OpenAI-compatible endpoints to natively support `ProviderApiType::Gemini` and `ProviderApiType::VertexAi` via `protocol::base` + `protocol::apply_auth` (supporting Express `AQ.`, OAuth Bearer, and Service Account JSON auto-refresh): `*imagen*` models route to `:predict` (`instances` / `parameters.aspectRatio` / `predictions[0].bytesBase64Encoded`), while Gemini native image models (e.g. `gemini-2.5-flash-image`, `gemini-3-pro-image-preview`) route to `:generateContent` (`responseModalities: ["TEXT", "IMAGE"]`, `imageConfig.aspectRatio`, 5-category `safetySettings: OFF`, and native `inlineData` multi-reference image parts); added regression test `gemini_and_vertex_native_image_generation_support_generate_content_references_and_imagen`.
+    - `crates/core/src/infra/providers/model_catalog.rs`: extended `CAPABILITY_RULES` for `capability.image_generation` (`flash-image`, `pro-image`, `qwen-image`, `kontext`) and added `gemini-2.5-flash-image` and `imagen-3.0-generate-002` to `curated_vertex_ai_models()`.
+    - `crates/core/src/service/performance/scene_visual.rs` & `mod.rs`: added `SceneGenerationParams` and `resolve_or_generate_with_params` gating `ElainaSetteiCompiler` strictly behind `use_elaina_settei == true`, supporting `route_override`, `extra_references`, and `force_regenerate` with cache-busting filenames; extended unit test verifying forced regeneration bypasses disk cache and produces a fresh file path.
+    - `crates/core/src/runtime/theater.rs`: added serde-defaulted `TheaterDrawingConfig` on `TheaterSession` (`auto_backdrop: false` by default, stopping silent per-turn auto-backdrop `"1344x768"` console spam; opt-in backdrop now uses valid `"1536x1024"`), persisted via `theater_update_settings`; added `theater_draft_cg_prompt` (strips `[STATUS]`/`<think>`, distills clean visual prompts via LLM with deterministic fallback); upgraded `theater_generate_cg` with custom prompt, forced redraw, size/quality/provider/model override, and external card portrait reference attachment (never applying Elaina settei to external cards).
+    - `Web/src/Service/settings/providerApiTypes.ts`, `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`: updated Gemini/Vertex provider hints, wired drawing config + prompt drafting + extended CG generation API, and added the sunlit Grimoire **「✦ 本幕插画工坊」** modal in Theater (provider/model compatibility selector across OpenAI/Gemini/Vertex AI, aspect ratio/quality/style prefix, character portrait reference & opt-in auto-backdrop toggles, AI visual prompt distillation & live editor, and forced redraw).
+  - Verified:
+    - `cargo test -p elaina-core --lib image_generation` — PASS.
+    - `cargo test -p elaina-core --lib scene_visual` — PASS.
+    - `cargo test -p elaina-core --lib "infra::providers::model_catalog"` (5/5) — PASS.
+    - `cargo test -p elaina-core --lib theater` (13/13) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.27s, `cargo build -p elaina-tauri` with 0 warnings in `elaina-core`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `48B530A9F90BBCB727E119B26F54775AC35FB2FDCD0EB63311C75E009015B139`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live end-to-end image generation against real Vertex AI (`gemini-2.5-flash-image` / `imagen-3.0-generate-002`), Google AI Studio, and OpenAI image endpoints remains for desktop runtime verification.
+- Phase 25 Plan — Eliminate Phantom Horizontal Scrollbar in Manuscript Reading Surface:
+  - Scope:
+    - `Web/src/UI/Theater/TheaterStyledRun.tsx`: switch the inline Worldbook gloss tooltip from `invisible ... group-hover/wb:visible` (`visibility: hidden`, which still expands `scrollWidth` by ~130px whenever a dotted-underline gloss term sits near the right margin) to `hidden ... group-hover/wb:block` (`display: none` when idle, zero layout footprint).
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: add explicit `overflow-x-hidden` on `manuscriptScrollRef` and `min-w-0 break-words` on the manuscript prose wrapper so neither tooltips nor long unbroken strings can ever introduce horizontal scrolling.
+  - Verification Commands:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 25 Results — Eliminate Phantom Horizontal Scrollbar in Manuscript Reading Surface (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterStyledRun.tsx`: switched Worldbook inline gloss tooltip from `invisible`/`group-hover/wb:visible` (`visibility: hidden`, which still contributes its `260px` box to ancestor `scrollWidth`) to `hidden`/`group-hover/wb:block` (`display: none` when unhovered).
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: added explicit `overflow-x-hidden` on `manuscriptScrollRef` and `min-w-0 break-words` on the manuscript prose container.
+  - Verified:
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 4.91s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `79261C577E4881A5CCC89110F1177B6FE167A4EF99E8844C561897A37A79A7B0`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop confirmation that pages with right-edge Worldbook gloss terms never show a horizontal scrollbar remains for runtime verification.
+- Phase 26 Plan — Universal SillyTavern Status-Bar Parser, Smart Placement, Fenced Code Isolation & Synced Backend Prompt Pruning:
+  - Scope:
+    - Rust core (`crates/core/src/service/performance/prompt_assembler.rs`):
+      1. Upgrade `strip_status_blocks_for_prompt` so older historical turns automatically prune not only `[STATUS]` / `<status>` / ```` ```status ````, but also bare/generic fenced code blocks containing Unicode box-drawing frames (`┌┐└┘├┤─│╔╗╚╝═║╭╮╰╯━┃`) or high-density `Key: Value` status sheets, unfenced Unicode box-drawing status panels, `<details>` status blocks, and `【状态栏】` sections—without touching ordinary programming code blocks; keep the newest `keep_recent_status_turns` turns intact for continuity.
+      2. Add unit tests verifying bare fenced box-drawing status panels (multi-section + emoji fields) are stripped from older turns while ordinary fenced Rust/JS code is preserved.
+    - Frontend parser & renderer (`Web/src/UI/Theater/theaterRichText.ts`, `TheaterStyledRun.tsx`, `theaterTypography.ts`):
+      1. Upgrade `extractTheaterStatusBlocks` with selectable extraction mode (`"auto" | "standard_only" | "preserve_raw"`) supporting bare/generic fenced status blocks (including unclosed trailing during streaming), unfenced Unicode box-drawing frames, `<details>` status blocks, and Markdown status tables.
+      2. Upgrade `parseStatusBody` to strip box-drawing border characters, normalize wide-spaced sub-section titles (e.g. `✦ 旅 伴   艾 莉 ✦` -> `旅伴 · 艾莉`) into distinct `TheaterStatusBlock` sections, and parse multi-line descriptive status fields cleanly; add `isRichLongStatusBlocks` helper for smart placement.
+      3. Teach `parseTheaterInlineRuns` & `TheaterStyledRun.tsx` to render triple-backtick fenced code blocks (`codeBlock: true`) as clean monospace parchment plates (never leaving literal ```` ``` ````) and disable action-parenthetical, inferred-dialogue, and Worldbook gloss highlighting inside fenced blocks and box-drawing lines.
+      4. Add persisted `statusDisplayPlacement: "smart" | "left" | "footer" | "hidden"` (default `"smart"`) and `statusExtractMode: "auto" | "standard_only" | "preserve_raw"` (default `"auto"`) to `TheaterTypographyConfig`.
+    - Theater UI (`Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Implement Smart Status Placement: compact numeric/badge status stays in the left frontispiece plate; rich multi-section / long-prose status renders a clean multi-section Grimoire card at the page footer (above `续写灵感`) plus a compact summary/launch strip in the left frontispiece.
+      2. Add a full-height sunlit Grimoire right slide-over 「✦ 本幕状态档案」 drawer for comfortable side-by-side inspection of multi-character long status dossiers.
+      3. Upgrade `TheaterStatusCard` to handle both compact 2-column meters/badges and full-width multi-line descriptive fields; expose `状态档案` placement cycle (`智能分流` / `左侧铭牌` / `正文页尾` / `隐藏`) and `状态识别` mode cycle (`通用自动` / `仅标准标签` / `原文等宽`) in `✦ 剧场设定`.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 26 Results — Universal SillyTavern Status-Bar Parser, Smart Placement, Fenced Code Isolation & Synced Backend Prompt Pruning (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/prompt_assembler.rs`: upgraded `strip_status_blocks_for_prompt` with `looks_like_status_panel_body` and `strip_unfenced_box_status_blocks` to prune bare/generic fenced Unicode box-drawing and KV status panels, unfenced box frames, `<details>` status panels, and `【状态栏】` sections on turns older than `keep_recent_status_turns` (default 2) while leaving ordinary programming code blocks intact; added regression test `strips_bare_fenced_unicode_box_status_panels_while_preserving_code`.
+    - `Web/src/UI/Theater/theaterRichText.ts`, `TheaterStyledRun.tsx`, `theaterTypography.ts`: upgraded `extractTheaterStatusBlocks` with selectable mode (`auto` / `standard_only` / `preserve_raw`), multi-section box-drawing parser (`parseStatusSections`, collapsing decorative spaced CJK titles like `旅 伴   艾 莉` -> `旅伴 · 艾莉` and supporting multi-line descriptive fields), `isRichLongStatusBlocks` classifier, native fenced code block (`codeBlock: true`) monospace parchment rendering, and suppression of action/dialogue inference & Worldbook gloss inside fenced blocks and box-drawing lines; persisted `statusDisplayPlacement` (default `"smart"`) and `statusExtractMode` (default `"auto"`).
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: implemented Smart Status Placement (compact numeric/badge status stays in left frontispiece; rich multi-section/long-prose status renders a multi-section Grimoire card at page footer + compact left launcher strip), added a full-height sunlit Grimoire right slide-over 「✦ 本幕状态档案」 drawer, upgraded `TheaterStatusCard` for mixed compact meters + multi-line narrative rows, and exposed `状态档案` placement cycle + `状态识别` mode cycle in `✦ 剧场设定`.
+  - Verified:
+    - `cargo test -p elaina-core --lib prompt_assembler` (6/6 passed including `strips_bare_fenced_unicode_box_status_panels_while_preserving_code`) — PASS.
+    - Executable Node/esbuild verification of `theaterRichText.ts` on multi-section Unicode box-drawing sample (verified clean prose stripping, title normalization, multi-line value attachment, `isRichLongStatusBlocks === true`, and `preserve_raw` `codeBlock` isolation with zero Worldbook/dialogue bleed) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.71s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `115559C548B62202F7DFFC50371B94E877F0F175AC8A14788905F565E80675F1`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop visual ergonomics across diverse third-party SillyTavern character cards with custom HTML/ASCII status blocks remain for user runtime verification.
 Commit:
 - `470d7076` (Phases 1–6 pushed)
-- `feat(theater-grimoire,tts-native): complete Theater Phases 7-17 (Grimoire UI, RP Codex, Gemini streaming/safety/usage) and pure-Rust ONNX TTS cleanup` (Phases 7–17 + concurrent native ONNX TTS / speech cleanup)
+- `740c4ecc` (Phases 7–17 + concurrent native ONNX TTS / speech cleanup pushed)
+- Phases 18–26 pending next commit.

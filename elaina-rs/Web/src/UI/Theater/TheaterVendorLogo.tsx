@@ -12,7 +12,7 @@ export function detectModelVendor(provider?: string | null, model?: string | nul
   const hay = `${provider ?? ""} ${model ?? ""}`.toLowerCase();
   if (hay.includes("deepseek")) return "deepseek";
   if (hay.includes("claude") || hay.includes("anthropic")) return "anthropic";
-  if (hay.includes("gemini") || hay.includes("google")) return "google";
+  if (hay.includes("gemini") || hay.includes("google") || hay.includes("vertex")) return "google";
   if (hay.includes("gpt") || hay.includes("openai") || /\bo[134](?:-|$)/.test(hay)) return "openai";
   if (hay.includes("qwen") || hay.includes("dashscope") || hay.includes("alibaba")) return "qwen";
   if (hay.includes("glm") || hay.includes("zhipu")) return "zhipu";

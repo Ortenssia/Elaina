@@ -1,3 +1,8 @@
+import type {
+  TheaterStatusDisplayPlacement,
+  TheaterStatusExtractMode,
+} from "./theaterRichText";
+
 export type TheaterSemanticRole =
   | "narration"
   | "dialogue"
@@ -36,7 +41,11 @@ export interface TheaterTypographyConfig {
   showModelLogo: boolean;
   showMetricsFooter: boolean;
   showLeftStatusPanel: boolean;
+  statusDisplayPlacement: TheaterStatusDisplayPlacement;
+  statusExtractMode: TheaterStatusExtractMode;
   showThinkingPanel: boolean;
+  /** Allow bare mouse-wheel edge overscroll to flip pages (Alt+Wheel always works) */
+  wheelPageFlip: boolean;
   currencyUnit: "CNY" | "USD";
   cnyRate: number;
   customPricing: Record<string, TheaterCustomModelPrice>;
@@ -162,7 +171,10 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
     showModelLogo: true,
     showMetricsFooter: true,
     showLeftStatusPanel: true,
+    statusDisplayPlacement: "smart",
+    statusExtractMode: "auto",
     showThinkingPanel: true,
+    wheelPageFlip: false,
     currencyUnit: "CNY",
     cnyRate: 7.25,
     customPricing: {},
@@ -235,10 +247,29 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         typeof parsed.showLeftStatusPanel === "boolean"
           ? parsed.showLeftStatusPanel
           : fallback.showLeftStatusPanel,
+      statusDisplayPlacement:
+        parsed.statusDisplayPlacement === "smart" ||
+        parsed.statusDisplayPlacement === "left" ||
+        parsed.statusDisplayPlacement === "footer" ||
+        parsed.statusDisplayPlacement === "hidden"
+          ? parsed.statusDisplayPlacement
+          : parsed.showLeftStatusPanel === false
+            ? "hidden"
+            : fallback.statusDisplayPlacement,
+      statusExtractMode:
+        parsed.statusExtractMode === "auto" ||
+        parsed.statusExtractMode === "standard_only" ||
+        parsed.statusExtractMode === "preserve_raw"
+          ? parsed.statusExtractMode
+          : fallback.statusExtractMode,
       showThinkingPanel:
         typeof parsed.showThinkingPanel === "boolean"
           ? parsed.showThinkingPanel
           : fallback.showThinkingPanel,
+      wheelPageFlip:
+        typeof parsed.wheelPageFlip === "boolean"
+          ? parsed.wheelPageFlip
+          : fallback.wheelPageFlip,
       currencyUnit: parsed.currencyUnit === "USD" ? "USD" : "CNY",
       cnyRate:
         typeof parsed.cnyRate === "number" && parsed.cnyRate > 0 ? parsed.cnyRate : fallback.cnyRate,

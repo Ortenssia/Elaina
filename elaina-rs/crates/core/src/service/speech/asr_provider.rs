@@ -40,7 +40,7 @@ pub(super) async fn transcribe(
             || host == "dashscope-us.aliyuncs.com"
     });
     let request = match api {
-        Api::Gemini => {
+        Api::Gemini | Api::VertexAi => {
             client.post(protocol::gemini_endpoint(&base, model, "generateContent")?).json(&json!({
                 "contents":[{"role":"user","parts":[{"text":TRANSCRIBE},{"inlineData":{"mimeType":mime,"data":encoded}}]}],
             }))
@@ -70,7 +70,9 @@ pub(super) async fn transcribe(
         }
         _ => return Err(AppError::Config(format!("语音听写尚不支持 {} 协议；请选择支持音频输入的 Gemini 或 OpenAI 兼容语音接口。", api.as_str()))),
     };
-    let response = protocol::authenticate(api, request, &provider.api_key)
+    let (authed_request, _) =
+        protocol::apply_auth(&client, api, request, &provider.api_key).await?;
+    let response = authed_request
         .send()
         .await
         .map_err(|error| {

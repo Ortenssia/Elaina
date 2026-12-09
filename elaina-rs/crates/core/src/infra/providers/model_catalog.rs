@@ -674,6 +674,23 @@ pub async fn fetch_provider_models(base_url: &str, api_key: &str) -> Result<Vec<
     fetch_provider_models_with_api_type(base_url, api_key, ProviderApiType::default()).await
 }
 
+fn curated_vertex_ai_models() -> Result<Vec<DiscoveredModel>> {
+    let curated = serde_json::json!({
+        "data": [
+            { "id": "gemini-2.5-pro", "capabilities": ["text", "vision"] },
+            { "id": "gemini-2.5-flash", "capabilities": ["text", "vision"] },
+            { "id": "gemini-2.5-flash-lite", "capabilities": ["text", "vision"] },
+            { "id": "gemini-2.0-flash", "capabilities": ["text", "vision"] },
+            { "id": "gemini-3-pro-preview", "capabilities": ["text", "vision"] },
+            { "id": "gemini-3-flash-preview", "capabilities": ["text", "vision"] },
+            { "id": "gemini-2.5-flash-image", "capabilities": ["image_generation", "vision"] },
+            { "id": "imagen-3.0-generate-002", "capabilities": ["image_generation"] },
+            { "id": "text-embedding-005", "capabilities": ["embedding"] }
+        ]
+    });
+    parse_models_payload(&curated)
+}
+
 pub async fn fetch_provider_models_with_api_type(
     base_url: &str,
     api_key: &str,
@@ -709,9 +726,10 @@ pub async fn fetch_provider_models_with_api_type(
         if remaining.is_zero() {
             return Err(AppError::Api("模型列表刷新超时".into()));
         }
-        let mut request =
-            protocol::authenticate(api_type, client.get(&url).timeout(remaining), api_key);
-        if api_type == ProviderApiType::Gemini {
+        let (mut request, _) =
+            protocol::apply_auth(&client, api_type, client.get(&url).timeout(remaining), api_key)
+                .await?;
+        if matches!(api_type, ProviderApiType::Gemini | ProviderApiType::VertexAi) {
             request = request.query(&[("pageSize", "100")]);
             if !cursor.is_empty() {
                 request = request.query(&[("pageToken", &cursor)]);
@@ -728,11 +746,18 @@ pub async fn fetch_provider_models_with_api_type(
             .await
             .map_err(|error| AppError::Other(format!("Failed to send request: {error}")))?;
         if !response.status().is_success() {
+            if api_type == ProviderApiType::VertexAi
+                && matches!(response.status().as_u16(), 400 | 403 | 404)
+            {
+                // Vertex AI publisher/Express endpoints do not expose a public flat GET /models catalog.
+                // Credentials have already been validated (including SA JWT exchange); return curated Gemini models.
+                return curated_vertex_ai_models();
+            }
             return Err(AppError::Other(format!(
                 "模型列表请求失败：HTTP {}；{}",
                 response.status(),
                 match response.status().as_u16() {
-                    401 | 403 => "请检查该接口对应的 API Key 和访问权限",
+                    401 | 403 => "请检查该接口对应的 API Key / OAuth 凭证和访问权限",
                     404 => "请检查 Base URL 的 API 路径（服务可能要求 /v1）",
                     429 => "请求过于频繁，请稍后重试",
                     300..=399 => "接口返回重定向，请直接填写目标 API 地址",
@@ -761,19 +786,32 @@ pub async fn fetch_provider_models_with_api_type(
             .map_err(|error| AppError::Other(format!("Failed to parse JSON: {error}")))?;
 
         let normalized = match api_type {
-            ProviderApiType::Gemini | ProviderApiType::Ollama => {
+            ProviderApiType::Gemini | ProviderApiType::VertexAi | ProviderApiType::Ollama => {
                 let entries = data["models"]
                     .as_array()
-                    .ok_or_else(|| AppError::Api("接口未返回 models 列表".into()))?;
+                    .or_else(|| data["publisherModels"].as_array());
+                let entries = match entries {
+                    Some(arr) => arr,
+                    None if api_type == ProviderApiType::VertexAi => {
+                        return curated_vertex_ai_models();
+                    }
+                    None => return Err(AppError::Api("接口未返回 models 列表".into())),
+                };
                 if entries.iter().any(|entry| !entry.is_object()) {
                     return Err(AppError::Api("模型列表包含无效条目".into()));
                 }
                 serde_json::json!({"data": entries.iter().map(|entry| {
                 let mut row = entry.clone();
-                row["id"] = if api_type == ProviderApiType::Gemini {
-                    Value::String(entry["name"].as_str().unwrap_or("").trim_start_matches("models/").to_string())
+                row["id"] = if matches!(api_type, ProviderApiType::Gemini | ProviderApiType::VertexAi) {
+                    let raw_name = entry["name"].as_str().unwrap_or("");
+                    let clean_id = raw_name
+                        .rsplit("/models/")
+                        .next()
+                        .unwrap_or(raw_name)
+                        .trim_start_matches("models/");
+                    Value::String(clean_id.to_string())
                 } else { entry["name"].clone() };
-                if api_type == ProviderApiType::Gemini {
+                if matches!(api_type, ProviderApiType::Gemini | ProviderApiType::VertexAi) {
                     let methods = entry["supportedGenerationMethods"].as_array();
                     let mut capabilities = vec![];
                     // Generation methods do not prove modalities; keep the existing name inference.
@@ -789,7 +827,7 @@ pub async fn fetch_provider_models_with_api_type(
         if models.len() > MAX_MODELS_PER_PROVIDER {
             return Err(AppError::Api("模型列表超过 2000 项上限".into()));
         }
-        let next = if api_type == ProviderApiType::Gemini {
+        let next = if matches!(api_type, ProviderApiType::Gemini | ProviderApiType::VertexAi) {
             data["nextPageToken"].as_str().unwrap_or("")
         } else if api_type == ProviderApiType::Anthropic && data["has_more"] == true {
             data["last_id"]
@@ -918,7 +956,23 @@ fn canonical_capability(raw: &str) -> Option<String> {
 /// treated as a text/dialogue model rather than being hidden, so a brand new
 /// release still shows up in every route list.
 const CAPABILITY_RULES: &[(&str, &[&str])] = &[
-    (CAP_IMAGE_GENERATION, &["gpt-image", "dall-e", "flux", "sdxl", "stable-diffusion", "imagen", "image-generation", "seedream"]),
+    (
+        CAP_IMAGE_GENERATION,
+        &[
+            "gpt-image",
+            "dall-e",
+            "flux",
+            "sdxl",
+            "stable-diffusion",
+            "imagen",
+            "image-generation",
+            "flash-image",
+            "pro-image",
+            "qwen-image",
+            "kontext",
+            "seedream",
+        ],
+    ),
     (
         CAP_TTS,
         &[
@@ -1257,5 +1311,42 @@ mod image_capability_tests {
             assert!(caps.iter().any(|cap| cap == CAP_IMAGE_GENERATION));
             assert!(!caps.iter().any(|cap| cap == CAP_VISION || cap == CAP_TEXT_GENERATION));
         }
+    }
+
+    #[tokio::test]
+    async fn vertex_ai_catalog_falls_back_on_publisher_404_and_rejects_bad_sa_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        });
+
+        let models = fetch_provider_models_with_api_type(
+            &url,
+            "AQ.test-express-key",
+            ProviderApiType::VertexAi,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert!(models.iter().any(|m| m.id == "gemini-2.5-pro"));
+        assert!(models.iter().any(|m| m.id == "text-embedding-005"));
+
+        let err = fetch_provider_models_with_api_type(
+            &url,
+            "{\"bad\": true}",
+            ProviderApiType::VertexAi,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Service Account JSON"), "{err}");
     }
 }

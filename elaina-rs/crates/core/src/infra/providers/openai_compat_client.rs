@@ -27,6 +27,14 @@ mod request_budget;
 use crate::infra::loader::config::{ModelRequestParameters, ProviderApiType};
 use protocol::streaming::Decoder;
 
+/// Non-streaming multi-turn completion reply preserving reasoning & native usage metadata.
+#[derive(Debug, Clone)]
+pub struct OneShotChatReply {
+    pub content: String,
+    pub reasoning: Option<String>,
+    pub usage: Option<Value>,
+}
+
 /// Shared model client; native wire formats are translated at the HTTP boundary.
 #[derive(Clone)]
 pub struct OpenAiCompatClient {
@@ -132,7 +140,9 @@ impl OpenAiCompatClient {
         } else {
             self.request_for_model(endpoint.clone(), &model)
         };
-        let req = protocol::authenticate(self.api_type, builder, &self.api_key).json(&body);
+        let (authed, resolved_secret) =
+            protocol::apply_auth(&self.client, self.api_type, builder, &self.api_key).await?;
+        let req = authed.json(&body);
         let response = if streaming {
             tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), req.send())
                 .await
@@ -144,7 +154,8 @@ impl OpenAiCompatClient {
         } else {
             req.send().await?
         };
-        self.response_or_provider_error(response, operation).await
+        self.response_or_provider_error(response, operation, resolved_secret.as_deref())
+            .await
     }
 
     pub fn with_request_context_budget(
@@ -186,6 +197,7 @@ impl OpenAiCompatClient {
         &self,
         response: reqwest::Response,
         operation: &str,
+        extra_secret: Option<&str>,
     ) -> Result<reqwest::Response> {
         let status = response.status();
         if status.is_success() {
@@ -193,11 +205,7 @@ impl OpenAiCompatClient {
         }
 
         let body = response.text().await.unwrap_or_default();
-        let redacted = if self.api_key.is_empty() {
-            body
-        } else {
-            body.replace(&self.api_key, "[redacted]")
-        };
+        let redacted = protocol::vertex_auth::redact_secrets(&body, &self.api_key, extra_secret);
         let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
         let detail = compact.chars().take(1024).collect::<String>();
         let detail = if detail.is_empty() {
@@ -276,6 +284,75 @@ impl OpenAiCompatClient {
         let resp = self.send_chat(body, "Agent chat").await?;
         let data = protocol::response(self.api_type, resp.json().await?)?;
         Ok(data)
+    }
+
+    // ── Non-streaming multi-turn one-shot chat ────────────────
+
+    pub async fn chat_raw_messages_once(
+        &self,
+        model: &str,
+        full_messages: &[Value],
+        sampling: Option<&crate::domain::stage::SamplingParams>,
+        thinking_mode: Option<&str>,
+    ) -> Result<OneShotChatReply> {
+        let max_tokens = sampling
+            .and_then(|s| s.max_tokens)
+            .unwrap_or_else(|| self.max_tokens_for(model));
+        let temperature = sampling
+            .and_then(|s| s.temperature)
+            .map(|v| v as f64)
+            .unwrap_or_else(|| self.temperature_for(model));
+
+        let mut body = json!({
+            "model": model,
+            "messages": full_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": false,
+        });
+        if let Some(s) = sampling {
+            if let Some(top_p) = s.top_p {
+                body["top_p"] = json!(top_p);
+            }
+            if let Some(top_k) = s.top_k {
+                if top_k > 0 {
+                    body["top_k"] = json!(top_k);
+                }
+            }
+            if let Some(fp) = s.frequency_penalty {
+                body["frequency_penalty"] = json!(fp);
+            }
+            if let Some(pp) = s.presence_penalty {
+                body["presence_penalty"] = json!(pp);
+            }
+            if !s.stop.is_empty() {
+                body["stop"] = json!(s.stop);
+            }
+        }
+        let effective_thinking = sampling
+            .and_then(|s| s.thinking_mode.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .or(thinking_mode);
+        apply_thinking_mode(&mut body, effective_thinking);
+
+        let resp = self.send_chat(body, "One-shot theater chat").await?;
+        let data = protocol::response(self.api_type, resp.json().await?)?;
+        let content = extract_text(&data);
+        let reasoning = data["choices"][0]["message"]["reasoning_content"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let usage = if data["usage"].is_object() {
+            Some(data["usage"].clone())
+        } else {
+            None
+        };
+        Ok(OneShotChatReply {
+            content,
+            reasoning,
+            usage,
+        })
     }
 
     // ── Streaming chat ─────────────────────────────────────────
@@ -628,7 +705,10 @@ impl OpenAiCompatClient {
     pub async fn embeddings(&self, model: &str, input: &str) -> Result<Vec<f32>> {
         if matches!(
             self.api_type,
-            ProviderApiType::Gemini | ProviderApiType::Ollama | ProviderApiType::Anthropic
+            ProviderApiType::Gemini
+                | ProviderApiType::VertexAi
+                | ProviderApiType::Ollama
+                | ProviderApiType::Anthropic
         ) {
             return Ok(self.embeddings_batch(model, &[input]).await?.remove(0));
         }
@@ -636,16 +716,16 @@ impl OpenAiCompatClient {
             protocol::embeddings_request(self.api_type, &self.base_url, model, &[input])?;
         // Preserve the scalar request shape used by existing compatible services.
         body["input"] = json!(input);
-        let response = protocol::authenticate(
+        let (authed, resolved_secret) = protocol::apply_auth(
+            &self.client,
             self.api_type,
             self.request_for_model(endpoint, model),
             &self.api_key,
         )
-        .json(&body)
-        .send()
         .await?;
+        let response = authed.json(&body).send().await?;
         let response = self
-            .response_or_provider_error(response, "Embeddings")
+            .response_or_provider_error(response, "Embeddings", resolved_secret.as_deref())
             .await?;
         Ok(parse_embeddings_batch_response(&response.json().await?, 1)?.remove(0))
     }
@@ -657,16 +737,16 @@ impl OpenAiCompatClient {
         }
         let (endpoint, body) =
             protocol::embeddings_request(self.api_type, &self.base_url, model, inputs)?;
-        let response = protocol::authenticate(
+        let (authed, resolved_secret) = protocol::apply_auth(
+            &self.client,
             self.api_type,
             self.request_for_model(endpoint, model),
             &self.api_key,
         )
-        .json(&body)
-        .send()
         .await?;
+        let response = authed.json(&body).send().await?;
         let response = self
-            .response_or_provider_error(response, "Embeddings")
+            .response_or_provider_error(response, "Embeddings", resolved_secret.as_deref())
             .await?;
         let data = protocol::embeddings_response(self.api_type, response.json().await?)?;
         parse_embeddings_batch_response(&data, inputs.len())

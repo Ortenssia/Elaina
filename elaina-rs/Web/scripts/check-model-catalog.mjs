@@ -105,7 +105,8 @@ assert.notEqual(await modelCatalogSourceId(newConnection), await modelCatalogSou
 assert.equal(await modelCatalogSourceId(newConnection), await modelCatalogSourceId({ ...newConnection, api_type: "openai_chat" }));
 const { PROVIDER_API_TYPES, changeProviderApi } = pure("src/Service/settings/providerApiTypes.ts");
 const identities = await Promise.all(PROVIDER_API_TYPES.map(({ value }) => modelCatalogSourceId({ ...newConnection, api_type: value })));
-assert.equal(new Set(identities).size, 6);
+assert.equal(new Set(identities).size, PROVIDER_API_TYPES.length);
+assert.ok(PROVIDER_API_TYPES.some((entry) => entry.value === "vertex_ai"));
 const nativeConnection = { ...newConnection, api_type: "anthropic" };
 assert.equal(matchingCatalog(newEntry, nativeConnection, { key: connectionKey(nativeConnection), id: await modelCatalogSourceId(nativeConnection) }), undefined);
 const custom = changeProviderApi(newConnection, "gemini");

@@ -1601,6 +1601,9 @@ export const commandBus = {
       authorNoteDepth?: number;
       authorNoteRole?: "system" | "user" | "assistant";
       storySummary?: string;
+      compaction?: unknown;
+      streamOutput?: boolean;
+      drawing?: unknown;
       title?: string;
     },
   ) =>
@@ -1618,6 +1621,9 @@ export const commandBus = {
       ...(opts.authorNoteDepth !== undefined ? { author_note_depth: opts.authorNoteDepth } : {}),
       ...(opts.authorNoteRole !== undefined ? { author_note_role: opts.authorNoteRole } : {}),
       ...(opts.storySummary !== undefined ? { story_summary: opts.storySummary } : {}),
+      ...(opts.compaction !== undefined ? { compaction: opts.compaction } : {}),
+      ...(opts.streamOutput !== undefined ? { stream_output: opts.streamOutput } : {}),
+      ...(opts.drawing !== undefined ? { drawing: opts.drawing } : {}),
       ...(opts.title !== undefined ? { title: opts.title } : {}),
     }),
 
@@ -1643,6 +1649,58 @@ export const commandBus = {
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_summarize_session",
       session_id: sessionId,
+    }),
+
+  archiveTheaterBatch: <T = unknown>(
+    sessionId: string,
+    opts?: { batchSize?: number; keepRecent?: number },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_archive_batch",
+      session_id: sessionId,
+      ...(opts?.batchSize !== undefined ? { batch_size: opts.batchSize } : {}),
+      ...(opts?.keepRecent !== undefined ? { keep_recent: opts.keepRecent } : {}),
+    }),
+
+  consolidateTheaterChronicles: <T = unknown>(sessionId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_consolidate_chronicles",
+      session_id: sessionId,
+    }),
+
+  updateTheaterChronicle: <T = unknown>(
+    sessionId: string,
+    chronicleId: string,
+    opts: { title?: string; content?: string; hideCoveredTurns?: boolean; enabled?: boolean },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_chronicle",
+      session_id: sessionId,
+      chronicle_id: chronicleId,
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+      ...(opts.content !== undefined ? { content: opts.content } : {}),
+      ...(opts.hideCoveredTurns !== undefined ? { hide_covered_turns: opts.hideCoveredTurns } : {}),
+      ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
+    }),
+
+  deleteTheaterChronicle: <T = unknown>(sessionId: string, chronicleId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_delete_chronicle",
+      session_id: sessionId,
+      chronicle_id: chronicleId,
+    }),
+
+  promoteTheaterChronicleToWorldbook: <T = unknown>(
+    sessionId: string,
+    chronicleId: string,
+    opts?: { entryName?: string; keys?: string[] },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_promote_chronicle_to_worldbook",
+      session_id: sessionId,
+      chronicle_id: chronicleId,
+      ...(opts?.entryName !== undefined ? { entry_name: opts.entryName } : {}),
+      ...(opts?.keys !== undefined ? { keys: opts.keys } : {}),
     }),
 
   saveTheaterPreset: <T = unknown>(preset: unknown) =>
@@ -1812,11 +1870,37 @@ export const commandBus = {
       node_id: nodeId,
     }),
 
-  generateTheaterCg: <T = unknown>(sessionId: string, turnId: string) =>
+  draftTheaterCgPrompt: <T = unknown>(sessionId: string, turnId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_draft_cg_prompt",
+      session_id: sessionId,
+      turn_id: turnId,
+    }),
+
+  generateTheaterCg: <T = unknown>(
+    sessionId: string,
+    turnId: string,
+    opts?: {
+      prompt?: string;
+      force?: boolean;
+      size?: string;
+      quality?: string;
+      provider?: string | null;
+      model?: string | null;
+      useCardReference?: boolean;
+    },
+  ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_generate_cg",
       session_id: sessionId,
       turn_id: turnId,
+      ...(opts?.prompt !== undefined ? { prompt: opts.prompt } : {}),
+      ...(opts?.force !== undefined ? { force: opts.force } : {}),
+      ...(opts?.size !== undefined ? { size: opts.size } : {}),
+      ...(opts?.quality !== undefined ? { quality: opts.quality } : {}),
+      ...(opts?.provider ? { provider: opts.provider } : {}),
+      ...(opts?.model ? { model: opts.model } : {}),
+      ...(opts?.useCardReference !== undefined ? { use_card_reference: opts.useCardReference } : {}),
     }),
 
   prewarmTts: () => invoke<void>("prewarm_tts").catch(() => {}),

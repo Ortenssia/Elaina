@@ -174,7 +174,7 @@ impl Decoder {
                 "message_stop" => self.done = true,
                 _ => (),
             },
-            Api::Gemini => {
+            Api::Gemini | Api::VertexAi => {
                 if let Some(block_reason) = data["promptFeedback"]["blockReason"].as_str() {
                     return Err(invalid(&format!(
                         "Gemini blocked the streamed request (blockReason: {block_reason})"

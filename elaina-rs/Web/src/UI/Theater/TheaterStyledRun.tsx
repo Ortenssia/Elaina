@@ -18,6 +18,18 @@ export function renderTheaterStyledRun(
     return <br key={keyPrefix} />;
   }
 
+  // Fenced monospace block (ASCII plates, logs, letters, or raw-preserved status frames)
+  if (run.codeBlock) {
+    return (
+      <span
+        key={keyPrefix}
+        className="my-2.5 block overflow-x-auto rounded-[9px] border border-[#D4C09B]/85 bg-[#F5ECDB]/92 px-3 py-2.5 font-mono text-[12px] leading-[1.6] text-[#3B2E24] whitespace-pre shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] select-text"
+      >
+        {textSlice}
+      </span>
+    );
+  }
+
   const roleKey = run.semantic ?? "narration";
   const roleStyle = typography.roles[roleKey] ?? typography.roles.narration;
 
@@ -130,7 +142,7 @@ export function renderTheaterStyledRun(
         {children}
         <span
           role="tooltip"
-          className="pointer-events-none invisible absolute bottom-full left-1/2 z-50 mb-1.5 w-[260px] -translate-x-1/2 rounded-[8px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 text-left not-italic font-normal leading-relaxed text-[#2F2418] opacity-0 shadow-[0_10px_28px_rgba(68,50,30,0.22)] transition-opacity duration-150 group-hover/wb:visible group-hover/wb:opacity-100"
+          className="pointer-events-none hidden absolute bottom-full left-1/2 z-50 mb-1.5 w-[260px] -translate-x-1/2 rounded-[8px] border border-[#C8B289] bg-[#FBF6EA] p-2.5 text-left not-italic font-normal leading-relaxed text-[#2F2418] shadow-[0_10px_28px_rgba(68,50,30,0.22)] group-hover/wb:block"
           style={{ fontSize: "12px" }}
         >
           <span className="mb-1 flex items-center justify-between gap-2 border-b border-[#E3D3B3] pb-1">

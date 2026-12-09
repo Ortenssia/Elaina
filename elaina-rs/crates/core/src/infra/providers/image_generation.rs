@@ -1,5 +1,8 @@
-//! OpenAI-compatible Images API. Provider selection belongs to RuntimeConfig.
+//! Multi-provider Images API (OpenAI-compatible `/images/generations` & `/images/edits`,
+//! plus native Google Gemini & Vertex AI `:generateContent` / Imagen `:predict`).
+//! Provider selection belongs to RuntimeConfig (or explicit route override).
 use super::auxiliary_http::{bounded_body, client, http_url};
+use super::openai_compat_client::protocol;
 use crate::infra::loader::config::{ProviderApiType, ProviderConfig, RuntimeConfig};
 use crate::{AppError, Result};
 use base64::Engine;
@@ -147,13 +150,23 @@ pub fn validate_request(
         .ok_or_else(|| AppError::Config("绘图供应商不存在，请重新选择模型。".into()))?;
     if !matches!(
         provider.api_type,
-        ProviderApiType::OpenaiChat | ProviderApiType::OpenaiResponses
+        ProviderApiType::OpenaiChat
+            | ProviderApiType::OpenaiResponses
+            | ProviderApiType::Gemini
+            | ProviderApiType::VertexAi
     ) {
         return Err(AppError::Unsupported(
-            "图片生成目前需要 OpenAI 兼容接口。".into(),
+            "图片生成目前支持 OpenAI 兼容接口、Google Gemini 与 Vertex AI 原生接口。".into(),
         ));
     }
-    endpoint(&provider.base_url)?;
+    if matches!(
+        provider.api_type,
+        ProviderApiType::Gemini | ProviderApiType::VertexAi
+    ) {
+        google_image_endpoint(provider.api_type, &provider.base_url, &route.model)?;
+    } else {
+        endpoint(&provider.base_url)?;
+    }
     if !(1..=900).contains(&route_timeout(provider, &route.model)) {
         return Err(AppError::Config(
             "绘图模型有效超时须为1–900秒；请调整共享供应商或模型超时设置".into(),
@@ -175,6 +188,12 @@ pub async fn generate_for_route(
         .providers
         .get(&route.provider)
         .expect("validated provider");
+    if matches!(
+        provider.api_type,
+        ProviderApiType::Gemini | ProviderApiType::VertexAi
+    ) {
+        return generate_google_image(provider, &route.model, options, prompt, &[]).await;
+    }
     let url = endpoint(&provider.base_url)?;
     let timeout = route_timeout(provider, &route.model);
     let mut body = json!({"model":route.model,"prompt":prompt,"n":1});
@@ -210,14 +229,20 @@ pub async fn generate_with_references(
     references: &[ReferenceImageInput],
 ) -> Result<GeneratedImage> {
     validate_request(config, route, options, prompt)?;
-    if references.is_empty() || !model_supports_reference_edits(&route.model) {
-        return generate_for_route(config, route, options, prompt).await;
-    }
-
     let provider = config
         .providers
         .get(&route.provider)
         .expect("validated provider");
+    if matches!(
+        provider.api_type,
+        ProviderApiType::Gemini | ProviderApiType::VertexAi
+    ) {
+        return generate_google_image(provider, &route.model, options, prompt, references).await;
+    }
+    if references.is_empty() || !model_supports_reference_edits(&route.model) {
+        return generate_for_route(config, route, options, prompt).await;
+    }
+
     let url = edits_endpoint(&provider.base_url)?;
     let timeout = route_timeout(provider, &route.model);
     let (content_type, body) = build_rfc7578_edits_multipart(&route.model, options, prompt, references);
@@ -266,6 +291,187 @@ async fn parse_image_response(request_url: &Url, response: reqwest::Response) ->
             "图片接口需返回 data[].b64_json 或 data[].url".into(),
         ));
     };
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(AppError::Api("生成图片超过 16 MiB 限制".into()));
+    }
+    let extension = raster_extension(&bytes)?;
+    Ok(GeneratedImage { bytes, extension })
+}
+
+fn is_google_imagen_model(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("imagen")
+}
+
+pub fn google_image_endpoint(api: ProviderApiType, base_url: &str, model: &str) -> Result<Url> {
+    let parsed = http_url(base_url)?;
+    if parsed.query().is_some() {
+        return Err(AppError::Config("图片接口地址不能包含查询参数".into()));
+    }
+    let normalized_base = protocol::base(api, base_url);
+    let method = if is_google_imagen_model(model) {
+        "predict"
+    } else {
+        "generateContent"
+    };
+    let raw = protocol::gemini_endpoint(&normalized_base, model, method)?;
+    http_url(&raw)
+}
+
+fn map_size_to_gemini_aspect_ratio(size: Option<&str>) -> Option<&'static str> {
+    match size? {
+        "1024x1024" => Some("1:1"),
+        "1536x1024" => Some("3:2"),
+        "1024x1536" => Some("2:3"),
+        "1792x1024" => Some("16:9"),
+        "1024x1792" => Some("9:16"),
+        _ => None,
+    }
+}
+
+fn map_size_to_imagen_aspect_ratio(size: Option<&str>) -> Option<&'static str> {
+    match size? {
+        "1024x1024" => Some("1:1"),
+        "1536x1024" => Some("4:3"),
+        "1024x1536" => Some("3:4"),
+        "1792x1024" => Some("16:9"),
+        "1024x1792" => Some("9:16"),
+        _ => None,
+    }
+}
+
+async fn generate_google_image(
+    provider: &ProviderConfig,
+    model: &str,
+    options: &DrawingOptions,
+    prompt: &str,
+    references: &[ReferenceImageInput],
+) -> Result<GeneratedImage> {
+    let url = google_image_endpoint(provider.api_type, &provider.base_url, model)?;
+    let timeout = route_timeout(provider, model);
+    let http = client(timeout.into())?;
+    let is_imagen = is_google_imagen_model(model);
+
+    let body = if is_imagen {
+        let mut params = json!({ "sampleCount": 1 });
+        if let Some(ar) = map_size_to_imagen_aspect_ratio(options.size.as_deref()) {
+            params["aspectRatio"] = json!(ar);
+        }
+        json!({
+            "instances": [{ "prompt": prompt }],
+            "parameters": params,
+        })
+    } else {
+        let mut parts = Vec::with_capacity(references.len().min(4) + 1);
+        for reference in references.iter().take(4) {
+            parts.push(json!({
+                "inlineData": {
+                    "mimeType": reference.mime_type,
+                    "data": base64::engine::general_purpose::STANDARD.encode(&reference.bytes),
+                }
+            }));
+        }
+        parts.push(json!({ "text": prompt }));
+        let mut gen_cfg = json!({
+            "responseModalities": ["TEXT", "IMAGE"],
+        });
+        if let Some(ar) = map_size_to_gemini_aspect_ratio(options.size.as_deref()) {
+            gen_cfg["imageConfig"] = json!({ "aspectRatio": ar });
+        }
+        json!({
+            "contents": [{ "role": "user", "parts": parts }],
+            "generationConfig": gen_cfg,
+            "safetySettings": [
+                { "category": "HARM_CATEGORY_HARASSMENT", "threshold": "OFF" },
+                { "category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "OFF" },
+                { "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "OFF" },
+                { "category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "OFF" },
+                { "category": "HARM_CATEGORY_CIVIC_INTEGRITY", "threshold": "OFF" },
+            ],
+        })
+    };
+
+    let builder = http
+        .post(url.clone())
+        .timeout(Duration::from_secs(timeout.into()))
+        .json(&body);
+    let (request, _dynamic_secret) =
+        protocol::apply_auth(&http, provider.api_type, builder, &provider.api_key).await?;
+
+    // One request only: never auto-retry paid image generation.
+    let response = request
+        .send()
+        .await
+        .map_err(|_| AppError::Api("Google / Vertex 图片生成请求失败或超时，请检查接口后再试。".into()))?;
+    parse_google_image_response(is_imagen, response).await
+}
+
+async fn parse_google_image_response(
+    is_imagen: bool,
+    response: reqwest::Response,
+) -> Result<GeneratedImage> {
+    let raw = bounded_body(response, 24 * 1024 * 1024).await?;
+    let value: Value = serde_json::from_slice(&raw)?;
+
+    let encoded = if is_imagen {
+        value["predictions"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|item| item["bytesBase64Encoded"].as_str())
+            .or_else(|| {
+                value["generatedImages"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|item| item["image"]["imageBytes"].as_str())
+            })
+    } else {
+        value["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|cand| {
+                cand["content"]["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .find_map(|part| {
+                let inline = part.get("inlineData").or_else(|| part.get("inline_data"))?;
+                let mime = inline
+                    .get("mimeType")
+                    .or_else(|| inline.get("mime_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !mime.is_empty() && !mime.to_ascii_lowercase().starts_with("image/") {
+                    return None;
+                }
+                inline
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
+    };
+
+    let Some(encoded) = encoded else {
+        let reason = value["promptFeedback"]["blockReason"]
+            .as_str()
+            .or_else(|| {
+                value["candidates"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|c| c["finishReason"].as_str())
+            });
+        return Err(AppError::Api(match reason {
+            Some(r) => format!("Google / Vertex 图片接口未返回图片（原因：{r}）"),
+            None => "Google / Vertex 图片接口没有返回图片数据，请确认所选模型支持生图".into(),
+        }));
+    };
+
+    if encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+        return Err(AppError::Api("生成图片超过16 MiB限制".into()));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| AppError::Api("Google / Vertex 图片接口返回了无效的 Base64 图片".into()))?;
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(AppError::Api("生成图片超过 16 MiB 限制".into()));
     }

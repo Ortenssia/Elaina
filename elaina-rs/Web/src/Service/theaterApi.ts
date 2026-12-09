@@ -247,6 +247,40 @@ export interface TheaterStoryNode {
   createdAt: string;
 }
 
+export interface TheaterChronicleEntry {
+  id: string;
+  title: string;
+  tier: "small" | "grand" | string;
+  coveredNodeIds: string[];
+  startChapter: number;
+  endChapter: number;
+  content: string;
+  hideCoveredTurns: boolean;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface TheaterCompactionSettings {
+  pruneOldStatusBlocks: boolean;
+  keepRecentStatusTurns: number;
+  keepRecentRawChapters: number;
+  archiveBatchSize: number;
+  summaryProvider?: string | null;
+  summaryModel?: string | null;
+  autoArchiveEnabled: boolean;
+}
+
+export interface TheaterDrawingConfig {
+  provider?: string | null;
+  model?: string | null;
+  size?: string | null;
+  quality?: string | null;
+  stylePrefix: string;
+  distillPromptWithLlm: boolean;
+  useCardReference: boolean;
+  autoBackdrop: boolean;
+}
+
 export interface TheaterSession {
   id: string;
   title: string;
@@ -266,6 +300,10 @@ export interface TheaterSession {
   authorNoteDepth?: number;
   authorNoteRole?: TheaterPromptRole;
   storySummary?: string;
+  chronicles?: TheaterChronicleEntry[];
+  compaction?: TheaterCompactionSettings;
+  streamOutput?: boolean;
+  drawing?: TheaterDrawingConfig;
   providerOverride?: string | null;
   modelOverride?: string | null;
   worldbookIds?: string[];
@@ -344,9 +382,32 @@ export interface TheaterSendTurnResponse {
   memoryWriteTarget: "companion_shared" | "theater_isolated";
 }
 
+export interface TheaterDraftCgPromptResponse {
+  prompt: string;
+  usedLlm: boolean;
+  effectiveProvider?: string | null;
+  effectiveModel?: string | null;
+  effectiveApiType?: string | null;
+  hasCardReference: boolean;
+  isElainaCard: boolean;
+}
+
+export interface TheaterGenerateCgOptions {
+  prompt?: string;
+  force?: boolean;
+  size?: string;
+  quality?: string;
+  provider?: string | null;
+  model?: string | null;
+  useCardReference?: boolean;
+}
+
 export interface TheaterGenerateCgResponse {
   status: "cache_hit" | "generated" | "unconfigured";
   imagePath?: string | null;
+  prompt?: string | null;
+  provider?: string | null;
+  model?: string | null;
   detail?: string | null;
 }
 
@@ -464,6 +525,9 @@ export const theaterApi = {
       authorNoteDepth?: number;
       authorNoteRole?: TheaterPromptRole;
       storySummary?: string;
+      compaction?: TheaterCompactionSettings;
+      streamOutput?: boolean;
+      drawing?: TheaterDrawingConfig;
       title?: string;
     },
   ) => commandBus.updateTheaterSettings<TheaterSession>(sessionId, opts),
@@ -473,6 +537,34 @@ export const theaterApi = {
   setDefaultPersona: (personaId: string) => commandBus.setDefaultTheaterPersona(personaId),
   summarizeSession: (sessionId: string) =>
     commandBus.summarizeTheaterSession<{ session: TheaterSession; summary: string }>(sessionId),
+  archiveBatch: (sessionId: string, opts?: { batchSize?: number; keepRecent?: number }) =>
+    commandBus.archiveTheaterBatch<{ session: TheaterSession; entry: TheaterChronicleEntry }>(
+      sessionId,
+      opts,
+    ),
+  consolidateChronicles: (sessionId: string) =>
+    commandBus.consolidateTheaterChronicles<{
+      session: TheaterSession;
+      entry: TheaterChronicleEntry;
+      replacedCount: number;
+    }>(sessionId),
+  updateChronicle: (
+    sessionId: string,
+    chronicleId: string,
+    opts: { title?: string; content?: string; hideCoveredTurns?: boolean; enabled?: boolean },
+  ) => commandBus.updateTheaterChronicle<TheaterSession>(sessionId, chronicleId, opts),
+  deleteChronicle: (sessionId: string, chronicleId: string) =>
+    commandBus.deleteTheaterChronicle<TheaterSession>(sessionId, chronicleId),
+  promoteChronicleToWorldbook: (
+    sessionId: string,
+    chronicleId: string,
+    opts?: { entryName?: string; keys?: string[] },
+  ) =>
+    commandBus.promoteTheaterChronicleToWorldbook<{
+      session: TheaterSession;
+      worldbook: TheaterWorldbook;
+      entry: TheaterLorebookEntry;
+    }>(sessionId, chronicleId, opts),
   savePreset: (preset: TheaterPreset) => commandBus.saveTheaterPreset<TheaterPreset>(preset),
   deletePreset: (presetId: string) => commandBus.deleteTheaterPreset(presetId),
   setActivePreset: (presetId: string) => commandBus.setActiveTheaterPreset(presetId),
@@ -519,8 +611,10 @@ export const theaterApi = {
     commandBus.regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
   continueNode: (sessionId: string, nodeId: string) =>
     commandBus.continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
-  generateCg: (sessionId: string, turnId: string) =>
-    commandBus.generateTheaterCg<TheaterGenerateCgResponse>(sessionId, turnId),
+  draftCgPrompt: (sessionId: string, turnId: string) =>
+    commandBus.draftTheaterCgPrompt<TheaterDraftCgPromptResponse>(sessionId, turnId),
+  generateCg: (sessionId: string, turnId: string, opts?: TheaterGenerateCgOptions) =>
+    commandBus.generateTheaterCg<TheaterGenerateCgResponse>(sessionId, turnId, opts),
 };
 
 export async function fileToBase64(file: File): Promise<string> {

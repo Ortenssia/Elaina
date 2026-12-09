@@ -16,6 +16,10 @@ import {
   resolveCardExpressionSprite,
   theaterApi,
   type TheaterCharacterCard,
+  type TheaterChronicleEntry,
+  type TheaterCompactionSettings,
+  type TheaterDrawingConfig,
+  type TheaterGenerateCgOptions,
   type TheaterSession,
   type TheaterSessionSummary,
   type TheaterStageBeat,
@@ -29,13 +33,16 @@ import {
 import BackdropStage from "./BackdropStage";
 import { TheaterBranchTree } from "./TheaterBranchTree";
 import { TheaterCodexView, type CodexSection } from "./TheaterCodexView";
-import { GrimoireButton } from "../Grimoire/GrimoireControls";
+import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import { theaterFoley } from "./theaterFoley";
 import {
   extractTheaterStatusBlocks,
+  isRichLongStatusBlocks,
   parseTheaterInlineRuns,
   type TheaterStatusBlock,
+  type TheaterStatusDisplayPlacement,
+  type TheaterStatusExtractMode,
   type TheaterStatusField,
   type TheaterWorldbookGlossTerm,
 } from "./theaterRichText";
@@ -268,11 +275,20 @@ const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
     onDoneRef.current(true);
   }, [revealNonce]);
 
-  if ((!isStreaming && instantReveal) || (typedLen >= totalChars && totalChars > 0)) {
+  // Synchronous completion check avoids a 1-frame DOM teardown/re-render flash when streaming ends.
+  const isCompletedStream = !isStreaming && streamedBeatKeyRef.current === beatKey;
+
+  // Keep identical run keys (`${beatKey}-r-${idx}`) across streaming & finalized branches so
+  // React updates text in place without destroying DOM nodes or resetting Chromium's scroll anchor.
+  if (isCompletedStream || (!isStreaming && instantReveal) || (typedLen >= totalChars && totalChars > 0)) {
     return (
       <>
         {runs.map((run, idx) =>
-          renderTheaterStyledRun(run, run.text, `${beatKey}-d-${idx}`, typography),
+          run.isLineBreak ? (
+            <br key={`${beatKey}-r-${idx}`} />
+          ) : (
+            renderTheaterStyledRun(run, run.text, `${beatKey}-r-${idx}`, typography)
+          ),
         )}
       </>
     );
@@ -325,93 +341,130 @@ const STATUS_METER_TONE: Record<NonNullable<TheaterStatusField["tone"]>, string>
 
 const TheaterStatusCard = React.memo(function TheaterStatusCard({
   block,
+  onOpenDrawer,
 }: {
   block: TheaterStatusBlock;
+  onOpenDrawer?: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const preview = block.fields.slice(0, 3);
+  const compactFields = block.fields.filter((f) => f.kind !== "text");
+  const textFields = block.fields.filter((f) => f.kind === "text");
 
   return (
     <div
       onClick={(e) => e.stopPropagation()}
       className="theater-status-card mt-3 rounded-xl px-3.5 py-2.5 text-[#2F231D] select-text"
     >
-      <button
-        type="button"
-        onClick={() => {
-          theaterFoley.playClick("soft");
-          setExpanded((v) => !v);
-        }}
-        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-      >
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            theaterFoley.playClick("soft");
+            setExpanded((v) => !v);
+          }}
+          className="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer"
+        >
           <svg viewBox="0 0 12 12" className="h-2.5 w-2.5 text-[#B08A4E] shrink-0" fill="currentColor" aria-hidden="true">
             <path d="M6 0.6 L11.4 6 L6 11.4 L0.6 6 Z" />
           </svg>
           <span
             style={{ fontFamily: "var(--font-display)" }}
-            className="text-[12.5px] font-semibold tracking-[0.08em] text-[#5C4426] shrink-0"
+            className="text-[12.5px] font-semibold tracking-[0.06em] text-[#5C4426] shrink-0"
           >
             {block.title}
+          </span>
+          <span className="text-[10.5px] text-[#9A8362] shrink-0">
+            {block.fields.length} 项
           </span>
           {!expanded && preview.length > 0 && (
             <span className="text-[11px] text-[#7D6D5E] truncate">
               {preview.map((f) => `${f.key} ${f.value}`).join(" · ")}
             </span>
           )}
+        </button>
+        <div className="flex shrink-0 items-center gap-2 text-[11px]">
+          {onOpenDrawer && (
+            <button
+              type="button"
+              onClick={onOpenDrawer}
+              className="text-[#38487E] hover:underline cursor-pointer"
+              title="在右侧固定抽屉中对照阅读完整状态档案"
+            >
+              侧栏对照 ↗
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setExpanded((v) => !v);
+            }}
+            className="text-[#8E6F42] hover:text-[#5C4426] cursor-pointer"
+          >
+            {expanded ? "收起 ▴" : "展开 ▾"}
+          </button>
         </div>
-        <span className="text-[11px] text-[#8E6F42] shrink-0">
-          {expanded ? "收起 ▴" : "展开 ▾"}
-        </span>
-      </button>
+      </div>
 
       {expanded && (
-        <div className="mt-2.5 pt-2.5 border-t border-[#C5A265]/28 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2.5">
-          {block.fields.map((field, idx) => {
-            const tone = field.tone ?? "gold";
-            if (field.kind === "meter") {
-              return (
-                <div key={`${field.key}-${idx}`} className="flex flex-col gap-1 min-w-0">
-                  <div className="flex items-baseline justify-between gap-1.5">
+        <div className="mt-2.5 pt-2.5 border-t border-[#C5A265]/28 space-y-2.5">
+          {compactFields.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
+              {compactFields.map((field, idx) => {
+                const tone = field.tone ?? "gold";
+                if (field.kind === "meter") {
+                  return (
+                    <div key={`${field.key}-${idx}`} className="flex flex-col gap-1 min-w-0">
+                      <div className="flex items-baseline justify-between gap-1.5">
+                        <span className="text-[11px] text-[#7A6857] truncate">{field.key}</span>
+                        <span className="font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
+                          {field.value}
+                        </span>
+                      </div>
+                      <div className="theater-status-meter-track">
+                        <div
+                          className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
+                          style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={`${field.key}-${idx}`}
+                    className="flex items-center justify-between gap-1.5 min-w-0"
+                  >
                     <span className="text-[11px] text-[#7A6857] truncate">{field.key}</span>
-                    <span className="font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
+                    >
                       {field.value}
                     </span>
                   </div>
-                  <div className="theater-status-meter-track">
-                    <div
-                      className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
-                      style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            }
-            if (field.kind === "badge") {
-              return (
+                );
+              })}
+            </div>
+          )}
+
+          {textFields.length > 0 && (
+            <div className="space-y-1.5">
+              {textFields.map((field, idx) => (
                 <div
-                  key={`${field.key}-${idx}`}
-                  className="flex items-center justify-between gap-1.5 min-w-0"
+                  key={`txt-${field.key}-${idx}`}
+                  className={`text-[12px] leading-[1.68] ${
+                    idx > 0 || compactFields.length > 0
+                      ? "border-t border-[#E6D7BA]/70 pt-1.5"
+                      : ""
+                  }`}
                 >
-                  <span className="text-[11px] text-[#7A6857] truncate">{field.key}</span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
-                  >
-                    {field.value}
-                  </span>
+                  <span className="font-medium text-[#6B4E2D] mr-1.5">{field.key}：</span>
+                  <span className="text-[#352820] whitespace-pre-wrap">{field.value}</span>
                 </div>
-              );
-            }
-            return (
-              <div
-                key={`${field.key}-${idx}`}
-                className="col-span-2 sm:col-span-3 flex items-baseline gap-2 text-[11.5px] leading-relaxed"
-              >
-                <span className="text-[#7A6857] shrink-0">{field.key}：</span>
-                <span className="text-[#3A2B22]">{field.value}</span>
-              </div>
-            );
-          })}
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -427,12 +480,14 @@ const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   sending,
   placeholder,
   footerLeft,
+  restoreDraft,
   onSubmitText,
 }: {
   disabled: boolean;
   sending: boolean;
   placeholder?: string;
   footerLeft?: React.ReactNode;
+  restoreDraft?: { id: number; text: string } | null;
   onSubmitText: (content: string) => void;
 }) {
   const [inputText, setInputText] = useState("");
@@ -448,6 +503,21 @@ const TheaterQuillComposer = React.memo(function TheaterQuillComposer({
   const caretMarkerRef = useRef<HTMLSpanElement | null>(null);
   const quillTimerRef = useRef<number | null>(null);
   const flickStartYRef = useRef<number | null>(null);
+  const lastRestoredDraftIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!restoreDraft || restoreDraft.id === lastRestoredDraftIdRef.current) return;
+    lastRestoredDraftIdRef.current = restoreDraft.id;
+    setInputText((prev) => (prev.trim().length === 0 ? restoreDraft.text : prev));
+    setCaretIndex(restoreDraft.text.length);
+    window.setTimeout(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      const end = ta.value.length;
+      ta.setSelectionRange(end, end);
+    }, 0);
+  }, [restoreDraft]);
 
   const syncQuillToCaret = useCallback(
     (animateScribble: boolean) => {
@@ -889,6 +959,12 @@ export default function TheaterWindow() {
   const [sessions, setSessions] = useState<TheaterSessionSummary[]>([]);
   const [activeSession, setActiveSession] = useState<TheaterSession | null>(null);
   const [streamingTurn, setStreamingTurn] = useState<TheaterTurn | null>(null);
+  const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(null);
+  const [pendingNewPage, setPendingNewPage] = useState(false);
+  const [restoreComposerDraft, setRestoreComposerDraft] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
   const [liveAtmosphere, setLiveAtmosphere] = useState<{
     lighting?: string | null;
     bgmMood?: string | null;
@@ -898,11 +974,26 @@ export default function TheaterWindow() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [notesTab, setNotesTab] = useState<"persona" | "chronicles">("chronicles");
   const [noteAuthorDraft, setNoteAuthorDraft] = useState("");
   const [noteDepthDraft, setNoteDepthDraft] = useState(4);
   const [noteRoleDraft, setNoteRoleDraft] = useState<"system" | "user" | "assistant">("system");
   const [noteSummaryDraft, setNoteSummaryDraft] = useState("");
   const [notePersonaDraft, setNotePersonaDraft] = useState<string>("");
+  const [compactionDraft, setCompactionDraft] = useState<TheaterCompactionSettings>({
+    pruneOldStatusBlocks: true,
+    keepRecentStatusTurns: 2,
+    keepRecentRawChapters: 6,
+    archiveBatchSize: 10,
+    summaryProvider: null,
+    summaryModel: null,
+    autoArchiveEnabled: false,
+  });
+  const [archivingBatch, setArchivingBatch] = useState(false);
+  const [consolidatingChronicles, setConsolidatingChronicles] = useState(false);
+  const [editingChronicleId, setEditingChronicleId] = useState<string | null>(null);
+  const [editingChronicleTitle, setEditingChronicleTitle] = useState("");
+  const [editingChronicleContent, setEditingChronicleContent] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
   const [summarizingSession, setSummarizingSession] = useState(false);
   const [codexOpen, setCodexOpen] = useState(false);
@@ -925,6 +1016,7 @@ export default function TheaterWindow() {
   const [metricsPopoverOpen, setMetricsPopoverOpen] = useState(false);
   const [sparksPopoverOpen, setSparksPopoverOpen] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
+  const [statusDrawerOpen, setStatusDrawerOpen] = useState(false);
   const [cgOverlayPath, setCgOverlayPath] = useState<string | null>(null);
 
   // Direct turn-by-turn book page navigation (null = pinned to latest page)
@@ -939,6 +1031,22 @@ export default function TheaterWindow() {
 
   const [sending, setSending] = useState(false);
   const [cgGenerating, setCgGenerating] = useState(false);
+  const [cgStudioOpen, setCgStudioOpen] = useState(false);
+  const [cgDraftingPrompt, setCgDraftingPrompt] = useState(false);
+  const [cgPromptDraft, setCgPromptDraft] = useState("");
+  const [cgPromptTurnId, setCgPromptTurnId] = useState<string | null>(null);
+  const [cgPromptUsedLlm, setCgPromptUsedLlm] = useState(false);
+  const [savingDrawingCfg, setSavingDrawingCfg] = useState(false);
+  const [drawingDraft, setDrawingDraft] = useState<TheaterDrawingConfig>({
+    provider: null,
+    model: null,
+    size: "1536x1024",
+    quality: "auto",
+    stylePrefix: "",
+    distillPromptWithLlm: true,
+    useCardReference: true,
+    autoBackdrop: false,
+  });
   const [notice, setNotice] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -973,10 +1081,17 @@ export default function TheaterWindow() {
   const lipSyncRafRef = useRef<number | null>(null);
   const manuscriptScrollRef = useRef<HTMLDivElement | null>(null);
   const isUserNearBottomRef = useRef(true);
+  const lastKnownScrollTopRef = useRef(0);
+  const wasLiveStreamingRef = useRef(false);
+  const streamedTurnIdRef = useRef<string | null>(null);
+  const sendingRef = useRef(false);
+  const lastScrolledPageKeyRef = useRef<string>("");
+  const lastScrolledBeatRef = useRef<number>(0);
   const pageFlipTimerRef = useRef<number | null>(null);
   const wheelAccumRef = useRef(0);
   const wheelResetTimerRef = useRef<number | null>(null);
   const lastWheelFlipAtRef = useRef(0);
+  const lastInnerScrollAtRef = useRef(0);
 
   useEffect(() => {
     theaterFoley.setEnabled(foleyOn);
@@ -1159,7 +1274,7 @@ export default function TheaterWindow() {
       const p = parsed.payload as any;
       if (!p || p.sessionId !== activeSessionIdRef.current) return;
 
-      if (p.event === "turn_started") {
+      if (p.event === "turn_started" && sendingRef.current) {
         setViewingPageIndex(null);
         setBeatIndex(0);
         setSparksPopoverOpen(false);
@@ -1180,6 +1295,7 @@ export default function TheaterWindow() {
         }));
       } else if (
         p.event === "prose_delta" &&
+        sendingRef.current &&
         (typeof p.displayText === "string" || typeof p.thinkingText === "string")
       ) {
         const incomingProse = typeof p.displayText === "string" ? p.displayText : "";
@@ -1208,7 +1324,7 @@ export default function TheaterWindow() {
           thinkingText: incomingThink ?? prev?.thinkingText ?? null,
           createdAt: prev?.createdAt ?? new Date().toISOString(),
         }));
-      } else if (p.event === "stage_beat" && p.beat) {
+      } else if (p.event === "stage_beat" && sendingRef.current && p.beat) {
         const incomingBeat = p.beat as TheaterStageBeat;
         setStreamingTurn((prev) => {
           const base: TheaterTurn = prev ?? {
@@ -1256,7 +1372,21 @@ export default function TheaterWindow() {
               }
             : prev,
         );
-      } else if (p.event === "turn_finished") {
+      } else if (p.event === "chronicle_archived" && typeof p.sessionId === "string") {
+        if (activeSession?.id === p.sessionId) {
+          void theaterApi
+            .getSession(p.sessionId)
+            .then((fresh) => {
+              setActiveSession(fresh);
+              const title =
+                typeof (p.entry as { title?: string } | undefined)?.title === "string"
+                  ? (p.entry as { title: string }).title
+                  : "新卷宗小结";
+              showNotice(`后台已自动归档「${title}」并隐藏旧幕原文`);
+            })
+            .catch(() => {});
+        }
+      } else if (p.event === "turn_finished" && sendingRef.current) {
         setStreamingTurn((prev) =>
           prev
             ? {
@@ -1366,15 +1496,11 @@ export default function TheaterWindow() {
   }, [isViewingHistory, streamingTurn, stagePages, activePageIndex]);
 
   const displayedUserPrompt = useMemo(() => {
-    if (!isViewingHistory && streamingTurn && activeSession) {
-      for (let i = activeSession.turns.length - 1; i >= 0; i--) {
-        if (activeSession.turns[i].role === "user" && activeSession.turns[i].userInput) {
-          return activeSession.turns[i].userInput ?? null;
-        }
-      }
+    if (!isViewingHistory && (sending || Boolean(streamingTurn)) && pendingUserPrompt !== null) {
+      return pendingUserPrompt;
     }
     return stagePages[activePageIndex]?.userPrompt ?? null;
-  }, [isViewingHistory, streamingTurn, activeSession, stagePages, activePageIndex]);
+  }, [isViewingHistory, sending, streamingTurn, pendingUserPrompt, stagePages, activePageIndex]);
 
   const latestStageTurn = useMemo(() => {
     if (streamingTurn && streamingTurn.beats.length > 0) return streamingTurn;
@@ -1428,13 +1554,17 @@ export default function TheaterWindow() {
     ? currentBeats
     : currentBeats.slice(0, clampedBeatIndex + 1);
 
+  const statusExtractMode: TheaterStatusExtractMode = typography.statusExtractMode ?? "auto";
+  const statusDisplayPlacement: TheaterStatusDisplayPlacement =
+    typography.statusDisplayPlacement ?? (typography.showLeftStatusPanel ? "smart" : "hidden");
+
   const parsedRevealedBeats = useMemo(
     () =>
       revealedBeats.map((beat) => ({
         beat,
-        extracted: extractTheaterStatusBlocks(beat.displayText),
+        extracted: extractTheaterStatusBlocks(beat.displayText, statusExtractMode),
       })),
-    [revealedBeats],
+    [revealedBeats, statusExtractMode],
   );
 
   const extractedStatusBlocks = useMemo(() => {
@@ -1459,19 +1589,40 @@ export default function TheaterWindow() {
   }, [isViewingHistory, streamingTurn?.thinkingText, displayedStageTurn?.thinkingText, parsedRevealedBeats]);
 
   // Fallback to the most recent status block along the active timeline so the left frontispiece
-  // stays alive even on turns where the model didn't repeat [STATUS].
+  // stays alive even on turns where the model didn't repeat a status block.
   const frontispieceStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
     if (extractedStatusBlocks.length > 0) return extractedStatusBlocks;
     for (let i = activePageIndex; i >= 0; i--) {
       const turn = stagePages[i]?.stageTurn;
       if (!turn) continue;
       for (let b = turn.beats.length - 1; b >= 0; b--) {
-        const res = extractTheaterStatusBlocks(turn.beats[b].displayText);
+        const res = extractTheaterStatusBlocks(turn.beats[b].displayText, statusExtractMode);
         if (res.statusBlocks.length > 0) return res.statusBlocks;
       }
     }
     return [];
-  }, [extractedStatusBlocks, stagePages, activePageIndex]);
+  }, [extractedStatusBlocks, stagePages, activePageIndex, statusExtractMode]);
+
+  const isRichStatusDossier = useMemo(
+    () => isRichLongStatusBlocks(frontispieceStatusBlocks),
+    [frontispieceStatusBlocks],
+  );
+  const totalFrontispieceStatusFields = useMemo(
+    () => frontispieceStatusBlocks.reduce((acc, b) => acc + b.fields.length, 0),
+    [frontispieceStatusBlocks],
+  );
+  const showFullStatusInLeft =
+    frontispieceStatusBlocks.length > 0 &&
+    (statusDisplayPlacement === "left" ||
+      (statusDisplayPlacement === "smart" && !isRichStatusDossier));
+  const showCompactStatusLauncherInLeft =
+    frontispieceStatusBlocks.length > 0 &&
+    (statusDisplayPlacement === "footer" ||
+      (statusDisplayPlacement === "smart" && isRichStatusDossier));
+  const showStatusInPageFooter =
+    extractedStatusBlocks.length > 0 &&
+    (statusDisplayPlacement === "footer" ||
+      (statusDisplayPlacement === "smart" && isRichStatusDossier));
 
   const effectiveProvider =
     activeSession?.providerOverride || runtimeConfig?.reason_primary?.provider || "";
@@ -1633,6 +1784,8 @@ export default function TheaterWindow() {
     [activeSession, refreshTheaterCatalog, showNotice],
   );
 
+  sendingRef.current = sending;
+
   const isLiveStreamingTurn =
     !isViewingHistory &&
     Boolean(streamingTurn && streamingTurn.beats.length > 0 && displayedStageTurn?.id === streamingTurn.id);
@@ -1643,25 +1796,72 @@ export default function TheaterWindow() {
   useEffect(() => {
     if (isViewingHistory || !currentBeat || currentBeatProse.length === 0) {
       setBeatRevealDone(true);
-    } else if (!isLiveStreamingTurn) {
+    } else if (
+      !isLiveStreamingTurn &&
+      !(displayedStageTurn?.id && streamedTurnIdRef.current === displayedStageTurn.id)
+    ) {
       setBeatRevealDone(false);
     }
   }, [isViewingHistory, currentBeat?.sequence, displayedStageTurn?.id, isLiveStreamingTurn]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = manuscriptScrollRef.current;
     if (!el) return;
-    if (isViewingHistory || (clampedBeatIndex === 0 && !isLiveStreamingTurn)) {
-      el.scrollTop = 0;
-      isUserNearBottomRef.current = true;
-    } else if (isLiveStreamingTurn) {
+    const pageKey = `${activeSession?.id ?? ""}:${isViewingHistory ? "H" : "L"}:${activePageIndex}:${displayedStageTurn?.id ?? ""}`;
+
+    if (isLiveStreamingTurn) {
+      wasLiveStreamingRef.current = true;
+      streamedTurnIdRef.current = displayedStageTurn?.id ?? null;
+      lastScrolledPageKeyRef.current = pageKey;
+      lastScrolledBeatRef.current = clampedBeatIndex;
       if (isUserNearBottomRef.current) {
         el.scrollTop = el.scrollHeight;
+        lastKnownScrollTopRef.current = el.scrollTop;
       }
-    } else {
+      return;
+    }
+
+    // Synchronously preserve reader's exact scroll position when live streaming hands off
+    // to the persisted turn (before browser paint so there is zero flash or jump to top).
+    if (wasLiveStreamingRef.current && !isViewingHistory) {
+      wasLiveStreamingRef.current = false;
+      lastScrolledPageKeyRef.current = pageKey;
+      lastScrolledBeatRef.current = clampedBeatIndex;
+      if (isUserNearBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        lastKnownScrollTopRef.current = el.scrollTop;
+        requestAnimationFrame(() => {
+          const node = manuscriptScrollRef.current;
+          if (node && isUserNearBottomRef.current) {
+            node.scrollTop = node.scrollHeight;
+            lastKnownScrollTopRef.current = node.scrollTop;
+          }
+        });
+      } else {
+        el.scrollTop = lastKnownScrollTopRef.current;
+      }
+      return;
+    }
+    wasLiveStreamingRef.current = false;
+
+    const pageChanged = lastScrolledPageKeyRef.current !== pageKey;
+    const beatChanged = lastScrolledBeatRef.current !== clampedBeatIndex;
+    lastScrolledPageKeyRef.current = pageKey;
+    lastScrolledBeatRef.current = clampedBeatIndex;
+
+    const justFinishedThisStream =
+      !isViewingHistory &&
+      Boolean(displayedStageTurn?.id && displayedStageTurn.id === streamedTurnIdRef.current);
+
+    if (pageChanged && !justFinishedThisStream && (isViewingHistory || clampedBeatIndex === 0)) {
+      el.scrollTop = 0;
+      lastKnownScrollTopRef.current = 0;
+      isUserNearBottomRef.current = true;
+    } else if (!isViewingHistory && beatChanged && clampedBeatIndex > 0) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     }
   }, [
+    activeSession?.id,
     isViewingHistory,
     activePageIndex,
     clampedBeatIndex,
@@ -1701,9 +1901,29 @@ export default function TheaterWindow() {
 
   const handleManuscriptWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
-      if (totalPages <= 1) return;
+      if (totalPages <= 1 || sending) return;
       const el = manuscriptScrollRef.current;
       if (!el) return;
+
+      const now = performance.now();
+
+      // Deliberate Alt + Wheel shortcut always flips pages cleanly without fighting reading scroll.
+      if (e.altKey) {
+        if (Math.abs(e.deltaY) < 30 || now - lastWheelFlipAtRef.current < 420) return;
+        if (e.deltaY < 0 && activePageIndex > 0) {
+          e.preventDefault();
+          lastWheelFlipAtRef.current = now;
+          flipToPreviousPage();
+        } else if (e.deltaY > 0 && activePageIndex < totalPages - 1) {
+          e.preventDefault();
+          lastWheelFlipAtRef.current = now;
+          flipToNextPage();
+        }
+        return;
+      }
+
+      // By default, bare wheel scrolling never flips pages so long-text reading never misfires.
+      if (!typography.wheelPageFlip) return;
 
       const atTop = el.scrollTop <= 2;
       const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
@@ -1712,11 +1932,15 @@ export default function TheaterWindow() {
 
       if (!wantsPrev && !wantsNext) {
         wheelAccumRef.current = 0;
+        lastInnerScrollAtRef.current = now;
         return;
       }
 
-      const now = performance.now();
-      if (now - lastWheelFlipAtRef.current < 420) return;
+      // Edge-dwell lock: ignore residual momentum immediately after reaching the top/bottom edge.
+      if (now - lastInnerScrollAtRef.current < 500 || now - lastWheelFlipAtRef.current < 850) {
+        wheelAccumRef.current = 0;
+        return;
+      }
 
       // Reset accumulator if wheel direction flips
       if (
@@ -1733,19 +1957,19 @@ export default function TheaterWindow() {
       wheelResetTimerRef.current = window.setTimeout(() => {
         wheelAccumRef.current = 0;
         wheelResetTimerRef.current = null;
-      }, 260);
+      }, 320);
 
-      if (wheelAccumRef.current <= -85 && wantsPrev) {
+      if (wheelAccumRef.current <= -360 && wantsPrev) {
         wheelAccumRef.current = 0;
         lastWheelFlipAtRef.current = now;
         flipToPreviousPage();
-      } else if (wheelAccumRef.current >= 85 && wantsNext) {
+      } else if (wheelAccumRef.current >= 360 && wantsNext) {
         wheelAccumRef.current = 0;
         lastWheelFlipAtRef.current = now;
         flipToNextPage();
       }
     },
-    [totalPages, activePageIndex, flipToPreviousPage, flipToNextPage],
+    [totalPages, sending, activePageIndex, typography.wheelPageFlip, flipToPreviousPage, flipToNextPage],
   );
 
   const synthesizeBeat = useCallback(
@@ -2159,25 +2383,40 @@ export default function TheaterWindow() {
     // If browsing an older page, sending naturally spawns a new branch child right under that page!
     const branchParentId = isViewingHistory ? currentStoryNode?.id : undefined;
     setViewingPageIndex(null);
+    setPendingUserPrompt(content);
+    setPendingNewPage(true);
+    sendingRef.current = true;
     setSending(true);
     try {
       const res = await theaterApi.sendTurn(activeSession.id, content, branchParentId);
+      // Commit streaming->persisted handoff + sending=false in ONE synchronous React batch
+      // before refreshing the sidebar catalog so `isWaitingFirstStreamBeat` never flashes true
+      // and never unmounts/resets the manuscript scroll position.
+      sendingRef.current = false;
       setStreamingTurn(null);
       setActiveSession(res.session);
       setViewingPageIndex(null);
       setBeatIndex(0);
-      const refreshed = await theaterApi.getState();
-      setSessions(refreshed.sessions);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      void theaterApi
+        .getState()
+        .then((refreshed) => setSessions(refreshed.sessions))
+        .catch(() => {});
       if (res.streamWarning) {
         showNotice(`流式输出中断（已保留已生成正文，可点「续写」补完）：${res.streamWarning}`);
       } else if (res.loreMatched > 0) {
         showNotice(`世界书命中 ${res.loreMatched} 条设定`);
       }
     } catch (err) {
+      sendingRef.current = false;
       setStreamingTurn(null);
-      showNotice(`推进篇章失败：${String(err)}`);
-    } finally {
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
       setSending(false);
+      setRestoreComposerDraft({ id: Date.now(), text: content });
+      showNotice(`推进篇章失败（已保留原文至输入框）：${String(err)}`);
     }
   }, [activeSession, sending, isViewingHistory, currentStoryNode?.id, showNotice]);
 
@@ -2219,26 +2458,37 @@ export default function TheaterWindow() {
   const handleRegenerateCurrentPage = useCallback(async () => {
     if (!activeSession || !currentStoryNode || sending) return;
     theaterFoley.playPageTurn("forward");
+    setPendingUserPrompt(currentStoryNode.userInput ?? null);
+    setPendingNewPage(false);
+    sendingRef.current = true;
     setSending(true);
     setEditingNodeId(null);
     try {
       const res = await theaterApi.regenerateNode(activeSession.id, currentStoryNode.id);
+      sendingRef.current = false;
       setStreamingTurn(null);
       setActiveSession(res.session);
       setViewingPageIndex(null);
       setBeatIndex(0);
-      const refreshed = await theaterApi.getState();
-      setSessions(refreshed.sessions);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      void theaterApi
+        .getState()
+        .then((refreshed) => setSessions(refreshed.sessions))
+        .catch(() => {});
       if (res.streamWarning) {
         showNotice(`重演流式中断（已保留已生成内容）：${res.streamWarning}`);
       } else {
         showNotice("已生成新版草稿（原稿保留在分支树中）");
       }
     } catch (err) {
+      sendingRef.current = false;
       setStreamingTurn(null);
-      showNotice(`重演失败：${String(err)}`);
-    } finally {
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
       setSending(false);
+      showNotice(`重演失败：${String(err)}`);
     }
   }, [activeSession, currentStoryNode, sending, showNotice]);
 
@@ -2251,6 +2501,16 @@ export default function TheaterWindow() {
     setNoteRoleDraft(activeSession.authorNoteRole ?? "system");
     setNoteSummaryDraft(activeSession.storySummary ?? "");
     setNotePersonaDraft(activeSession.personaId ?? "");
+    setCompactionDraft({
+      pruneOldStatusBlocks: activeSession.compaction?.pruneOldStatusBlocks ?? true,
+      keepRecentStatusTurns: activeSession.compaction?.keepRecentStatusTurns ?? 2,
+      keepRecentRawChapters: activeSession.compaction?.keepRecentRawChapters ?? 6,
+      archiveBatchSize: activeSession.compaction?.archiveBatchSize ?? 10,
+      summaryProvider: activeSession.compaction?.summaryProvider ?? null,
+      summaryModel: activeSession.compaction?.summaryModel ?? null,
+      autoArchiveEnabled: activeSession.compaction?.autoArchiveEnabled ?? false,
+    });
+    setEditingChronicleId(null);
   }, [
     activeSession?.id,
     activeSession?.authorNote,
@@ -2258,7 +2518,50 @@ export default function TheaterWindow() {
     activeSession?.authorNoteRole,
     activeSession?.storySummary,
     activeSession?.personaId,
+    activeSession?.compaction,
   ]);
+
+  const branchChronicleStats = useMemo(() => {
+    const pathNodeIds = stagePages.map((p) => p.stageTurn.id);
+    const pathNodeSet = new Set(pathNodeIds);
+    const lastNodeId = pathNodeIds[pathNodeIds.length - 1] ?? null;
+    const all = activeSession?.chronicles ?? [];
+    const onBranch = all
+      .filter(
+        (c) =>
+          c.coveredNodeIds.length === 0 ||
+          c.coveredNodeIds.every((nid) => pathNodeSet.has(nid)),
+      )
+      .sort((a, b) => {
+        const ra = a.tier === "grand" ? 0 : 1;
+        const rb = b.tier === "grand" ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+        return a.startChapter - b.startChapter;
+      });
+    const hiddenIds = new Set<string>();
+    for (const c of onBranch) {
+      if (!c.enabled || !c.hideCoveredTurns) continue;
+      for (const nid of c.coveredNodeIds) {
+        if (nid !== lastNodeId) hiddenIds.add(nid);
+      }
+    }
+    const unarchivedCount = pathNodeIds.filter((id) => !hiddenIds.has(id)).length;
+    const keepRecent = Math.max(1, compactionDraft.keepRecentRawChapters || 6);
+    const batchSize = Math.max(2, compactionDraft.archiveBatchSize || 10);
+    const eligibleCount = Math.max(0, unarchivedCount - keepRecent);
+    const nextBatchCount = Math.min(eligibleCount, batchSize);
+    const activeSmallCount = onBranch.filter((c) => c.enabled && c.tier === "small").length;
+    const archiveRecommended = unarchivedCount >= keepRecent + batchSize;
+    return {
+      onBranch,
+      hiddenCount: hiddenIds.size,
+      unarchivedCount,
+      eligibleCount,
+      nextBatchCount,
+      activeSmallCount,
+      archiveRecommended,
+    };
+  }, [stagePages, activeSession?.chronicles, compactionDraft.keepRecentRawChapters, compactionDraft.archiveBatchSize]);
 
   const handleSaveStoryNotes = useCallback(async () => {
     if (!activeSession || savingNotes) return;
@@ -2270,11 +2573,12 @@ export default function TheaterWindow() {
         authorNoteDepth: Math.max(0, Math.min(24, Math.round(noteDepthDraft || 0))),
         authorNoteRole: noteRoleDraft,
         storySummary: noteSummaryDraft,
+        compaction: compactionDraft,
       });
       theaterFoley.playWaxSeal();
       setActiveSession(updated);
       await refreshTheaterCatalog();
-      showNotice("已保存本篇人设、作者注释与前情提要");
+      showNotice("已保存本篇人设、作者注与压缩策略");
     } catch (err) {
       showNotice(`保存剧情备忘失败：${String(err)}`);
     } finally {
@@ -2288,9 +2592,113 @@ export default function TheaterWindow() {
     noteDepthDraft,
     noteRoleDraft,
     noteSummaryDraft,
+    compactionDraft,
     refreshTheaterCatalog,
     showNotice,
   ]);
+
+  const handleArchiveBatch = useCallback(async () => {
+    if (!activeSession || archivingBatch || sending) return;
+    setArchivingBatch(true);
+    try {
+      // Persist any edited compaction strategy (e.g. dedicated summary model) first
+      await theaterApi.updateSettings(activeSession.id, { compaction: compactionDraft });
+      const res = await theaterApi.archiveBatch(activeSession.id, {
+        batchSize: compactionDraft.archiveBatchSize,
+        keepRecent: compactionDraft.keepRecentRawChapters,
+      });
+      theaterFoley.playWaxSeal();
+      setActiveSession(res.session);
+      showNotice(`已归档「${res.entry.title}」并隐藏对应旧幕原文`);
+    } catch (err) {
+      showNotice(`批量归档失败：${String(err)}`);
+    } finally {
+      setArchivingBatch(false);
+    }
+  }, [activeSession, archivingBatch, sending, compactionDraft, showNotice]);
+
+  const handleConsolidateChronicles = useCallback(async () => {
+    if (!activeSession || consolidatingChronicles || sending) return;
+    setConsolidatingChronicles(true);
+    try {
+      await theaterApi.updateSettings(activeSession.id, { compaction: compactionDraft });
+      const res = await theaterApi.consolidateChronicles(activeSession.id);
+      theaterFoley.playWaxSeal();
+      setActiveSession(res.session);
+      showNotice(`已将 ${res.replacedCount} 条小总结合成为「${res.entry.title}」`);
+    } catch (err) {
+      showNotice(`合并大总结失败：${String(err)}`);
+    } finally {
+      setConsolidatingChronicles(false);
+    }
+  }, [activeSession, consolidatingChronicles, sending, compactionDraft, showNotice]);
+
+  const handleToggleChronicleHide = useCallback(
+    async (entry: TheaterChronicleEntry) => {
+      if (!activeSession) return;
+      try {
+        const updated = await theaterApi.updateChronicle(activeSession.id, entry.id, {
+          hideCoveredTurns: !entry.hideCoveredTurns,
+        });
+        setActiveSession(updated);
+        showNotice(
+          !entry.hideCoveredTurns
+            ? `已隐藏「${entry.title}」覆盖的旧幕原文`
+            : `已恢复「${entry.title}」覆盖的旧幕原文进入上下文`,
+        );
+      } catch (err) {
+        showNotice(`更新卷宗状态失败：${String(err)}`);
+      }
+    },
+    [activeSession, showNotice],
+  );
+
+  const handleSaveChronicleEdit = useCallback(async () => {
+    if (!activeSession || !editingChronicleId) return;
+    try {
+      const updated = await theaterApi.updateChronicle(activeSession.id, editingChronicleId, {
+        title: editingChronicleTitle,
+        content: editingChronicleContent,
+      });
+      theaterFoley.playWaxSeal();
+      setActiveSession(updated);
+      setEditingChronicleId(null);
+      showNotice("已保存卷宗修订");
+    } catch (err) {
+      showNotice(`保存卷宗失败：${String(err)}`);
+    }
+  }, [activeSession, editingChronicleId, editingChronicleTitle, editingChronicleContent, showNotice]);
+
+  const handleDeleteChronicle = useCallback(
+    async (entry: TheaterChronicleEntry) => {
+      if (!activeSession) return;
+      try {
+        const updated = await theaterApi.deleteChronicle(activeSession.id, entry.id);
+        setActiveSession(updated);
+        if (editingChronicleId === entry.id) setEditingChronicleId(null);
+        showNotice(`已移除「${entry.title}」（对应旧幕原文已恢复可见）`);
+      } catch (err) {
+        showNotice(`移除卷宗失败：${String(err)}`);
+      }
+    },
+    [activeSession, editingChronicleId, showNotice],
+  );
+
+  const handlePromoteChronicle = useCallback(
+    async (entry: TheaterChronicleEntry) => {
+      if (!activeSession) return;
+      try {
+        const res = await theaterApi.promoteChronicleToWorldbook(activeSession.id, entry.id);
+        theaterFoley.playWaxSeal();
+        setActiveSession(res.session);
+        await refreshTheaterCatalog();
+        showNotice(`已将「${entry.title}」固化至世界书《${res.worldbook.name}》`);
+      } catch (err) {
+        showNotice(`固化至世界书失败：${String(err)}`);
+      }
+    },
+    [activeSession, refreshTheaterCatalog, showNotice],
+  );
 
   const handleSummarizeCurrentSession = useCallback(async () => {
     if (!activeSession || summarizingSession || sending) return;
@@ -2311,6 +2719,9 @@ export default function TheaterWindow() {
   const handleContinueCurrentPage = useCallback(async () => {
     if (!activeSession || !currentStoryNode || sending) return;
     theaterFoley.playClick("soft");
+    setPendingUserPrompt(currentStoryNode.userInput ?? null);
+    setPendingNewPage(false);
+    sendingRef.current = true;
     setSending(true);
     setEditingNodeId(null);
     // Pre-seed streamingTurn with existing page content so the reader watches seamless append
@@ -2320,20 +2731,28 @@ export default function TheaterWindow() {
     });
     try {
       const res = await theaterApi.continueNode(activeSession.id, currentStoryNode.id);
+      sendingRef.current = false;
       setStreamingTurn(null);
       setActiveSession(res.session);
-      const refreshed = await theaterApi.getState();
-      setSessions(refreshed.sessions);
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
+      setSending(false);
+      void theaterApi
+        .getState()
+        .then((refreshed) => setSessions(refreshed.sessions))
+        .catch(() => {});
       if (res.streamWarning) {
         showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
       } else {
         showNotice("已原地续写并补全本页手稿");
       }
     } catch (err) {
+      sendingRef.current = false;
       setStreamingTurn(null);
-      showNotice(`续写失败：${String(err)}`);
-    } finally {
+      setPendingUserPrompt(null);
+      setPendingNewPage(false);
       setSending(false);
+      showNotice(`续写失败：${String(err)}`);
     }
   }, [activeSession, currentStoryNode, sending, showNotice]);
 
@@ -2453,28 +2872,157 @@ export default function TheaterWindow() {
     }
   }, [activeSession, showNotice]);
 
-  const handleGenerateCg = useCallback(async () => {
+  const compatibleDrawingProviders = useMemo(() => {
+    const allowed = new Set(["openai_chat", "openai_responses", "gemini", "vertex_ai"]);
+    const entries: Array<{
+      name: string;
+      apiType: string;
+      protocolLabel: string;
+      models: Array<{ id: string; isImage: boolean }>;
+    }> = [];
+    for (const [provName, provCfg] of Object.entries(runtimeConfig?.providers ?? {})) {
+      const apiType = provCfg.api_type ?? "openai_chat";
+      if (!allowed.has(apiType)) continue;
+      const protocolLabel =
+        apiType === "vertex_ai"
+          ? "Vertex AI 原生"
+          : apiType === "gemini"
+            ? "Gemini 原生"
+            : apiType === "openai_responses"
+              ? "OpenAI Responses"
+              : "OpenAI 兼容";
+      const rawCat = modelCatalog?.providers?.[provName]?.models ?? [];
+      const seen = new Map<string, boolean>();
+      for (const m of rawCat) {
+        if (!m.id?.trim()) continue;
+        const isImage =
+          (m.capabilities ?? []).includes("capability.image_generation") ||
+          /image|imagen|dall-e|flux|sdxl|seedream|kontext/i.test(m.id);
+        seen.set(m.id.trim(), isImage);
+      }
+      if (runtimeConfig?.image_primary?.provider === provName && runtimeConfig.image_primary.model) {
+        if (!seen.has(runtimeConfig.image_primary.model)) {
+          seen.set(runtimeConfig.image_primary.model, true);
+        }
+      }
+      if (drawingDraft.provider === provName && drawingDraft.model) {
+        if (!seen.has(drawingDraft.model)) {
+          seen.set(drawingDraft.model, true);
+        }
+      }
+      const sorted = Array.from(seen.entries())
+        .map(([id, isImage]) => ({ id, isImage }))
+        .sort((a, b) => Number(b.isImage) - Number(a.isImage) || a.id.localeCompare(b.id));
+      entries.push({ name: provName, apiType, protocolLabel, models: sorted });
+    }
+    return entries;
+  }, [runtimeConfig, modelCatalog, drawingDraft.provider, drawingDraft.model]);
+
+  useEffect(() => {
+    if (!activeSession) return;
+    const d = activeSession.drawing;
+    setDrawingDraft({
+      provider: d?.provider ?? null,
+      model: d?.model ?? null,
+      size: d?.size ?? "1536x1024",
+      quality: d?.quality ?? "auto",
+      stylePrefix: d?.stylePrefix ?? "",
+      distillPromptWithLlm: d?.distillPromptWithLlm ?? true,
+      useCardReference: d?.useCardReference ?? true,
+      autoBackdrop: d?.autoBackdrop ?? false,
+    });
+  }, [activeSession?.id, activeSession?.drawing]);
+
+  const handleDraftCgPrompt = useCallback(
+    async (explicitTurnId?: string) => {
+      const targetTurnId = explicitTurnId ?? (displayedStageTurn ?? latestStageTurn)?.id;
+      if (!activeSession || !targetTurnId || cgDraftingPrompt) return;
+      setCgDraftingPrompt(true);
+      try {
+        const res = await theaterApi.draftCgPrompt(activeSession.id, targetTurnId);
+        setCgPromptDraft(res.prompt);
+        setCgPromptTurnId(targetTurnId);
+        setCgPromptUsedLlm(res.usedLlm);
+      } catch (err) {
+        showNotice(`提炼画面描述失败：${String(err)}`);
+      } finally {
+        setCgDraftingPrompt(false);
+      }
+    },
+    [activeSession, displayedStageTurn, latestStageTurn, cgDraftingPrompt, showNotice],
+  );
+
+  const handleOpenCgStudio = useCallback(async () => {
     const targetTurn = displayedStageTurn ?? latestStageTurn;
-    if (!activeSession || !targetTurn || cgGenerating) return;
+    if (!activeSession || !targetTurn) return;
     theaterFoley.playClick("brass");
     setToolkitMenuOpen(false);
-    setCgGenerating(true);
-    try {
-      const res = await theaterApi.generateCg(activeSession.id, targetTurn.id);
-      if (res.imagePath) {
-        setCgOverlayPath(res.imagePath);
-        const reloaded = await theaterApi.getSession(activeSession.id);
-        setActiveSession(reloaded);
-        showNotice(res.status === "cache_hit" ? "已加载本幕缓存插画" : "已绘就本幕插画并镶入书页");
-      } else {
-        showNotice(res.detail ?? "请先在设置中配置生图模型以绘制插画");
-      }
-    } catch (err) {
-      showNotice(`插画绘制失败：${String(err)}`);
-    } finally {
-      setCgGenerating(false);
+    setCgStudioOpen(true);
+    // Refresh runtime config & model catalog so newly added providers/models appear immediately
+    void Promise.all([
+      commandBus.getRuntimeConfig().catch(() => null),
+      commandBus.getModelCatalog().catch(() => null),
+    ]).then(([cfg, cat]) => {
+      if (cfg) setRuntimeConfig(cfg);
+      if (cat) setModelCatalog(cat);
+    });
+    if (cgPromptTurnId !== targetTurn.id || !cgPromptDraft.trim()) {
+      void handleDraftCgPrompt(targetTurn.id);
     }
-  }, [activeSession, displayedStageTurn, latestStageTurn, cgGenerating, showNotice]);
+  }, [activeSession, displayedStageTurn, latestStageTurn, cgPromptTurnId, cgPromptDraft, handleDraftCgPrompt]);
+
+  const handleSaveDrawingConfig = useCallback(
+    async (silent = false) => {
+      if (!activeSession || savingDrawingCfg) return;
+      setSavingDrawingCfg(true);
+      try {
+        const updated = await theaterApi.updateSettings(activeSession.id, {
+          drawing: drawingDraft,
+        });
+        setActiveSession(updated);
+        if (!silent) {
+          theaterFoley.playWaxSeal();
+          showNotice("已保存本篇插画配置");
+        }
+      } catch (err) {
+        if (!silent) showNotice(`保存插画配置失败：${String(err)}`);
+      } finally {
+        setSavingDrawingCfg(false);
+      }
+    },
+    [activeSession, savingDrawingCfg, drawingDraft, showNotice],
+  );
+
+  const handleGenerateCg = useCallback(
+    async (opts?: TheaterGenerateCgOptions) => {
+      const targetTurn = displayedStageTurn ?? latestStageTurn;
+      if (!activeSession || !targetTurn || cgGenerating) return;
+      theaterFoley.playClick("brass");
+      setToolkitMenuOpen(false);
+      setCgGenerating(true);
+      try {
+        const res = await theaterApi.generateCg(activeSession.id, targetTurn.id, opts);
+        if (res.imagePath) {
+          setCgStudioOpen(false);
+          setCgOverlayPath(res.imagePath);
+          const reloaded = await theaterApi.getSession(activeSession.id);
+          setActiveSession(reloaded);
+          showNotice(
+            res.status === "cache_hit"
+              ? "已加载本幕缓存插画"
+              : `已绘就本幕插画并镶入书页${res.model ? `（${res.model}）` : ""}`,
+          );
+        } else {
+          showNotice(res.detail ?? "请先在插画工坊或魔力回路中选择绘图模型");
+        }
+      } catch (err) {
+        showNotice(`插画绘制失败：${String(err)}`);
+      } finally {
+        setCgGenerating(false);
+      }
+    },
+    [activeSession, displayedStageTurn, latestStageTurn, cgGenerating, showNotice],
+  );
 
   const handleSaveCardVoice = useCallback(async (cardId: string) => {
     theaterFoley.playClick("brass");
@@ -2519,7 +3067,11 @@ export default function TheaterWindow() {
   const isNarrator = isTheaterNarratorSpeaker(currentBeat?.speakerId);
 
   const isWaitingFirstStreamBeat = !isViewingHistory && sending && (!streamingTurn || streamingTurn.beats.length === 0);
-  const displayedPageNumber = Math.max(1, activePageIndex + 1);
+  const displayedTotalPages = !isViewingHistory && pendingNewPage ? totalPages + 1 : totalPages;
+  const displayedPageNumber =
+    !isViewingHistory && pendingNewPage
+      ? Math.max(1, totalPages + 1)
+      : Math.max(1, activePageIndex + 1);
   const washGradient = useMemo(
     () => parchmentWashForMood(effectiveLighting, effectiveBgmMood),
     [effectiveLighting, effectiveBgmMood],
@@ -2649,15 +3201,16 @@ export default function TheaterWindow() {
                   <button
                     type="button"
                     disabled={cgGenerating || !(displayedStageTurn ?? latestStageTurn)}
-                    onClick={() => void handleGenerateCg()}
+                    onClick={() => void handleOpenCgStudio()}
                     className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 text-[#5E3A26] disabled:opacity-45 cursor-pointer"
+                    title="打开本幕插画工坊：选择兼容模型（OpenAI / Gemini / Vertex AI）、构图尺寸并提炼/微调画面描述"
                   >
                     <span>
                       {cgGenerating
                         ? "绘就插画中…"
                         : displayedStageTurn?.cgPath
-                          ? "重绘插画"
-                          : "绘就插画"}
+                          ? "插画工坊 / 重绘"
+                          : "插画工坊 / 绘图"}
                     </span>
                     <span className="text-[10.5px] text-[#9E3B49]">✦</span>
                   </button>
@@ -2687,19 +3240,59 @@ export default function TheaterWindow() {
                     type="button"
                     onClick={() => {
                       theaterFoley.playClick("soft");
-                      patchTypography({ showLeftStatusPanel: !typography.showLeftStatusPanel });
+                      const order: TheaterStatusDisplayPlacement[] = ["smart", "left", "footer", "hidden"];
+                      const next = order[(order.indexOf(statusDisplayPlacement) + 1) % order.length];
+                      patchTypography({
+                        statusDisplayPlacement: next,
+                        showLeftStatusPanel: next !== "hidden",
+                      });
                     }}
                     className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                    title="智能分流：短数值放左侧铭牌，长文本/多角色档案放正文页尾并支持右侧抽屉对照；也可锁定左侧、页尾或隐藏"
                   >
                     <span>状态档案</span>
                     <span
                       className={
-                        typography.showLeftStatusPanel
+                        statusDisplayPlacement !== "hidden"
                           ? "text-[#7A2A34] font-medium"
                           : "text-[#8D7B64]"
                       }
                     >
-                      {typography.showLeftStatusPanel ? "● 显" : "○ 隐"}
+                      {statusDisplayPlacement === "smart"
+                        ? "● 智能"
+                        : statusDisplayPlacement === "left"
+                          ? "● 左侧"
+                          : statusDisplayPlacement === "footer"
+                            ? "● 页尾"
+                            : "○ 隐藏"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      const order: TheaterStatusExtractMode[] = ["auto", "standard_only", "preserve_raw"];
+                      const next = order[(order.indexOf(statusExtractMode) + 1) % order.length];
+                      patchTypography({ statusExtractMode: next });
+                    }}
+                    className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                    title="通用自动：兼容 [STATUS]/<status>/制表符边框/代码块/表格状态栏；原文等宽：不抽离，直接等宽嵌框原样显示"
+                  >
+                    <span>状态识别</span>
+                    <span
+                      className={
+                        statusExtractMode === "auto"
+                          ? "text-[#7A2A34] font-medium"
+                          : statusExtractMode === "standard_only"
+                            ? "text-[#38487E] font-medium"
+                            : "text-[#8D7B64]"
+                      }
+                    >
+                      {statusExtractMode === "auto"
+                        ? "● 通用自动"
+                        : statusExtractMode === "standard_only"
+                          ? "◆ 仅标准"
+                          : "○ 原文等宽"}
                     </span>
                   </button>
                   <button
@@ -2757,6 +3350,59 @@ export default function TheaterWindow() {
                       }
                     >
                       {typography.showMetricsFooter ? "● 显" : "○ 隐"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeSession || sending}
+                    onClick={() => {
+                      if (!activeSession || sending) return;
+                      theaterFoley.playClick("soft");
+                      const nextStream = !(activeSession.streamOutput ?? true);
+                      void theaterApi
+                        .updateSettings(activeSession.id, { streamOutput: nextStream })
+                        .then((updated) => {
+                          setActiveSession(updated);
+                          showNotice(
+                            nextStream
+                              ? "已切换为「流式逐字输出」"
+                              : "已切换为「一次性生成（非流式）」，将等待整页完成后呈现",
+                          );
+                        })
+                        .catch((err) => showNotice(`切换输出模式失败：${String(err)}`));
+                    }}
+                    className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer disabled:opacity-45"
+                    title="切换 SSE 流式逐字输出或非流式一次性整页生成"
+                  >
+                    <span>生成方式</span>
+                    <span
+                      className={
+                        (activeSession?.streamOutput ?? true)
+                          ? "text-[#7A2A34] font-medium"
+                          : "text-[#38487E] font-medium"
+                      }
+                    >
+                      {(activeSession?.streamOutput ?? true) ? "● 流式" : "◆ 一次性"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      patchTypography({ wheelPageFlip: !typography.wheelPageFlip });
+                    }}
+                    className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                    title="关闭时仅通过页眉 ‹/›、书脊书签、←/→ 或 Alt+滚轮切页，避免滚轮阅读时误翻；开启后需在页首/页尾停顿后连续滚动方可切页"
+                  >
+                    <span>滚轮切页</span>
+                    <span
+                      className={
+                        typography.wheelPageFlip
+                          ? "text-[#7A2A34] font-medium"
+                          : "text-[#8D7B64]"
+                      }
+                    >
+                      {typography.wheelPageFlip ? "● 边缘连滚" : "○ 关"}
                     </span>
                   </button>
                 </div>
@@ -3023,6 +3669,7 @@ export default function TheaterWindow() {
       </div>
     );
   }, [
+    activeSession,
     sending,
     isViewingHistory,
     latestStageTurn,
@@ -3043,6 +3690,7 @@ export default function TheaterWindow() {
     handleSend,
     handleGenerateCg,
     patchTypography,
+    showNotice,
   ]);
 
   return (
@@ -3257,15 +3905,24 @@ export default function TheaterWindow() {
             type="button"
             onClick={() => {
               theaterFoley.playDrawerRustle();
+              if (!notesOpen && branchChronicleStats.archiveRecommended) {
+                setNotesTab("chronicles");
+              }
               setNotesOpen((v) => !v);
             }}
             className={`theater-marginalia-btn inline-flex items-center gap-1 ${notesOpen ? "active" : ""}`}
-            title="本篇玩家人设、作者注释 (@D) 与长期前情提要"
+            title="本篇玩家人设、作者注释 (@D) 与长篇卷宗压缩归档"
           >
             <span>备忘</span>
-            {Boolean(activeSession?.authorNote?.trim() || activeSession?.storySummary?.trim()) && (
+            {branchChronicleStats.archiveRecommended ? (
+              <span className="text-[10px] font-medium text-[#8E3535]">·可归档</span>
+            ) : Boolean(
+                activeSession?.authorNote?.trim() ||
+                  activeSession?.storySummary?.trim() ||
+                  branchChronicleStats.onBranch.length > 0,
+              ) ? (
               <span className="h-1.5 w-1.5 rounded-full bg-[#9E3B49]" aria-hidden="true" />
-            )}
+            ) : null}
           </button>
           <span className="h-3 w-px bg-[#C5A265]/35" aria-hidden="true" />
           <button
@@ -3443,23 +4100,41 @@ export default function TheaterWindow() {
             </div>
 
             {/* Lower Frontispiece Live Status / Character Dossier Plate */}
-            {typography.showLeftStatusPanel && (
+            {statusDisplayPlacement !== "hidden" && (
               <div className="relative z-20 shrink-0 mx-2 mb-2 rounded-[9px] border border-[#C5A265]/42 bg-[#FBF6EB]/92 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(72,54,34,0.06)]">
-                {frontispieceStatusBlocks.length > 0 ? (
-                  <div className="max-h-[118px] space-y-1 overflow-y-auto pr-0.5">
+                {showFullStatusInLeft ? (
+                  <div className="max-h-[126px] space-y-1 overflow-y-auto pr-0.5">
                     {frontispieceStatusBlocks.map((block, bIdx) => (
                       <div key={`lf-st-${bIdx}`} className="space-y-1">
-                        <div className="flex items-center justify-between text-[10px] font-medium text-[#8B6A3A]">
-                          <span>✦ {block.title}</span>
-                          <span className="opacity-75">{block.fields.length} 项</span>
+                        <div className="flex items-center justify-between gap-1.5 text-[10px] font-medium text-[#8B6A3A]">
+                          <span className="truncate">✦ {block.title}</span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <span className="opacity-75">{block.fields.length} 项</span>
+                            {bIdx === 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  theaterFoley.playClick("soft");
+                                  setStatusDrawerOpen(true);
+                                }}
+                                className="text-[#38487E] hover:underline cursor-pointer"
+                                title="在右侧展开完整状态档案"
+                              >
+                                详览 ↗
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px]">
                           {block.fields.map((field, fIdx) => (
-                            <div key={fIdx} className="min-w-0">
+                            <div
+                              key={fIdx}
+                              className={field.kind === "text" ? "col-span-2 min-w-0" : "min-w-0"}
+                            >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="truncate text-[#6E5B48]">{field.key}</span>
                                 <span
-                                  className={`shrink-0 font-medium ${
+                                  className={`shrink-0 max-w-[62%] truncate font-medium ${
                                     field.tone === "crimson"
                                       ? "text-[#8E313D]"
                                       : field.tone === "indigo"
@@ -3468,6 +4143,7 @@ export default function TheaterWindow() {
                                           ? "text-[#8A7B6B]"
                                           : "text-[#7A5726]"
                                   }`}
+                                  title={field.value}
                                 >
                                   {field.value}
                                 </span>
@@ -3494,6 +4170,22 @@ export default function TheaterWindow() {
                       </div>
                     ))}
                   </div>
+                ) : showCompactStatusLauncherInLeft ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setStatusDrawerOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[10.5px] text-[#5C4426] hover:text-[#7A2A34] cursor-pointer"
+                    title="长文档案已自动呈现在正文页尾；点此可同时在右侧抽屉对照查看"
+                  >
+                    <span className="truncate font-medium">
+                      ✦ 状态档案 · {frontispieceStatusBlocks.length > 1 ? `${frontispieceStatusBlocks.length} 节 ` : ""}
+                      {totalFrontispieceStatusFields} 项
+                    </span>
+                    <span className="shrink-0 text-[10px] text-[#38487E]">侧栏展开 ↗</span>
+                  </button>
                 ) : (
                   <div className="flex flex-col gap-0.5 text-[10.5px] text-[#6B5A48]">
                     <div className="flex items-center justify-between gap-1.5">
@@ -3552,13 +4244,39 @@ export default function TheaterWindow() {
           {/* Compact Single-Line Literary Rubric Header */}
           <div className="flex items-center justify-between gap-2 border-b border-[#C5A265]/42 pb-1.5">
             <div className="flex items-center gap-2 min-w-0 flex-1">
-              <span
-                style={{ fontFamily: "var(--font-grimoire)" }}
-                className="shrink-0 text-[10px] tracking-[0.2em] text-[#8E6F42] uppercase"
-              >
-                CAPUT {toRomanNumeral(displayedPageNumber)}
-                {totalPages > 1 ? ` · ${toRomanNumeral(totalPages)}` : ""}
-              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                {displayedTotalPages > 1 && (
+                  <button
+                    type="button"
+                    disabled={sending || activePageIndex <= 0}
+                    onClick={flipToPreviousPage}
+                    className="theater-marginalia-btn px-1 text-[13px] leading-none disabled:opacity-30"
+                    title="上一页（快捷键 ← 或 Alt + 滚轮）"
+                    aria-label="上一页"
+                  >
+                    ‹
+                  </button>
+                )}
+                <span
+                  style={{ fontFamily: "var(--font-grimoire)" }}
+                  className="shrink-0 text-[10px] tracking-[0.2em] text-[#8E6F42] uppercase"
+                >
+                  CAPUT {toRomanNumeral(displayedPageNumber)}
+                  {displayedTotalPages > 1 ? ` · ${toRomanNumeral(displayedTotalPages)}` : ""}
+                </span>
+                {displayedTotalPages > 1 && (
+                  <button
+                    type="button"
+                    disabled={sending || activePageIndex >= totalPages - 1}
+                    onClick={flipToNextPage}
+                    className="theater-marginalia-btn px-1 text-[13px] leading-none disabled:opacity-30"
+                    title="下一页（快捷键 → 或 Alt + 滚轮）"
+                    aria-label="下一页"
+                  >
+                    ›
+                  </button>
+                )}
+              </div>
               <span className="h-3 w-px shrink-0 bg-[#C5A265]/40" aria-hidden="true" />
               <span
                 style={{ fontFamily: "var(--font-display)" }}
@@ -3651,10 +4369,11 @@ export default function TheaterWindow() {
             onWheel={handleManuscriptWheel}
             onScroll={(e) => {
               const el = e.currentTarget;
+              lastKnownScrollTopRef.current = el.scrollTop;
               isUserNearBottomRef.current =
                 el.scrollHeight - el.scrollTop - el.clientHeight < 96;
             }}
-            className={`theater-manuscript-leaf flex-1 min-h-0 overflow-y-auto pr-1.5 cursor-pointer flex flex-col justify-between ${
+            className={`theater-manuscript-leaf flex-1 min-h-0 overflow-y-auto overflow-x-hidden pr-1.5 cursor-pointer flex flex-col justify-between ${
               pageFlipMode === "chapter"
                 ? "turn-forward"
                 : pageFlipMode === "chapter-back"
@@ -3665,7 +4384,11 @@ export default function TheaterWindow() {
             }`}
           >
             <div
-              className="font-serif tracking-[0.02em]"
+              className={`min-w-0 font-serif tracking-[0.02em] break-words ${
+                editingNodeId && currentStoryNode?.id === editingNodeId
+                  ? "flex-1 min-h-0 flex flex-col"
+                  : ""
+              }`}
               style={{
                 fontSize: `${typography.baseFontSize}px`,
                 lineHeight: typography.lineHeight,
@@ -3675,7 +4398,7 @@ export default function TheaterWindow() {
               {editingNodeId && currentStoryNode?.id === editingNodeId ? (
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="flex flex-col gap-2.5 select-text"
+                  className="flex-1 min-h-0 flex flex-col gap-2.5 pb-1 select-text"
                 >
                   {currentStoryNode.userInput !== undefined && (
                     <input
@@ -3683,39 +4406,38 @@ export default function TheaterWindow() {
                       value={editUserDraft}
                       onChange={(e) => setEditUserDraft(e.target.value)}
                       placeholder="本页触发台词（可留空）"
-                      className="w-full bg-[#FBF7EE] border-b border-[#C5A265]/65 px-2.5 py-1.5 font-serif text-[13.5px] text-[#5C4B3E] focus:outline-none focus:border-[#9E3B49]"
+                      className="grimoire-ledger-input shrink-0 font-serif !text-[13.5px] !text-[#5C4B3E]"
                     />
                   )}
                   <textarea
-                    rows={8}
                     value={editProseDraft}
                     onChange={(e) => setEditProseDraft(e.target.value)}
-                    className="w-full min-h-[180px] rounded-lg bg-[#FBF7EE]/90 border border-[#C5A265]/55 p-3 font-serif text-[15px] leading-[1.85] text-[#2F231D] focus:outline-none focus:border-[#9E3B49]/70 resize-y"
+                    className="grimoire-ledger-area flex-1 min-h-[380px] w-full p-3.5 font-serif !text-[15px] !leading-[1.85] text-[#2F231D] resize-y"
                   />
-                  <div className="flex items-center justify-end gap-3 text-[12px]">
-                    <button
-                      type="button"
+                  <div className="flex shrink-0 items-center justify-end gap-2.5 pt-0.5 text-[12px]">
+                    <GrimoireButton
+                      variant="parchment"
+                      size="sm"
                       onClick={() => {
                         theaterFoley.playClick("soft");
                         setEditingNodeId(null);
                       }}
-                      className="theater-marginalia-btn"
                     >
                       放弃
-                    </button>
-                    <button
-                      type="button"
+                    </GrimoireButton>
+                    <GrimoireButton
+                      variant="seal"
+                      size="sm"
                       disabled={savingEdit}
                       onClick={() => void handleSaveEditCurrentPage()}
-                      className="theater-marginalia-btn active font-semibold"
                     >
                       {savingEdit ? "落笔中…" : "落笔保存"}
-                    </button>
+                    </GrimoireButton>
                   </div>
                 </div>
               ) : (
                 <>
-                  {displayedUserPrompt && !isWaitingFirstStreamBeat && (
+                  {displayedUserPrompt && (
                     <div className="mb-3 pl-3 border-l-2 border-[#C5A265]/65 text-[13px] text-[#6E5B4C] leading-relaxed">
                       「{displayedUserPrompt}」
                     </div>
@@ -3764,7 +4486,9 @@ export default function TheaterWindow() {
                   {isWaitingFirstStreamBeat ? (
                     effectiveThinkingText ? null : (
                       <p className="theater-manuscript-para newly-arrived text-[#7B6452]">
-                        正在翻开这一页旅途……
+                        {(activeSession?.streamOutput ?? true)
+                          ? "正在翻开这一页旅途……"
+                          : "正在一次性生成整页手稿，请稍候……"}
                       </p>
                     )
                   ) : parsedRevealedBeats.length > 0 ? (
@@ -3819,11 +4543,19 @@ export default function TheaterWindow() {
                         );
                       })}
 
-                      {!typography.showLeftStatusPanel &&
+                      {showStatusInPageFooter &&
                         extractedStatusBlocks.map((block, bIdx) => (
                           <TheaterStatusCard
                             key={`status-${displayedStageTurn?.id ?? "none"}-${bIdx}`}
                             block={block}
+                            onOpenDrawer={
+                              bIdx === 0
+                                ? () => {
+                                    theaterFoley.playClick("soft");
+                                    setStatusDrawerOpen(true);
+                                  }
+                                : undefined
+                            }
                           />
                         ))}
 
@@ -3859,10 +4591,29 @@ export default function TheaterWindow() {
                               <button
                                 type="button"
                                 disabled={cgGenerating}
-                                onClick={() => void handleGenerateCg()}
+                                onClick={() => void handleOpenCgStudio()}
                                 className="hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                                title="在插画工坊调整提示词、画幅或模型后重绘"
                               >
-                                {cgGenerating ? "重绘中…" : "重绘"}
+                                调整重绘
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cgGenerating}
+                                onClick={() =>
+                                  void handleGenerateCg({
+                                    force: true,
+                                    size: drawingDraft.size ?? undefined,
+                                    quality: drawingDraft.quality ?? undefined,
+                                    provider: drawingDraft.provider,
+                                    model: drawingDraft.model,
+                                    useCardReference: drawingDraft.useCardReference,
+                                  })
+                                }
+                                className="hover:text-[#7A2A34] disabled:opacity-45 cursor-pointer"
+                                title="直接按当前配置强制重新绘制一版插画"
+                              >
+                                {cgGenerating ? "重绘中…" : "直接重绘"}
                               </button>
                               <button
                                 type="button"
@@ -3937,6 +4688,7 @@ export default function TheaterWindow() {
           <TheaterQuillComposer
             disabled={!activeSession}
             sending={sending}
+            restoreDraft={restoreComposerDraft}
             placeholder={
               isViewingHistory
                 ? `从第 ${displayedPageNumber} 页分岔续写新的走向……`
@@ -4559,19 +5311,19 @@ export default function TheaterWindow() {
         </aside>
       )}
 
-      {/* Story Notes Slide-Over (`备忘`: Persona / Author's Note @D / Long-Term Story Summary) */}
+      {/* Story Notes & Long-Term Compaction Slide-Over (`备忘`: Chronicles / Persona / Author's Note @D) */}
       {notesOpen && activeSession && (
-        <aside className="grimoire-sheet absolute right-3 top-[52px] bottom-3 z-40 w-[378px] max-w-[92vw] flex flex-col text-[#2F2418] overflow-hidden">
+        <aside className="grimoire-sheet absolute right-3 top-[52px] bottom-3 z-40 w-[436px] max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden">
           <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-2.5">
             <div>
               <div
                 style={{ fontFamily: "var(--font-display)" }}
                 className="text-[14px] font-semibold tracking-[0.06em] text-[#332418]"
               >
-                ✦ 剧情备忘与人设笺
+                ✦ 剧情备忘与长篇卷宗
               </div>
               <div className="text-[10.5px] text-[#7D6A50]">
-                仅对当前篇章生效 · 实时注入下一轮 Prompt
+                仅对当前篇章生效 · 批量归档隐藏保缓存 · 分支隔离不串线
               </div>
             </div>
             <button
@@ -4583,124 +5335,505 @@ export default function TheaterWindow() {
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto space-y-5 p-4 text-[12px]">
-            {/* 1. Active Session Persona */}
-            <div className="space-y-2">
-              <div className="grimoire-section-rule justify-between">
-                <div className="flex items-center gap-2">
-                  <span>I</span>
-                  <label>
-                    玩家人设（<code className="font-mono text-[10.5px]">{"{{user}}"}</code>）
+          <div className="grimoire-subtab-bar px-4 pt-1.5 bg-[#F8F1E2]/75">
+            <button
+              type="button"
+              onClick={() => setNotesTab("chronicles")}
+              className={`grimoire-subtab ${notesTab === "chronicles" ? "active" : ""}`}
+            >
+              ✦ 卷宗压缩 ({branchChronicleStats.onBranch.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setNotesTab("persona")}
+              className={`grimoire-subtab ${notesTab === "persona" ? "active" : ""}`}
+            >
+              ◆ 人设 · 作者注 · 手记
+            </button>
+          </div>
+
+          {notesTab === "chronicles" ? (
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 text-[12px]">
+              {/* Live Context Compaction Meter + Primary Actions */}
+              <div className="border-b border-[#DECBA8] pb-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5D4A35]">
+                  <span>
+                    本分支共 <strong className="font-mono text-[#2F231D]">{totalPages}</strong> 幕 ·
+                    已归档隐藏{" "}
+                    <strong className="font-mono text-[#38487E]">
+                      {branchChronicleStats.hiddenCount}
+                    </strong>{" "}
+                    幕 · 活跃原文{" "}
+                    <strong className="font-mono text-[#8E3535]">
+                      {branchChronicleStats.unarchivedCount}
+                    </strong>{" "}
+                    幕
+                  </span>
+                </div>
+
+                {branchChronicleStats.archiveRecommended && (
+                  <div className="border-l-2 border-[#8E3535] bg-[#F4E6D8]/70 px-2.5 py-1.5 text-[11px] text-[#6E262E]">
+                    未归档原文已达批次水位，建议点击下方「批量归档」锁入卷宗，保持前端 Prompt 静止以维持高缓存命中。
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <GrimoireButton
+                    variant="seal"
+                    size="sm"
+                    disabled={
+                      archivingBatch ||
+                      sending ||
+                      branchChronicleStats.nextBatchCount < 1
+                    }
+                    onClick={() => void handleArchiveBatch()}
+                    title="将最早一批未归档旧幕压成锁定「小总结」并隐藏其原文"
+                  >
+                    {archivingBatch
+                      ? "正在编纂卷宗…"
+                      : branchChronicleStats.nextBatchCount > 0
+                        ? `✦ 批量归档前 ${branchChronicleStats.nextBatchCount} 幕（小总结）`
+                        : `保留最近 ${compactionDraft.keepRecentRawChapters} 幕内暂无需归档`}
+                  </GrimoireButton>
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
+                    disabled={
+                      consolidatingChronicles ||
+                      sending ||
+                      branchChronicleStats.activeSmallCount < 2
+                    }
+                    onClick={() => void handleConsolidateChronicles()}
+                    title="当本分支积累 ≥2 条小总结时，可合并压缩为一条阶段大总结"
+                  >
+                    {consolidatingChronicles
+                      ? "合并大总结中…"
+                      : `✦ 合并大总结 (${branchChronicleStats.activeSmallCount})`}
+                  </GrimoireButton>
+                </div>
+              </div>
+
+              {/* Active Branch Chronicle Cards */}
+              <div className="space-y-2.5">
+                <div className="grimoire-section-rule justify-between">
+                  <span>当前分支已锁定卷宗</span>
+                  <span className="font-normal text-[10px] text-[#8A7455]">
+                    回退分岔自动隔离不同时间线
+                  </span>
+                </div>
+
+                {branchChronicleStats.onBranch.length === 0 ? (
+                  <div className="border border-dashed border-[#D6C19B] bg-[#FBF6EA]/70 px-3 py-4 text-center text-[11px] leading-relaxed text-[#7F6B51]">
+                    暂无归档卷宗。长对话超过{" "}
+                    <span className="font-mono">
+                      {compactionDraft.keepRecentRawChapters + compactionDraft.archiveBatchSize}
+                    </span>{" "}
+                    幕时，批量压成「小总结」并隐藏旧原文，即可长篇不失忆且保住云端 Prompt Cache。
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E2D0B0]/85 border-y border-[#D8C29B]/80">
+                    {branchChronicleStats.onBranch.map((entry) => {
+                      const isEditing = editingChronicleId === entry.id;
+                      return (
+                        <div key={entry.id} className="py-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`grimoire-stamp shrink-0 ${
+                                  entry.tier === "grand" ? "" : "indigo"
+                                }`}
+                              >
+                                {entry.tier === "grand" ? "大总结" : "小总结"}
+                              </span>
+                              <span className="truncate font-semibold text-[#2F231D]">
+                                {entry.title}
+                              </span>
+                              {entry.coveredNodeIds.length > 0 && (
+                                <span className="shrink-0 font-mono text-[10px] text-[#8C7554]">
+                                  {entry.coveredNodeIds.length} 幕
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5 text-[10.5px]">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleChronicleHide(entry)}
+                                className={`cursor-pointer px-1.5 py-0.5 border text-[10px] ${
+                                  entry.hideCoveredTurns
+                                    ? "border-[#38487E]/45 bg-[#38487E]/10 text-[#2E3C6C]"
+                                    : "border-[#C5A265]/45 bg-[#F5ECD9] text-[#7D6648]"
+                                }`}
+                                title="切换是否对模型隐藏该卷宗覆盖的原始楼层（仅影响上下文，不影响翻书回看）"
+                              >
+                                {entry.hideCoveredTurns ? "已隐藏原文" : "保留原文"}
+                              </button>
+                            </div>
+                          </div>
+
+                          {isEditing ? (
+                            <div className="space-y-2 pt-1">
+                              <input
+                                type="text"
+                                value={editingChronicleTitle}
+                                onChange={(e) => setEditingChronicleTitle(e.target.value)}
+                                className="grimoire-ledger-input !text-[11.5px]"
+                              />
+                              <textarea
+                                rows={5}
+                                value={editingChronicleContent}
+                                onChange={(e) => setEditingChronicleContent(e.target.value)}
+                                className="grimoire-ledger-area font-serif !text-[11.5px] resize-y"
+                              />
+                              <div className="flex justify-end gap-2">
+                                <GrimoireButton
+                                  variant="subtle"
+                                  size="xs"
+                                  onClick={() => setEditingChronicleId(null)}
+                                >
+                                  取消
+                                </GrimoireButton>
+                                <GrimoireButton
+                                  variant="seal"
+                                  size="xs"
+                                  onClick={() => void handleSaveChronicleEdit()}
+                                >
+                                  保存修订
+                                </GrimoireButton>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <p className="font-serif text-[11.5px] leading-[1.65] text-[#463626] whitespace-pre-wrap select-text">
+                                {entry.content}
+                              </p>
+                              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-0.5 text-[10.5px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingChronicleId(entry.id);
+                                    setEditingChronicleTitle(entry.title);
+                                    setEditingChronicleContent(entry.content);
+                                  }}
+                                  className="text-[#6E5941] hover:text-[#2F231D] cursor-pointer"
+                                >
+                                  编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePromoteChronicle(entry)}
+                                  className="text-[#38487E] hover:underline cursor-pointer"
+                                  title="将此段重要剧情固化为当前角色卡的记忆世界书词条"
+                                >
+                                  固化至世界书
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteChronicle(entry)}
+                                  className="text-[#9E3B49] hover:underline cursor-pointer"
+                                  title="删除该卷宗并恢复其覆盖的原始幕次进入上下文"
+                                >
+                                  撤销归档
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Quiet Compaction Strategy Controls (Zero Accordions) */}
+              <div className="space-y-2.5 border-t border-[#DECBA8] pt-3">
+                <div className="grimoire-section-rule">
+                  <span>压缩策略与专用书记官模型</span>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2">
+                    <GrimoireCheckbox
+                      checked={compactionDraft.pruneOldStatusBlocks}
+                      onChange={(checked) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          pruneOldStatusBlocks: checked,
+                        }))
+                      }
+                      ariaLabel="历史旧状态块自动减脂"
+                      className="mt-0.5 shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          pruneOldStatusBlocks: !prev.pruneOldStatusBlocks,
+                        }))
+                      }
+                      className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                    >
+                      历史旧 <code className="font-mono text-[10.5px]">[STATUS]</code> 自动减脂
+                      <span className="ml-1 text-[10.5px] text-[#836C4E]">
+                        （仅保留最新 {compactionDraft.keepRecentStatusTurns} 轮状态块）
+                      </span>
+                    </button>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <GrimoireCheckbox
+                      checked={compactionDraft.autoArchiveEnabled}
+                      onChange={(checked) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          autoArchiveEnabled: checked,
+                        }))
+                      }
+                      ariaLabel="满批次后后台自动归档"
+                      className="mt-0.5 shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          autoArchiveEnabled: !prev.autoArchiveEnabled,
+                        }))
+                      }
+                      className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                    >
+                      满批次后后台自动归档
+                      <span className="ml-1 text-[10.5px] text-[#836C4E]">
+                        （默认关闭，开启后每满一批异步压卷）
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#5C4934]">
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>每批归档</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={50}
+                      value={compactionDraft.archiveBatchSize}
+                      onChange={(e) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          archiveBatchSize: Math.max(
+                            3,
+                            Math.min(50, Number(e.target.value) || 10),
+                          ),
+                        }))
+                      }
+                      className="grimoire-ledger-input !w-12 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                    />
+                    <span>幕</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>保留原文</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={40}
+                      value={compactionDraft.keepRecentRawChapters}
+                      onChange={(e) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          keepRecentRawChapters: Math.max(
+                            2,
+                            Math.min(40, Number(e.target.value) || 6),
+                          ),
+                        }))
+                      }
+                      className="grimoire-ledger-input !w-12 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                    />
+                    <span>幕</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5">
+                    <span>状态留存</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={12}
+                      value={compactionDraft.keepRecentStatusTurns}
+                      onChange={(e) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          keepRecentStatusTurns: Math.max(
+                            0,
+                            Math.min(12, Number(e.target.value) || 0),
+                          ),
+                        }))
+                      }
+                      className="grimoire-ledger-input !w-10 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                    />
+                    <span>轮</span>
                   </label>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    theaterFoley.playClick("soft");
-                    setNotesOpen(false);
-                    setCodexInitialSection("personas");
-                    setCodexOpen(true);
-                  }}
-                  className="text-[10.5px] font-normal text-[#7A2A34] hover:underline cursor-pointer"
-                >
-                  管理人设档案 →
-                </button>
-              </div>
-              <select
-                value={notePersonaDraft}
-                onChange={(e) => setNotePersonaDraft(e.target.value)}
-                className="grimoire-ledger-input !text-[12px]"
-              >
-                <option value="">
-                  跟随全局默认（
-                  {theaterSnapshot?.personas?.find(
-                    (p) => p.id === theaterSnapshot?.defaultPersonaId,
-                  )?.name ?? "旅人"}
-                  ）
-                </option>
-                {(theaterSnapshot?.personas ?? []).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.description.trim() ? ` · ${p.description.trim().slice(0, 18)}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
 
-            {/* 2. Author's Note (@D) */}
-            <div className="space-y-2">
-              <div className="grimoire-section-rule justify-between">
-                <div className="flex items-center gap-2">
-                  <span>II</span>
-                  <span>作者注释（Author&apos;s Note）</span>
-                </div>
-                <div className="flex items-center gap-1.5 font-normal text-[10.5px] text-[#6E5B45]">
-                  <span>@D</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={24}
-                    value={noteDepthDraft}
-                    onChange={(e) =>
-                      setNoteDepthDraft(Math.max(0, Math.min(24, Number(e.target.value) || 0)))
-                    }
-                    className="grimoire-ledger-input !w-10 !px-1 !py-0.5 text-center font-mono !text-[11px]"
-                    title="插入深度：0=最新消息之后，4=倒数第4条消息前（推荐 2~4）"
-                  />
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#6E5941]">
+                    专用摘要模型（可选，推荐便宜快速模型如 Flash）
+                  </span>
                   <select
-                    value={noteRoleDraft}
-                    onChange={(e) =>
-                      setNoteRoleDraft(e.target.value as "system" | "user" | "assistant")
+                    value={
+                      compactionDraft.summaryProvider && compactionDraft.summaryModel
+                        ? `${compactionDraft.summaryProvider}::${compactionDraft.summaryModel}`
+                        : ""
                     }
-                    className="grimoire-ledger-input !w-auto !px-1 !py-0.5 !text-[10.5px]"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) {
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          summaryProvider: null,
+                          summaryModel: null,
+                        }));
+                        return;
+                      }
+                      const idx = v.indexOf("::");
+                      if (idx > 0) {
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          summaryProvider: v.slice(0, idx),
+                          summaryModel: v.slice(idx + 2),
+                        }));
+                      }
+                    }}
+                    className="grimoire-ledger-input !text-[11.5px]"
                   >
-                    <option value="system">System</option>
-                    <option value="user">User</option>
-                    <option value="assistant">Assistant</option>
+                    <option value="">跟随当前篇章主模型（{effectiveModel || "默认"}）</option>
+                    {availableModelGroups.map((g) => (
+                      <optgroup key={g.provider} label={g.provider}>
+                        {g.models.map((m) => (
+                          <option key={`${g.provider}::${m}`} value={`${g.provider}::${m}`}>
+                            {g.provider} · {m}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
                   </select>
-                </div>
-              </div>
-              <textarea
-                rows={4}
-                value={noteAuthorDraft}
-                onChange={(e) => setNoteAuthorDraft(e.target.value)}
-                placeholder="例如：本幕保持黄昏细雨的细腻抒情笔调；强调角色克制中的暗流涌动，不要急于推进结局……"
-                className="grimoire-ledger-area font-serif resize-y"
-              />
-              <div className="text-[10px] leading-snug text-[#8C7554]">
-                自动插入倒数第 {noteDepthDraft} 条消息之前（推荐 @D2~@D4），用于稳住当前文风、节奏或短期伏笔，支持 CBS 宏。
+                </label>
               </div>
             </div>
-
-            {/* 3. Long-Term Story Summary */}
-            <div className="space-y-2">
-              <div className="grimoire-section-rule justify-between">
-                <div className="flex items-center gap-2">
-                  <span>III</span>
-                  <span>长期前情提要</span>
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-5 p-4 text-[12px]">
+              {/* 1. Active Session Persona */}
+              <div className="space-y-2">
+                <div className="grimoire-section-rule justify-between">
+                  <div className="flex items-center gap-2">
+                    <span>I</span>
+                    <label>
+                      玩家人设（<code className="font-mono text-[10.5px]">{"{{user}}"}</code>）
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setNotesOpen(false);
+                      setCodexInitialSection("personas");
+                      setCodexOpen(true);
+                    }}
+                    className="text-[10.5px] font-normal text-[#7A2A34] hover:underline cursor-pointer"
+                  >
+                    管理人设档案 →
+                  </button>
                 </div>
-                <GrimoireButton
-                  variant="parchment"
-                  size="xs"
-                  disabled={summarizingSession || sending || totalPages === 0}
-                  onClick={() => void handleSummarizeCurrentSession()}
-                  className="!text-[#7A2A34]"
+                <select
+                  value={notePersonaDraft}
+                  onChange={(e) => setNotePersonaDraft(e.target.value)}
+                  className="grimoire-ledger-input !text-[12px]"
                 >
-                  {summarizingSession ? "提炼中…" : "✦ AI 提炼摘要"}
-                </GrimoireButton>
+                  <option value="">
+                    跟随全局默认（
+                    {theaterSnapshot?.personas?.find(
+                      (p) => p.id === theaterSnapshot?.defaultPersonaId,
+                    )?.name ?? "旅人"}
+                    ）
+                  </option>
+                  {(theaterSnapshot?.personas ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {p.description.trim() ? ` · ${p.description.trim().slice(0, 18)}` : ""}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <textarea
-                rows={7}
-                value={noteSummaryDraft}
-                onChange={(e) => setNoteSummaryDraft(e.target.value)}
-                placeholder="记录关键剧情进展、人物关系变化、获得物品与未完悬念。长对话超出上下文窗口后，此处内容会常驻注入历史记录之前，防止模型失忆。"
-                className="grimoire-ledger-area font-serif resize-y"
-              />
-              <div className="text-[10px] leading-snug text-[#8C7554]">
-                常驻注入于「历史对话记录」之前；仅在您手动点击「✦ AI 提炼摘要」时调用模型，不会在后台静默消耗 Token。
+
+              {/* 2. Author's Note (@D) */}
+              <div className="space-y-2">
+                <div className="grimoire-section-rule justify-between">
+                  <div className="flex items-center gap-2">
+                    <span>II</span>
+                    <span>作者注释（Author&apos;s Note）</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-normal text-[10.5px] text-[#6E5B45]">
+                    <span>@D</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={24}
+                      value={noteDepthDraft}
+                      onChange={(e) =>
+                        setNoteDepthDraft(Math.max(0, Math.min(24, Number(e.target.value) || 0)))
+                      }
+                      className="grimoire-ledger-input !w-10 !px-1 !py-0.5 text-center font-mono !text-[11px]"
+                      title="插入深度：0=最新消息之后，4=倒数第4条消息前（推荐 2~4）"
+                    />
+                    <select
+                      value={noteRoleDraft}
+                      onChange={(e) =>
+                        setNoteRoleDraft(e.target.value as "system" | "user" | "assistant")
+                      }
+                      className="grimoire-ledger-input !w-auto !px-1 !py-0.5 !text-[10.5px]"
+                    >
+                      <option value="system">System</option>
+                      <option value="user">User</option>
+                      <option value="assistant">Assistant</option>
+                    </select>
+                  </div>
+                </div>
+                <textarea
+                  rows={4}
+                  value={noteAuthorDraft}
+                  onChange={(e) => setNoteAuthorDraft(e.target.value)}
+                  placeholder="例如：本幕保持黄昏细雨的细腻抒情笔调；强调角色克制中的暗流涌动，不要急于推进结局……"
+                  className="grimoire-ledger-area font-serif resize-y"
+                />
+                <div className="text-[10px] leading-snug text-[#8C7554]">
+                  自动插入倒数第 {noteDepthDraft} 条消息之前（推荐 @D2~@D4），用于稳住当前文风、节奏或短期伏笔，支持 CBS 宏。
+                </div>
+              </div>
+
+              {/* 3. Freeform Story Summary / Notes */}
+              <div className="space-y-2">
+                <div className="grimoire-section-rule justify-between">
+                  <div className="flex items-center gap-2">
+                    <span>III</span>
+                    <span>自由手记 / 补充前情</span>
+                  </div>
+                  <GrimoireButton
+                    variant="parchment"
+                    size="xs"
+                    disabled={summarizingSession || sending || totalPages === 0}
+                    onClick={() => void handleSummarizeCurrentSession()}
+                    className="!text-[#7A2A34]"
+                  >
+                    {summarizingSession ? "提炼中…" : "✦ AI 快速提炼"}
+                  </GrimoireButton>
+                </div>
+                <textarea
+                  rows={6}
+                  value={noteSummaryDraft}
+                  onChange={(e) => setNoteSummaryDraft(e.target.value)}
+                  placeholder="随时手写补充设定、临时约定或全局提要（会与左侧「卷宗压缩」共同注入历史记录之前）。"
+                  className="grimoire-ledger-area font-serif resize-y"
+                />
               </div>
             </div>
-          </div>
+          )}
 
           <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
             <button
@@ -4744,6 +5877,445 @@ export default function TheaterWindow() {
               setCodexInitialModelTarget(null);
             }}
           />
+        </div>
+      )}
+
+      {/* Sunlit Parchment Right Slide-Over: Full Status Dossier (`✦ 本幕状态档案`) */}
+      {statusDrawerOpen && (
+        <aside className="grimoire-floating-card absolute bottom-3 right-3 top-[52px] z-30 flex w-[410px] max-w-[92vw] flex-col overflow-hidden rounded-[13px]">
+          <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[#9E3B49] text-[11px]">✦</span>
+              <span
+                style={{ fontFamily: "var(--font-display)" }}
+                className="text-[13.5px] font-semibold text-[#2F231A]"
+              >
+                本幕状态档案
+              </span>
+              <span className="text-[10.5px] text-[#846D4E]">
+                CAPUT {toRomanNumeral(displayedPageNumber)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                setStatusDrawerOpen(false);
+              }}
+              className="text-[12px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 select-text">
+            {frontispieceStatusBlocks.length === 0 ? (
+              <div className="py-8 text-center text-[12px] text-[#8B7658]">
+                本幕暂无结构化状态栏记录。
+              </div>
+            ) : (
+              frontispieceStatusBlocks.map((block, bIdx) => (
+                <div
+                  key={`drawer-st-${bIdx}`}
+                  className="rounded-[10px] border border-[#D4C09B]/85 bg-[#FBF6EB]/95 p-3 space-y-2 shadow-[inset_0_1px_0_rgba(255,253,246,0.8)]"
+                >
+                  <div className="flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
+                    <span
+                      style={{ fontFamily: "var(--font-display)" }}
+                      className="text-[12.5px] font-semibold text-[#5C4426]"
+                    >
+                      ✦ {block.title}
+                    </span>
+                    <span className="text-[10px] text-[#8D785B]">{block.fields.length} 项</span>
+                  </div>
+                  <div className="space-y-2">
+                    {block.fields.map((field, fIdx) => {
+                      const tone = field.tone ?? "gold";
+                      if (field.kind === "meter") {
+                        return (
+                          <div key={fIdx} className="space-y-1">
+                            <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
+                              <span className="text-[#6E5B48]">{field.key}</span>
+                              <span className="font-mono font-semibold text-[#3A2B22]">
+                                {field.value}
+                              </span>
+                            </div>
+                            <div className="theater-status-meter-track">
+                              <div
+                                className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
+                                style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (field.kind === "badge") {
+                        return (
+                          <div key={fIdx} className="flex items-center justify-between gap-2 text-[11.5px]">
+                            <span className="text-[#6E5B48]">{field.key}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${STATUS_BADGE_TONE[tone]}`}
+                            >
+                              {field.value}
+                            </span>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div
+                          key={fIdx}
+                          className="border-t border-[#E6D7BA]/65 pt-1.5 text-[12px] leading-[1.68]"
+                        >
+                          <div className="font-medium text-[#6B4E2D]">{field.key}</div>
+                          <div className="mt-0.5 text-[#352820] whitespace-pre-wrap">
+                            {field.value}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="flex items-center justify-between border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2 text-[10.5px] text-[#7D684A]">
+            <span>旧轮次状态栏将在发送给模型时自动减脂（保留近 2 轮）</span>
+            <button
+              type="button"
+              onClick={() => {
+                theaterFoley.playClick("soft");
+                setStatusDrawerOpen(false);
+                setNotesTab("chronicles");
+                setNotesOpen(true);
+              }}
+              className="text-[#38487E] hover:underline cursor-pointer shrink-0 ml-2"
+            >
+              调整裁剪 →
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* Sunlit Parchment Illustration Studio Modal (`✦ 本幕插画工坊`) */}
+      {cgStudioOpen && (
+        <div
+          onClick={() => {
+            if (!cgGenerating) {
+              theaterFoley.playClick("soft");
+              setCgStudioOpen(false);
+            }
+          }}
+          className="absolute inset-0 z-50 flex items-center justify-center bg-[#231B16]/52 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="grimoire-floating-card flex max-h-[88vh] w-full max-w-[660px] flex-col overflow-hidden rounded-[14px]"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[#9E3B49] text-[12px]">✦</span>
+                <span
+                  style={{ fontFamily: "var(--font-display)" }}
+                  className="text-[14px] font-semibold tracking-[0.04em] text-[#2F231A]"
+                >
+                  本幕插画工坊
+                </span>
+                <span className="text-[11px] text-[#846D4E] truncate">
+                  CAPUT {toRomanNumeral(displayedPageNumber)} · 兼容 OpenAI / Gemini / Vertex AI
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={cgGenerating}
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setCgStudioOpen(false);
+                }}
+                className="text-[12px] text-[#7D6A50] hover:text-[#2F2418] disabled:opacity-40 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4 text-[12px] text-[#3B2E24]">
+              {/* Section I: Compatible Provider & Model Route */}
+              <div className="space-y-2">
+                <div className="grimoire-section-rule justify-between">
+                  <div className="flex items-center gap-2">
+                    <span>I</span>
+                    <span>绘图接口与模型（可覆盖全局魔力回路）</span>
+                  </div>
+                  <span className="text-[10.5px] font-normal text-[#7E684A]">
+                    {(() => {
+                      const effProv =
+                        drawingDraft.provider || runtimeConfig?.image_primary?.provider || "";
+                      const effModel =
+                        drawingDraft.model || runtimeConfig?.image_primary?.model || "";
+                      const found = compatibleDrawingProviders.find((p) => p.name === effProv);
+                      if (!effProv || !effModel) return "尚未指定生图模型";
+                      return `${found?.protocolLabel ?? "自定义"} · ${effProv} / ${effModel}`;
+                    })()}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[10.5px] text-[#7A6447]">绘图供应商</label>
+                    <select
+                      value={drawingDraft.provider ?? ""}
+                      onChange={(e) => {
+                        const nextProv = e.target.value || null;
+                        const match = compatibleDrawingProviders.find((p) => p.name === nextProv);
+                        const firstImageModel = match?.models.find((m) => m.isImage)?.id ?? match?.models[0]?.id ?? null;
+                        setDrawingDraft((prev) => ({
+                          ...prev,
+                          provider: nextProv,
+                          model: nextProv ? firstImageModel : null,
+                        }));
+                      }}
+                      className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
+                    >
+                      <option value="">
+                        跟随全局魔力回路
+                        {runtimeConfig?.image_primary?.provider && runtimeConfig?.image_primary?.model
+                          ? `（${runtimeConfig.image_primary.provider} · ${runtimeConfig.image_primary.model}）`
+                          : "（未配置）"}
+                      </option>
+                      {compatibleDrawingProviders.map((p) => (
+                        <option key={p.name} value={p.name}>
+                          {p.name} · {p.protocolLabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[10.5px] text-[#7A6447]">
+                      生图模型（可下拉选择或直接填写模型 ID）
+                    </label>
+                    {drawingDraft.provider ? (
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          list="theater-drawing-model-list"
+                          value={drawingDraft.model ?? ""}
+                          onChange={(e) =>
+                            setDrawingDraft((prev) => ({
+                              ...prev,
+                              model: e.target.value || null,
+                            }))
+                          }
+                          placeholder="如 gemini-2.5-flash-image / imagen-3.0-generate-002 / gpt-image-1"
+                          className="grimoire-ledger-input flex-1 !py-1.5 !text-[12px] font-mono"
+                        />
+                        <datalist id="theater-drawing-model-list">
+                          {(
+                            compatibleDrawingProviders.find((p) => p.name === drawingDraft.provider)
+                              ?.models ?? []
+                          ).map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.isImage ? `${m.id}（推荐生图）` : m.id}
+                            </option>
+                          ))}
+                        </datalist>
+                      </div>
+                    ) : (
+                      <div className="rounded-[7px] border border-[#DFCEA9] bg-[#F6EFE0]/80 px-2.5 py-1.5 text-[11.5px] text-[#6E5C45]">
+                        {runtimeConfig?.image_primary?.model
+                          ? `全局模型：${runtimeConfig.image_primary.model}`
+                          : "请在左侧选一个供应商，或前往「星相仪 → 魔力回路」配置全局绘图模型"}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Section II: Framing, Reference & Policy */}
+              <div className="space-y-2">
+                <div className="grimoire-section-rule">
+                  <span>II</span>
+                  <span>画幅、参考图与风格</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[10.5px] text-[#7A6447]">画面尺寸 / 比例</label>
+                    <select
+                      value={drawingDraft.size ?? "1536x1024"}
+                      onChange={(e) =>
+                        setDrawingDraft((prev) => ({ ...prev, size: e.target.value }))
+                      }
+                      className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
+                    >
+                      <option value="1536x1024">横幅轻小说 3:2（1536×1024 · 推荐）</option>
+                      <option value="1792x1024">宽银幕 16:9（1792×1024）</option>
+                      <option value="1024x1536">竖幅立绘 2:3（1024×1536）</option>
+                      <option value="1024x1792">长竖幅 9:16（1024×1792）</option>
+                      <option value="1024x1024">方图 1:1（1024×1024）</option>
+                      <option value="auto">由模型自动决定</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[10.5px] text-[#7A6447]">画质档位（OpenAI 接口生效）</label>
+                    <select
+                      value={drawingDraft.quality ?? "auto"}
+                      onChange={(e) =>
+                        setDrawingDraft((prev) => ({ ...prev, quality: e.target.value }))
+                      }
+                      className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
+                    >
+                      <option value="auto">自动（默认）</option>
+                      <option value="standard">标准（standard）</option>
+                      <option value="hd">高清（hd）</option>
+                      <option value="high">高精细（high）</option>
+                      <option value="medium">中等（medium）</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[#7A6447]">
+                    固定画风前缀（可选，自动叠加在提炼提示词前）
+                  </label>
+                  <input
+                    type="text"
+                    value={drawingDraft.stylePrefix}
+                    onChange={(e) =>
+                      setDrawingDraft((prev) => ({ ...prev, stylePrefix: e.target.value }))
+                    }
+                    placeholder="例如：anime light novel watercolor illustration, warm sunlight, soft cel shading"
+                    className="grimoire-ledger-input w-full !py-1.5 !text-[12px]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11.5px]">
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <GrimoireCheckbox
+                      checked={drawingDraft.useCardReference}
+                      onChange={(checked) =>
+                        setDrawingDraft((prev) => ({ ...prev, useCardReference: checked }))
+                      }
+                    />
+                    <span title="外部角色卡将携带该卡自带头像/立绘作多图参考（绝不套用伊蕾娜人设）；仅原版伊蕾娜卡使用官方设定集">
+                      携带角色立绘参考
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <GrimoireCheckbox
+                      checked={drawingDraft.distillPromptWithLlm}
+                      onChange={(checked) =>
+                        setDrawingDraft((prev) => ({ ...prev, distillPromptWithLlm: checked }))
+                      }
+                    />
+                    <span title="使用当前剧情 LLM 将本页正文提炼为纯净画面描述（自动剔除状态栏与思绪）">
+                      AI 自动提炼画面
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <GrimoireCheckbox
+                      checked={drawingDraft.autoBackdrop}
+                      onChange={(checked) =>
+                        setDrawingDraft((prev) => ({ ...prev, autoBackdrop: checked }))
+                      }
+                    />
+                    <span title="默认关闭以节省额度；开启后场景切换时才会在后台静默绘制空景背景">
+                      转场自动绘背景
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Section III: Visual Prompt Editor */}
+              <div className="space-y-1.5">
+                <div className="grimoire-section-rule justify-between">
+                  <div className="flex items-center gap-2">
+                    <span>III</span>
+                    <span>本幕画面提示词</span>
+                    {cgPromptUsedLlm && (
+                      <span className="rounded border border-[#C5A265]/55 bg-[#F7ECD7] px-1.5 py-0.2 text-[10px] font-normal text-[#7A5628]">
+                        AI 已提炼
+                      </span>
+                    )}
+                  </div>
+                  <GrimoireButton
+                    variant="parchment"
+                    size="xs"
+                    disabled={cgDraftingPrompt || cgGenerating}
+                    onClick={() => void handleDraftCgPrompt()}
+                    className="!text-[#7A2A34]"
+                  >
+                    {cgDraftingPrompt ? "提炼中…" : "✦ 重新提炼本幕画面"}
+                  </GrimoireButton>
+                </div>
+                <textarea
+                  rows={5}
+                  value={cgPromptDraft}
+                  onChange={(e) => setCgPromptDraft(e.target.value)}
+                  placeholder={
+                    cgDraftingPrompt
+                      ? "正在根据本页正文与角色设定提炼纯净画面提示词……"
+                      : "可在此直接微调画面主体、表情、动作、构图与光影；自动剔除状态栏文本"
+                  }
+                  className="grimoire-ledger-area w-full font-serif !text-[12.5px] !leading-[1.7] resize-y"
+                />
+                <div className="text-[10.5px] text-[#846D4E]">
+                  提示：Gemini 原生生图（如 <code className="font-mono">gemini-2.5-flash-image</code>）与 OpenAI <code className="font-mono">gpt-image-1</code> 均支持携带角色立绘作参考图；Vertex / Gemini 的 <code className="font-mono">imagen-*</code> 走纯文本生图接口。
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
+              <GrimoireButton
+                variant="parchment"
+                size="sm"
+                disabled={savingDrawingCfg || cgGenerating}
+                onClick={() => void handleSaveDrawingConfig(false)}
+              >
+                {savingDrawingCfg ? "保存中…" : "仅保存配置"}
+              </GrimoireButton>
+              <div className="flex items-center gap-2">
+                <GrimoireButton
+                  variant="parchment"
+                  size="sm"
+                  disabled={cgGenerating}
+                  onClick={() => {
+                    theaterFoley.playClick("soft");
+                    setCgStudioOpen(false);
+                  }}
+                >
+                  取消
+                </GrimoireButton>
+                <GrimoireButton
+                  variant="seal"
+                  size="md"
+                  disabled={cgGenerating || cgDraftingPrompt}
+                  onClick={() => {
+                    void (async () => {
+                      await handleSaveDrawingConfig(true);
+                      await handleGenerateCg({
+                        prompt: cgPromptDraft.trim() || undefined,
+                        force: true,
+                        size: drawingDraft.size ?? undefined,
+                        quality: drawingDraft.quality ?? undefined,
+                        provider: drawingDraft.provider,
+                        model: drawingDraft.model,
+                        useCardReference: drawingDraft.useCardReference,
+                      });
+                    })();
+                  }}
+                >
+                  {cgGenerating
+                    ? "绘就中…"
+                    : displayedStageTurn?.cgPath
+                      ? "✦ 强制重绘本幕"
+                      : "✦ 落笔绘就插画"}
+                </GrimoireButton>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

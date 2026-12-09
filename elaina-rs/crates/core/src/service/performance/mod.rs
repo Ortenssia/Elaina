@@ -25,15 +25,18 @@ pub use preset_importer::{
 };
 pub use prompt_assembler::{
     assemble_theater_prompt, combine_thinking_texts, extract_thinking_blocks,
-    parse_direct_narrative_output, strip_direct_narrative_tags_for_stream, AssembledPrompt,
-    AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
+    parse_direct_narrative_output, strip_direct_narrative_tags_for_stream,
+    strip_status_blocks_for_prompt, AssembledPrompt, AttributedLoreHit, HistoryTurnPair,
+    PromptAssemblyInput,
 };
 pub use regex_engine::{apply_regex_scripts, RegexRunReport};
 pub use scene_compiler::{
     clean_opening_speech_text, compile_empty_stage_backdrop_prompt, infer_weather_from_context,
     resolve_scene_transition, SceneTransitionSpec,
 };
-pub use scene_visual::{SceneVisualResolution, SceneVisualService, SceneVisualStatus};
+pub use scene_visual::{
+    SceneGenerationParams, SceneVisualResolution, SceneVisualService, SceneVisualStatus,
+};
 pub use voice_prefetch::{
     AudioSurfaceLease, BeatVoicePrefetchQueue, BeatVoiceSlotState, PrefetchSpeechJob,
 };

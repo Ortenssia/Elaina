@@ -349,7 +349,7 @@ async fn validation_rejects_before_network_and_model_timeout_is_exact() {
                 ..Default::default()
             },
         );
-    config.providers.get_mut("selected").unwrap().api_type = ProviderApiType::Gemini;
+    config.providers.get_mut("selected").unwrap().api_type = ProviderApiType::Anthropic;
     assert!(
         generate_for_route(&config, &route(), &DrawingOptions::default(), "x")
             .await
@@ -424,4 +424,103 @@ async fn oversized_encoded_image_is_rejected_without_decoding_or_another_request
     .is_err());
     server.next().await;
     assert_eq!(server.count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn gemini_and_vertex_native_image_generation_support_generate_content_references_and_imagen() {
+    let bytes = png();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let gemini_reply = Reply::Json(json!({
+        "candidates": [{
+            "content": {
+                "parts": [
+                    { "text": "Here is your illustration." },
+                    { "inlineData": { "mimeType": "image/png", "data": encoded } }
+                ]
+            }
+        }]
+    }));
+    let imagen_reply = Reply::Json(json!({
+        "predictions": [{
+            "bytesBase64Encoded": encoded,
+            "mimeType": "image/png"
+        }]
+    }));
+
+    let mut server = Server::new(vec![gemini_reply, imagen_reply]).await;
+    let mut config = server.config();
+    {
+        let prov = config.providers.get_mut("selected").unwrap();
+        prov.api_type = ProviderApiType::VertexAi;
+        prov.api_key = "AQ.test-vertex-key".into();
+        prov.base_url = prov.base_url.trim_end_matches("/v1").to_string();
+    }
+
+    // 1. Gemini native multimodal image model with reference image + aspect ratio
+    let gemini_route = DrawingRoute {
+        provider: "selected".into(),
+        model: "gemini-2.5-flash-image".into(),
+    };
+    let refs = vec![ReferenceImageInput {
+        slot_id: "card_avatar".into(),
+        file_name: "card.png".into(),
+        mime_type: "image/png",
+        bytes: bytes.clone(),
+    }];
+    let out1 = generate_with_references(
+        &config,
+        &gemini_route,
+        &DrawingOptions {
+            size: Some("1536x1024".into()),
+            quality: None,
+        },
+        "anime sunlit library scene",
+        &refs,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out1.bytes, bytes);
+    assert_eq!(out1.extension, "png");
+    let req1 = server.next().await;
+    assert!(req1
+        .headers
+        .starts_with("POST /v1/publishers/google/models/gemini-2.5-flash-image:generateContent "));
+    assert!(req1
+        .headers
+        .to_lowercase()
+        .contains("x-goog-api-key: aq.test-vertex-key"));
+    assert_eq!(
+        req1.body["generationConfig"]["responseModalities"],
+        json!(["TEXT", "IMAGE"])
+    );
+    assert_eq!(
+        req1.body["generationConfig"]["imageConfig"]["aspectRatio"],
+        json!("3:2")
+    );
+    assert_eq!(req1.body["contents"][0]["parts"].as_array().unwrap().len(), 2);
+
+    // 2. Imagen :predict endpoint on Vertex AI
+    let imagen_route = DrawingRoute {
+        provider: "selected".into(),
+        model: "imagen-3.0-generate-002".into(),
+    };
+    let out2 = generate_for_route(
+        &config,
+        &imagen_route,
+        &DrawingOptions {
+            size: Some("1792x1024".into()),
+            quality: None,
+        },
+        "moonlit harbor",
+    )
+    .await
+    .unwrap();
+    assert_eq!(out2.bytes, bytes);
+    assert_eq!(out2.extension, "png");
+    let req2 = server.next().await;
+    assert!(req2
+        .headers
+        .starts_with("POST /v1/publishers/google/models/imagen-3.0-generate-002:predict "));
+    assert_eq!(req2.body["instances"][0]["prompt"], json!("moonlit harbor"));
+    assert_eq!(req2.body["parameters"]["aspectRatio"], json!("16:9"));
 }
