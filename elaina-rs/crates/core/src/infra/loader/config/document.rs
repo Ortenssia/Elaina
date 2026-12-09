@@ -286,4 +286,29 @@ mod image_route_tests {
         assert_eq!(loaded.agent_primary.provider, "tools");
         assert!(!loaded.narrative_primary.is_enabled());
     }
+
+    #[test]
+    fn provider_enabled_models_allowlist_round_trips_and_defaults_empty() {
+        let mut config = RuntimeConfig::default();
+        config.providers.insert(
+            "relay".into(),
+            ProviderConfig {
+                model_parameters: Default::default(),
+                enabled_models: vec!["claude-sonnet-4".into(), "gemini-2.5-pro".into()],
+                api_type: Default::default(),
+                base_url: "https://relay.example/v1".into(),
+                api_key: "sk-test".into(),
+                timeout_seconds: 30,
+                max_tokens: 2048,
+                temperature: 0.8,
+            },
+        );
+        let yaml = encode(&config).unwrap();
+        assert!(yaml.contains("enabled_models"));
+        let loaded = decode(&yaml).unwrap();
+        assert_eq!(
+            loaded.providers.get("relay").unwrap().enabled_models,
+            vec!["claude-sonnet-4".to_string(), "gemini-2.5-pro".to_string()]
+        );
+    }
 }

@@ -14,6 +14,7 @@ export interface TheaterStatusBlock {
 export interface ExtractedTheaterContent {
   prose: string;
   statusBlocks: TheaterStatusBlock[];
+  thinkingText?: string;
 }
 
 export type TheaterRunSemantic =
@@ -241,13 +242,52 @@ function parseStatusBody(body: string, title = "状态栏"): TheaterStatusBlock 
 }
 
 /**
+ * Extracts `<think>...</think>`, `<thinking>...</thinking>`, and `<thought>...</thought>`
+ * blocks (including unclosed trailing blocks mid-stream) from raw narrative text.
+ */
+export function extractTheaterThinkingBlocks(rawText: string): {
+  prose: string;
+  thinkingText?: string;
+} {
+  if (!rawText) return { prose: "" };
+  const chunks: string[] = [];
+  let prose = rawText;
+
+  // Closed thinking blocks
+  prose = prose.replace(
+    /<(think|thinking|thought)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/gi,
+    (_m, _tag: string, inner: string) => {
+      const body = inner.trim();
+      if (body) chunks.push(body);
+      return "";
+    },
+  );
+
+  // Unclosed trailing thinking block (streaming or truncated)
+  prose = prose.replace(
+    /<(think|thinking|thought)(?:\s[^>]*)?>([\s\S]*)$/i,
+    (_m, _tag: string, inner: string) => {
+      const body = inner.trim();
+      if (body) chunks.push(body);
+      return "";
+    },
+  );
+
+  return {
+    prose,
+    thinkingText: chunks.length > 0 ? chunks.join("\n\n") : undefined,
+  };
+}
+
+/**
  * Extracts common SillyTavern status blocks ([STATUS]...[/STATUS], <status>...</status>,
- * ```status...```, or 【状态栏】 sections) from narrative text.
+ * ```status...```, or 【状态栏】 sections) and any stray `<think>` CoT blocks from narrative text.
  */
 export function extractTheaterStatusBlocks(rawText: string): ExtractedTheaterContent {
   if (!rawText) return { prose: "", statusBlocks: [] };
   const statusBlocks: TheaterStatusBlock[] = [];
-  let prose = rawText;
+  const thinkExtracted = extractTheaterThinkingBlocks(rawText);
+  let prose = thinkExtracted.prose;
 
   // 1. Bracketed blocks: [STATUS]...[/STATUS], [状态栏]...[/状态栏], [STATS]...[/STATS]
   prose = prose.replace(
@@ -303,8 +343,33 @@ export function extractTheaterStatusBlocks(rawText: string): ExtractedTheaterCon
     },
   );
 
+  // 5. Unclosed trailing [STATUS] / <status> / ```status block (truncated by max_tokens, omitted closing tag, or mid-stream)
+  prose = prose.replace(
+    /(?:^|\n)\s*(?:\[(status|stats|state|statusbar|状态栏|状态)\]|<(status|stats|state|statusbar|状态栏)(?:\s[^>]*)?>|```(?:status|stats|state|statusbar|状态栏))\s*(?:\r?\n([\s\S]*))?$/i,
+    (
+      _m,
+      bracketTag: string | undefined,
+      xmlTag: string | undefined,
+      inner: string | undefined,
+    ) => {
+      const rawTag = bracketTag ?? xmlTag ?? "状态栏";
+      const label = /^(status|stats|state|statusbar)$/i.test(rawTag) ? "状态栏" : rawTag;
+      if (inner) {
+        const block = parseStatusBody(inner, label);
+        if (block) {
+          statusBlocks.push(block);
+        }
+      }
+      return "";
+    },
+  );
+
   prose = prose.replace(/\n{3,}/g, "\n\n").trim();
-  return { prose, statusBlocks };
+  return {
+    prose,
+    statusBlocks,
+    ...(thinkExtracted.thinkingText ? { thinkingText: thinkExtracted.thinkingText } : {}),
+  };
 }
 
 interface StyleFrame {

@@ -234,6 +234,7 @@ mod tests {
             max_tokens: 4096,
             temperature: 0.5,
             model_parameters: Default::default(),
+            enabled_models: Vec::new(),
         }
     }
     #[test]

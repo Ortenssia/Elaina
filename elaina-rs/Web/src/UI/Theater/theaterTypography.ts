@@ -36,6 +36,7 @@ export interface TheaterTypographyConfig {
   showModelLogo: boolean;
   showMetricsFooter: boolean;
   showLeftStatusPanel: boolean;
+  showThinkingPanel: boolean;
   currencyUnit: "CNY" | "USD";
   cnyRate: number;
   customPricing: Record<string, TheaterCustomModelPrice>;
@@ -161,6 +162,7 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
     showModelLogo: true,
     showMetricsFooter: true,
     showLeftStatusPanel: true,
+    showThinkingPanel: true,
     currencyUnit: "CNY",
     cnyRate: 7.25,
     customPricing: {},
@@ -233,6 +235,10 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         typeof parsed.showLeftStatusPanel === "boolean"
           ? parsed.showLeftStatusPanel
           : fallback.showLeftStatusPanel,
+      showThinkingPanel:
+        typeof parsed.showThinkingPanel === "boolean"
+          ? parsed.showThinkingPanel
+          : fallback.showThinkingPanel,
       currencyUnit: parsed.currencyUnit === "USD" ? "USD" : "CNY",
       cnyRate:
         typeof parsed.cnyRate === "number" && parsed.cnyRate > 0 ? parsed.cnyRate : fallback.cnyRate,
@@ -256,7 +262,29 @@ export function resolveTurnCostUsd(
     estimatedCostUsd?: number | null;
   },
   config: TheaterTypographyConfig,
+  profile?: {
+    priceInputPerM?: number | null;
+    priceCachedInputPerM?: number | null;
+    priceOutputPerM?: number | null;
+    priceCurrency?: string | null;
+  } | null,
 ): number | null {
+  if (
+    profile &&
+    (typeof profile.priceInputPerM === "number" ||
+      typeof profile.priceCachedInputPerM === "number" ||
+      typeof profile.priceOutputPerM === "number")
+  ) {
+    const inP = Math.max(0, profile.priceInputPerM ?? 0);
+    const cacheP = Math.max(0, profile.priceCachedInputPerM ?? inP * 0.25);
+    const outP = Math.max(0, profile.priceOutputPerM ?? 0);
+    const uncached = Math.max(0, metrics.promptTokens - metrics.cachedTokens);
+    const raw =
+      (uncached * inP + metrics.cachedTokens * cacheP + metrics.completionTokens * outP) /
+      1_000_000;
+    const isCny = (profile.priceCurrency ?? "USD").toUpperCase() === "CNY";
+    return isCny ? raw / (config.cnyRate || 7.25) : raw;
+  }
   const custom = config.customPricing[metrics.model];
   if (custom) {
     const uncached = Math.max(0, metrics.promptTokens - metrics.cachedTokens);

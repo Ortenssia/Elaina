@@ -14,7 +14,7 @@ use crate::service::performance::chara_card::{
 };
 use crate::{AppError, Result};
 
-const MAX_IMPORT_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IMPORT_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// Import a SillyTavern Chat Completion Preset JSON (or native Elaina `TheaterPreset` JSON).
 pub fn import_sillytavern_preset_json(
@@ -22,7 +22,7 @@ pub fn import_sillytavern_preset_json(
     fallback_name: Option<&str>,
 ) -> Result<TheaterPreset> {
     if raw_json.len() > MAX_IMPORT_JSON_BYTES {
-        return Err(AppError::Parse("预设 JSON 超过 4 MiB 大小限制".into()));
+        return Err(AppError::Parse("预设 JSON 超过 16 MiB 大小限制".into()));
     }
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|e| AppError::Parse(format!("预设 JSON 解析失败: {e}")))?;
@@ -223,6 +223,7 @@ pub fn import_sillytavern_preset_json(
             context_budget_chars,
             stop: Vec::new(),
             thinking_mode: None,
+            include_stream_usage: None,
         },
         lorebook_max_entries: 12,
         lorebook_max_chars: 4800,
@@ -358,7 +359,7 @@ pub fn import_sillytavern_worldbook_json(
     fallback_name: Option<&str>,
 ) -> Result<Worldbook> {
     if raw_json.len() > MAX_IMPORT_JSON_BYTES {
-        return Err(AppError::Parse("世界书 JSON 超过 4 MiB 大小限制".into()));
+        return Err(AppError::Parse("世界书 JSON 超过 16 MiB 大小限制".into()));
     }
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|e| AppError::Parse(format!("世界书 JSON 解析失败: {e}")))?;

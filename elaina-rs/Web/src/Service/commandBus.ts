@@ -1596,6 +1596,12 @@ export const commandBus = {
       worldbookIds?: string[];
       providerOverride?: string | null;
       modelOverride?: string | null;
+      personaId?: string | null;
+      authorNote?: string;
+      authorNoteDepth?: number;
+      authorNoteRole?: "system" | "user" | "assistant";
+      storySummary?: string;
+      title?: string;
     },
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
@@ -1607,6 +1613,36 @@ export const commandBus = {
       ...(opts.worldbookIds !== undefined ? { worldbook_ids: opts.worldbookIds } : {}),
       ...(opts.providerOverride !== undefined ? { provider_override: opts.providerOverride } : {}),
       ...(opts.modelOverride !== undefined ? { model_override: opts.modelOverride } : {}),
+      ...(opts.personaId !== undefined ? { persona_id: opts.personaId } : {}),
+      ...(opts.authorNote !== undefined ? { author_note: opts.authorNote } : {}),
+      ...(opts.authorNoteDepth !== undefined ? { author_note_depth: opts.authorNoteDepth } : {}),
+      ...(opts.authorNoteRole !== undefined ? { author_note_role: opts.authorNoteRole } : {}),
+      ...(opts.storySummary !== undefined ? { story_summary: opts.storySummary } : {}),
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
+    }),
+
+  saveTheaterPersona: <T = unknown>(persona: unknown) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_save_persona",
+      persona,
+    }),
+
+  deleteTheaterPersona: (personaId: string) =>
+    dispatchProtocolPayload<{ deleted: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_delete_persona",
+      persona_id: personaId,
+    }),
+
+  setDefaultTheaterPersona: (personaId: string) =>
+    dispatchProtocolPayload<{ defaultPersonaId: string }>("runtime.elaina", "settings_write", {
+      action: "theater_set_default_persona",
+      persona_id: personaId,
+    }),
+
+  summarizeTheaterSession: <T = unknown>(sessionId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_summarize_session",
+      session_id: sessionId,
     }),
 
   saveTheaterPreset: <T = unknown>(preset: unknown) =>
@@ -1692,6 +1728,18 @@ export const commandBus = {
       script_id: scriptId,
     }),
 
+  saveTheaterModelProfile: <T = unknown>(profile: unknown) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_save_model_profile",
+      profile,
+    }),
+
+  deleteTheaterModelProfile: (profileId: string) =>
+    dispatchProtocolPayload<{ removed: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_delete_model_profile",
+      profile_id: profileId,
+    }),
+
   previewTheaterPrompt: <T = unknown>(sessionId: string, text: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_preview_prompt",
@@ -1753,6 +1801,13 @@ export const commandBus = {
   regenerateTheaterNode: <T = unknown>(sessionId: string, nodeId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_regenerate_node",
+      session_id: sessionId,
+      node_id: nodeId,
+    }),
+
+  continueTheaterNode: <T = unknown>(sessionId: string, nodeId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_continue_node",
       session_id: sessionId,
       node_id: nodeId,
     }),

@@ -352,55 +352,38 @@ async function checkWelcomeIdentityAndLifetime() {
 async function checkPreparedOpeningAudio() {
   const clock = fakeClock();
   globalThis.window = clock;
-  let rows = [];
   const candidates = [opening, { ...opening, ja: "キャッシュされた開場白です。", zh: "有缓存的开场白。" }];
   const prepared = [];
   const load = loadSource({
     "./commandBus": { commandBus: {
-      lookupCachedSpeech: async (texts, language) => {
-        assert.equal(language, "ja"); assert.deepEqual(texts.map(item => item.text), candidates.map(item => item.ja));
-        return { cached: rows };
-      },
+      lookupCachedSpeech: async () => ({ cached: [] }),
       prepareCachedSpeech: async (...args) => { prepared.push(args); },
     } },
     "./openingGenerator": { getOpeningPool: () => candidates, getRandomOpening: () => opening },
   });
   const audio = load("src/Service/openingAudio.ts");
-  assert.equal(await audio.selectCachedOpening("ja"), opening, "empty cache retains text fallback");
-  rows = [{ index: 1, wav_path: "prepared.wav" }, { index: 100, wav_path: "wrong.wav" }];
-  assert.equal(await audio.selectCachedOpening("ja"), candidates[1], "startup must choose only a validated cached candidate");
+  assert.equal(await audio.selectCachedOpening("ja"), opening, "startup selects live opening directly");
   await audio.prepareOpeningReserve("ja", candidates[1], () => false);
-  assert.deepEqual(prepared, [[candidates[1].ja, candidates[1].mood, "ja"]]);
-  await audio.prepareOpeningReserve("ja", opening, () => true);
-  assert.equal(prepared.length, 1, "unmount must stop reserve preparation");
-  const hung = loadSource({ "./commandBus": { commandBus: { lookupCachedSpeech: () => new Promise(() => {}) } } })("src/Service/openingAudio.ts");
-  const deadline = assert.rejects(hung.lookupOpeningAudio([opening], "ja"), /timed out/);
-  clock.advance(1000);
-  await deadline;
+  assert.equal(prepared.length, 0, "background opening reserve pre-synthesis is disabled");
 
-  for (const scenario of ["cached", "superseded", "muted"]) {
-    let played = 0, synthesized = 0, finish, status;
-    const hides = [];
-    const { useCompanionInteractions } = loadSource({
-      react: { useRef: value => ({ current: value }), useEffect() {} },
-      "./openingAudio": { lookupOpeningAudio: async () => [{ index: 0, wav_path: "prepared.wav" }], openingVoiceText: item => item.ja },
-      "../dialogues": {},
-    })("src/Service/useCompanionInteractions.ts");
-    const interactions = useCompanionInteractions({
-      audio: { beginPlaybackIntent: () => 7, isPlaybackIntentCurrent: () => scenario !== "superseded",
-        playWav: (path, callbacks) => { assert.equal(path, "prepared.wav"); assert.equal(callbacks.intentEpoch, 7); played++; finish = callbacks.onCompleted; } },
-      bubbles: { clearBubbleTimer() {} }, dialogueStream: { replaceText() {}, currentText: () => opening.zh },
-      runtimeConfig: { companion: { tts_speech_language: "ja" } }, voiceEnabled: scenario !== "muted",
-      scheduleBubbleHide: ms => hides.push(ms), setStatusText: next => { status = next; },
-      speakText: async () => { synthesized++; return true; },
-    });
-    interactions.showWelcomeBubble(opening);
-    for (let i = 0; i < 5; i++) await Promise.resolve();
-    assert.equal(synthesized, 0, "prepared audio must not enter incremental inference");
-    assert.equal(played, scenario === "cached" ? 1 : 0);
-    if (finish) { assert.equal(status, "speaking"); finish(); assert.equal(status, "ready"); assert.deepEqual(hides, [1500]); }
-    if (scenario === "muted") assert.deepEqual(hides, [12000]);
-  }
+  let synthesized = 0;
+  const hides = [];
+  const { useCompanionInteractions } = loadSource({
+    react: { useRef: value => ({ current: value }), useEffect() {} },
+    "./openingAudio": { openingVoiceText: item => item.ja },
+    "../dialogues": {},
+  })("src/Service/useCompanionInteractions.ts");
+  const interactions = useCompanionInteractions({
+    audio: { beginPlaybackIntent: () => 7, isPlaybackIntentCurrent: () => true, playWav: () => {} },
+    bubbles: { clearBubbleTimer() {} }, dialogueStream: { replaceText() {}, currentText: () => opening.zh },
+    runtimeConfig: { companion: { tts_speech_language: "ja" } }, voiceEnabled: true,
+    scheduleBubbleHide: ms => hides.push(ms), setStatusText: () => {},
+    speakText: async () => { synthesized++; return true; },
+  });
+  interactions.showWelcomeBubble(opening);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  assert.equal(synthesized, 1, "welcome opening synthesizes live directly");
+  assert.deepEqual(hides, []);
 }
 
 async function checkHandbookCloseCoordination() {

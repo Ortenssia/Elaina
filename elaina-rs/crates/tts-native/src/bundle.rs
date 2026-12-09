@@ -48,6 +48,21 @@ pub struct NativeBundlePaths {
     pub tokenizer_json: Option<PathBuf>,
     pub lexicon_dic: Option<PathBuf>,
     pub manifest: ExportManifestMeta,
+    /// Optional single-graph stock official Style-Bert-VITS2 2.7.0-JP-Extra ONNX acoustic model.
+    #[serde(default)]
+    pub acoustic_onnx: Option<PathBuf>,
+    /// Optional `style_vectors.npy` accompanying `acoustic_onnx`.
+    #[serde(default)]
+    pub style_vectors_npy: Option<PathBuf>,
+    /// Optional DeBERTa `vocab.txt` for character-level tokenization.
+    #[serde(default)]
+    pub vocab_txt: Option<PathBuf>,
+    /// Optional directory containing `onnxruntime.dll` / `libonnxruntime.so`.
+    #[serde(default)]
+    pub ort_dylib_dir: Option<PathBuf>,
+    /// Optional prebuilt jpreprocess Lindera NAIST-JDIC dictionary directory.
+    #[serde(default)]
+    pub jpreprocess_dict_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +116,9 @@ pub fn discover_bundle(project_root: &Path, custom_dir: Option<&Path>) -> Bundle
             let reference_anchors = optional_file(dir.join("reference_anchors.json"));
             let tokenizer_json = optional_file(dir.join("tokenizer.json"));
             let lexicon_dic = optional_file(dir.join("elaina.dic"));
+            let vocab_txt = optional_file(dir.join("vocab.txt"));
+            let ort_dylib_dir = discover_ort_dylib_dir(project_root, dir);
+            let jpreprocess_dict_dir = discover_jpreprocess_dict_dir(project_root, dir);
             let root_dir = dir.clone();
             return BundleStatus {
                 ready: true,
@@ -115,9 +133,31 @@ pub fn discover_bundle(project_root: &Path, custom_dir: Option<&Path>) -> Bundle
                     tokenizer_json,
                     lexicon_dic,
                     manifest,
+                    acoustic_onnx: None,
+                    style_vectors_npy: None,
+                    vocab_txt,
+                    ort_dylib_dir,
+                    jpreprocess_dict_dir,
                 }),
             };
         }
+    }
+
+    // Also discover stock official Style-Bert-VITS2 ONNX runtime bundle under
+    // `Voice/Engines/Style-Bert-VITS2/onnx-runtime/` when present.
+    let sbv2_root = project_root
+        .join("Voice")
+        .join("Engines")
+        .join("Style-Bert-VITS2");
+    let sbv2_onnx_root = sbv2_root.join("onnx-runtime");
+    if let Some(stock_paths) = discover_stock_sbv2_onnx_bundle(project_root, &sbv2_root, &sbv2_onnx_root) {
+        candidates.push(sbv2_onnx_root);
+        return BundleStatus {
+            ready: true,
+            searched_dirs: candidates,
+            missing_files: Vec::new(),
+            paths: Some(stock_paths),
+        };
     }
 
     let mut missing_files = Vec::new();
@@ -145,6 +185,134 @@ pub fn discover_bundle(project_root: &Path, custom_dir: Option<&Path>) -> Bundle
 
 fn optional_file(path: PathBuf) -> Option<PathBuf> {
     path.is_file().then_some(path)
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeSettingsFile {
+    default_model: Option<String>,
+}
+
+fn discover_stock_sbv2_onnx_bundle(
+    project_root: &Path,
+    sbv2_root: &Path,
+    onnx_root: &Path,
+) -> Option<NativeBundlePaths> {
+    let bert_onnx = onnx_root.join("bert").join("model_fp16.onnx");
+    let vocab_txt = sbv2_root
+        .join("bert")
+        .join("deberta-v2-large-japanese-char-wwm")
+        .join("vocab.txt");
+    if !bert_onnx.is_file() || !vocab_txt.is_file() {
+        return None;
+    }
+
+    let settings_path = onnx_root.join("runtime-settings.json");
+    let default_model = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<RuntimeSettingsFile>(&raw).ok())
+        .and_then(|s| s.default_model)
+        .filter(|s| !s.trim().is_empty())?;
+
+    let mut parts = default_model.split('/');
+    let family = parts.next()?.trim();
+    let stem = parts.next()?.trim();
+    if family.is_empty() || stem.is_empty() || parts.next().is_some() {
+        return None;
+    }
+
+    let acoustic_onnx = onnx_root
+        .join("models")
+        .join(family)
+        .join(format!("{stem}.onnx"));
+    let style_vectors_npy = sbv2_root
+        .join("model_assets")
+        .join(family)
+        .join("style_vectors.npy");
+    if !acoustic_onnx.is_file() || !style_vectors_npy.is_file() {
+        return None;
+    }
+
+    let ort_dylib_dir = discover_ort_dylib_dir(project_root, onnx_root);
+    let jpreprocess_dict_dir = discover_jpreprocess_dict_dir(project_root, onnx_root);
+    Some(NativeBundlePaths {
+        root_dir: onnx_root.to_path_buf(),
+        deberta_onnx: bert_onnx,
+        engine1_onnx: acoustic_onnx.clone(),
+        engine2_onnx: acoustic_onnx.clone(),
+        reference_anchors: None,
+        tokenizer_json: None,
+        lexicon_dic: None,
+        manifest: ExportManifestMeta {
+            source_model: Some(default_model),
+            ..ExportManifestMeta::default()
+        },
+        acoustic_onnx: Some(acoustic_onnx),
+        style_vectors_npy: Some(style_vectors_npy),
+        vocab_txt: Some(vocab_txt),
+        ort_dylib_dir,
+        jpreprocess_dict_dir,
+    })
+}
+
+pub fn discover_jpreprocess_dict_dir(project_root: &Path, bundle_dir: &Path) -> Option<PathBuf> {
+    let sbv2_onnx = project_root
+        .join("Voice")
+        .join("Engines")
+        .join("Style-Bert-VITS2")
+        .join("onnx-runtime");
+    let candidates = [
+        bundle_dir.join("jpreprocess-dict").join("naist-jdic"),
+        bundle_dir.join("jpreprocess-dict"),
+        sbv2_onnx.join("jpreprocess-dict").join("naist-jdic"),
+        sbv2_onnx.join("jpreprocess-dict"),
+    ];
+    for dir in candidates {
+        if dir.join("dict.da").is_file() || dir.join("char_def.bin").is_file() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+pub fn discover_ort_dylib_dir(project_root: &Path, bundle_dir: &Path) -> Option<PathBuf> {
+    let lib_name = if cfg!(target_os = "windows") {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+
+    let sbv2 = project_root
+        .join("Voice")
+        .join("Engines")
+        .join("Style-Bert-VITS2");
+    let candidates = [
+        bundle_dir.to_path_buf(),
+        project_root.join("Voice").join("Engines").join("ElainaNative"),
+        sbv2.join("venv-onnx-rp")
+            .join("Lib")
+            .join("site-packages")
+            .join("onnxruntime")
+            .join("capi"),
+        sbv2.join("venv-onnx")
+            .join("Lib")
+            .join("site-packages")
+            .join("onnxruntime")
+            .join("capi"),
+        sbv2.join("venv-onnx-rp")
+            .join("lib")
+            .join("python3.12")
+            .join("site-packages")
+            .join("onnxruntime")
+            .join("capi"),
+    ];
+    for dir in candidates {
+        if dir.join(lib_name).is_file() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 fn load_export_manifest(dir: &Path) -> ExportManifestMeta {

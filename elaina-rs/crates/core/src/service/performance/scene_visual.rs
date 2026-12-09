@@ -314,6 +314,7 @@ mod tests {
                 api_key: String::new(),
                 timeout_seconds: 5,
                 model_parameters: Default::default(),
+                enabled_models: Vec::new(),
                 api_type: Default::default(),
                 max_tokens: 1024,
                 temperature: 0.0,

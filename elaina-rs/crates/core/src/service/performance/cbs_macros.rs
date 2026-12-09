@@ -274,8 +274,9 @@ fn stable_index(seed_input: &str, len: usize) -> usize {
 }
 
 fn strip_macro_prefix<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
-    (raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix))
-        .then(|| &raw[prefix.len()..])
+    raw.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &raw[prefix.len()..])
 }
 
 #[cfg(test)]
@@ -322,5 +323,19 @@ mod tests {
         );
         assert_eq!(out, "11 | mood=calm | aff=11 | last=早安/你好呀");
         assert_eq!(local.get("affection").map(String::as_str), Some("11"));
+    }
+
+    #[test]
+    fn multibyte_cjk_and_emoji_inside_braces_never_panic() {
+        let ctx = CbsContext {
+            char_name: "魔王女友",
+            user_name: "林澄",
+            session_id: "sess_utf8",
+            turn_index: 0,
+        };
+        let text = "开场：{{⭐通过前端界面进行自定义选择}}、{{如果玩家选择了调教路线}}、{{系统提示：{{char}}与{{user}}}}";
+        let out = expand_cbs_macros(text, &ctx);
+        assert!(out.contains("{{⭐通过前端界面进行自定义选择}}"));
+        assert!(out.contains("{{如果玩家选择了调教路线}}"));
     }
 }

@@ -21,6 +21,8 @@ const SETTING_FILE_NAME: &str = "setting.yaml";
 pub struct ProviderConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub model_parameters: HashMap<String, ModelRequestParameters>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enabled_models: Vec<String>,
     #[serde(default)]
     pub api_type: ProviderApiType,
     #[serde(default)]

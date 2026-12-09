@@ -369,6 +369,11 @@ mod tests {
                 tokenizer_json: None,
                 lexicon_dic: None,
                 manifest: ExportManifestMeta::default(),
+                acoustic_onnx: None,
+                style_vectors_npy: None,
+                vocab_txt: None,
+                ort_dylib_dir: None,
+                jpreprocess_dict_dir: None,
             }),
         }
     }

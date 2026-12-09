@@ -34,13 +34,28 @@ export function formatShortModelName(model?: string | null): string {
 export function TheaterVendorLogo({
   provider,
   model,
+  vendorOverride,
   className = "h-3.5 w-3.5 shrink-0",
 }: {
   provider?: string | null;
   model?: string | null;
+  vendorOverride?: string | null;
   className?: string;
 }) {
-  const vendor = detectModelVendor(provider, model);
+  const normalizedOverride = (vendorOverride ?? "").trim().toLowerCase() as ModelVendorId;
+  const validOverrides: ModelVendorId[] = [
+    "openai",
+    "anthropic",
+    "google",
+    "deepseek",
+    "qwen",
+    "zhipu",
+    "ollama",
+    "generic",
+  ];
+  const vendor = validOverrides.includes(normalizedOverride)
+    ? normalizedOverride
+    : detectModelVendor(provider, model);
   const common = {
     viewBox: "0 0 20 20",
     fill: "none",

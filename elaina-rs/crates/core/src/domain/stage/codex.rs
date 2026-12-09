@@ -127,6 +127,8 @@ pub struct SamplingParams {
     pub stop: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_stream_usage: Option<bool>,
 }
 
 fn default_context_budget_chars() -> usize {
@@ -141,12 +143,113 @@ impl Default for SamplingParams {
             top_k: None,
             frequency_penalty: None,
             presence_penalty: None,
-            max_tokens: Some(1800),
+            max_tokens: Some(2400),
             context_budget_chars: default_context_budget_chars(),
             stop: Vec::new(),
             thinking_mode: None,
+            include_stream_usage: None,
         }
     }
+}
+
+/// Per-model dedicated overrides (`ModelProfile > Preset > Global`) persisted in Theater catalog.
+/// Every optional field means "inherit from active preset/global" when `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TheaterModelProfile {
+    pub id: String,
+    #[serde(default)]
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_logo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_merge_strategy: Option<RoleMergeStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill_mode: Option<PrefillMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_stream_usage: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_input_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_cached_input_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_output_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_currency: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Overlay non-empty fields from a `TheaterModelProfile` onto an effective `TheaterPreset`.
+pub fn apply_model_profile_to_preset(
+    preset: &TheaterPreset,
+    profile: &TheaterModelProfile,
+) -> TheaterPreset {
+    let mut out = preset.clone();
+    if let Some(v) = profile.temperature {
+        out.sampling.temperature = Some(v);
+    }
+    if let Some(v) = profile.top_p {
+        out.sampling.top_p = Some(v);
+    }
+    if let Some(v) = profile.top_k {
+        out.sampling.top_k = Some(v);
+    }
+    if let Some(v) = profile.frequency_penalty {
+        out.sampling.frequency_penalty = Some(v);
+    }
+    if let Some(v) = profile.presence_penalty {
+        out.sampling.presence_penalty = Some(v);
+    }
+    if let Some(v) = profile.max_tokens {
+        out.sampling.max_tokens = Some(v);
+    }
+    if let Some(v) = profile.context_budget_chars {
+        if v >= 2000 {
+            out.sampling.context_budget_chars = v;
+        }
+    }
+    if let Some(ref mode) = profile.thinking_mode {
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            "on" | "enabled" => Some("enabled".to_string()),
+            "off" | "disabled" => Some("disabled".to_string()),
+            _ => None,
+        };
+        if normalized.is_some() {
+            out.sampling.thinking_mode = normalized;
+        }
+    }
+    if let Some(v) = profile.include_stream_usage {
+        out.sampling.include_stream_usage = Some(v);
+    }
+    if let Some(strategy) = profile.role_merge_strategy {
+        out.role_merge = strategy;
+    }
+    if let Some(prefill) = profile.prefill_mode {
+        out.prefill_mode = prefill;
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -347,6 +450,7 @@ pub fn build_theater_turn_metrics(
     ttft_ms: u64,
     total_ms: u64,
     gen_ms: u64,
+    model_profile: Option<&TheaterModelProfile>,
 ) -> TheaterTurnMetrics {
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
@@ -354,29 +458,57 @@ pub fn build_theater_turn_metrics(
     let mut usage_estimated = true;
 
     if let Some(u) = raw_usage {
-        let p = u
+        let raw_p = u
             .get("prompt_tokens")
             .or_else(|| u.get("input_tokens"))
             .or_else(|| u.get("promptTokenCount"))
             .and_then(|v| v.as_u64());
-        let c = u
+        let raw_c = u
             .get("completion_tokens")
             .or_else(|| u.get("output_tokens"))
             .or_else(|| u.get("candidatesTokenCount"))
             .and_then(|v| v.as_u64());
+        // Gemini reports internal thinking tokens separately from candidatesTokenCount.
+        let gemini_thoughts = u
+            .get("thoughtsTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let anthropic_cache_read = u
+            .get("cache_read_input_tokens")
+            .and_then(|v| v.as_u64());
+        let anthropic_cache_create = u
+            .get("cache_creation_input_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         let cached = u
             .get("prompt_tokens_details")
             .and_then(|d| d.get("cached_tokens"))
+            .or_else(|| {
+                u.get("input_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+            })
             .or_else(|| u.get("prompt_cache_hit_tokens"))
             .or_else(|| u.get("cache_read_input_tokens"))
             .or_else(|| u.get("cachedContentTokenCount"))
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
 
-        if p.is_some() || c.is_some() {
+        if raw_p.is_some() || raw_c.is_some() {
             usage_estimated = false;
-            prompt_tokens = p.unwrap_or(0);
-            completion_tokens = c.unwrap_or(0);
+            // Anthropic's `input_tokens` excludes cached read/creation tokens; fold them in
+            // so total prompt tokens and cache_hit_ratio reflect the full prompt.
+            let total_in = if u.get("input_tokens").is_some()
+                && (anthropic_cache_read.is_some() || anthropic_cache_create > 0)
+            {
+                raw_p
+                    .unwrap_or(0)
+                    .saturating_add(anthropic_cache_read.unwrap_or(0))
+                    .saturating_add(anthropic_cache_create)
+            } else {
+                raw_p.unwrap_or(0)
+            };
+            prompt_tokens = total_in;
+            completion_tokens = raw_c.unwrap_or(0).saturating_add(gemini_thoughts);
             cached_tokens = cached.min(prompt_tokens);
         }
     }
@@ -399,8 +531,15 @@ pub fn build_theater_turn_metrics(
     } else {
         0.0
     };
-    let estimated_cost_usd =
-        estimate_reference_cost_usd(model, prompt_tokens, cached_tokens, completion_tokens);
+    let estimated_cost_usd = estimate_profile_cost_usd(
+        model_profile,
+        prompt_tokens,
+        cached_tokens,
+        completion_tokens,
+    )
+    .or_else(|| {
+        estimate_reference_cost_usd(model, prompt_tokens, cached_tokens, completion_tokens)
+    });
 
     TheaterTurnMetrics {
         provider: provider.to_string(),
@@ -416,6 +555,39 @@ pub fn build_theater_turn_metrics(
         estimated_cost_usd,
         usage_estimated,
     }
+}
+
+/// Compute USD cost from a user's `TheaterModelProfile` custom relay pricing if configured.
+fn estimate_profile_cost_usd(
+    profile: Option<&TheaterModelProfile>,
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    completion_tokens: u64,
+) -> Option<f64> {
+    let p = profile?;
+    if p.price_input_per_m.is_none()
+        && p.price_cached_input_per_m.is_none()
+        && p.price_output_per_m.is_none()
+    {
+        return None;
+    }
+    let in_p = p.price_input_per_m.unwrap_or(0.0).max(0.0);
+    let cache_p = p
+        .price_cached_input_per_m
+        .unwrap_or(in_p * 0.25)
+        .max(0.0);
+    let out_p = p.price_output_per_m.unwrap_or(0.0).max(0.0);
+    let uncached_in = prompt_tokens.saturating_sub(cached_tokens) as f64;
+    let raw_cost = (uncached_in * in_p
+        + (cached_tokens as f64) * cache_p
+        + (completion_tokens as f64) * out_p)
+        / 1_000_000.0;
+    let is_cny = p
+        .price_currency
+        .as_deref()
+        .map(|c| c.eq_ignore_ascii_case("CNY"))
+        .unwrap_or(false);
+    Some(if is_cny { raw_cost / 7.25 } else { raw_cost })
 }
 
 /// Reference USD pricing per 1M tokens `(input_uncached, input_cached, output)`.
@@ -481,6 +653,31 @@ pub struct PromptAssemblyTrace {
 
 pub const BUILTIN_PRESET_DIRECT_ID: &str = "preset_builtin_tavern_direct";
 pub const BUILTIN_PRESET_DIRECTOR_ID: &str = "preset_builtin_vn_director";
+pub const BUILTIN_PERSONA_TRAVELER_ID: &str = "persona_builtin_traveler";
+
+/// Player identity profile (`{{user}}` name override + `personaDescription` slot).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPersona {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_path: Option<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+pub fn default_user_persona() -> UserPersona {
+    UserPersona {
+        id: BUILTIN_PERSONA_TRAVELER_ID.to_string(),
+        name: "旅人".to_string(),
+        description: String::new(),
+        avatar_path: None,
+        updated_at: String::new(),
+    }
+}
 
 pub fn default_direct_narrative_preset() -> TheaterPreset {
     TheaterPreset {
@@ -533,6 +730,18 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
                 injection_position: InjectionPosition::Relative,
                 injection_depth: 0,
                 injection_order: 20,
+            },
+            PromptBlock {
+                id: "blk_persona_desc".into(),
+                name: "玩家人设档案 (Persona)".into(),
+                identifier: "personaDescription".into(),
+                role: PromptRole::System,
+                content: String::new(),
+                enabled: true,
+                marker: true,
+                injection_position: InjectionPosition::Relative,
+                injection_depth: 0,
+                injection_order: 25,
             },
             PromptBlock {
                 id: "blk_char_desc".into(),

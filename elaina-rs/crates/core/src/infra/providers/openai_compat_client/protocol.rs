@@ -293,7 +293,17 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                     turns.push(json!({"role":role,"parts":content}));
                 }
             }
-            let mut out = json!({"systemInstruction":{"parts":[{"text":system}]},"contents":turns,"generationConfig":{"maxOutputTokens":body["max_tokens"],"temperature":body["temperature"]}});
+            let mut out = json!({
+                "systemInstruction":{"parts":[{"text":system}]},
+                "contents":turns,
+                "generationConfig":{"maxOutputTokens":body["max_tokens"],"temperature":body["temperature"]},
+                "safetySettings":[
+                    {"category":"HARM_CATEGORY_HARASSMENT","threshold":"BLOCK_NONE"},
+                    {"category":"HARM_CATEGORY_HATE_SPEECH","threshold":"BLOCK_NONE"},
+                    {"category":"HARM_CATEGORY_SEXUALLY_EXPLICIT","threshold":"BLOCK_NONE"},
+                    {"category":"HARM_CATEGORY_DANGEROUS_CONTENT","threshold":"BLOCK_NONE"}
+                ]
+            });
             if !tools.is_empty() {
                 out["tools"] = json!([{"functionDeclarations":tools.iter().map(|t| json!({"name":t["function"]["name"],"description":t["function"]["description"],"parametersJsonSchema":t["function"]["parameters"]})).collect::<Vec<_>>()}]);
             }
@@ -305,14 +315,13 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 }
             }
             if let Some(mode) = thinking {
-                if mode == "disabled"
-                    && (model.contains("gemini-3") || model.contains("gemini-2.5-pro"))
-                {
+                let is_gemini_3_or_4 = model.contains("gemini-3") || model.contains("gemini-4");
+                if mode == "disabled" && (is_gemini_3_or_4 || model.contains("gemini-2.5-pro")) {
                     return Err(crate::AppError::Unsupported(
                         "该 Gemini 模型不支持关闭思考，请将思考模式设为跟随接口默认".into(),
                     ));
                 }
-                out["generationConfig"]["thinkingConfig"] = if model.contains("gemini-3") {
+                out["generationConfig"]["thinkingConfig"] = if is_gemini_3_or_4 {
                     json!({"thinkingLevel":if mode == "enabled" {"high"} else {"low"}})
                 } else {
                     json!({"thinkingBudget":if mode == "enabled" {-1} else {0}})
@@ -445,10 +454,22 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
             }
         }
         Api::Gemini => {
+            if let Some(block_reason) = data["promptFeedback"]["blockReason"].as_str() {
+                return Err(invalid(&format!(
+                    "Gemini blocked the request (blockReason: {block_reason})"
+                )));
+            }
+            let finish_reason = text(&data["candidates"][0]["finishReason"]);
             let blocks = data["candidates"][0]["content"]["parts"]
                 .as_array()
                 .ok_or_else(|| {
-                    invalid("Gemini returned no content (possibly blocked by the provider)")
+                    if !finish_reason.is_empty() {
+                        invalid(&format!(
+                            "Gemini returned no content (finishReason: {finish_reason})"
+                        ))
+                    } else {
+                        invalid("Gemini returned no content (possibly blocked by the provider)")
+                    }
                 })?;
             native["gemini"] = json!(blocks);
             for item in blocks {
@@ -468,8 +489,10 @@ pub(super) fn response(api: Api, data: Value) -> Result<Value> {
                     );
                 }
             }
-            if !matches!(text(&data["candidates"][0]["finishReason"]), "" | "STOP") {
-                return Err(invalid("Gemini response stopped before normal completion"));
+            if !matches!(finish_reason, "" | "STOP") {
+                return Err(invalid(&format!(
+                    "Gemini response stopped before normal completion (finishReason: {finish_reason})"
+                )));
             }
         }
         Api::Ollama => {

@@ -15,7 +15,6 @@ import { useTtsServiceSettings } from "./Service/settings/ttsServiceSettings";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
 import { useRuntimeSnapshot } from "./Service/useRuntimeSnapshot";
 import { useCompanionAudio } from "./Service/useCompanionAudio";
-import { useCompanionWaitingSpeech } from "./Service/useCompanionWaitingSpeech";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
@@ -456,15 +455,7 @@ function MainWindow() {
 
 
 
-  const waitingSpeech = useCompanionWaitingSpeech({
-    audio: companionAudio,
-    config: runtimeConfig,
-    voiceEnabled,
-    statusText,
-    wardrobeIdentity: `${runtime.snapshot.currentSkinPath}:${skinRenderRevision}`,
-  });
   const companionEventBridge = useCompanionEventBridge({
-    waitingSpeech,
     sessionId: runtimeConfig?.companion.session_id ?? "default",
     audio: companionAudio,
     bubbles: speechBubbles,
@@ -561,7 +552,6 @@ function MainWindow() {
   useEffect(() => {
     if (
       bubbleVisible
-      && !waitingSpeech.bubble
       && statusText === "ready"
       && !companionAudio.audioActive
       && !submissionLocked
@@ -570,7 +560,6 @@ function MainWindow() {
     }
   }, [
     bubbleVisible,
-    waitingSpeech.bubble,
     statusText,
     companionAudio.audioActive,
     submissionLocked,
@@ -589,10 +578,10 @@ function MainWindow() {
       hasActiveAudio: companionAudio.audioActive,
       preparationSteps: loadingSteps,
       buildMark: BUILD_MARK,
-      bubbleActionText: waitingSpeech.bubble ? "" : bubbleActionText,
-      bubbleText: waitingSpeech.bubble?.text ?? bubbleText,
-      bubbleSubtitleText: waitingSpeech.bubble?.subtitle ?? bubbleSubtitleText,
-      bubbleVisible: waitingSpeech.bubble !== null || bubbleVisible,
+      bubbleActionText,
+      bubbleText,
+      bubbleSubtitleText,
+      bubbleVisible,
       cameraOpen,
       currentSkinPath: runtime.snapshot.currentSkinPath,
       skinRenderRevision,
@@ -628,7 +617,7 @@ function MainWindow() {
       onStopAudio: handleSpeechStop,
       onCaptureCameraFrame: captureCameraFrame,
       onDesktopVision: handleDesktopVision,
-      onHideBubble: () => { waitingSpeech.cancel(); speechBubbles.hideBubble(); },
+      onHideBubble: () => { speechBubbles.hideBubble(); },
       onBubbleHoverChange: speechBubbles.setBubbleHovered,
       onMascotDialogue: (text) => {
         void submitUserPrompt(text, { turnContext: { origin: "direct" } });

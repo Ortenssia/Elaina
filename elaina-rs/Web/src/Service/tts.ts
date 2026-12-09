@@ -57,6 +57,8 @@ export interface ModelRequestParameters {
 
 export interface ProviderConfig {
   model_parameters?: Record<string, ModelRequestParameters>;
+  /** Empty / omitted = all discovered models enabled; non-empty = explicit curated allowlist. */
+  enabled_models?: string[];
   api_type?: ProviderApiType;
   base_url: string;
   api_key: string;

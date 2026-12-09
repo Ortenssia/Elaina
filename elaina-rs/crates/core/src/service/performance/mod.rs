@@ -24,8 +24,9 @@ pub use preset_importer::{
     import_sillytavern_worldbook_json,
 };
 pub use prompt_assembler::{
-    assemble_theater_prompt, parse_direct_narrative_output, strip_direct_narrative_tags_for_stream,
-    AssembledPrompt, AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
+    assemble_theater_prompt, combine_thinking_texts, extract_thinking_blocks,
+    parse_direct_narrative_output, strip_direct_narrative_tags_for_stream, AssembledPrompt,
+    AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
 };
 pub use regex_engine::{apply_regex_scripts, RegexRunReport};
 pub use scene_compiler::{

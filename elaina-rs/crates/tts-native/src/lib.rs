@@ -11,7 +11,10 @@
 pub mod backend;
 pub mod bundle;
 pub mod chunk_ola;
+pub mod jp_g2p;
 pub mod lifecycle;
+#[cfg(feature = "ort-runtime")]
+pub mod ort_backend;
 pub mod prosody;
 pub mod text_frontend;
 
@@ -22,9 +25,11 @@ pub use backend::{
     BackendCapability, CapabilityStatus, MockTestBackend, NativeTtsBackend, UnavailableBackend,
 };
 pub use bundle::{
-    discover_bundle, engine_cache_filename, probe_runtime_capability, BundleStatus,
-    ExportManifestMeta, NativeBundlePaths, RuntimeProbe,
+    discover_bundle, discover_ort_dylib_dir, engine_cache_filename, probe_runtime_capability,
+    BundleStatus, ExportManifestMeta, NativeBundlePaths, RuntimeProbe,
 };
+#[cfg(feature = "ort-runtime")]
+pub use ort_backend::OrtStockSbv2Backend;
 pub use chunk_ola::{
     encode_pcm_f32_to_wav, extract_lip_sync_frames, plan_sliding_chunks, stitch_chunk_waveforms,
     stitch_clauses_crossfade, ChunkWindow, LipSyncFrame,

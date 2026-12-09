@@ -28,7 +28,7 @@ export interface ProviderSetupResult {
 }
 
 export const newProviderConfig = (): ProviderConfig => ({
-  api_type: "openai_chat", base_url: "", api_key: "", timeout_seconds: 30, max_tokens: 2048, temperature: 0.7,
+  api_type: "openai_chat", base_url: "", api_key: "", timeout_seconds: 120, max_tokens: 4096, temperature: 0.7,
 });
 
 export function providerDraftError(name: string, config: ProviderConfig, context: ProviderSetupContext): string | undefined {

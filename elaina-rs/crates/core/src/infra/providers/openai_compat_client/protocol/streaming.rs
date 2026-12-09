@@ -3,7 +3,7 @@ use crate::infra::providers::openai_stream::{
     ChatStreamEvent as Event, OpenAiSseDecoder, MAX_SSE_BUFFER_BYTES,
 };
 use crate::Result;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// SSE for native cloud APIs and NDJSON for Ollama. Tool planning uses complete
 /// native messages so opaque signatures are never reconstructed from deltas.
@@ -13,6 +13,7 @@ pub(crate) struct Decoder {
     pending: Vec<u8>,
     data: String,
     done: bool,
+    anthropic_usage: Option<Value>,
 }
 impl Decoder {
     pub(crate) fn new(api: Api) -> Self {
@@ -22,6 +23,7 @@ impl Decoder {
             pending: vec![],
             data: String::new(),
             done: false,
+            anthropic_usage: None,
         }
     }
     fn is_openai(&self) -> bool {
@@ -111,13 +113,21 @@ impl Decoder {
         }
         let mut delta = String::new();
         let mut reasoning = String::new();
+        let mut usage_out: Option<Value> = None;
         match self.api {
             Api::OpenaiResponses => match text(&data["type"]) {
                 "response.output_text.delta" | "response.refusal.delta" => {
                     delta = text(&data["delta"]).into()
                 }
                 "response.reasoning_summary_text.delta" => reasoning = text(&data["delta"]).into(),
-                "response.completed" => self.done = true,
+                "response.completed" => {
+                    if data["response"]["usage"].is_object() {
+                        usage_out = Some(data["response"]["usage"].clone());
+                    } else if data["usage"].is_object() {
+                        usage_out = Some(data["usage"].clone());
+                    }
+                    self.done = true;
+                }
                 "response.failed" | "response.incomplete" => return Err(invalid(
                     "Responses stream did not complete; check provider status and maximum output",
                 )),
@@ -127,6 +137,13 @@ impl Decoder {
                 _ => (),
             },
             Api::Anthropic => match text(&data["type"]) {
+                "message_start" => {
+                    if data["message"]["usage"].is_object() {
+                        let u = data["message"]["usage"].clone();
+                        self.anthropic_usage = Some(u.clone());
+                        usage_out = Some(u);
+                    }
+                }
                 "content_block_delta" => {
                     delta = text(&data["delta"]["text"]).into();
                     reasoning = text(&data["delta"]["thinking"]).into();
@@ -136,15 +153,37 @@ impl Decoder {
                     "tool_use" => return Err(invalid("Unexpected tool call in final text stream")),
                     _ => (),
                 },
-                "message_delta" if data["delta"]["stop_reason"] == "max_tokens" => {
-                    return Err(invalid("Claude stream reached maximum output tokens"))
+                "message_delta" => {
+                    if let Some(delta_obj) = data["usage"].as_object() {
+                        let mut merged = self
+                            .anthropic_usage
+                            .take()
+                            .and_then(|v| v.as_object().cloned())
+                            .unwrap_or_default();
+                        for (k, v) in delta_obj {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                        let merged_val = Value::Object(merged);
+                        self.anthropic_usage = Some(merged_val.clone());
+                        usage_out = Some(merged_val);
+                    }
+                    if data["delta"]["stop_reason"] == "max_tokens" {
+                        return Err(invalid("Claude stream reached maximum output tokens"));
+                    }
                 }
                 "message_stop" => self.done = true,
                 _ => (),
             },
             Api::Gemini => {
-                if !data["promptFeedback"]["blockReason"].is_null() {
+                if let Some(block_reason) = data["promptFeedback"]["blockReason"].as_str() {
+                    return Err(invalid(&format!(
+                        "Gemini blocked the streamed request (blockReason: {block_reason})"
+                    )));
+                } else if !data["promptFeedback"]["blockReason"].is_null() {
                     return Err(invalid("Gemini blocked the streamed request"));
+                }
+                if data["usageMetadata"].is_object() {
+                    usage_out = Some(data["usageMetadata"].clone());
                 }
                 let candidate = &data["candidates"][0];
                 for part in array(&candidate["content"]["parts"]) {
@@ -159,7 +198,9 @@ impl Decoder {
                 }
                 if let Some(reason) = candidate["finishReason"].as_str() {
                     if reason != "STOP" {
-                        return Err(invalid("Gemini stream stopped before normal completion"));
+                        return Err(invalid(&format!(
+                            "Gemini stream stopped before normal completion (finishReason: {reason})"
+                        )));
                     }
                     self.done = true;
                 }
@@ -171,6 +212,14 @@ impl Decoder {
                 delta = text(&data["message"]["content"]).into();
                 reasoning = text(&data["message"]["thinking"]).into();
                 if data["done"] == true {
+                    let p = data["prompt_eval_count"].as_u64();
+                    let c = data["eval_count"].as_u64();
+                    if p.is_some() || c.is_some() {
+                        usage_out = Some(json!({
+                            "prompt_tokens": p.unwrap_or(0),
+                            "completion_tokens": c.unwrap_or(0),
+                        }));
+                    }
                     if data["done_reason"] == "length" {
                         return Err(invalid("Ollama stream reached maximum output tokens"));
                     }
@@ -190,6 +239,9 @@ impl Decoder {
                 choice_index: 0,
                 text: delta,
             });
+        }
+        if let Some(usage) = usage_out {
+            events.push(Event::Usage(usage));
         }
         if self.done {
             events.push(Event::Finish {

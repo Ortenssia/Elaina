@@ -6,7 +6,7 @@ import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
 import { shouldArmLongHoverGreeting } from "./hoverGreetingPolicy";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { Opening } from "./openingGenerator";
-import { lookupOpeningAudio, openingVoiceText } from "./openingAudio";
+import { openingVoiceText } from "./openingAudio";
 import {
   armProactiveVisionFollowUp,
   captureProactiveDialogueGeneration,
@@ -82,7 +82,6 @@ export const useCompanionInteractions = ({
   setIntimacy,
   setMascotMood,
   setMotionGroup,
-  setStatusText,
   speakText,
   settingsOpen,
   mediaBusy,
@@ -93,42 +92,8 @@ export const useCompanionInteractions = ({
 }: UseCompanionInteractionsParams) => {
   const longHoverGreetingShownRef = useRef(false);
 
-  const playVoiceFile = (wavPath: string, intentEpoch: number) => {
-    if (
-      !voiceEnabled
-      || !audio.isPlaybackIntentCurrent(intentEpoch)
-    ) return;
-    setStatusText("speaking");
-    bubbles.clearBubbleTimer();
-    const finishPlayback = () => {
-      if (!audio.isPlaybackIntentCurrent(intentEpoch)) return;
-      setStatusText("ready");
-      scheduleBubbleHide(1500);
-    };
-    audio.playWav(wavPath, {
-      intentEpoch,
-      onCompleted: finishPlayback,
-      onFailed: finishPlayback,
-      onStopped: finishPlayback,
-    });
-  };
-
-  const playInteractiveVoice = async (
-    partName: string,
-    dialogueKey: string | undefined,
-    intentEpoch: number,
-  ) => {
-    try {
-      const voice = await commandBus.resolveInteractiveVoice(partName, dialogueKey, intimacy);
-      playVoiceFile(voice.wav_path, intentEpoch);
-    } catch (err) {
-      console.warn("No pre-recorded interaction voice found:", err);
-      if (audio.isPlaybackIntentCurrent(intentEpoch)) setStatusText("ready");
-    }
-  };
-
   const handlePartClick = async (partName: string) => {
-    const intentEpoch = audio.beginPlaybackIntent();
+    audio.beginPlaybackIntent();
 
     if (partName === "head" || partName === "body") {
       const dialogue = getRandomDialogue(partName, intimacy);
@@ -140,7 +105,11 @@ export const useCompanionInteractions = ({
       dialogueStream.replaceText(dialogue.zh, dialogue.ja);
       scheduleBubbleHide(8000);
 
-      void playInteractiveVoice(partName, dialogue.key, intentEpoch);
+      if (voiceEnabled) {
+        const voiceLang = runtimeConfig?.companion.tts_speech_language ?? "ja";
+        const voiceText = voiceLang === "zh" ? dialogue.zh : dialogue.ja;
+        void speakText(voiceText, dialogue.mood);
+      }
 
       try {
         const interaction = partName === "head" ? "head" : "body";
@@ -158,19 +127,11 @@ export const useCompanionInteractions = ({
 
     dialogueStream.replaceText(chosen.zh, chosen.ja, chosen.en);
     if (voiceEnabled) {
-      const intentEpoch = audio.beginPlaybackIntent();
+      audio.beginPlaybackIntent();
       bubbles.clearBubbleTimer();
       void (async () => {
-        let wavPath: string | undefined;
-        try { wavPath = (await lookupOpeningAudio([chosen], voiceLang))[0]?.wav_path; }
-        catch (error) { console.warn("Opening audio cache lookup failed:", error); }
-        if (!audio.isPlaybackIntentCurrent(intentEpoch)) return;
-        if (wavPath) {
-          playVoiceFile(wavPath, intentEpoch);
-        } else {
-          const accepted = await speakText(voiceText, chosen.mood);
-          if (!accepted && dialogueStream.currentText() === chosen.zh) scheduleBubbleHide(12000);
-        }
+        const accepted = await speakText(voiceText, chosen.mood);
+        if (!accepted && dialogueStream.currentText() === chosen.zh) scheduleBubbleHide(12000);
       })();
     } else {
       scheduleBubbleHide(12000);
@@ -315,8 +276,12 @@ export const useCompanionInteractions = ({
           setMotionGroup(greeting.motion);
           dialogueStream.replaceText(greeting.zh, greeting.ja);
           scheduleBubbleHide(8000);
-          const intentEpoch = audio.beginPlaybackIntent();
-          void playInteractiveVoice("idle", undefined, intentEpoch);
+          audio.beginPlaybackIntent();
+          if (voiceEnabled) {
+            const voiceLang = runtimeConfig?.companion.tts_speech_language ?? "ja";
+            const voiceText = voiceLang === "zh" ? greeting.zh : greeting.ja;
+            void speakText(voiceText, greeting.mood);
+          }
         }
       }
     }, 3500);

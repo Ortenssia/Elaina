@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { commandBus, type ModelCatalogSnapshot } from "../../Service/commandBus";
+import { filterEnabledProviderModels } from "../../Service/settings/modelCatalogState";
 import {
+  findMatchingModelProfile,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterInjectionPosition,
   type TheaterLorebookEntry,
   type TheaterLorebookHitTrace,
   type TheaterLorebookPosition,
+  type TheaterModelProfile,
   type TheaterOutputProtocolMode,
   type TheaterPrefillMode,
   type TheaterPreset,
@@ -17,10 +21,12 @@ import {
   type TheaterRoleMergeStrategy,
   type TheaterSession,
   type TheaterStateSnapshot,
+  type TheaterUserPersona,
   type TheaterWorldbook,
 } from "../../Service/theaterApi";
 import { parseTheaterInlineRuns, type TheaterWorldbookGlossTerm } from "./theaterRichText";
 import { renderTheaterStyledRun } from "./TheaterStyledRun";
+import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import {
   applyPalettePreset,
   createDefaultTypographyConfig,
@@ -34,8 +40,21 @@ import {
   type TheaterSemanticRole,
   type TheaterTypographyConfig,
 } from "./theaterTypography";
+import {
+  formatCleanDecimal,
+  GrimoireButton,
+  GrimoireCheckbox,
+} from "../Grimoire/GrimoireControls";
+import "./TheaterFolio.css";
 
-type CodexSection = "presets" | "worldbooks" | "regex" | "typography" | "inspector";
+export type CodexSection =
+  | "presets"
+  | "worldbooks"
+  | "regex"
+  | "models"
+  | "personas"
+  | "typography"
+  | "inspector";
 
 const TYPOGRAPHY_PREVIEW_SAMPLE = `【黄昏 · 旧教学楼心理社活动室】
 夕阳穿过百叶窗，在木桌上拉出细长的暖金格纹。（她将刚泡好的红茶推到桌沿，眼尾弯起一道温柔的弧度）
@@ -61,6 +80,46 @@ export interface TheaterCodexViewProps {
   onSessionUpdated?: (session: TheaterSession) => void;
   onClose?: () => void;
   initialSection?: CodexSection;
+  initialModelTarget?: { provider: string; model: string } | null;
+}
+
+function createEmptyModelProfile(provider = "", model = ""): TheaterModelProfile {
+  return {
+    id: "",
+    provider,
+    model,
+    displayName: null,
+    vendorLogo: null,
+    temperature: null,
+    topP: null,
+    topK: null,
+    frequencyPenalty: null,
+    presencePenalty: null,
+    maxTokens: null,
+    contextBudgetChars: null,
+    thinkingMode: null,
+    roleMergeStrategy: null,
+    prefillMode: null,
+    includeStreamUsage: null,
+    priceInputPerM: null,
+    priceCachedInputPerM: null,
+    priceOutputPerM: null,
+    priceCurrency: "USD",
+    notes: "",
+    updatedAt: "",
+  };
+}
+
+function parseOptionalNum(raw: string): number | null {
+  const t = raw.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseOptionalInt(raw: string): number | null {
+  const n = parseOptionalNum(raw);
+  return n === null ? null : Math.max(0, Math.round(n));
 }
 
 function makeClientId(prefix: string): string {
@@ -88,6 +147,7 @@ export function TheaterCodexView({
   onSessionUpdated,
   onClose,
   initialSection = "presets",
+  initialModelTarget = null,
 }: TheaterCodexViewProps) {
   const [localSnapshot, setLocalSnapshot] = useState<TheaterStateSnapshot | null>(
     externalSnapshot ?? null,
@@ -101,6 +161,7 @@ export function TheaterCodexView({
   // Preset editor state
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetDraft, setPresetDraft] = useState<TheaterPreset | null>(null);
+  const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning">("basic");
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
 
   // Worldbook editor state (`"card:<id>"` for card-embedded lorebook, or worldbook.id)
@@ -119,6 +180,17 @@ export function TheaterCodexView({
   const [previewInput, setPreviewInput] = useState("");
   const [previewTrace, setPreviewTrace] = useState<TheaterPromptAssemblyTrace | null>(null);
   const [expandedTraceMsgIdx, setExpandedTraceMsgIdx] = useState<number | null>(null);
+
+  // Per-Model Profile editor state
+  const [selectedModelProfileId, setSelectedModelProfileId] = useState<string>("");
+  const [modelProfileDraft, setModelProfileDraft] = useState<TheaterModelProfile | null>(null);
+  const [modelSubTab, setModelSubTab] = useState<"core" | "overrides">("core");
+  const [selectedPersonaId, setSelectedPersonaId] = useState<string>("");
+  const [personaDraft, setPersonaDraft] = useState<TheaterUserPersona | null>(null);
+  const [codexRuntimeConfig, setCodexRuntimeConfig] = useState<
+    Awaited<ReturnType<typeof commandBus.getRuntimeConfig>> | null
+  >(null);
+  const [codexModelCatalog, setCodexModelCatalog] = useState<ModelCatalogSnapshot | null>(null);
 
   // Customizable Ink Typography state (live synced across TheaterWindow & SettingsPanel)
   const [typography, setTypography] = useState<TheaterTypographyConfig>(() =>
@@ -182,10 +254,230 @@ export function TheaterCodexView({
     }
   }, [activeSession?.id, activeSession?.lastPromptTrace]);
 
+  useEffect(() => {
+    Promise.all([
+      commandBus.getRuntimeConfig().catch(() => null),
+      commandBus.getModelCatalog().catch(() => null),
+    ]).then(([cfg, cat]) => {
+      if (cfg) setCodexRuntimeConfig(cfg);
+      if (cat) setCodexModelCatalog(cat);
+    });
+  }, []);
+
   const presets = useMemo(() => snapshot?.presets ?? [], [snapshot]);
   const worldbooks = useMemo(() => snapshot?.worldbooks ?? [], [snapshot]);
   const globalRegexScripts = useMemo(() => snapshot?.regexScripts ?? [], [snapshot]);
+  const modelProfiles = useMemo(() => snapshot?.modelProfiles ?? [], [snapshot]);
+  const personas = useMemo(() => snapshot?.personas ?? [], [snapshot]);
+  const defaultPersonaId = snapshot?.defaultPersonaId ?? personas[0]?.id ?? "";
   const activePresetId = snapshot?.activePresetId ?? presets[0]?.id ?? "";
+
+  useEffect(() => {
+    if (!selectedPersonaId && personas.length > 0) {
+      const preferred =
+        activeSession?.personaId && personas.some((p) => p.id === activeSession.personaId)
+          ? activeSession.personaId
+          : defaultPersonaId || personas[0].id;
+      setSelectedPersonaId(preferred);
+    }
+  }, [personas, selectedPersonaId, activeSession?.personaId, defaultPersonaId]);
+
+  useEffect(() => {
+    const found = personas.find((p) => p.id === selectedPersonaId) ?? null;
+    setPersonaDraft(found ? { ...found } : null);
+  }, [selectedPersonaId, personas]);
+
+  const handleCreatePersona = () => {
+    const fresh: TheaterUserPersona = {
+      id: "",
+      name: "新玩家人设",
+      description: "",
+      avatarPath: null,
+      updatedAt: "",
+    };
+    setSelectedPersonaId("__new__");
+    setPersonaDraft(fresh);
+  };
+
+  const handleSavePersona = async () => {
+    if (!personaDraft) return;
+    if (!personaDraft.name.trim()) {
+      setNotice("玩家人设名称不能为空");
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await theaterApi.savePersona(personaDraft);
+      await reloadAll();
+      setSelectedPersonaId(saved.id);
+      setPersonaDraft({ ...saved });
+      setNotice(`已保存玩家人设「${saved.name}」`);
+    } catch (err) {
+      setNotice(`保存玩家人设失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePersona = async (personaId: string) => {
+    if (!personaId) return;
+    setBusy(true);
+    try {
+      await theaterApi.deletePersona(personaId);
+      await reloadAll();
+      setSelectedPersonaId("");
+      setNotice("已删除该玩家人设档案");
+    } catch (err) {
+      setNotice(`删除失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSetDefaultPersona = async (personaId: string) => {
+    if (!personaId) return;
+    setBusy(true);
+    try {
+      await theaterApi.setDefaultPersona(personaId);
+      await reloadAll();
+      setNotice("已设为全局默认玩家人设");
+    } catch (err) {
+      setNotice(`设置默认失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBindPersonaToSession = async (personaId: string | null) => {
+    if (!activeSession) return;
+    setBusy(true);
+    try {
+      const updated = await theaterApi.updateSettings(activeSession.id, { personaId });
+      onSessionUpdated?.(updated);
+      await reloadAll();
+      setNotice(personaId ? "已将此人设绑定至当前篇章" : "当前篇章已恢复跟随默认玩家人设");
+    } catch (err) {
+      setNotice(`绑定失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const configuredModelEntries = useMemo(() => {
+    const out: Array<{ provider: string; model: string }> = [];
+    const seen = new Set<string>();
+    const push = (provider: string, model: string) => {
+      const p = provider.trim();
+      const m = model.trim();
+      if (!m) return;
+      const key = `${p.toLowerCase()}::${m.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ provider: p, model: m });
+    };
+    if (initialModelTarget?.model) {
+      push(initialModelTarget.provider, initialModelTarget.model);
+    }
+    if (codexRuntimeConfig?.reason_primary?.model) {
+      push(
+        codexRuntimeConfig.reason_primary.provider ?? "",
+        codexRuntimeConfig.reason_primary.model,
+      );
+    }
+    if (codexRuntimeConfig?.reason_backup?.model) {
+      push(codexRuntimeConfig.reason_backup.provider ?? "", codexRuntimeConfig.reason_backup.model);
+    }
+    for (const [prov, entry] of Object.entries(codexModelCatalog?.providers ?? {})) {
+      const provCfg = codexRuntimeConfig?.providers?.[prov];
+      const filtered = filterEnabledProviderModels(entry.models ?? [], provCfg);
+      for (const m of filtered) {
+        if (m.id?.trim()) push(prov, m.id.trim());
+      }
+      for (const id of provCfg?.enabled_models ?? []) {
+        if (id?.trim()) push(prov, id.trim());
+      }
+    }
+    for (const [prov, provCfg] of Object.entries(codexRuntimeConfig?.providers ?? {})) {
+      for (const id of provCfg.enabled_models ?? []) {
+        if (id?.trim()) push(prov, id.trim());
+      }
+    }
+    return out;
+  }, [initialModelTarget, codexRuntimeConfig, codexModelCatalog]);
+
+  // Initialize Model Profile editor draft when opening "models" tab or switching target
+  useEffect(() => {
+    if (initialModelTarget?.model) {
+      const matched = findMatchingModelProfile(
+        modelProfiles,
+        initialModelTarget.provider,
+        initialModelTarget.model,
+      );
+      if (matched) {
+        setSelectedModelProfileId(matched.id);
+        setModelProfileDraft(JSON.parse(JSON.stringify(matched)));
+      } else {
+        setSelectedModelProfileId("__new__");
+        setModelProfileDraft(
+          createEmptyModelProfile(initialModelTarget.provider, initialModelTarget.model),
+        );
+      }
+      return;
+    }
+    if (selectedModelProfileId === "__new__") return;
+    if (selectedModelProfileId && modelProfiles.some((p) => p.id === selectedModelProfileId)) {
+      const found = modelProfiles.find((p) => p.id === selectedModelProfileId);
+      if (found) setModelProfileDraft(JSON.parse(JSON.stringify(found)));
+      return;
+    }
+    if (modelProfiles.length > 0) {
+      setSelectedModelProfileId(modelProfiles[0].id);
+      setModelProfileDraft(JSON.parse(JSON.stringify(modelProfiles[0])));
+    } else if (configuredModelEntries.length > 0 && !modelProfileDraft) {
+      setSelectedModelProfileId("__new__");
+      setModelProfileDraft(
+        createEmptyModelProfile(
+          configuredModelEntries[0].provider,
+          configuredModelEntries[0].model,
+        ),
+      );
+    }
+  }, [initialModelTarget, modelProfiles, selectedModelProfileId]);
+
+  const handleSaveModelProfile = async () => {
+    if (!modelProfileDraft || !modelProfileDraft.model.trim()) {
+      showFlash("请填写模型 ID");
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await theaterApi.saveModelProfile(modelProfileDraft);
+      setSelectedModelProfileId(saved.id);
+      setModelProfileDraft(JSON.parse(JSON.stringify(saved)));
+      await reloadAll();
+      showFlash(`已保存「${saved.displayName || saved.model}」专属配置`);
+    } catch (err) {
+      showFlash(`保存模型配置失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteModelProfile = async (id: string) => {
+    if (!id) return;
+    setBusy(true);
+    try {
+      await theaterApi.deleteModelProfile(id);
+      setSelectedModelProfileId("");
+      setModelProfileDraft(null);
+      await reloadAll();
+      showFlash("已删除该模型专属配置（恢复跟随预设）");
+    } catch (err) {
+      showFlash(`删除失败：${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   // Sync selected preset draft
   useEffect(() => {
@@ -697,25 +989,23 @@ export function TheaterCodexView({
     });
   };
 
-  // Shared sunlit parchment styling tokens
+  // Shared sunlit cotton-rag parchment Grimoire tokens (archival ledger & wax-seal craft)
   const surfaceBg = embeddedInSettings
-    ? "bg-[#FAF4E8]/85 border-[#D6C5A7]"
-    : "bg-[#F9F2E4] border-[#D7C4A3]";
-  const cardBg = "bg-[#FBF6EC] border border-[#DFCFAE] rounded-[10px]";
-  const inputCls =
-    "w-full rounded-[7px] border border-[#D4C2A2] bg-[#FFFDF8] px-2.5 py-1.5 text-[12.5px] text-[#2F2418] placeholder-[#9B886C] focus:border-[#9E3C3C] focus:outline-none";
-  const btnPrimary =
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[#8E3535] bg-[#8E3535] px-3 py-1.5 text-[12px] font-medium text-[#FDF8EE] transition-colors hover:bg-[#7A2A2A] disabled:opacity-50";
-  const btnInk =
-    "inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-[7px] border border-[#D2BE9B] bg-[#F5EBDA] px-2.5 py-1.5 text-[12px] text-[#4C3B28] transition-colors hover:border-[#A8895C] hover:bg-[#EFE0C7] disabled:opacity-50";
+    ? "bg-[#FAF4E8]/92 border-[#C8AE82]"
+    : "bg-[#F8F0E0] border-[#C5A776]";
+  const cardBg = "grimoire-folio-pane";
+  const inputCls = "grimoire-ledger-input";
+  const btnPrimary = "grimoire-seal-btn";
+  const btnInk = "grimoire-brass-btn";
   const checkCls = "h-3.5 w-3.5 cursor-pointer accent-[#8E3535]";
 
   return (
     <div
-      className={`flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border text-[#2F2418] ${surfaceBg}`}
+      className={`flex h-full min-h-0 flex-col overflow-hidden rounded-[4px] border text-[#2F2418] ${surfaceBg}`}
       style={{
         fontFamily: '"LXGW WenKai", "Noto Serif SC", Georgia, serif',
         colorScheme: "light",
+        boxShadow: "inset 0 0 0 1px rgba(255,253,248,0.72)",
       }}
     >
       {/* Hidden file pickers for SillyTavern JSON import */}
@@ -750,7 +1040,7 @@ export function TheaterCodexView({
               藏书阁
             </span>
             <span className="text-[11px] tracking-[0.12em] text-[#8E7858]">
-              典籍卷轴 · 预设 / 世界书 / 正则 / 墨韵
+              典籍卷轴 · 预设 / 世界书 / 正则 / 模型 / 墨韵
             </span>
           </div>
 
@@ -760,6 +1050,8 @@ export function TheaterCodexView({
                 ["presets", `叙事预设 (${presets.length})`],
                 ["worldbooks", `世界书 (${worldbooks.length})`],
                 ["regex", `正则脚本 (${globalRegexScripts.length})`],
+                ["models", `模型配置 (${modelProfiles.length})`],
+                ["personas", `玩家人设 (${personas.length})`],
                 ["typography", "墨韵排版"],
                 ...(activeSession ? [["inspector", "拼装透视"] as const] : []),
               ] as const
@@ -790,9 +1082,9 @@ export function TheaterCodexView({
             </span>
           )}
           {onClose && (
-            <button type="button" onClick={onClose} className={btnInk}>
+            <GrimoireButton variant="parchment" size="sm" onClick={onClose}>
               返回正页
-            </button>
+            </GrimoireButton>
           )}
         </div>
       </div>
@@ -802,60 +1094,56 @@ export function TheaterCodexView({
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left preset index */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            <div className="mb-2 flex items-center gap-1.5">
-              <button type="button" onClick={handleCreatePreset} disabled={busy} className={`${btnInk} flex-1`}>
+            <div className="mb-2.5 flex items-center gap-2">
+              <GrimoireButton
+                variant="parchment"
+                size="sm"
+                onClick={handleCreatePreset}
+                disabled={busy}
+                className="flex-1"
+              >
                 + 新建
-              </button>
-              <button
-                type="button"
+              </GrimoireButton>
+              <GrimoireButton
+                variant="seal"
+                size="sm"
                 onClick={() => presetImportRef.current?.click()}
                 disabled={busy}
-                className={`${btnPrimary} flex-1`}
+                className="flex-1"
               >
                 导入 JSON
-              </button>
+              </GrimoireButton>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+            <div className="min-h-0 flex-1 divide-y divide-[#E4D5B8]/70 overflow-y-auto pr-0.5">
               {presets.map((p) => {
                 const selected = p.id === selectedPresetId;
                 const isGlobal = p.id === activePresetId;
                 const isSession = activeSession?.presetId === p.id;
+                const metaParts: string[] = [];
+                if (p.builtin) metaParts.push("内置");
+                if (isGlobal) metaParts.push("全局默认");
+                metaParts.push(p.outputMode === "direct_narrative" ? "叙事直出" : "NDJSON");
                 return (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => setSelectedPresetId(p.id)}
-                    className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
+                    className={`w-full px-2.5 py-2.5 text-left transition-colors cursor-pointer ${
                       selected
-                        ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
-                        : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
+                        ? "bg-[#F2E3D4]/75 shadow-[inset_2px_0_0_#8E3535]"
+                        : "hover:bg-[#F5EBD7]/65"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center justify-between gap-1.5">
                       <span className="truncate text-[12.5px] font-medium text-[#2C2116]">
                         {p.name}
                       </span>
-                      <span className="shrink-0 text-[10px] text-[#8E7758]">
-                        {p.outputMode === "direct_narrative" ? "直出" : "NDJSON"}
-                      </span>
+                      {isSession && <span className="grimoire-stamp shrink-0">本场</span>}
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
-                      {p.builtin && (
-                        <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 text-[#5D4B34]">
-                          内置
-                        </span>
-                      )}
-                      {isGlobal && (
-                        <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
-                          全局默认
-                        </span>
-                      )}
-                      {isSession && (
-                        <span className="rounded bg-[#F6E1DD] px-1.5 py-0.5 text-[#8E3535]">
-                          当前篇章
-                        </span>
-                      )}
+                    <div className="mt-0.5 text-[10.5px] text-[#846E50]">
+                      {metaParts.join(" · ")}
+                      {p.sampling.maxTokens ? ` · ${p.sampling.maxTokens}t` : ""}
                     </div>
                   </button>
                 );
@@ -866,341 +1154,273 @@ export function TheaterCodexView({
           {/* Right preset editor */}
           {presetDraft ? (
             <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5">
-                {/* Basic metadata & mode */}
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[11.5px] text-[#6D5A42]">预设名称</label>
-                    <input
-                      className={inputCls}
-                      value={presetDraft.name}
-                      onChange={(e) => setPresetDraft({ ...presetDraft, name: e.target.value })}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11.5px] text-[#6D5A42]">演出输出协议</label>
-                    <select
-                      className={inputCls}
-                      value={presetDraft.outputMode}
-                      onChange={(e) =>
-                        setPresetDraft({
-                          ...presetDraft,
-                          outputMode: e.target.value as TheaterOutputProtocolMode,
-                        })
-                      }
-                    >
-                      <option value="direct_narrative">叙事直出 + 尾部舞台标签（推荐酒馆卡）</option>
-                      <option value="director_ndjson">视觉小说导演（严格 NDJSON 多节拍）</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11.5px] text-[#6D5A42]">消息角色合并策略</label>
-                    <select
-                      className={inputCls}
-                      value={presetDraft.roleMerge}
-                      onChange={(e) =>
-                        setPresetDraft({
-                          ...presetDraft,
-                          roleMerge: e.target.value as TheaterRoleMergeStrategy,
-                        })
-                      }
-                    >
-                      <option value="merge_consecutive">合并相邻同角色（兼容性最佳）</option>
-                      <option value="native">保持原生分块（不合并）</option>
-                      <option value="strict_alternating">严格交替（非首条 system 转 user 注释）</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11.5px] text-[#6D5A42]">末尾预填 (Assistant Prefill)</label>
-                    <select
-                      className={inputCls}
-                      value={presetDraft.prefillMode}
-                      onChange={(e) =>
-                        setPresetDraft({
-                          ...presetDraft,
-                          prefillMode: e.target.value as TheaterPrefillMode,
-                        })
-                      }
-                    >
-                      <option value="disabled">关闭预填</option>
-                      <option value="assistant_message">末尾追加 Assistant 预填消息</option>
-                      <option value="fallback_user_hint">兼容模式：转为尾部续写引导</option>
-                    </select>
-                  </div>
+              {/* Bookish Engraved Sub-Tab Bar (`常用` | `微调`) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DECBA8] bg-[#F4E9D6]/65 px-4 pt-2.5">
+                <div className="grimoire-subtab-bar border-b-0">
+                  <button
+                    type="button"
+                    onClick={() => setPresetSubTab("basic")}
+                    className={`grimoire-subtab ${presetSubTab === "basic" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">◆</span>
+                    常用编排
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetSubTab("tuning")}
+                    className={`grimoire-subtab ${presetSubTab === "tuning" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">✦</span>
+                    采样与协议微调
+                  </button>
                 </div>
+                <div className="pb-2 text-[10.5px] font-mono text-[#7C684C]">
+                  T={formatCleanDecimal(presetDraft.sampling.temperature)} · max=
+                  {presetDraft.sampling.maxTokens ?? "默认"} · 上下文
+                  {Math.round(presetDraft.sampling.contextBudgetChars / 1000)}k
+                </div>
+              </div>
 
-                {presetDraft.prefillMode !== "disabled" && (
-                  <div>
-                    <label className="mb-1 block text-[11.5px] text-[#6D5A42]">
-                      预填内容（支持 {"{{char}}"} / {"{{user}}"} 等 CBS 宏）
-                    </label>
-                    <textarea
-                      rows={2}
-                      className={inputCls}
-                      placeholder="例如：在微凉的暮色里，"
-                      value={presetDraft.assistantPrefill}
-                      onChange={(e) =>
-                        setPresetDraft({ ...presetDraft, assistantPrefill: e.target.value })
-                      }
-                    />
-                  </div>
-                )}
-
-                {/* Sampling & Lorebook budgets */}
-                <div className="rounded-[8px] border border-[#E5D7BC] bg-[#F7EFE0]/70 p-2.5">
-                  <div className="mb-2 text-[11.5px] font-medium text-[#5A4731]">
-                    采样参数与上下文 / 世界书预算
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">Temperature</label>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="0"
-                        max="2"
-                        className={inputCls}
-                        value={presetDraft.sampling.temperature ?? ""}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              temperature: e.target.value === "" ? null : Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">Top-P</label>
-                      <input
-                        type="number"
-                        step="0.02"
-                        min="0"
-                        max="1"
-                        className={inputCls}
-                        value={presetDraft.sampling.topP ?? ""}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              topP: e.target.value === "" ? null : Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">Max Tokens</label>
-                      <input
-                        type="number"
-                        step="100"
-                        min="128"
-                        className={inputCls}
-                        value={presetDraft.sampling.maxTokens ?? ""}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              maxTokens: e.target.value === "" ? null : Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">上下文字符预算</label>
-                      <input
-                        type="number"
-                        step="2000"
-                        min="4000"
-                        className={inputCls}
-                        value={presetDraft.sampling.contextBudgetChars}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              contextBudgetChars: Math.max(4000, Number(e.target.value) || 24000),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">Freq Penalty</label>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="-2"
-                        max="2"
-                        className={inputCls}
-                        value={presetDraft.sampling.frequencyPenalty ?? ""}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              frequencyPenalty:
-                                e.target.value === "" ? null : Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">Pres Penalty</label>
-                      <input
-                        type="number"
-                        step="0.05"
-                        min="-2"
-                        max="2"
-                        className={inputCls}
-                        value={presetDraft.sampling.presencePenalty ?? ""}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            sampling: {
-                              ...presetDraft.sampling,
-                              presencePenalty:
-                                e.target.value === "" ? null : Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">世界书条数上限</label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="60"
-                        className={inputCls}
-                        value={presetDraft.lorebookMaxEntries}
-                        onChange={(e) =>
-                          setPresetDraft({
-                            ...presetDraft,
-                            lorebookMaxEntries: Math.max(1, Number(e.target.value) || 12),
-                          })
-                        }
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10.5px] text-[#7A664C]">世界书字数上限 / 递归层</label>
-                      <div className="flex gap-1">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
+                {presetSubTab === "basic" ? (
+                  <>
+                    {/* Row 1: Preset Name + Output Length Stamps */}
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+                      <div>
+                        <label className="mb-1 block text-[11px] tracking-[0.04em] text-[#6D5A42]">
+                          预设卷名
+                        </label>
                         <input
-                          type="number"
-                          step="400"
-                          min="400"
                           className={inputCls}
-                          value={presetDraft.lorebookMaxChars}
-                          onChange={(e) =>
-                            setPresetDraft({
-                              ...presetDraft,
-                              lorebookMaxChars: Math.max(400, Number(e.target.value) || 4800),
-                            })
-                          }
-                        />
-                        <input
-                          type="number"
-                          min="0"
-                          max="4"
-                          className={`${inputCls} w-14`}
-                          title="递归触发深度"
-                          value={presetDraft.lorebookRecursiveDepth}
-                          onChange={(e) =>
-                            setPresetDraft({
-                              ...presetDraft,
-                              lorebookRecursiveDepth: Math.max(0, Math.min(4, Number(e.target.value) || 0)),
-                            })
-                          }
+                          value={presetDraft.name}
+                          onChange={(e) => setPresetDraft({ ...presetDraft, name: e.target.value })}
                         />
                       </div>
+                      <div>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label className="text-[11px] tracking-[0.04em] text-[#6D5A42]">
+                            单轮输出上限（Max Tokens）
+                          </label>
+                          <span className="text-[10px] text-[#8B7455]">
+                            思考模型建议 ≥ 8192 防截断
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              [2048, "短章 2k"],
+                              [4096, "标准 4k"],
+                              [8192, "长文 8k"],
+                              [16384, "超长 16k"],
+                            ] as const
+                          ).map(([val, lbl]) => {
+                            const active = presetDraft.sampling.maxTokens === val;
+                            return (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() =>
+                                  setPresetDraft({
+                                    ...presetDraft,
+                                    sampling: { ...presetDraft.sampling, maxTokens: val },
+                                  })
+                                }
+                                className={`grimoire-choice-plate px-2.5 py-1 text-[11px] ${
+                                  active ? "active text-[#7C2432] font-medium" : "text-[#584530]"
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            );
+                          })}
+                          <input
+                            type="number"
+                            step="256"
+                            min="128"
+                            aria-label="自定义 Max Tokens"
+                            className={`${inputCls} !w-20 font-mono text-right`}
+                            value={presetDraft.sampling.maxTokens ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  maxTokens: e.target.value === "" ? null : Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
 
-                {/* Prompt Stack */}
-                <div>
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span className="text-[12.5px] font-medium text-[#3A2C1D]">
-                        提示词槽位编排栈（支持相对排序与 @D 深度注入）
-                      </span>
-                      <span className="ml-2 text-[11px] text-[#8B7658]">
-                        共 {presetDraft.prompts.length} 个槽位
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => addPromptBlock("relative")}
-                        className={btnInk}
-                      >
-                        + 系统槽位
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => addPromptBlock("depth0")}
-                        className={btnInk}
-                      >
-                        + 深度注入 (@D0)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    {presetDraft.prompts.map((blk, idx) => {
-                      const expanded = expandedBlockId === blk.id;
-                      return (
-                        <div
-                          key={blk.id}
-                          className={`rounded-[8px] border transition-colors ${
-                            blk.enabled
-                              ? "border-[#DFCEAE] bg-[#FFFDF8]"
-                              : "border-[#EAE0CC] bg-[#F6EFE2]/60 opacity-70"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 px-2.5 py-1.5">
-                            <input
-                              type="checkbox"
-                              className={checkCls}
-                              checked={blk.enabled}
-                              onChange={(e) =>
-                                updatePromptBlock(blk.id, { enabled: e.target.checked })
+                    {/* Row 2: Tactile Engraved Writing Style Plates */}
+                    <div className="space-y-2">
+                      <div className="grimoire-section-rule">
+                        <span>✦</span>
+                        <span>文风气质档位（一键调校采样与篇幅）</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+                        {(
+                          [
+                            {
+                              label: "克制稳重",
+                              sub: "写实紧扣人设 · T 0.75",
+                              s: {
+                                temperature: 0.75,
+                                topP: 0.9,
+                                maxTokens: 2048,
+                                frequencyPenalty: 0.05,
+                                presencePenalty: 0,
+                              },
+                            },
+                            {
+                              label: "文采均衡",
+                              sub: "轻小说细腻描写 · T 0.95",
+                              s: {
+                                temperature: 0.95,
+                                topP: 0.95,
+                                maxTokens: 4096,
+                                frequencyPenalty: 0.1,
+                                presencePenalty: 0.05,
+                              },
+                            },
+                            {
+                              label: "戏剧张力",
+                              sub: "强表现力少复读 · T 1.1",
+                              s: {
+                                temperature: 1.1,
+                                topP: 0.95,
+                                maxTokens: 4096,
+                                frequencyPenalty: 0.18,
+                                presencePenalty: 0.12,
+                              },
+                            },
+                            {
+                              label: "思考长文",
+                              sub: "适配 Gemini / R1 · 8k",
+                              s: {
+                                temperature: 1.0,
+                                topP: 0.95,
+                                maxTokens: 8192,
+                                contextBudgetChars: 48000,
+                                frequencyPenalty: 0,
+                                presencePenalty: 0,
+                              },
+                            },
+                          ] as const
+                        ).map((p) => {
+                          const isMatched =
+                            presetDraft.sampling.temperature === p.s.temperature &&
+                            presetDraft.sampling.maxTokens === p.s.maxTokens;
+                          return (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  sampling: {
+                                    ...presetDraft.sampling,
+                                    ...p.s,
+                                  },
+                                })
                               }
-                            />
-                            <span
-                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                blk.role === "assistant"
-                                  ? "bg-[#F5E0DC] text-[#8A3030]"
-                                  : blk.role === "user"
-                                    ? "bg-[#F2E7D0] text-[#7A5726]"
-                                    : "bg-[#E4EAF5] text-[#354C77]"
+                              className={`grimoire-choice-plate px-3 py-2 text-left ${
+                                isMatched ? "active" : ""
                               }`}
                             >
-                              {ROLE_LABEL[blk.role]}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setExpandedBlockId(expanded ? null : blk.id)}
-                              className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-[#2F2418]"
-                            >
-                              {blk.name}
+                              <div className="flex items-center justify-between gap-1 text-[12px] font-semibold text-[#312316]">
+                                <span>{p.label}</span>
+                                {isMatched && <span className="text-[10px] text-[#8E3535]">✦</span>}
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-[#7D684C]">{p.sub}</div>
                             </button>
-                            {blk.marker && (
-                              <span className="rounded bg-[#EFE4CF] px-1.5 py-0.5 text-[10px] text-[#705B3E]">
-                                动态锚点
-                              </span>
-                            )}
-                            {blk.injectionPosition === "in_chat" && (
-                              <span className="rounded bg-[#F6E2DD] px-1.5 py-0.5 font-mono text-[10px] text-[#8E3535]">
-                                @D{blk.injectionDepth}
-                              </span>
-                            )}
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Row 3: Prompt Stack */}
+                    <div>
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] pb-2">
+                        <div>
+                          <span className="text-[12.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
+                            ✦ 提示词槽位编排栈
+                          </span>
+                          <span className="ml-2 text-[11px] text-[#8B7658]">
+                            共 {presetDraft.prompts.length} 项 · 支持相对排序与 @D 深度注入
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <GrimoireButton
+                            variant="parchment"
+                            size="sm"
+                            onClick={() => addPromptBlock("relative")}
+                          >
+                            + 系统槽位
+                          </GrimoireButton>
+                          <GrimoireButton
+                            variant="parchment"
+                            size="sm"
+                            onClick={() => addPromptBlock("depth0")}
+                          >
+                            + 深度注入 (@D0)
+                          </GrimoireButton>
+                        </div>
+                      </div>
+
+                      <div className="divide-y divide-[#E4D5B8]/80 border-t border-b border-[#DFCEAE]">
+                        {presetDraft.prompts.map((blk, idx) => {
+                          const expanded = expandedBlockId === blk.id;
+                          return (
+                            <div
+                              key={blk.id}
+                              className={`transition-colors ${
+                                blk.enabled
+                                  ? "bg-[#FCF8EE]/65 hover:bg-[#F5EBD7]/55"
+                                  : "bg-[#F3EBDC]/45 opacity-60"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 px-2.5 py-2">
+                                <GrimoireCheckbox
+                                  checked={blk.enabled}
+                                  ariaLabel={`启用或停用槽位 ${blk.name}`}
+                                  onChange={(next) =>
+                                    updatePromptBlock(blk.id, { enabled: next })
+                                  }
+                                />
+                                <span className="w-5 shrink-0 font-mono text-[10px] text-[#9A8362]">
+                                  {String(idx + 1).padStart(2, "0")}
+                                </span>
+                                <span
+                                  className={`shrink-0 text-[10.5px] tracking-[0.04em] ${
+                                    blk.role === "assistant"
+                                      ? "text-[#8A3030]"
+                                      : blk.role === "user"
+                                        ? "text-[#7A5726]"
+                                        : "text-[#6D5A42]"
+                                  }`}
+                                >
+                                  〔{ROLE_LABEL[blk.role]}〕
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedBlockId(expanded ? null : blk.id)}
+                                  className="min-w-0 flex-1 truncate text-left text-[12.5px] font-medium text-[#2F2418] cursor-pointer"
+                                >
+                                  {blk.name}
+                                </button>
+                                {blk.marker && (
+                                  <span className="shrink-0 text-[10.5px] italic text-[#8D7657]">
+                                    〔动态锚点〕
+                                  </span>
+                                )}
+                                {blk.injectionPosition === "in_chat" && (
+                                  <span className="grimoire-stamp shrink-0 font-mono">
+                                    @D{blk.injectionDepth}
+                                  </span>
+                                )}
                             <div className="flex items-center gap-0.5 text-[11px]">
                               <button
                                 type="button"
@@ -1345,48 +1565,336 @@ export function TheaterCodexView({
                     })}
                   </div>
                 </div>
+                  </>
+                ) : (
+                  /* Tuning Tab: Clean Two-Column Archival Ledger (Sampling | Protocol & Worldbook) */
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                    {/* Column A: Sampling & Context */}
+                    <div className="space-y-3.5">
+                      <div className="grimoire-section-rule">
+                        <span>I</span>
+                        <span>采样与上下文预算</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3.5">
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Temperature
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0"
+                            max="2"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.temperature ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  temperature: e.target.value === "" ? null : Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            0~2 · 推荐 0.8~1.1
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top-P</label>
+                          <input
+                            type="number"
+                            step="0.02"
+                            min="0"
+                            max="1"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.topP ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  topP: e.target.value === "" ? null : Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            0~1 · 推荐 0.90~0.95
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Freq Penalty
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="-2"
+                            max="2"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.frequencyPenalty ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  frequencyPenalty:
+                                    e.target.value === "" ? null : Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            -2~2 · 轻度去复读 0~0.3
+                          </div>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Pres Penalty
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="-2"
+                            max="2"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.presencePenalty ?? ""}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  presencePenalty:
+                                    e.target.value === "" ? null : Number(e.target.value),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            -2~2 · 鼓励新情节 0~0.25
+                          </div>
+                        </div>
+                        <div className="col-span-2">
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            上下文字符预算
+                          </label>
+                          <input
+                            type="number"
+                            step="2000"
+                            min="4000"
+                            className={`${inputCls} font-mono`}
+                            value={presetDraft.sampling.contextBudgetChars}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                sampling: {
+                                  ...presetDraft.sampling,
+                                  contextBudgetChars: Math.max(4000, Number(e.target.value) || 24000),
+                                },
+                              })
+                            }
+                          />
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            省流 16k · 常规 24k~36k · 长记忆 60k+
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Column B: Protocol & Worldbook Budgets */}
+                    <div className="space-y-3.5">
+                      <div className="grimoire-section-rule">
+                        <span>II</span>
+                        <span>协议兼容与世界书预算</span>
+                      </div>
+                      <div className="space-y-3">
+                        <div>
+                          <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                            演出输出协议
+                          </label>
+                          <select
+                            className={inputCls}
+                            value={presetDraft.outputMode}
+                            onChange={(e) =>
+                              setPresetDraft({
+                                ...presetDraft,
+                                outputMode: e.target.value as TheaterOutputProtocolMode,
+                              })
+                            }
+                          >
+                            <option value="direct_narrative">
+                              叙事直出 + 尾部舞台标签（推荐酒馆卡）
+                            </option>
+                            <option value="director_ndjson">
+                              视觉小说导演（严格 NDJSON 多节拍）
+                            </option>
+                          </select>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                              消息角色合并策略
+                            </label>
+                            <select
+                              className={inputCls}
+                              value={presetDraft.roleMerge}
+                              onChange={(e) =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  roleMerge: e.target.value as TheaterRoleMergeStrategy,
+                                })
+                              }
+                            >
+                              <option value="merge_consecutive">合并相邻同角色（推荐）</option>
+                              <option value="native">保持原生分块</option>
+                              <option value="strict_alternating">严格 User/Assistant 交替</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                              末尾预填（Prefill）
+                            </label>
+                            <select
+                              className={inputCls}
+                              value={presetDraft.prefillMode}
+                              onChange={(e) =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  prefillMode: e.target.value as TheaterPrefillMode,
+                                })
+                              }
+                            >
+                              <option value="disabled">关闭预填</option>
+                              <option value="assistant_message">尾部 Assistant 预填</option>
+                              <option value="fallback_user_hint">兼容：尾部续写引导</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {presetDraft.prefillMode !== "disabled" && (
+                          <div>
+                            <label className="mb-0.5 block text-[10.5px] font-medium text-[#6B573F]">
+                              预填内容（支持 {"{{char}}"} / {"{{user}}"} 等 CBS 宏）
+                            </label>
+                            <textarea
+                              rows={2}
+                              className="grimoire-ledger-area"
+                              placeholder="例如：在微凉的暮色里，"
+                              value={presetDraft.assistantPrefill}
+                              onChange={(e) =>
+                                setPresetDraft({ ...presetDraft, assistantPrefill: e.target.value })
+                              }
+                            />
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                              世界书条数
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="60"
+                              className={`${inputCls} font-mono`}
+                              value={presetDraft.lorebookMaxEntries}
+                              onChange={(e) =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  lorebookMaxEntries: Math.max(1, Number(e.target.value) || 12),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                              世界书字数
+                            </label>
+                            <input
+                              type="number"
+                              step="400"
+                              min="400"
+                              className={`${inputCls} font-mono`}
+                              value={presetDraft.lorebookMaxChars}
+                              onChange={(e) =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  lorebookMaxChars: Math.max(400, Number(e.target.value) || 4800),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                              递归层数
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="4"
+                              className={`${inputCls} font-mono`}
+                              value={presetDraft.lorebookRecursiveDepth}
+                              onChange={(e) =>
+                                setPresetDraft({
+                                  ...presetDraft,
+                                  lorebookRecursiveDepth: Math.max(
+                                    0,
+                                    Math.min(4, Number(e.target.value) || 0),
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Sticky preset action bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E1D2B4] bg-[#F4E9D6]/90 px-3.5 py-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DECBA8] bg-[#F4E9D6]/85 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <GrimoireButton
+                    variant="parchment"
+                    size="sm"
                     onClick={() => handleSetGlobalPreset(presetDraft.id)}
                     disabled={busy || !presetDraft.id || presetDraft.id === activePresetId}
-                    className={btnInk}
                   >
                     设为全局默认
-                  </button>
+                  </GrimoireButton>
                   {activeSession && (
-                    <button
-                      type="button"
+                    <GrimoireButton
+                      variant="parchment"
+                      size="sm"
                       onClick={() => handleBindSessionPreset(presetDraft.id)}
                       disabled={busy || !presetDraft.id || activeSession.presetId === presetDraft.id}
-                      className={btnInk}
                     >
                       应用于当前篇章
-                    </button>
+                    </GrimoireButton>
                   )}
                   {!presetDraft.builtin && (
-                    <button
-                      type="button"
+                    <GrimoireButton
+                      variant="danger"
+                      size="sm"
                       onClick={() => handleDeletePreset(presetDraft.id)}
                       disabled={busy}
-                      className="rounded-[7px] border border-[#DFB5AE] bg-[#FAF0EE] px-2.5 py-1.5 text-[12px] text-[#9A3535] hover:bg-[#F5E0DC]"
                     >
                       删除预设
-                    </button>
+                    </GrimoireButton>
                   )}
                 </div>
-                <button
-                  type="button"
+                <GrimoireButton
+                  variant="seal"
+                  size="md"
                   onClick={handleSavePreset}
                   disabled={busy}
-                  className={btnPrimary}
                 >
                   保存卷轴修改
-                </button>
+                </GrimoireButton>
               </div>
             </div>
           ) : (
@@ -1402,18 +1910,25 @@ export function TheaterCodexView({
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
           {/* Left worldbook shelf */}
           <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
-            <div className="mb-2 flex items-center gap-1.5">
-              <button type="button" onClick={handleCreateWorldbook} disabled={busy} className={`${btnInk} flex-1`}>
+            <div className="mb-2.5 flex items-center gap-2">
+              <GrimoireButton
+                variant="parchment"
+                size="sm"
+                onClick={handleCreateWorldbook}
+                disabled={busy}
+                className="flex-1"
+              >
                 + 新建
-              </button>
-              <button
-                type="button"
+              </GrimoireButton>
+              <GrimoireButton
+                variant="seal"
+                size="sm"
                 onClick={() => wbImportRef.current?.click()}
                 disabled={busy}
-                className={`${btnPrimary} flex-1`}
+                className="flex-1"
               >
                 导入 JSON
-              </button>
+              </GrimoireButton>
             </div>
 
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
@@ -1855,15 +2370,15 @@ export function TheaterCodexView({
                 </div>
               </div>
 
-              <div className="flex items-center justify-end border-t border-[#E1D2B4] bg-[#F4E9D6]/90 px-3.5 py-2">
-                <button
-                  type="button"
+              <div className="flex items-center justify-end border-t border-[#DECBA8] bg-[#F4E9D6]/85 px-4 py-2.5">
+                <GrimoireButton
+                  variant="seal"
+                  size="md"
                   onClick={() => void handleSaveWorldbook()}
                   disabled={busy}
-                  className={btnPrimary}
                 >
                   保存典籍修改
-                </button>
+                </GrimoireButton>
               </div>
             </div>
           ) : (
@@ -2271,6 +2786,20 @@ export function TheaterCodexView({
                       <input
                         type="checkbox"
                         className={checkCls}
+                        checked={typography.showThinkingPanel}
+                        onChange={(e) =>
+                          updateTypography({
+                            ...typography,
+                            showThinkingPanel: e.target.checked,
+                          })
+                        }
+                      />
+                      显示思考链「✦ 思绪折页」
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[#4C3B28]">
+                      <input
+                        type="checkbox"
+                        className={checkCls}
                         checked={typography.showModelLogo}
                         onChange={(e) =>
                           updateTypography({
@@ -2478,7 +3007,812 @@ export function TheaterCodexView({
         </div>
       )}
 
-      {/* ── SECTION 5: PROMPT & LOREBOOK HIT INSPECTOR ─────────────────── */}
+      {/* ── SECTION 4.5: PER-MODEL DEDICATED PROFILES ────────────────────── */}
+      {section === "models" && (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[260px_minmax(0,1fr)]">
+          {/* Left: Saved Model Profiles + Quick-Add from Configured Models */}
+          <div className={`${cardBg} flex min-h-0 flex-col p-2.5 gap-2`}>
+            <GrimoireButton
+              variant="seal"
+              size="sm"
+              onClick={() => {
+                setSelectedModelProfileId("__new__");
+                setModelProfileDraft(
+                  createEmptyModelProfile(
+                    initialModelTarget?.provider ?? codexRuntimeConfig?.reason_primary?.provider ?? "",
+                    initialModelTarget?.model ?? codexRuntimeConfig?.reason_primary?.model ?? "",
+                  ),
+                );
+              }}
+              className="w-full"
+            >
+              + 新建模型专属配置
+            </GrimoireButton>
+
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
+              <div>
+                <div className="mb-1 px-1 text-[10.5px] font-medium tracking-wider text-[#8C7554]">
+                  已保存档案 ({modelProfiles.length})
+                </div>
+                {modelProfiles.length === 0 ? (
+                  <div className="rounded-[7px] border border-dashed border-[#D8C5A0] px-2.5 py-2 text-[11px] text-[#8B7658]">
+                    尚未创建模型专属档案；所有模型目前统一使用当前叙事预设参数。
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {modelProfiles.map((prof) => {
+                      const active = selectedModelProfileId === prof.id;
+                      const hasCustomPrice =
+                        typeof prof.priceInputPerM === "number" ||
+                        typeof prof.priceOutputPerM === "number";
+                      return (
+                        <button
+                          key={prof.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedModelProfileId(prof.id);
+                            setModelProfileDraft(JSON.parse(JSON.stringify(prof)));
+                          }}
+                          className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            active
+                              ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
+                              : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <TheaterVendorLogo
+                              provider={prof.provider}
+                              model={prof.model}
+                              vendorOverride={prof.vendorLogo}
+                              className="h-3.5 w-3.5 shrink-0 text-[#6B5439]"
+                            />
+                            <span className="truncate text-[12px] font-medium text-[#2C2116]">
+                              {prof.displayName || formatShortModelName(prof.model)}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px]">
+                            <span className="truncate max-w-[140px] font-mono text-[#8A7557]">
+                              {prof.provider || "任意渠道"}
+                            </span>
+                            {prof.maxTokens && (
+                              <span className="rounded bg-[#EAE0CE] px-1.5 py-0.5 font-mono text-[#5B4730]">
+                                {prof.maxTokens}t
+                              </span>
+                            )}
+                            {hasCustomPrice && (
+                              <span className="rounded bg-[#E6F1EB] px-1.5 py-0.5 text-[#2E5641]">
+                                自定单价
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {configuredModelEntries.length > 0 && (
+                <div className="border-t border-[#E6D7BA] pt-2">
+                  <div className="mb-1 px-1 text-[10.5px] font-medium tracking-wider text-[#8C7554]">
+                    从已配置模型快速创建
+                  </div>
+                  <div className="space-y-1">
+                    {configuredModelEntries.slice(0, 14).map((entry) => {
+                      const existing = findMatchingModelProfile(
+                        modelProfiles,
+                        entry.provider,
+                        entry.model,
+                      );
+                      return (
+                        <button
+                          key={`${entry.provider}::${entry.model}`}
+                          type="button"
+                          onClick={() => {
+                            if (existing) {
+                              setSelectedModelProfileId(existing.id);
+                              setModelProfileDraft(JSON.parse(JSON.stringify(existing)));
+                            } else {
+                              setSelectedModelProfileId("__new__");
+                              setModelProfileDraft(
+                                createEmptyModelProfile(entry.provider, entry.model),
+                              );
+                            }
+                          }}
+                          className="flex w-full items-center justify-between gap-1.5 rounded-[7px] border border-transparent px-2 py-1 text-left text-[11px] text-[#5B4935] hover:border-[#D9C7A3] hover:bg-[#FAF2E1] cursor-pointer"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <TheaterVendorLogo
+                              provider={entry.provider}
+                              model={entry.model}
+                              className="h-3 w-3 shrink-0 opacity-75"
+                            />
+                            <span className="truncate font-mono">{entry.model}</span>
+                          </div>
+                          <span className="shrink-0 text-[9.5px] text-[#8E7654]">
+                            {existing ? "已配置" : "+ 新建"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Dedicated Model Profile Editor */}
+          {modelProfileDraft ? (
+            <div className={`${cardBg} flex min-h-0 flex-col overflow-hidden`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] bg-[#F4E9D6]/65 px-4 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-[#C8AE82] bg-[#FCF8EE] text-[#5E4831]">
+                    <TheaterVendorLogo
+                      provider={modelProfileDraft.provider}
+                      model={modelProfileDraft.model}
+                      vendorOverride={modelProfileDraft.vendorLogo}
+                      className="h-4 w-4"
+                    />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-[13.5px] font-semibold text-[#2B2015]">
+                      {modelProfileDraft.displayName ||
+                        modelProfileDraft.model ||
+                        "新建模型专属配置"}
+                    </div>
+                    <div className="text-[10.5px] text-[#857054]">
+                      仅填需要区别于当前预设的项；留空即自动跟随预设
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {modelProfileDraft.id && (
+                    <GrimoireButton
+                      variant="danger"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void handleDeleteModelProfile(modelProfileDraft.id)}
+                    >
+                      删除档案
+                    </GrimoireButton>
+                  )}
+                  <GrimoireButton
+                    variant="seal"
+                    size="md"
+                    disabled={busy}
+                    onClick={() => void handleSaveModelProfile()}
+                  >
+                    {busy ? "保存中…" : "保存模型配置"}
+                  </GrimoireButton>
+                </div>
+              </div>
+
+              {/* Engraved Sub-Tab Switcher (`核心` | `采样与协议`) */}
+              <div className="flex items-center justify-between gap-3 border-b border-[#DECBA8] px-4 pt-2">
+                <div className="grimoire-subtab-bar border-b-0">
+                  <button
+                    type="button"
+                    onClick={() => setModelSubTab("core")}
+                    className={`grimoire-subtab ${modelSubTab === "core" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">◆</span>
+                    核心配置与单价
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModelSubTab("overrides")}
+                    className={`grimoire-subtab ${modelSubTab === "overrides" ? "active" : ""}`}
+                  >
+                    <span className="text-[10px]">✦</span>
+                    采样与协议覆盖
+                  </button>
+                </div>
+                <span className="pb-1.5 text-[10.5px] text-[#846E50]">
+                  {(() => {
+                    const count = [
+                      modelProfileDraft.temperature,
+                      modelProfileDraft.topP,
+                      modelProfileDraft.topK,
+                      modelProfileDraft.frequencyPenalty,
+                      modelProfileDraft.presencePenalty,
+                      modelProfileDraft.contextBudgetChars,
+                      modelProfileDraft.roleMergeStrategy,
+                      modelProfileDraft.prefillMode,
+                      modelProfileDraft.includeStreamUsage,
+                    ].filter((v) => v !== null && v !== undefined).length;
+                    return count > 0 ? `已自定义 ${count} 项微调覆盖` : "采样与协议均跟随预设";
+                  })()}
+                </span>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-5">
+                {modelSubTab === "core" ? (
+                  <>
+                    {/* Core 1: Identity & Emblem */}
+                    <div className="space-y-2.5">
+                      <div className="grimoire-section-rule">
+                        <span>I</span>
+                        <span>模型识别与徽记</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">
+                            渠道 Provider（留空=任意）
+                          </label>
+                          <input
+                            className={inputCls}
+                            value={modelProfileDraft.provider}
+                            placeholder="例如 Gemini / Ortensia"
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                provider: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">模型 ID（必填）</label>
+                          <input
+                            className={`${inputCls} font-mono`}
+                            value={modelProfileDraft.model}
+                            placeholder="例如 gemini-4-argon"
+                            onChange={(e) =>
+                              setModelProfileDraft({ ...modelProfileDraft, model: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">顶栏简称（可选）</label>
+                          <input
+                            className={inputCls}
+                            value={modelProfileDraft.displayName ?? ""}
+                            placeholder="留空则自动精简原名"
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                displayName: e.target.value.trim() ? e.target.value : null,
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">厂商线稿 Logo</label>
+                          <select
+                            className={inputCls}
+                            value={modelProfileDraft.vendorLogo ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                vendorLogo: e.target.value || null,
+                              })
+                            }
+                          >
+                            <option value="">自动识别</option>
+                            <option value="google">Google / Gemini</option>
+                            <option value="anthropic">Anthropic / Claude</option>
+                            <option value="deepseek">DeepSeek</option>
+                            <option value="openai">OpenAI / GPT</option>
+                            <option value="qwen">通义千问 Qwen</option>
+                            <option value="zhipu">智谱 GLM</option>
+                            <option value="ollama">Ollama 本地</option>
+                            <option value="generic">通用星芒</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Core 2: Thinking & Output Limit */}
+                    <div className="space-y-2.5">
+                      <div className="grimoire-section-rule">
+                        <span>II</span>
+                        <span>思考模式与输出篇幅覆盖</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            思考模式（Thinking）
+                          </label>
+                          <select
+                            className={inputCls}
+                            value={modelProfileDraft.thinkingMode ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                thinkingMode: e.target.value || null,
+                              })
+                            }
+                          >
+                            <option value="">跟随接口默认（推荐）</option>
+                            <option value="enabled">强制开启 (enabled)</option>
+                            <option value="disabled">强制关闭 (disabled)</option>
+                          </select>
+                          <div className="mt-0.5 text-[9.5px] text-[#8D7759]">
+                            Gemini 3/4 建议保持跟随默认
+                          </div>
+                        </div>
+                        <div>
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <label className="text-[10.5px] font-medium text-[#6B573F]">
+                              最大输出 Token 覆盖
+                            </label>
+                            <span className="text-[10px] text-[#8D7759]">
+                              {modelProfileDraft.maxTokens
+                                ? `已覆盖为 ${modelProfileDraft.maxTokens}`
+                                : "当前跟随叙事预设"}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {[null, 2048, 4096, 8192, 16384].map((val) => {
+                              const active = (modelProfileDraft.maxTokens ?? null) === val;
+                              return (
+                                <button
+                                  key={val === null ? "follow" : val}
+                                  type="button"
+                                  onClick={() =>
+                                    setModelProfileDraft({ ...modelProfileDraft, maxTokens: val })
+                                  }
+                                  className={`grimoire-choice-plate px-2.5 py-1 text-[11px] ${
+                                    active ? "active text-[#7C2432] font-medium" : "text-[#584530]"
+                                  }`}
+                                >
+                                  {val === null ? "跟随预设" : `${val / 1024}k`}
+                                </button>
+                              );
+                            })}
+                            <input
+                              type="number"
+                              className={`${inputCls} !w-24 font-mono text-right`}
+                              placeholder="自定义"
+                              value={modelProfileDraft.maxTokens ?? ""}
+                              onChange={(e) =>
+                                setModelProfileDraft({
+                                  ...modelProfileDraft,
+                                  maxTokens: parseOptionalInt(e.target.value),
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Core 3: Custom Relay Pricing & Notes */}
+                    <div className="space-y-2.5">
+                      <div className="grimoire-section-rule">
+                        <span>III</span>
+                        <span>中转站单价（每 1M Token · 可选）</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">报价币种</label>
+                          <select
+                            className={inputCls}
+                            value={modelProfileDraft.priceCurrency ?? "USD"}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                priceCurrency: e.target.value as "USD" | "CNY",
+                              })
+                            }
+                          >
+                            <option value="USD">美元 (USD $)</option>
+                            <option value="CNY">人民币 (CNY ¥)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">输入单价 / 1M</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            className={`${inputCls} font-mono`}
+                            placeholder="内置参考价"
+                            value={modelProfileDraft.priceInputPerM ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                priceInputPerM: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">缓存命中 / 1M</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            className={`${inputCls} font-mono`}
+                            placeholder="默认输入价 25%"
+                            value={modelProfileDraft.priceCachedInputPerM ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                priceCachedInputPerM: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">输出单价 / 1M</label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            className={`${inputCls} font-mono`}
+                            placeholder="内置参考价"
+                            value={modelProfileDraft.priceOutputPerM ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                priceOutputPerM: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-[10.5px] text-[#7A664C]">模型手记</label>
+                        <input
+                          className={inputCls}
+                          value={modelProfileDraft.notes}
+                          placeholder="记录此模型适合的文风、中转站特点或注意事项…"
+                          onChange={(e) =>
+                            setModelProfileDraft({ ...modelProfileDraft, notes: e.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  /* Overrides Tab: Optional Sampling & Protocol Compatibility */
+                  <div className="space-y-5">
+                    <div className="space-y-2.5">
+                      <div className="grimoire-section-rule">
+                        <span>I</span>
+                        <span>采样覆盖（留空 = 沿用当前叙事预设）</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3">
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            上下文预算（字符）
+                          </label>
+                          <input
+                            type="number"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设 (24000)"
+                            value={modelProfileDraft.contextBudgetChars ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                contextBudgetChars: parseOptionalInt(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Temperature
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.temperature ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                temperature: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top P</label>
+                          <input
+                            type="number"
+                            step="0.02"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.topP ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                topP: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">Top K</label>
+                          <input
+                            type="number"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.topK ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                topK: parseOptionalInt(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Frequency Penalty
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.frequencyPenalty ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                frequencyPenalty: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] font-medium text-[#6B573F]">
+                            Presence Penalty
+                          </label>
+                          <input
+                            type="number"
+                            step="0.05"
+                            className={`${inputCls} font-mono`}
+                            placeholder="跟随预设"
+                            value={modelProfileDraft.presencePenalty ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                presencePenalty: parseOptionalNum(e.target.value),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <div className="grimoire-section-rule">
+                        <span>II</span>
+                        <span>接口协议兼容（中转站 / 特殊模型）</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">消息角色合并策略</label>
+                          <select
+                            className={inputCls}
+                            value={modelProfileDraft.roleMergeStrategy ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                roleMergeStrategy: (e.target.value ||
+                                  null) as TheaterRoleMergeStrategy | null,
+                              })
+                            }
+                          >
+                            <option value="">跟随叙事预设</option>
+                            <option value="native">原生保留 (Native)</option>
+                            <option value="merge_consecutive">合并相邻同角色</option>
+                            <option value="strict_alternating">严格 User/Assistant 交替</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">
+                            Assistant Prefill 策略
+                          </label>
+                          <select
+                            className={inputCls}
+                            value={modelProfileDraft.prefillMode ?? ""}
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                prefillMode: (e.target.value || null) as TheaterPrefillMode | null,
+                              })
+                            }
+                          >
+                            <option value="">跟随叙事预设</option>
+                            <option value="disabled">强制禁用 Prefill</option>
+                            <option value="assistant_message">尾部 Assistant 续写</option>
+                            <option value="fallback_user_hint">降级为 User 引导句</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="text-[10.5px] text-[#7A664C]">
+                            流式 Usage 请求字段
+                          </label>
+                          <select
+                            className={inputCls}
+                            value={
+                              modelProfileDraft.includeStreamUsage === null ||
+                              modelProfileDraft.includeStreamUsage === undefined
+                                ? ""
+                                : modelProfileDraft.includeStreamUsage
+                                  ? "true"
+                                  : "false"
+                            }
+                            onChange={(e) =>
+                              setModelProfileDraft({
+                                ...modelProfileDraft,
+                                includeStreamUsage:
+                                  e.target.value === "" ? null : e.target.value === "true",
+                              })
+                            }
+                          >
+                            <option value="">默认开启（失败自动降级）</option>
+                            <option value="true">始终附带 stream_options</option>
+                            <option value="false">禁用（老中转站防报错）</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className={`${cardBg} flex flex-1 items-center justify-center text-[13px] text-[#7D6A50]`}>
+              在左侧选择已有模型档案，或点击「+ 新建模型专属配置」为指定模型定制参数与中转站单价。
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── SECTION 5: USER PERSONAS ──────────────────────────────────── */}
+      {section === "personas" && (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-hidden p-3.5 md:grid-cols-[240px_minmax(0,1fr)]">
+          {/* Left persona list */}
+          <div className={`${cardBg} flex min-h-0 flex-col p-2.5`}>
+            <GrimoireButton
+              variant="seal"
+              size="sm"
+              onClick={handleCreatePersona}
+              disabled={busy}
+              className="mb-2.5 w-full"
+            >
+              + 新建玩家人设
+            </GrimoireButton>
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+              {personas.map((p) => {
+                const selected = p.id === selectedPersonaId;
+                const isDefault = p.id === defaultPersonaId;
+                const isBound = activeSession?.personaId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedPersonaId(p.id)}
+                    className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors ${
+                      selected
+                        ? "border-[#9C3B3B] bg-[#F4E3D7]/70"
+                        : "border-[#E4D6BA] bg-[#FFFDF8] hover:border-[#C5AE86]"
+                    }`}
+                  >
+                    <div className="truncate text-[12.5px] font-medium text-[#2C2116]">{p.name}</div>
+                    <div className="mt-0.5 line-clamp-2 text-[10.5px] text-[#7A674E]">
+                      {p.description.trim() || "（尚未填写人设简介）"}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                      {isDefault && (
+                        <span className="rounded bg-[#E5EAF5] px-1.5 py-0.5 text-[#334A78]">
+                          全局默认
+                        </span>
+                      )}
+                      {isBound && (
+                        <span className="rounded bg-[#F5E1DC] px-1.5 py-0.5 text-[#8A3030]">
+                          当前篇章
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right persona editor */}
+          <div className={`${cardBg} flex min-h-0 flex-col gap-3 overflow-y-auto p-4`}>
+            {personaDraft ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5D7BC] pb-2.5">
+                  <div>
+                    <div className="text-[14px] font-semibold text-[#2E2318]">
+                      {personaDraft.id ? `编辑人设 · ${personaDraft.name}` : "新建玩家人设档案"}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[#7D6A50]">
+                      名称将替换全部开场白与提示词中的 <code className="font-mono">{"{{user}}"}</code>，简介将自动注入酒馆 <code className="font-mono">personaDescription</code> 槽位。
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {personaDraft.id && personaDraft.id !== defaultPersonaId && (
+                      <GrimoireButton
+                        variant="parchment"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void handleSetDefaultPersona(personaDraft.id)}
+                      >
+                        设为全局默认
+                      </GrimoireButton>
+                    )}
+                    {personaDraft.id && activeSession && (
+                      <GrimoireButton
+                        variant="parchment"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleBindPersonaToSession(
+                            activeSession.personaId === personaDraft.id ? null : personaDraft.id,
+                          )
+                        }
+                      >
+                        {activeSession.personaId === personaDraft.id ? "取消篇章绑定" : "用于当前篇章"}
+                      </GrimoireButton>
+                    )}
+                    {personaDraft.id && personas.length > 1 && (
+                      <GrimoireButton
+                        variant="danger"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void handleDeletePersona(personaDraft.id)}
+                      >
+                        删除
+                      </GrimoireButton>
+                    )}
+                    <GrimoireButton
+                      variant="seal"
+                      size="md"
+                      disabled={busy}
+                      onClick={() => void handleSavePersona()}
+                    >
+                      保存人设档案
+                    </GrimoireButton>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-[11.5px] font-medium text-[#5A4732]">
+                      玩家称呼（对应 <code className="font-mono">{"{{user}}"}</code>）
+                    </label>
+                    <input
+                      type="text"
+                      value={personaDraft.name}
+                      onChange={(e) => setPersonaDraft({ ...personaDraft, name: e.target.value })}
+                      placeholder="例如：旅人 / 林澄 / 见习魔女"
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div className="flex flex-1 flex-col">
+                    <label className="mb-1 block text-[11.5px] font-medium text-[#5A4732]">
+                      人设背景、外貌、性格与能力描述（支持 {"{{char}}"} / {"{{user}}"} 宏）
+                    </label>
+                    <textarea
+                      rows={10}
+                      value={personaDraft.description}
+                      onChange={(e) =>
+                        setPersonaDraft({ ...personaDraft, description: e.target.value })
+                      }
+                      placeholder="例如：{{user}} 是一名二十岁的魔导机械系二年级生，性格克制温和，随身携带一枚旧黄铜怀表……"
+                      className={`${inputCls} min-h-[220px] resize-y leading-relaxed`}
+                    />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 items-center justify-center text-[13px] text-[#7D6A50]">
+                选择左侧玩家人设或点击「+ 新建玩家人设」开始配置。
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── SECTION 6: PROMPT & LOREBOOK HIT INSPECTOR ─────────────────── */}
       {section === "inspector" && activeSession && (
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3.5">
           <div className="flex items-center gap-2">

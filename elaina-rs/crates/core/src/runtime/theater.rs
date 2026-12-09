@@ -16,12 +16,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::stage::{
-    build_theater_turn_metrics, can_read_companion_memory, default_direct_narrative_preset,
-    default_director_ndjson_preset, match_lorebook_entries, resolve_memory_write_target,
-    CharacterCard, CharacterVisualKind, LorebookBudget, LorebookEntry, LorebookHitTrace,
-    MemoryScope, MemoryWriteTarget, OutputProtocolMode, PresenceLevel, PromptAssemblyTrace,
-    RegexScript, SceneCacheKey, SceneVisualKind, StageBeat, StageSurface, TheaterPreset,
-    TheaterTurnMetrics, VoiceBinding, Worldbook, BUILTIN_PRESET_DIRECT_ID,
+    apply_model_profile_to_preset, build_theater_turn_metrics, can_read_companion_memory,
+    default_direct_narrative_preset, default_director_ndjson_preset, default_user_persona,
+    match_lorebook_entries, resolve_memory_write_target, CharacterCard, CharacterVisualKind,
+    LorebookBudget, LorebookEntry, LorebookHitTrace, MemoryScope, MemoryWriteTarget,
+    OutputProtocolMode, PrefillMode, PresenceLevel, PromptAssemblyTrace, PromptRole, RegexScript,
+    SceneCacheKey, SceneVisualKind, StageBeat, StageSurface, TheaterModelProfile, TheaterPreset,
+    TheaterTurnMetrics, UserPersona, VoiceBinding, Worldbook, BUILTIN_PRESET_DIRECT_ID,
     BUILTIN_PRESET_DIRECTOR_ID, STAGE_BEAT_SCHEMA_ID,
 };
 use crate::infra::database::MemoryRepo;
@@ -35,13 +36,13 @@ use crate::interface::command::AppCommand;
 use crate::interface::{new_protocol_id, EventKind, ObjectEvent, OperationStatus};
 use crate::service::ndjson::complete_json_object_len;
 use crate::service::performance::{
-    assemble_theater_prompt, clean_opening_speech_text, compile_empty_stage_backdrop_prompt,
-    expand_cbs_macros, export_sillytavern_worldbook_json, import_sillytavern_preset_json,
-    import_sillytavern_worldbook_json, infer_weather_from_context, parse_direct_narrative_output,
-    parse_imported_card_bytes, resolve_scene_transition, strip_direct_narrative_tags_for_stream,
-    AttributedLoreHit, AudioSurfaceLease, CbsContext, CbsRuntimeState, HistoryTurnPair,
-    HybridLorebookRetriever, PromptAssemblyInput, SceneVisualService, SceneVisualStatus,
-    StageBeatStreamParser,
+    assemble_theater_prompt, clean_opening_speech_text, combine_thinking_texts,
+    compile_empty_stage_backdrop_prompt, expand_cbs_macros, export_sillytavern_worldbook_json,
+    extract_thinking_blocks, import_sillytavern_preset_json, import_sillytavern_worldbook_json,
+    infer_weather_from_context, parse_direct_narrative_output, parse_imported_card_bytes,
+    resolve_scene_transition, strip_direct_narrative_tags_for_stream, AttributedLoreHit,
+    AudioSurfaceLease, CbsContext, CbsRuntimeState, HistoryTurnPair, HybridLorebookRetriever,
+    PromptAssemblyInput, SceneVisualService, SceneVisualStatus, StageBeatStreamParser,
 };
 use crate::{AppError, Result};
 
@@ -63,6 +64,8 @@ pub struct TheaterTurn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cg_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<TheaterTurnMetrics>,
     pub created_at: String,
 }
@@ -77,6 +80,10 @@ pub struct TheaterStoryNode {
     pub user_input: Option<String>,
     pub stage_turn: TheaterTurn,
     pub created_at: String,
+}
+
+fn default_author_note_depth() -> usize {
+    4
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +111,16 @@ pub struct TheaterSession {
     pub active_leaf_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_id: Option<String>,
+    #[serde(default)]
+    pub author_note: String,
+    #[serde(default = "default_author_note_depth")]
+    pub author_note_depth: usize,
+    #[serde(default)]
+    pub author_note_role: PromptRole,
+    #[serde(default)]
+    pub story_summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +204,7 @@ impl TheaterSession {
                     suggested_actions: Vec::new(),
                     background_path: node.stage_turn.background_path.clone(),
                     cg_path: None,
+                    thinking_text: None,
                     metrics: None,
                     created_at: node.created_at.clone(),
                 });
@@ -241,6 +259,12 @@ struct TheaterCatalog {
     #[serde(default)]
     pub regex_scripts: Vec<RegexScript>,
     #[serde(default)]
+    pub model_profiles: Vec<TheaterModelProfile>,
+    #[serde(default)]
+    pub personas: Vec<UserPersona>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_persona_id: Option<String>,
+    #[serde(default)]
     pub global_vars: BTreeMap<String, String>,
 }
 
@@ -257,6 +281,7 @@ impl TheaterManager {
         let mut catalog = Self::load_catalog(&theater_dir);
         Self::ensure_builtin_companion_card(&mut catalog);
         Self::ensure_builtin_presets(&mut catalog);
+        Self::ensure_builtin_personas(&mut catalog);
         Self {
             theater_dir,
             catalog: Mutex::new(catalog),
@@ -278,12 +303,29 @@ impl TheaterManager {
                 active_preset_id: None,
                 worldbooks: Vec::new(),
                 regex_scripts: Vec::new(),
+                model_profiles: Vec::new(),
+                personas: Vec::new(),
+                default_persona_id: None,
                 global_vars: BTreeMap::new(),
             });
         for session in &mut catalog.sessions {
             session.ensure_story_tree();
         }
         catalog
+    }
+
+    fn ensure_builtin_personas(catalog: &mut TheaterCatalog) {
+        if catalog.personas.is_empty() {
+            catalog.personas.push(default_user_persona());
+        }
+        if catalog
+            .default_persona_id
+            .as_deref()
+            .map(|id| !catalog.personas.iter().any(|p| p.id == id))
+            .unwrap_or(true)
+        {
+            catalog.default_persona_id = catalog.personas.first().map(|p| p.id.clone());
+        }
     }
 
     fn ensure_builtin_presets(catalog: &mut TheaterCatalog) {
@@ -320,6 +362,13 @@ impl TheaterManager {
         Ok(())
     }
 
+    fn lock_catalog(&self) -> std::sync::MutexGuard<'_, TheaterCatalog> {
+        self.catalog.lock().unwrap_or_else(|poisoned| {
+            tracing::warn!("Recovering poisoned Theater catalog mutex");
+            poisoned.into_inner()
+        })
+    }
+
     fn ensure_builtin_companion_card(catalog: &mut TheaterCatalog) {
         if catalog.cards.iter().any(|c| c.id == BUILTIN_ELAINA_CARD_ID) {
             return;
@@ -351,10 +400,7 @@ impl TheaterManager {
     }
 
     pub fn snapshot(&self) -> Result<Value> {
-        let catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let catalog = self.lock_catalog();
         let sessions: Vec<Value> = catalog
             .sessions
             .iter()
@@ -366,6 +412,7 @@ impl TheaterManager {
                     "memoryScope": s.memory_scope,
                     "flowbackOptIn": s.flowback_opt_in,
                     "presetId": s.preset_id,
+                    "personaId": s.persona_id,
                     "providerOverride": s.provider_override,
                     "modelOverride": s.model_override,
                     "worldbookIds": s.worldbook_ids,
@@ -383,16 +430,16 @@ impl TheaterManager {
             "activePresetId": catalog.active_preset_id,
             "worldbooks": catalog.worldbooks,
             "regexScripts": catalog.regex_scripts,
+            "modelProfiles": catalog.model_profiles,
+            "personas": catalog.personas,
+            "defaultPersonaId": catalog.default_persona_id,
             "globalVars": catalog.global_vars,
             "activeAudioSurface": self.audio_lease.active_surface(),
         }))
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<TheaterSession> {
-        let catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let catalog = self.lock_catalog();
         catalog
             .sessions
             .iter()
@@ -422,10 +469,7 @@ impl TheaterManager {
             }
             card.visual_kind = CharacterVisualKind::PortraitSprites;
         }
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if let Some(existing) = catalog.cards.iter_mut().find(|c| c.id == card.id) {
             *existing = card.clone();
         } else {
@@ -440,10 +484,7 @@ impl TheaterManager {
         card_id: &str,
         voice_binding: Option<VoiceBinding>,
     ) -> Result<CharacterCard> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let updated = {
             let card = catalog
                 .cards
@@ -471,10 +512,7 @@ impl TheaterManager {
                 "内置主伴侣角色预设不可删除".into(),
             ));
         }
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let before = catalog.cards.len();
         catalog.cards.retain(|c| c.id != card_id);
         let removed = catalog.cards.len() < before;
@@ -490,10 +528,7 @@ impl TheaterManager {
         custom_title: Option<&str>,
         greeting_index: Option<usize>,
     ) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
             .iter()
@@ -518,11 +553,12 @@ impl TheaterManager {
             _ => &card.first_mes,
         };
 
+        let active_persona = resolve_effective_persona(&catalog, None);
         let mut turns = Vec::new();
         if !raw_greeting.trim().is_empty() {
             let cbs_ctx = CbsContext {
                 char_name: &card.name,
-                user_name: "旅人",
+                user_name: &active_persona.name,
                 session_id: &session_id,
                 turn_index: 0,
             };
@@ -562,6 +598,7 @@ impl TheaterManager {
                 ],
                 background_path: None,
                 cg_path: None,
+                thinking_text: None,
                 metrics: None,
                 created_at: now.clone(),
             });
@@ -589,6 +626,11 @@ impl TheaterManager {
             story_nodes: Vec::new(),
             active_leaf_id: None,
             preset_id: default_preset_id,
+            persona_id: catalog.default_persona_id.clone(),
+            author_note: String::new(),
+            author_note_depth: default_author_note_depth(),
+            author_note_role: PromptRole::System,
+            story_summary: String::new(),
             provider_override: None,
             model_override: None,
             worldbook_ids: Vec::new(),
@@ -603,10 +645,7 @@ impl TheaterManager {
     }
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let before = catalog.sessions.len();
         catalog.sessions.retain(|s| s.id != session_id);
         let removed = catalog.sessions.len() < before;
@@ -626,10 +665,7 @@ impl TheaterManager {
         provider_override: Option<Option<String>>,
         model_override: Option<Option<String>>,
     ) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let valid_preset_ids: Vec<String> = catalog.presets.iter().map(|p| p.id.clone()).collect();
         let valid_wb_ids: Vec<String> = catalog.worldbooks.iter().map(|w| w.id.clone()).collect();
         let session = catalog
@@ -692,13 +728,134 @@ impl TheaterManager {
         Ok(updated)
     }
 
+    pub fn rename_session(&self, session_id: &str, new_title: &str) -> Result<TheaterSession> {
+        let trimmed = new_title.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Parse("篇章标题不能为空".into()));
+        }
+        let mut catalog = self.lock_catalog();
+        let session = catalog
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+        session.title = trimmed.chars().take(80).collect();
+        session.updated_at = Utc::now().to_rfc3339();
+        let updated = session.clone();
+        self.save_catalog(&catalog)?;
+        Ok(updated)
+    }
+
+    pub fn update_session_narrative_meta(
+        &self,
+        session_id: &str,
+        persona_id: Option<Option<String>>,
+        author_note: Option<String>,
+        author_note_depth: Option<usize>,
+        author_note_role: Option<PromptRole>,
+        story_summary: Option<String>,
+    ) -> Result<TheaterSession> {
+        let mut catalog = self.lock_catalog();
+        let valid_persona_ids: Vec<String> = catalog.personas.iter().map(|p| p.id.clone()).collect();
+        let session = catalog
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| AppError::NotFound(format!("Theater session '{session_id}' not found")))?;
+
+        if let Some(pid_opt) = persona_id {
+            match pid_opt {
+                Some(pid) if !pid.trim().is_empty() => {
+                    if !valid_persona_ids.iter().any(|existing| existing == &pid) {
+                        return Err(AppError::NotFound(format!("Persona '{pid}' not found")));
+                    }
+                    session.persona_id = Some(pid);
+                }
+                _ => {
+                    session.persona_id = None;
+                }
+            }
+        }
+        if let Some(note) = author_note {
+            session.author_note = note;
+        }
+        if let Some(depth) = author_note_depth {
+            session.author_note_depth = depth.min(24);
+        }
+        if let Some(role) = author_note_role {
+            session.author_note_role = role;
+        }
+        if let Some(summary) = story_summary {
+            session.story_summary = summary;
+        }
+        session.updated_at = Utc::now().to_rfc3339();
+        let updated = session.clone();
+        self.save_catalog(&catalog)?;
+        Ok(updated)
+    }
+
+    // ── User Persona CRUD ──────────────────────────────────────────────────────
+
+    pub fn save_persona(&self, mut persona: UserPersona) -> Result<UserPersona> {
+        persona.name = persona.name.trim().to_string();
+        if persona.name.is_empty() {
+            return Err(AppError::Parse("玩家人设名称不能为空".into()));
+        }
+        if persona.id.trim().is_empty() {
+            persona.id = new_protocol_id("persona");
+        }
+        persona.updated_at = Utc::now().to_rfc3339();
+        let mut catalog = self.lock_catalog();
+        if let Some(existing) = catalog.personas.iter_mut().find(|p| p.id == persona.id) {
+            *existing = persona.clone();
+        } else {
+            catalog.personas.push(persona.clone());
+        }
+        if catalog.default_persona_id.is_none() {
+            catalog.default_persona_id = Some(persona.id.clone());
+        }
+        self.save_catalog(&catalog)?;
+        Ok(persona)
+    }
+
+    pub fn delete_persona(&self, persona_id: &str) -> Result<bool> {
+        let mut catalog = self.lock_catalog();
+        if catalog.personas.len() <= 1 && catalog.personas.iter().any(|p| p.id == persona_id) {
+            return Err(AppError::PermissionDenied(
+                "至少需保留一个玩家人设档案；可直接编辑名称与简介。".into(),
+            ));
+        }
+        let before = catalog.personas.len();
+        catalog.personas.retain(|p| p.id != persona_id);
+        let removed = catalog.personas.len() < before;
+        if removed {
+            if catalog.default_persona_id.as_deref() == Some(persona_id) {
+                catalog.default_persona_id = catalog.personas.first().map(|p| p.id.clone());
+            }
+            for s in &mut catalog.sessions {
+                if s.persona_id.as_deref() == Some(persona_id) {
+                    s.persona_id = None;
+                }
+            }
+            self.save_catalog(&catalog)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn set_default_persona(&self, persona_id: &str) -> Result<String> {
+        let mut catalog = self.lock_catalog();
+        if !catalog.personas.iter().any(|p| p.id == persona_id) {
+            return Err(AppError::NotFound(format!("Persona '{persona_id}' not found")));
+        }
+        catalog.default_persona_id = Some(persona_id.to_string());
+        self.save_catalog(&catalog)?;
+        Ok(persona_id.to_string())
+    }
+
     // ── Codex CRUD: Presets, Worldbooks, Regex Scripts, Card Lorebook ──────────
 
     pub fn save_preset(&self, mut preset: TheaterPreset) -> Result<TheaterPreset> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if preset.id.trim().is_empty() {
             preset.id = new_protocol_id("preset");
         }
@@ -719,10 +876,7 @@ impl TheaterManager {
     }
 
     pub fn delete_preset(&self, preset_id: &str) -> Result<bool> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if let Some(p) = catalog.presets.iter().find(|p| p.id == preset_id) {
             if p.builtin {
                 return Err(AppError::PermissionDenied("内置默认预设不可删除，可直接编辑或复制新建。".into()));
@@ -746,10 +900,7 @@ impl TheaterManager {
     }
 
     pub fn set_active_preset(&self, preset_id: &str) -> Result<String> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if !catalog.presets.iter().any(|p| p.id == preset_id) {
             return Err(AppError::NotFound(format!("Preset '{preset_id}' not found")));
         }
@@ -768,10 +919,7 @@ impl TheaterManager {
     }
 
     pub fn save_worldbook(&self, mut wb: Worldbook) -> Result<Worldbook> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if wb.id.trim().is_empty() {
             wb.id = new_protocol_id("wb");
         }
@@ -789,10 +937,7 @@ impl TheaterManager {
     }
 
     pub fn delete_worldbook(&self, wb_id: &str) -> Result<bool> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let before = catalog.worldbooks.len();
         catalog.worldbooks.retain(|w| w.id != wb_id);
         let removed = catalog.worldbooks.len() < before;
@@ -815,10 +960,7 @@ impl TheaterManager {
     }
 
     pub fn export_worldbook_json(&self, wb_id: &str) -> Result<String> {
-        let catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let catalog = self.lock_catalog();
         let wb = catalog
             .worldbooks
             .iter()
@@ -828,10 +970,7 @@ impl TheaterManager {
     }
 
     pub fn test_worldbook(&self, wb_id: &str, sample_text: &str) -> Result<Vec<LorebookHitTrace>> {
-        let catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let catalog = self.lock_catalog();
         let (wb_name, entries, max_entries, max_chars) = if let Some(card_id) =
             wb_id.strip_prefix("card:")
         {
@@ -901,10 +1040,7 @@ impl TheaterManager {
         card_id: &str,
         entries: Vec<LorebookEntry>,
     ) -> Result<CharacterCard> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
             .iter_mut()
@@ -921,10 +1057,7 @@ impl TheaterManager {
         card_id: &str,
         scripts: Vec<RegexScript>,
     ) -> Result<CharacterCard> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let card = catalog
             .cards
             .iter_mut()
@@ -937,10 +1070,7 @@ impl TheaterManager {
     }
 
     pub fn save_regex_script(&self, mut script: RegexScript) -> Result<RegexScript> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         if script.id.trim().is_empty() {
             script.id = new_protocol_id("rx");
         }
@@ -954,13 +1084,49 @@ impl TheaterManager {
     }
 
     pub fn delete_regex_script(&self, script_id: &str) -> Result<bool> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let before = catalog.regex_scripts.len();
         catalog.regex_scripts.retain(|r| r.id != script_id);
         let removed = catalog.regex_scripts.len() < before;
+        if removed {
+            self.save_catalog(&catalog)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn save_model_profile(
+        &self,
+        mut profile: TheaterModelProfile,
+    ) -> Result<TheaterModelProfile> {
+        profile.provider = profile.provider.trim().to_string();
+        profile.model = profile.model.trim().to_string();
+        if profile.model.is_empty() {
+            return Err(AppError::Parse("模型 ID 不能为空".into()));
+        }
+        if profile.id.trim().is_empty() {
+            profile.id = new_protocol_id("mprof");
+        }
+        profile.updated_at = Utc::now().to_rfc3339();
+        let mut catalog = self.lock_catalog();
+        if let Some(existing) = catalog.model_profiles.iter_mut().find(|p| {
+            p.id == profile.id
+                || (p.provider.eq_ignore_ascii_case(&profile.provider)
+                    && p.model.eq_ignore_ascii_case(&profile.model))
+        }) {
+            profile.id = existing.id.clone();
+            *existing = profile.clone();
+        } else {
+            catalog.model_profiles.push(profile.clone());
+        }
+        self.save_catalog(&catalog)?;
+        Ok(profile)
+    }
+
+    pub fn delete_model_profile(&self, profile_id: &str) -> Result<bool> {
+        let mut catalog = self.lock_catalog();
+        let before = catalog.model_profiles.len();
+        catalog.model_profiles.retain(|p| p.id != profile_id);
+        let removed = catalog.model_profiles.len() < before;
         if removed {
             self.save_catalog(&catalog)?;
         }
@@ -975,11 +1141,8 @@ impl TheaterManager {
         local_e5: LocalE5Embedder,
         repo: &Arc<dyn MemoryRepo>,
     ) -> Result<PromptAssemblyTrace> {
-        let (session, card, preset, worldbooks, global_regex, mut global_vars, context_turns) = {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let (session, card, preset, persona, worldbooks, global_regex, mut global_vars, context_turns) = {
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
                 .iter_mut()
@@ -996,12 +1159,27 @@ impl TheaterManager {
                 .find(|c| c.id == session_clone.card_id)
                 .cloned()
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-            let preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let eff_prov = session_clone
+                .provider_override
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(config.reason_primary.provider.as_str());
+            let eff_mod = session_clone
+                .model_override
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(config.reason_primary.model.as_str());
+            let preset = resolve_model_profile(&catalog, eff_prov, eff_mod)
+                .map(|prof| apply_model_profile_to_preset(&base_preset, &prof))
+                .unwrap_or(base_preset);
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone);
             (
                 session_clone,
                 card,
                 preset,
+                persona,
                 active_wbs,
                 catalog.regex_scripts.clone(),
                 catalog.global_vars.clone(),
@@ -1014,6 +1192,7 @@ impl TheaterManager {
             &session,
             &card,
             &preset,
+            &persona,
             &worldbooks,
             &global_regex,
             &context_turns,
@@ -1029,10 +1208,7 @@ impl TheaterManager {
     }
 
     pub fn rewind_to_turn(&self, session_id: &str, keep_turns: usize) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
             .iter_mut()
@@ -1067,10 +1243,7 @@ impl TheaterManager {
         user_input: Option<String>,
         display_text: Option<String>,
     ) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
             .iter_mut()
@@ -1133,10 +1306,7 @@ impl TheaterManager {
         node_id: &str,
         follow_latest_descendant: bool,
     ) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
             .iter_mut()
@@ -1162,10 +1332,7 @@ impl TheaterManager {
     }
 
     pub fn delete_node(&self, session_id: &str, node_id: &str) -> Result<TheaterSession> {
-        let mut catalog = self
-            .catalog
-            .lock()
-            .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let mut catalog = self.lock_catalog();
         let session = catalog
             .sessions
             .iter_mut()
@@ -1250,11 +1417,8 @@ impl TheaterManager {
         repo: &Arc<dyn MemoryRepo>,
         event_bus: &EventBus,
     ) -> Result<Value> {
-        let (target_node, card, root_count) = {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+        let (target_node, card, root_count, persona) = {
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
                 .iter_mut()
@@ -1274,14 +1438,16 @@ impl TheaterManager {
                 .iter()
                 .filter(|n| n.parent_id.is_none())
                 .count();
-            let card_id = session.card_id.clone();
+            let session_clone = session.clone();
+            let card_id = session_clone.card_id.clone();
             let card = catalog
                 .cards
                 .iter()
                 .find(|c| c.id == card_id)
                 .cloned()
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-            (node, card, root_count)
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            (node, card, root_count, persona)
         };
 
         // Normal dialogue page with user input -> generate a new sibling draft under the same parent.
@@ -1325,7 +1491,7 @@ impl TheaterManager {
         let now = Utc::now().to_rfc3339();
         let cbs_ctx = CbsContext {
             char_name: &card.name,
-            user_name: "旅人",
+            user_name: &persona.name,
             session_id,
             turn_index: 0,
         };
@@ -1367,15 +1533,13 @@ impl TheaterManager {
             ],
             background_path: None,
             cg_path: None,
+            thinking_text: None,
             metrics: None,
             created_at: now.clone(),
         };
 
         let updated_session = {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+            let mut catalog = self.lock_catalog();
             let target = catalog
                 .sessions
                 .iter_mut()
@@ -1427,16 +1591,15 @@ impl TheaterManager {
             session,
             card,
             preset,
+            persona,
+            model_profile,
             worldbooks,
             global_regex,
             mut global_vars,
             effective_parent_id,
             context_turns,
         ) = {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+            let mut catalog = self.lock_catalog();
             let session = catalog
                 .sessions
                 .iter_mut()
@@ -1457,12 +1620,30 @@ impl TheaterManager {
                 .find(|c| c.id == session_clone.card_id)
                 .cloned()
                 .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
-            let preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let eff_prov = session_clone
+                .provider_override
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(config.reason_primary.provider.as_str());
+            let eff_mod = session_clone
+                .model_override
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(config.reason_primary.model.as_str());
+            let model_profile = resolve_model_profile(&catalog, eff_prov, eff_mod);
+            let preset = model_profile
+                .as_ref()
+                .map(|prof| apply_model_profile_to_preset(&base_preset, prof))
+                .unwrap_or(base_preset);
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
             let active_wbs = collect_active_worldbooks(&catalog, &session_clone);
             (
                 session_clone,
                 card,
                 preset,
+                persona,
+                model_profile,
                 active_wbs,
                 catalog.regex_scripts.clone(),
                 catalog.global_vars.clone(),
@@ -1499,6 +1680,7 @@ impl TheaterManager {
             &session,
             &card,
             &preset,
+            &persona,
             &worldbooks,
             &global_regex,
             &context_turns,
@@ -1546,31 +1728,48 @@ impl TheaterManager {
         let mut emitted_beats: Vec<StageBeat> = Vec::new();
         let mut pending = String::new();
         let mut full_raw = assembled.prefill_prefix.clone();
+        let mut reasoning_raw = String::new();
         let prompt_chars = assembled.trace.total_chars;
 
         let req_started = std::time::Instant::now();
         let mut first_token_at: Option<std::time::Instant> = None;
         let mut latest_usage: Option<Value> = None;
 
+        let inherited_thinking =
+            resolve_inherited_thinking_mode(config, &effective_provider, &effective_model);
         let stream_res = client
             .chat_raw_messages_event_stream(
                 &effective_model,
                 &assembled.messages,
                 Some(&preset.sampling),
-                config.reason_primary.effective_thinking_mode(),
+                inherited_thinking,
             )
             .await;
 
         let forbidden_owned = forbidden_name_tokens(&card.name);
         let forbidden_refs: Vec<&str> = forbidden_owned.iter().map(String::as_str).collect();
 
+        let mut stream_abort_err: Option<AppError> = None;
+        let mut received_visible_delta = false;
+
         if let Ok(mut stream) = stream_res {
             let mut last_prose_emit = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(200))
                 .unwrap_or_else(std::time::Instant::now);
             while let Some(ev_res) = stream.next().await {
+                let mut is_reasoning_chunk = false;
                 let chunk = match ev_res {
                     Ok(ChatStreamEvent::ContentDelta { text, .. }) => text,
+                    Ok(ChatStreamEvent::ReasoningDelta { text, .. }) => {
+                        if !text.is_empty() {
+                            if first_token_at.is_none() {
+                                first_token_at = Some(std::time::Instant::now());
+                            }
+                            reasoning_raw.push_str(&text);
+                            is_reasoning_chunk = true;
+                        }
+                        String::new()
+                    }
                     Ok(ChatStreamEvent::Usage(u)) => {
                         latest_usage = Some(u);
                         continue;
@@ -1578,17 +1777,28 @@ impl TheaterManager {
                     Ok(_) => continue,
                     Err(err) => {
                         tracing::warn!("Theater stream chunk error: {err}");
+                        stream_abort_err = Some(err);
                         break;
                     }
                 };
                 if !chunk.is_empty() && first_token_at.is_none() {
                     first_token_at = Some(std::time::Instant::now());
                 }
-                full_raw.push_str(&chunk);
-                if preset.output_mode == OutputProtocolMode::DirectNarrative {
+                if !chunk.is_empty() {
+                    received_visible_delta = true;
+                    full_raw.push_str(&chunk);
+                }
+                if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
                     if last_prose_emit.elapsed() >= std::time::Duration::from_millis(16) {
                         last_prose_emit = std::time::Instant::now();
-                        let preview = strip_direct_narrative_tags_for_stream(&full_raw);
+                        let (_, inline_think) = extract_thinking_blocks(&full_raw);
+                        let combined_thinking =
+                            combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
+                        let preview = if preset.output_mode == OutputProtocolMode::DirectNarrative {
+                            strip_direct_narrative_tags_for_stream(&full_raw)
+                        } else {
+                            String::new()
+                        };
                         emit_theater_event(
                             event_bus,
                             EventKind::OutputDelta,
@@ -1600,10 +1810,13 @@ impl TheaterManager {
                                 "turnId": &turn_id,
                                 "speakerId": &card.name,
                                 "displayText": preview,
+                                "thinkingText": combined_thinking,
                             }),
                         );
                     }
-                    continue;
+                    if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
+                        continue;
+                    }
                 }
 
                 pending.push_str(&chunk);
@@ -1659,6 +1872,9 @@ impl TheaterManager {
                 }
             }
         } else if let Err(stream_err) = stream_res {
+            if !should_fallback_to_non_streaming(&stream_err) {
+                return Err(stream_err);
+            }
             tracing::warn!("Streaming theater call fell back to non-streaming: {stream_err}");
             let flattened_sys = assembled
                 .trace
@@ -1681,12 +1897,18 @@ impl TheaterManager {
                     &effective_model,
                     &flattened_sys,
                     &flattened_user,
-                    config.reason_primary.effective_thinking_mode(),
+                    inherited_thinking,
                 )
                 .await?;
             first_token_at = Some(std::time::Instant::now());
             full_raw.push_str(&reply);
         }
+
+        let stream_warning: Option<String> = match stream_abort_err {
+            Some(err) if !received_visible_delta => return Err(err),
+            Some(err) => Some(err.to_string()),
+            None => None,
+        };
 
         let finished_at = std::time::Instant::now();
         let total_ms = finished_at.duration_since(req_started).as_millis() as u64;
@@ -1697,15 +1919,19 @@ impl TheaterManager {
             .map(|t| finished_at.duration_since(t).as_millis() as u64)
             .unwrap_or(total_ms)
             .max(1);
+        let (_, inline_thinking) = extract_thinking_blocks(&full_raw);
+        let final_thinking = combine_thinking_texts(&reasoning_raw, inline_thinking.as_deref());
+
         let turn_metrics = build_theater_turn_metrics(
             latest_usage.as_ref(),
             prompt_chars,
-            full_raw.chars().count(),
+            full_raw.chars().count() + reasoning_raw.chars().count(),
             &effective_provider,
             &effective_model,
             ttft_ms,
             total_ms,
             gen_ms,
+            model_profile.as_ref(),
         );
 
         let mut final_trace = assembled.trace;
@@ -1836,6 +2062,7 @@ impl TheaterManager {
             suggested_actions: suggested_actions.clone(),
             background_path: next_bg_path.clone(),
             cg_path: None,
+            thinking_text: final_thinking.clone(),
             metrics: Some(turn_metrics.clone()),
             created_at: now.clone(),
         };
@@ -1848,10 +2075,7 @@ impl TheaterManager {
         };
 
         let updated_session = {
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+            let mut catalog = self.lock_catalog();
             catalog.global_vars = global_vars;
             let target = catalog
                 .sessions
@@ -1900,10 +2124,567 @@ impl TheaterManager {
             "loreMatched": lore_matched_count,
             "promptTrace": final_trace,
             "metrics": turn_metrics,
+            "streamWarning": stream_warning,
             "memoryWriteTarget": match write_target {
                 MemoryWriteTarget::CompanionMainMemory => "companion_shared",
                 MemoryWriteTarget::TheaterSessionOnly { .. } => "theater_isolated",
             },
+        }))
+    }
+
+    /// Continue generating in-place for an existing story node (e.g. when prose was truncated
+    /// by `max_tokens` or the user wants a longer scene without adding a fake user turn).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn continue_node(
+        self: &Arc<Self>,
+        session_id: &str,
+        node_id: &str,
+        config: &RuntimeConfig,
+        local_e5: LocalE5Embedder,
+        repo: &Arc<dyn MemoryRepo>,
+        event_bus: &EventBus,
+    ) -> Result<Value> {
+        let (
+            session,
+            target_node,
+            card,
+            preset,
+            persona,
+            model_profile,
+            worldbooks,
+            global_regex,
+            mut global_vars,
+            context_turns,
+        ) = {
+            let mut catalog = self.lock_catalog();
+            let session = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let resolved_node_id = if node_id.trim().is_empty() {
+                session.active_leaf_id.clone().ok_or_else(|| {
+                    AppError::Parse("当前剧场还没有可续写的书页。".into())
+                })?
+            } else {
+                node_id.trim().to_string()
+            };
+            let target_node = session
+                .story_nodes
+                .iter()
+                .find(|n| n.id == resolved_node_id)
+                .cloned()
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Story node '{resolved_node_id}' not found"))
+                })?;
+            let context_turns = session.turns_for_node_path(target_node.parent_id.as_deref());
+            let session_clone = session.clone();
+            let card = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == session_clone.card_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let base_preset = resolve_effective_preset(&catalog, &session_clone, &card);
+            let eff_prov = session_clone
+                .provider_override
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or(config.reason_primary.provider.as_str());
+            let eff_mod = session_clone
+                .model_override
+                .as_deref()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(config.reason_primary.model.as_str());
+            let model_profile = resolve_model_profile(&catalog, eff_prov, eff_mod);
+            let preset = model_profile
+                .as_ref()
+                .map(|prof| apply_model_profile_to_preset(&base_preset, prof))
+                .unwrap_or(base_preset);
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            let active_wbs = collect_active_worldbooks(&catalog, &session_clone);
+            (
+                session_clone,
+                target_node,
+                card,
+                preset,
+                persona,
+                model_profile,
+                active_wbs,
+                catalog.regex_scripts.clone(),
+                catalog.global_vars.clone(),
+                context_turns,
+            )
+        };
+
+        let existing_prose = target_node
+            .stage_turn
+            .beats
+            .iter()
+            .map(|b| b.display_text.trim_end())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let existing_thinking = target_node.stage_turn.thinking_text.clone();
+        let turn_id = target_node.id.clone();
+
+        emit_theater_event(
+            event_bus,
+            EventKind::OutputStarted,
+            OperationStatus::Started,
+            json!({
+                "domain": "theater",
+                "event": "turn_started",
+                "sessionId": &session.id,
+                "turnId": &turn_id,
+                "outputMode": &preset.output_mode,
+                "continued": true,
+            }),
+        );
+
+        let voice_lang = card
+            .voice_binding
+            .as_ref()
+            .map(|b| b.language.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(config.companion.tts_speech_language.as_str());
+
+        let anchor_user_text = target_node
+            .user_input
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("（请顺着当前开场剧情继续往下推进）");
+
+        let mut local_vars = session.variables.clone();
+        let mut assembled = build_turn_assembly(
+            &session,
+            &card,
+            &preset,
+            &persona,
+            &worldbooks,
+            &global_regex,
+            &context_turns,
+            anchor_user_text,
+            config,
+            local_e5,
+            repo,
+            &mut local_vars,
+            &mut global_vars,
+        )
+        .await;
+
+        // If the preset appended an assistant prefill message, drop it before appending
+        // the existing page prose as the continuation anchor.
+        if !assembled.prefill_prefix.is_empty()
+            && assembled
+                .messages
+                .last()
+                .and_then(|m| m.get("role"))
+                .and_then(Value::as_str)
+                == Some("assistant")
+        {
+            assembled.messages.pop();
+        }
+
+        let tail_snippet: String = {
+            let chars: Vec<char> = existing_prose.chars().collect();
+            let start = chars.len().saturating_sub(120);
+            chars[start..]
+                .iter()
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        let mut prefill_messages = assembled.messages.clone();
+        if !existing_prose.is_empty() {
+            prefill_messages.push(json!({
+                "role": "assistant",
+                "content": existing_prose,
+            }));
+        }
+
+        let mut fallback_messages = prefill_messages.clone();
+        fallback_messages.push(json!({
+            "role": "user",
+            "content": format!(
+                "（系统续写指令：请紧接你上一条回复末尾的「{tail_snippet}」直接继续往下写，不要重复已写过的句子，保持人物语气与文风完全连贯，并在本段结束时按设定补全状态栏与舞台标签。）"
+            ),
+        }));
+
+        let use_assistant_prefill =
+            preset.prefill_mode == PrefillMode::AssistantMessage && !existing_prose.is_empty();
+
+        let mut merged_regex = Vec::new();
+        merged_regex.extend(global_regex.iter().cloned());
+        merged_regex.extend(preset.regex_scripts.iter().cloned());
+        merged_regex.extend(card.regex_scripts.iter().cloned());
+
+        let clients = build_clients(config);
+        let effective_provider = session
+            .provider_override
+            .as_deref()
+            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
+            .unwrap_or(config.reason_primary.provider.as_str())
+            .to_string();
+        let effective_model = session
+            .model_override
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(config.reason_primary.model.as_str())
+            .to_string();
+        let client = clients
+            .get(&effective_provider)
+            .ok_or_else(|| AppError::Config("请先在设置中配置主推理模型后再续写。".into()))?;
+
+        let prompt_chars = assembled.trace.total_chars + existing_prose.chars().count();
+        let req_started = std::time::Instant::now();
+        let mut first_token_at: Option<std::time::Instant> = None;
+        let mut latest_usage: Option<Value> = None;
+        let mut new_raw = String::new();
+        let mut reasoning_raw = String::new();
+
+        let primary_messages = if use_assistant_prefill {
+            &prefill_messages
+        } else {
+            &fallback_messages
+        };
+
+        let inherited_thinking =
+            resolve_inherited_thinking_mode(config, &effective_provider, &effective_model);
+        let mut stream_res = client
+            .chat_raw_messages_event_stream(
+                &effective_model,
+                primary_messages,
+                Some(&preset.sampling),
+                inherited_thinking,
+            )
+            .await;
+
+        if let Err(ref err) = stream_res {
+            if use_assistant_prefill && should_retry_continue_without_prefill(err) {
+                tracing::debug!(
+                    "Assistant prefill continue rejected by endpoint ({err}); falling back to user continue anchor"
+                );
+                stream_res = client
+                    .chat_raw_messages_event_stream(
+                        &effective_model,
+                        &fallback_messages,
+                        Some(&preset.sampling),
+                        inherited_thinking,
+                    )
+                    .await;
+            }
+        }
+
+        let mut stream = stream_res?;
+        let mut last_prose_emit = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(200))
+            .unwrap_or_else(std::time::Instant::now);
+        let mut continue_abort_err: Option<AppError> = None;
+
+        while let Some(ev_res) = stream.next().await {
+            let mut is_reasoning_chunk = false;
+            let chunk = match ev_res {
+                Ok(ChatStreamEvent::ContentDelta { text, .. }) => text,
+                Ok(ChatStreamEvent::ReasoningDelta { text, .. }) => {
+                    if !text.is_empty() {
+                        if first_token_at.is_none() {
+                            first_token_at = Some(std::time::Instant::now());
+                        }
+                        reasoning_raw.push_str(&text);
+                        is_reasoning_chunk = true;
+                    }
+                    String::new()
+                }
+                Ok(ChatStreamEvent::Usage(u)) => {
+                    latest_usage = Some(u);
+                    continue;
+                }
+                Ok(_) => continue,
+                Err(err) => {
+                    tracing::warn!("Theater continue stream chunk error: {err}");
+                    continue_abort_err = Some(err);
+                    break;
+                }
+            };
+            if !chunk.is_empty() && first_token_at.is_none() {
+                first_token_at = Some(std::time::Instant::now());
+            }
+            if !chunk.is_empty() {
+                new_raw.push_str(&chunk);
+            }
+            if last_prose_emit.elapsed() >= std::time::Duration::from_millis(16) || is_reasoning_chunk
+            {
+                last_prose_emit = std::time::Instant::now();
+                let (_, inline_think) = extract_thinking_blocks(&new_raw);
+                let new_thinking = combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
+                let combined_thinking = combine_thinking_texts(
+                    existing_thinking.as_deref().unwrap_or(""),
+                    new_thinking.as_deref(),
+                );
+                let delta_preview = strip_direct_narrative_tags_for_stream(&new_raw);
+                let merged_preview = merge_continued_prose(&existing_prose, &delta_preview);
+                emit_theater_event(
+                    event_bus,
+                    EventKind::OutputDelta,
+                    OperationStatus::Delta,
+                    json!({
+                        "domain": "theater",
+                        "event": "prose_delta",
+                        "sessionId": &session.id,
+                        "turnId": &turn_id,
+                        "speakerId": &card.name,
+                        "displayText": merged_preview,
+                        "thinkingText": combined_thinking,
+                    }),
+                );
+            }
+        }
+
+        let continue_warning: Option<String> = match continue_abort_err {
+            Some(err) if new_raw.trim().is_empty() => return Err(err),
+            Some(err) => Some(err.to_string()),
+            None => None,
+        };
+
+        let finished_at = std::time::Instant::now();
+        let total_ms = finished_at.duration_since(req_started).as_millis() as u64;
+        let ttft_ms = first_token_at
+            .map(|t| t.duration_since(req_started).as_millis() as u64)
+            .unwrap_or(total_ms);
+        let gen_ms = first_token_at
+            .map(|t| finished_at.duration_since(t).as_millis() as u64)
+            .unwrap_or(total_ms)
+            .max(1);
+
+        let (cleaned_new_raw, inline_new_thinking) = extract_thinking_blocks(&new_raw);
+        let new_thinking = combine_thinking_texts(&reasoning_raw, inline_new_thinking.as_deref());
+        let final_thinking = combine_thinking_texts(
+            existing_thinking.as_deref().unwrap_or(""),
+            new_thinking.as_deref(),
+        );
+
+        let delta_metrics = build_theater_turn_metrics(
+            latest_usage.as_ref(),
+            prompt_chars,
+            new_raw.chars().count() + reasoning_raw.chars().count(),
+            &effective_provider,
+            &effective_model,
+            ttft_ms,
+            total_ms,
+            gen_ms,
+            model_profile.as_ref(),
+        );
+        let merged_metrics = merge_turn_metrics(target_node.stage_turn.metrics.as_ref(), delta_metrics);
+
+        let merged_raw = merge_continued_prose(&existing_prose, &cleaned_new_raw);
+        let mut final_trace = assembled.trace;
+        let (parsed_beats, parsed_sparks, rx_names, rx_warnings) =
+            parse_direct_narrative_output(&merged_raw, &card.name, voice_lang, &merged_regex);
+        final_trace.applied_regex_names.extend(rx_names);
+        final_trace.applied_regex_names.sort();
+        final_trace.applied_regex_names.dedup();
+        final_trace.warnings.extend(rx_warnings);
+
+        let suggested_actions = if !parsed_sparks.is_empty() {
+            parsed_sparks
+        } else if !target_node.stage_turn.suggested_actions.is_empty() {
+            target_node.stage_turn.suggested_actions.clone()
+        } else {
+            default_sparks(Vec::new())
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let updated_turn = TheaterTurn {
+            id: turn_id.clone(),
+            role: "stage".into(),
+            user_input: None,
+            beats: parsed_beats,
+            suggested_actions: suggested_actions.clone(),
+            background_path: target_node.stage_turn.background_path.clone(),
+            cg_path: target_node.stage_turn.cg_path.clone(),
+            thinking_text: final_thinking,
+            metrics: Some(merged_metrics.clone()),
+            created_at: target_node.stage_turn.created_at.clone(),
+        };
+
+        let updated_session = {
+            let mut catalog = self.lock_catalog();
+            catalog.global_vars = global_vars;
+            let target = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            target.ensure_story_tree();
+            if let Some(node) = target.story_nodes.iter_mut().find(|n| n.id == turn_id) {
+                node.stage_turn = updated_turn.clone();
+            }
+            target.variables = local_vars;
+            target.last_prompt_trace = Some(final_trace.clone());
+            target.rebuild_active_turns();
+            target.updated_at = now;
+            let cloned = target.clone();
+            self.save_catalog(&catalog)?;
+            cloned
+        };
+
+        emit_theater_event(
+            event_bus,
+            EventKind::OutputFinished,
+            OperationStatus::Finished,
+            json!({
+                "domain": "theater",
+                "event": "turn_finished",
+                "sessionId": &session.id,
+                "turnId": &turn_id,
+                "suggestedActions": suggested_actions,
+                "metrics": &merged_metrics,
+                "continued": true,
+            }),
+        );
+
+        Ok(json!({
+            "session": updated_session,
+            "latestTurn": updated_turn,
+            "promptTrace": final_trace,
+            "metrics": merged_metrics,
+            "streamWarning": continue_warning,
+            "continued": true,
+        }))
+    }
+
+    /// One-click AI distillation of the active story branch into `session.story_summary`.
+    /// Never called automatically behind the user's back.
+    pub async fn summarize_session(
+        self: &Arc<Self>,
+        session_id: &str,
+        config: &RuntimeConfig,
+    ) -> Result<Value> {
+        let (session, card, persona, active_turns) = {
+            let mut catalog = self.lock_catalog();
+            let session = catalog
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == session_id)
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Theater session '{session_id}' not found"))
+                })?;
+            session.ensure_story_tree();
+            let turns = session.turns_for_node_path(session.active_leaf_id.as_deref());
+            let session_clone = session.clone();
+            let card = catalog
+                .cards
+                .iter()
+                .find(|c| c.id == session_clone.card_id)
+                .cloned()
+                .ok_or_else(|| AppError::NotFound("Theater card missing".into()))?;
+            let persona = resolve_effective_persona(&catalog, Some(&session_clone));
+            (session_clone, card, persona, turns)
+        };
+
+        if active_turns.is_empty() {
+            return Err(AppError::Parse("当前篇章尚无对话记录可供提炼摘要。".into()));
+        }
+
+        let clients = build_clients(config);
+        let effective_provider = session
+            .provider_override
+            .as_deref()
+            .filter(|p| !p.trim().is_empty() && clients.contains_key(*p))
+            .unwrap_or(config.reason_primary.provider.as_str())
+            .to_string();
+        let effective_model = session
+            .model_override
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(config.reason_primary.model.as_str())
+            .to_string();
+        let client = clients
+            .get(&effective_provider)
+            .ok_or_else(|| AppError::Config("请先在设置中配置主推理模型后再提炼前情提要。".into()))?;
+
+        // Collect recent active transcript up to ~18,000 chars for accurate distillation.
+        let mut transcript_parts: Vec<String> = Vec::new();
+        let mut used_chars = 0usize;
+        for turn in active_turns.iter().rev() {
+            let entry = if turn.role == "user" {
+                turn.user_input
+                    .as_deref()
+                    .map(|u| format!("【{}】{}", persona.name, u.trim()))
+                    .unwrap_or_default()
+            } else {
+                let text = turn
+                    .beats
+                    .iter()
+                    .map(|b| b.display_text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if text.is_empty() {
+                    String::new()
+                } else {
+                    format!("【{}】{}", card.name, text)
+                }
+            };
+            if entry.is_empty() {
+                continue;
+            }
+            let len = entry.chars().count();
+            if !transcript_parts.is_empty() && used_chars + len > 18_000 {
+                break;
+            }
+            used_chars += len;
+            transcript_parts.push(entry);
+        }
+        transcript_parts.reverse();
+
+        let sys_prompt = "你是资深的互动小说剧情书记官。请根据既有前情提要与最新对话记录，提炼一份精炼、客观、高信息密度的「前情提要」（控制在 250~500 字以内），用于长期剧情记忆维持。\n请分条列出：\n1. 核心剧情进展（按时间线）\n2. 人物关系与态度变化\n3. 关键地点、物品、约定与数值/状态变化\n4. 当前悬念与未完待续的目标\n只输出纯中文摘要正文，不要输出任何客套话、不要输出 <think> 或多余标记。";
+        let mut user_payload = String::new();
+        if !session.story_summary.trim().is_empty() {
+            user_payload.push_str("## 既有前情提要\n");
+            user_payload.push_str(session.story_summary.trim());
+            user_payload.push_str("\n\n");
+        }
+        user_payload.push_str("## 当前剧情对话记录\n");
+        user_payload.push_str(&transcript_parts.join("\n\n"));
+
+        let summary_thinking = if client.api_type()
+            == crate::infra::loader::config::ProviderApiType::Gemini
+        {
+            None
+        } else {
+            Some("disabled")
+        };
+        let raw_summary = client
+            .chat_with_thinking(&effective_model, sys_prompt, &user_payload, summary_thinking)
+            .await?;
+        let (cleaned_summary, _) = extract_thinking_blocks(&raw_summary);
+        let final_summary = cleaned_summary.trim().to_string();
+        if final_summary.is_empty() {
+            return Err(AppError::Other("模型返回了空的前情提要，请稍后重试。".into()));
+        }
+
+        let updated_session = self.update_session_narrative_meta(
+            session_id,
+            None,
+            None,
+            None,
+            None,
+            Some(final_summary.clone()),
+        )?;
+
+        Ok(json!({
+            "session": updated_session,
+            "summary": final_summary,
         }))
     }
 
@@ -2053,10 +2834,7 @@ impl TheaterManager {
         config: &RuntimeConfig,
     ) -> Result<Value> {
         let (card, turn, scene_tag, lighting) = {
-            let catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+            let catalog = self.lock_catalog();
             let session = catalog
                 .sessions
                 .iter()
@@ -2113,13 +2891,15 @@ impl TheaterManager {
 
         if let Some(path) = &resolution.image_path {
             let path_str = path.to_string_lossy().to_string();
-            let mut catalog = self
-                .catalog
-                .lock()
-                .map_err(|_| AppError::Other("Theater catalog lock poisoned".into()))?;
+            let mut catalog = self.lock_catalog();
             if let Some(session) = catalog.sessions.iter_mut().find(|s| s.id == session_id) {
                 if let Some(t) = session.turns.iter_mut().find(|t| t.id == turn_id) {
-                    t.cg_path = Some(path_str);
+                    t.cg_path = Some(path_str.clone());
+                }
+                for node in &mut session.story_nodes {
+                    if node.stage_turn.id == turn_id || node.id == turn_id {
+                        node.stage_turn.cg_path = Some(path_str.clone());
+                    }
                 }
                 session.updated_at = Utc::now().to_rfc3339();
             }
@@ -2231,6 +3011,53 @@ fn extract_sparks_from_value(val: &Value, sparks: &mut Vec<String>) {
     }
 }
 
+fn resolve_model_profile(
+    catalog: &TheaterCatalog,
+    provider: &str,
+    model: &str,
+) -> Option<TheaterModelProfile> {
+    let prov = provider.trim();
+    let mod_id = model.trim();
+    if mod_id.is_empty() {
+        return None;
+    }
+    if !prov.is_empty() {
+        if let Some(found) = catalog.model_profiles.iter().find(|p| {
+            !p.provider.trim().is_empty()
+                && p.provider.trim().eq_ignore_ascii_case(prov)
+                && p.model.trim().eq_ignore_ascii_case(mod_id)
+        }) {
+            return Some(found.clone());
+        }
+    }
+    catalog
+        .model_profiles
+        .iter()
+        .find(|p| p.provider.trim().is_empty() && p.model.trim().eq_ignore_ascii_case(mod_id))
+        .cloned()
+}
+
+fn resolve_effective_persona(
+    catalog: &TheaterCatalog,
+    session: Option<&TheaterSession>,
+) -> UserPersona {
+    if let Some(pid) = session.and_then(|s| s.persona_id.as_deref()) {
+        if let Some(p) = catalog.personas.iter().find(|p| p.id == pid) {
+            return p.clone();
+        }
+    }
+    if let Some(def_id) = catalog.default_persona_id.as_deref() {
+        if let Some(p) = catalog.personas.iter().find(|p| p.id == def_id) {
+            return p.clone();
+        }
+    }
+    catalog
+        .personas
+        .first()
+        .cloned()
+        .unwrap_or_else(default_user_persona)
+}
+
 fn resolve_effective_preset(
     catalog: &TheaterCatalog,
     session: &TheaterSession,
@@ -2315,6 +3142,7 @@ async fn build_turn_assembly(
     session: &TheaterSession,
     card: &CharacterCard,
     preset: &TheaterPreset,
+    persona: &UserPersona,
     worldbooks: &[Worldbook],
     global_regex: &[RegexScript],
     context_turns: &[TheaterTurn],
@@ -2449,7 +3277,7 @@ async fn build_turn_assembly(
 
     let cbs_ctx = CbsContext {
         char_name: &card.name,
-        user_name: "旅人",
+        user_name: &persona.name,
         session_id: &session.id,
         turn_index: context_turns.len(),
     };
@@ -2471,6 +3299,12 @@ async fn build_turn_assembly(
             stage_state_note: &stage_state_note,
             voice_lang,
             regex_scripts: &merged_regex,
+            user_persona_name: &persona.name,
+            user_persona_description: &persona.description,
+            story_summary: &session.story_summary,
+            author_note: &session.author_note,
+            author_note_depth: session.author_note_depth,
+            author_note_role: session.author_note_role,
         },
         &cbs_ctx,
         &mut cbs_state,
@@ -2562,6 +3396,83 @@ fn default_sparks(sparks: Vec<String>) -> Vec<String> {
         "轻轻回应她的情绪".into(),
         "推进到下一个场景".into(),
     ]
+}
+
+/// Stitch an existing truncated page and a continuation delta together seamlessly,
+/// deduplicating short leading overlap if the model repeated the last few characters.
+fn merge_continued_prose(existing: &str, addition: &str) -> String {
+    let base = existing.trim_end();
+    let add = addition.trim_start_matches(['\r', '\n']);
+    if base.is_empty() {
+        return add.to_string();
+    }
+    if add.is_empty() {
+        return base.to_string();
+    }
+
+    // Check up to 48 trailing chars of `base` for exact prefix overlap with `add`.
+    // Use >= 2 chars when the overlap contains non-ASCII (e.g. CJK) and >= 4 for pure ASCII.
+    let base_chars: Vec<char> = base.chars().collect();
+    let add_chars: Vec<char> = add.chars().collect();
+    let max_overlap = base_chars.len().min(add_chars.len()).min(48);
+    let mut overlap = 0usize;
+    for len in (2..=max_overlap).rev() {
+        let slice = &add_chars[..len];
+        let min_len = if slice.iter().any(|c| !c.is_ascii()) { 2 } else { 4 };
+        if len < min_len {
+            continue;
+        }
+        if base_chars[base_chars.len() - len..] == *slice {
+            overlap = len;
+            break;
+        }
+    }
+    let tail: String = add_chars[overlap..].iter().collect();
+    if tail.is_empty() {
+        return base.to_string();
+    }
+    // Preserve direct mid-sentence continuation without forcing a newline break unless
+    // the new chunk itself starts a new paragraph or status/tag block.
+    let starts_block = tail.starts_with("[STATUS]")
+        || tail.starts_with("<status>")
+        || tail.starts_with("<stage")
+        || tail.starts_with("<sparks");
+    if starts_block && !base.ends_with('\n') {
+        format!("{base}\n\n{tail}")
+    } else {
+        format!("{base}{tail}")
+    }
+}
+
+fn merge_turn_metrics(
+    prev: Option<&TheaterTurnMetrics>,
+    delta: TheaterTurnMetrics,
+) -> TheaterTurnMetrics {
+    let Some(p) = prev else {
+        return delta;
+    };
+    let completion_tokens = p.completion_tokens.saturating_add(delta.completion_tokens);
+    let total_tokens = delta.prompt_tokens.saturating_add(completion_tokens);
+    let estimated_cost_usd = match (p.estimated_cost_usd, delta.estimated_cost_usd) {
+        (Some(a), Some(b)) => Some(((a + b) * 1_000_000.0).round() / 1_000_000.0),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    TheaterTurnMetrics {
+        prompt_tokens: delta.prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cached_tokens: delta.cached_tokens,
+        cache_hit_ratio: delta.cache_hit_ratio,
+        ttft_ms: delta.ttft_ms,
+        total_ms: p.total_ms.saturating_add(delta.total_ms),
+        tps: delta.tps,
+        estimated_cost_usd,
+        usage_estimated: p.usage_estimated && delta.usage_estimated,
+        provider: delta.provider,
+        model: delta.model,
+    }
 }
 
 impl super::AppRuntime {
@@ -2739,19 +3650,117 @@ impl super::AppRuntime {
                     .payload
                     .get("model_override")
                     .map(|v| v.as_str().map(ToOwned::to_owned));
+                let persona_id = command
+                    .payload
+                    .get("persona_id")
+                    .map(|v| v.as_str().map(ToOwned::to_owned));
+                let author_note = command
+                    .payload
+                    .get("author_note")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let author_note_depth = command
+                    .payload
+                    .get("author_note_depth")
+                    .and_then(Value::as_u64)
+                    .map(|d| d as usize);
+                let author_note_role = command
+                    .payload
+                    .get("author_note_role")
+                    .and_then(|v| serde_json::from_value::<PromptRole>(v.clone()).ok());
+                let story_summary = command
+                    .payload
+                    .get("story_summary")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let title = command
+                    .payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let has_narrative_meta = persona_id.is_some()
+                    || author_note.is_some()
+                    || author_note_depth.is_some()
+                    || author_note_role.is_some()
+                    || story_summary.is_some();
+                let res = self
+                    .theater
+                    .update_session_settings(
+                        session_id,
+                        memory_scope,
+                        flowback_opt_in,
+                        preset_id,
+                        worldbook_ids,
+                        provider_override,
+                        model_override,
+                    )
+                    .and_then(|session| {
+                        if let Some(new_title) = title {
+                            self.theater.rename_session(session_id, &new_title)
+                        } else {
+                            Ok(session)
+                        }
+                    })
+                    .and_then(|session| {
+                        if has_narrative_meta {
+                            self.theater.update_session_narrative_meta(
+                                session_id,
+                                persona_id,
+                                author_note,
+                                author_note_depth,
+                                author_note_role,
+                                story_summary,
+                            )
+                        } else {
+                            Ok(session)
+                        }
+                    })
+                    .and_then(|session| serde_json::to_value(session).map_err(AppError::from));
+                Some(res)
+            }
+            "theater_save_persona" => {
+                let raw = command.payload.get("persona").cloned().unwrap_or(Value::Null);
+                Some(
+                    serde_json::from_value::<UserPersona>(raw)
+                        .map_err(|e| AppError::Parse(format!("无效的玩家人设格式: {e}")))
+                        .and_then(|persona| self.theater.save_persona(persona))
+                        .and_then(|saved| serde_json::to_value(saved).map_err(AppError::from)),
+                )
+            }
+            "theater_delete_persona" => {
+                let persona_id = command
+                    .payload
+                    .get("persona_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 Some(
                     self.theater
-                        .update_session_settings(
-                            session_id,
-                            memory_scope,
-                            flowback_opt_in,
-                            preset_id,
-                            worldbook_ids,
-                            provider_override,
-                            model_override,
-                        )
-                        .and_then(|session| serde_json::to_value(session).map_err(AppError::from)),
+                        .delete_persona(persona_id)
+                        .map(|deleted| json!({ "deleted": deleted })),
                 )
+            }
+            "theater_set_default_persona" => {
+                let persona_id = command
+                    .payload
+                    .get("persona_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .set_default_persona(persona_id)
+                        .map(|id| json!({ "defaultPersonaId": id })),
+                )
+            }
+            "theater_summarize_session" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let config = self.current_runtime_config();
+                Some(self.theater.summarize_session(session_id, &config).await)
             }
             "theater_save_preset" => {
                 let Some(val) = command.payload.get("preset") else {
@@ -3101,6 +4110,52 @@ impl super::AppRuntime {
                         .await,
                 )
             }
+            "theater_continue_node" => {
+                let session_id = command
+                    .payload
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let node_id = command
+                    .payload
+                    .get("node_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let config = self.current_runtime_config();
+                Some(
+                    self.theater
+                        .continue_node(
+                            session_id,
+                            node_id,
+                            &config,
+                            self.local_embedder.clone(),
+                            &self.repo,
+                            &self.event_bus,
+                        )
+                        .await,
+                )
+            }
+            "theater_save_model_profile" => {
+                let raw = command.payload.get("profile").cloned().unwrap_or(Value::Null);
+                Some(
+                    serde_json::from_value::<TheaterModelProfile>(raw)
+                        .map_err(|e| AppError::Parse(format!("无效的模型配置格式: {e}")))
+                        .and_then(|profile| self.theater.save_model_profile(profile))
+                        .and_then(|saved| serde_json::to_value(saved).map_err(AppError::from)),
+                )
+            }
+            "theater_delete_model_profile" => {
+                let profile_id = command
+                    .payload
+                    .get("profile_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                Some(
+                    self.theater
+                        .delete_model_profile(profile_id)
+                        .map(|removed| json!({ "removed": removed })),
+                )
+            }
             "theater_generate_cg" => {
                 let session_id = command
                     .payload
@@ -3124,9 +4179,63 @@ impl super::AppRuntime {
     }
 }
 
+fn resolve_inherited_thinking_mode<'a>(
+    config: &'a RuntimeConfig,
+    effective_provider: &str,
+    effective_model: &str,
+) -> Option<&'a str> {
+    if effective_provider == config.reason_primary.provider
+        && effective_model == config.reason_primary.model
+    {
+        config.reason_primary.effective_thinking_mode()
+    } else {
+        None
+    }
+}
+
+fn should_fallback_to_non_streaming(err: &AppError) -> bool {
+    match err {
+        AppError::Unsupported(_) => true,
+        AppError::Api(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("stream")
+                && (lower.contains("unsupported")
+                    || lower.contains("not supported")
+                    || lower.contains("not allowed")
+                    || lower.contains("disabled")
+                    || lower.contains("501"))
+        }
+        _ => false,
+    }
+}
+
+fn should_retry_continue_without_prefill(err: &AppError) -> bool {
+    match err {
+        AppError::Unsupported(_) => true,
+        AppError::Api(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("[timeout]")
+                || lower.contains("[connect]")
+                || lower.contains("http 401")
+                || lower.contains("http 403")
+                || lower.contains("http 429")
+            {
+                return false;
+            }
+            lower.contains("http 400")
+                || lower.contains("http 422")
+                || lower.contains("prefill")
+                || lower.contains("last message")
+                || lower.contains("must end with")
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::stage::BUILTIN_PERSONA_TRAVELER_ID;
 
     #[test]
     fn theater_manager_seeds_companion_enforces_firewall_and_supports_rewind() {
@@ -3193,6 +4302,12 @@ mod tests {
                 stage_state_note: "",
                 voice_lang: "ja",
                 regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
             },
             &cbs,
             &mut cbs_state,
@@ -3312,6 +4427,7 @@ mod tests {
                     suggested_actions: Vec::new(),
                     background_path: None,
                     cg_path: None,
+                    thinking_text: None,
                     metrics: None,
                     created_at: Utc::now().to_rfc3339(),
                 },
@@ -3388,7 +4504,40 @@ mod tests {
         assert_eq!(updated.provider_override.as_deref(), Some("deepseek"));
         assert_eq!(updated.model_override.as_deref(), Some("deepseek-chat"));
 
-        // Verify OpenAI/DeepSeek usage normalization + cache hit ratio + cost estimation
+        // Verify per-model profile persistence, preset override precedence & custom pricing
+        let saved_prof = mgr
+            .save_model_profile(TheaterModelProfile {
+                id: String::new(),
+                provider: "deepseek".into(),
+                model: "deepseek-chat".into(),
+                display_name: Some("DeepSeek V3".into()),
+                vendor_logo: Some("deepseek".into()),
+                temperature: Some(1.25),
+                top_p: None,
+                top_k: None,
+                frequency_penalty: None,
+                presence_penalty: None,
+                max_tokens: Some(4096),
+                context_budget_chars: Some(48_000),
+                thinking_mode: Some("disabled".into()),
+                role_merge_strategy: None,
+                prefill_mode: None,
+                include_stream_usage: Some(true),
+                price_input_per_m: Some(2.0),
+                price_cached_input_per_m: Some(0.5),
+                price_output_per_m: Some(8.0),
+                price_currency: Some("CNY".into()),
+                notes: "中转站自定义配置".into(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        let overridden = apply_model_profile_to_preset(&preset, &saved_prof);
+        assert_eq!(overridden.sampling.max_tokens, Some(4096));
+        assert_eq!(overridden.sampling.temperature, Some(1.25));
+        assert_eq!(overridden.sampling.context_budget_chars, 48_000);
+        assert_eq!(overridden.sampling.thinking_mode.as_deref(), Some("disabled"));
+
+        // Verify OpenAI/DeepSeek usage normalization + cache hit ratio + custom profile pricing
         let metrics = build_theater_turn_metrics(
             Some(&json!({
                 "prompt_tokens": 2000,
@@ -3402,6 +4551,7 @@ mod tests {
             620,
             8620,
             8000,
+            Some(&saved_prof),
         );
         assert!(!metrics.usage_estimated);
         assert_eq!(metrics.cached_tokens, 1500);
@@ -3421,7 +4571,171 @@ mod tests {
             .unwrap()
             .iter()
             .any(|w| w["id"] == wb.id));
+        assert!(reloaded_snap["modelProfiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == saved_prof.id));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn merge_continued_prose_deduplicates_seam_and_thinking_stays_out_of_history() {
+        let merged = merge_continued_prose(
+            "你下意识地轻哼了一声，顺着脚踝一路漫",
+            "一路漫上小腿肚。\n[STATUS]\n堕落值:12\n[/STATUS]",
+        );
+        assert_eq!(
+            merged,
+            "你下意识地轻哼了一声，顺着脚踝一路漫上小腿肚。\n[STATUS]\n堕落值:12\n[/STATUS]"
+        );
+
+        let merged_status = merge_continued_prose("她轻轻眨了眨眼。", "[STATUS]\n好感:80\n[/STATUS]");
+        assert_eq!(merged_status, "她轻轻眨了眨眼。\n\n[STATUS]\n好感:80\n[/STATUS]");
+
+        let turn_with_cot = TheaterTurn {
+            id: "turn_cot".into(),
+            role: "stage".into(),
+            user_input: None,
+            beats: vec![StageBeat {
+                schema_id: STAGE_BEAT_SCHEMA_ID.into(),
+                sequence: 1,
+                surface: StageSurface::Theater,
+                speaker_id: "伊蕾娜".into(),
+                display_text: "「茶已经沏好了。」".into(),
+                speech_text: "茶已经沏好了。".into(),
+                speech_language: "zh".into(),
+                emotion: "gentle".into(),
+                motion: "none".into(),
+                posture: None,
+                pause_after_ms: 200,
+                presence_level: PresenceLevel::L3Dialogue,
+                camera: None,
+                scene_directive: None,
+                final_beat: true,
+            }],
+            suggested_actions: Vec::new(),
+            background_path: None,
+            cg_path: None,
+            thinking_text: Some("隐藏思考链：这一句要保持轻快语气。".into()),
+            metrics: None,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let pairs = turns_to_history_pairs(&[turn_with_cot]);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].assistant_text, "「茶已经沏好了。」");
+        assert!(!pairs[0].assistant_text.contains("隐藏思考链"));
+    }
+
+    #[test]
+    fn user_persona_crud_and_session_notes_persist_across_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_theater_persona_test_{}",
+            crate::interface::new_protocol_id("p")
+        ));
+        let mgr = TheaterManager::new(&root);
+
+        let snap = mgr.snapshot().unwrap();
+        assert_eq!(snap["defaultPersonaId"], BUILTIN_PERSONA_TRAVELER_ID);
+
+        let custom = mgr
+            .save_persona(UserPersona {
+                id: String::new(),
+                name: "林澄".into(),
+                description: "魔导机械系二年级生，性格沉稳。".into(),
+                avatar_path: None,
+                updated_at: String::new(),
+            })
+            .unwrap();
+        mgr.set_default_persona(&custom.id).unwrap();
+
+        let card_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "陆星澜",
+                "first_mes": "学长{{user}}，修魔导器的零件带齐了吗？"
+            }
+        })
+        .to_string();
+        let card = mgr.import_card_bytes(card_json.as_bytes()).unwrap();
+        let session = mgr.create_session(&card.id, None, None).unwrap();
+        assert!(session.turns[0].beats[0].display_text.contains("学长林澄"));
+        assert_eq!(session.persona_id.as_deref(), Some(custom.id.as_str()));
+
+        let updated = mgr
+            .update_session_narrative_meta(
+                &session.id,
+                Some(Some(custom.id.clone())),
+                Some("保持黄昏柔和氛围".into()),
+                Some(3),
+                Some(PromptRole::System),
+                Some("二人已在旧教学楼修好恒温魔导器。".into()),
+            )
+            .unwrap();
+        assert_eq!(updated.author_note, "保持黄昏柔和氛围");
+        assert_eq!(updated.author_note_depth, 3);
+        assert_eq!(updated.story_summary, "二人已在旧教学楼修好恒温魔导器。");
+
+        let renamed = mgr.rename_session(&session.id, "旧教学楼·恒温魔导器篇").unwrap();
+        assert_eq!(renamed.title, "旧教学楼·恒温魔导器篇");
+
+        let reloaded = TheaterManager::new(&root);
+        let reloaded_session = reloaded.get_session(&session.id).unwrap();
+        assert_eq!(reloaded_session.title, "旧教学楼·恒温魔导器篇");
+        assert_eq!(reloaded_session.author_note, "保持黄昏柔和氛围");
+        assert_eq!(reloaded_session.author_note_depth, 3);
+        assert_eq!(reloaded_session.story_summary, "二人已在旧教学楼修好恒温魔导器。");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn inherited_thinking_mode_does_not_leak_across_providers() {
+        let mut config = RuntimeConfig::default();
+        config.reason_primary.provider = "DeepSeek".into();
+        config.reason_primary.model = "deepseek-v4-flash".into();
+        config.reason_primary.thinking_mode = Some("disabled".into());
+
+        assert_eq!(
+            resolve_inherited_thinking_mode(&config, "DeepSeek", "deepseek-v4-flash"),
+            Some("disabled")
+        );
+        assert_eq!(
+            resolve_inherited_thinking_mode(&config, "Gemini", "gemini-4-argon"),
+            None
+        );
+        assert_eq!(
+            resolve_inherited_thinking_mode(&config, "DeepSeek", "deepseek-v4-pro"),
+            None
+        );
+    }
+
+    #[test]
+    fn non_streaming_fallback_only_triggers_when_streaming_unsupported() {
+        assert!(should_fallback_to_non_streaming(&AppError::Unsupported(
+            "stream disabled".into()
+        )));
+        assert!(should_fallback_to_non_streaming(&AppError::Api(
+            "Streaming theater chat provider returned HTTP 400: stream is not supported".into()
+        )));
+        assert!(!should_fallback_to_non_streaming(&AppError::Api(
+            "[timeout] Streaming theater chat timed out waiting for response headers after 30s"
+                .into()
+        )));
+        assert!(!should_fallback_to_non_streaming(&AppError::Api(
+            "Streaming theater chat provider returned HTTP 400: invalid thinkingBudget".into()
+        )));
+        assert!(!should_fallback_to_non_streaming(&AppError::Api(
+            "Streaming theater chat provider returned HTTP 429: quota exceeded".into()
+        )));
+
+        assert!(should_retry_continue_without_prefill(&AppError::Api(
+            "Streaming theater chat provider returned HTTP 400: conversation must end with a user message".into()
+        )));
+        assert!(!should_retry_continue_without_prefill(&AppError::Api(
+            "[timeout] Streaming theater chat timed out waiting for response headers after 30s"
+                .into()
+        )));
     }
 }

@@ -1,0 +1,2 @@
+# Quick replies disabled: all dialogue turns route to live LLM + native Rust TTS.
+fast_replies: []

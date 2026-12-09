@@ -10,6 +10,7 @@ fn shared_http_client() -> HttpClient {
         .get_or_init(|| {
             HttpClient::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(20))
                 .pool_idle_timeout(std::time::Duration::from_secs(90))
                 .tcp_keepalive(std::time::Duration::from_secs(30))
                 .build()
@@ -85,15 +86,30 @@ impl OpenAiCompatClient {
             .unwrap_or(self.temperature)
     }
 
+    fn timeout_seconds_for(&self, model: &str) -> u64 {
+        u64::from(
+            self.model_parameters
+                .get(model)
+                .and_then(|p| p.timeout_seconds)
+                .unwrap_or(self.default_timeout_seconds)
+                .max(1),
+        )
+    }
+
     fn request_for_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
-        let timeout_secs = self
-            .model_parameters
-            .get(model)
-            .and_then(|p| p.timeout_seconds)
-            .unwrap_or(self.default_timeout_seconds);
+        let timeout_secs = self.timeout_seconds_for(model);
         self.client
             .post(endpoint)
-            .timeout(std::time::Duration::from_secs(u64::from(timeout_secs)))
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+    }
+
+    fn request_for_streaming_model(&self, endpoint: String, model: &str) -> reqwest::RequestBuilder {
+        // Streaming responses enforce per-phase header + chunk-idle timeouts via tokio::time::timeout;
+        // keep a generous outer socket cap so healthy long-form RP streams are not aborted mid-reply.
+        let total_cap_secs = self.timeout_seconds_for(model).saturating_mul(6).max(300);
+        self.client
+            .post(endpoint)
+            .timeout(std::time::Duration::from_secs(total_cap_secs))
     }
 
     pub fn with_api_type(mut self, api_type: ProviderApiType) -> Self {
@@ -108,15 +124,26 @@ impl OpenAiCompatClient {
     async fn send_chat(&self, body: Value, operation: &str) -> Result<reqwest::Response> {
         let body = self.prepare_chat_body(body).await?;
         let model = body["model"].as_str().unwrap_or_default().to_string();
+        let streaming = body["stream"] == true;
         let (endpoint, body) = protocol::request(self.api_type, &self.base_url, &body)?;
-        let response = protocol::authenticate(
-            self.api_type,
-            self.request_for_model(endpoint, &model),
-            &self.api_key,
-        )
-        .json(&body)
-        .send()
-        .await?;
+        let timeout_secs = self.timeout_seconds_for(&model);
+        let builder = if streaming {
+            self.request_for_streaming_model(endpoint.clone(), &model)
+        } else {
+            self.request_for_model(endpoint.clone(), &model)
+        };
+        let req = protocol::authenticate(self.api_type, builder, &self.api_key).json(&body);
+        let response = if streaming {
+            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), req.send())
+                .await
+                .map_err(|_| {
+                    crate::AppError::Api(format!(
+                        "[timeout] {operation} timed out waiting for response headers after {timeout_secs}s ({endpoint})"
+                    ))
+                })??
+        } else {
+            req.send().await?
+        };
         self.response_or_provider_error(response, operation).await
     }
 
@@ -275,10 +302,14 @@ impl OpenAiCompatClient {
             "temperature": temperature,
             "stream": true,
         });
-        let added_stream_options = matches!(
-            self.api_type,
-            ProviderApiType::OpenaiChat | ProviderApiType::AzureOpenai
-        );
+        let want_stream_usage = sampling
+            .and_then(|s| s.include_stream_usage)
+            .unwrap_or(true);
+        let added_stream_options = want_stream_usage
+            && matches!(
+                self.api_type,
+                ProviderApiType::OpenaiChat | ProviderApiType::AzureOpenai
+            );
         if added_stream_options {
             body["stream_options"] = json!({ "include_usage": true });
         }
@@ -320,6 +351,7 @@ impl OpenAiCompatClient {
             }
             Err(err) => return Err(err),
         };
+        let idle_timeout_secs = self.timeout_seconds_for(model);
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
@@ -327,38 +359,65 @@ impl OpenAiCompatClient {
                 Decoder::new(self.api_type),
                 VecDeque::<Result<ChatStreamEvent>>::new(),
                 false,
+                idle_timeout_secs,
             ),
-            |(mut source, mut decoder, mut ready, mut terminal)| async move {
+            |(mut source, mut decoder, mut ready, mut terminal, idle_timeout_secs)| async move {
                 loop {
                     if let Some(item) = ready.pop_front() {
-                        return Some((item, (source, decoder, ready, terminal)));
+                        return Some((item, (source, decoder, ready, terminal, idle_timeout_secs)));
                     }
                     if terminal {
                         return None;
                     }
-                    match source.next().await {
-                        Some(Ok(bytes)) => match decoder.push(&bytes) {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(idle_timeout_secs),
+                        source.next(),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            terminal = true;
+                            let error = crate::AppError::Api(format!(
+                                "[timeout] Stream read timed out after {idle_timeout_secs}s without new data"
+                            ));
+                            return Some((
+                                Err(error),
+                                (source, decoder, ready, terminal, idle_timeout_secs),
+                            ));
+                        }
+                        Ok(Some(Ok(bytes))) => match decoder.push(&bytes) {
                             Ok(tokens) => {
                                 ready.extend(tokens.into_iter().map(Ok));
                                 terminal = decoder.is_done();
                             }
                             Err(error) => {
                                 terminal = true;
-                                return Some((Err(error), (source, decoder, ready, terminal)));
+                                return Some((
+                                    Err(error),
+                                    (source, decoder, ready, terminal, idle_timeout_secs),
+                                ));
                             }
                         },
-                        Some(Err(error)) => {
+                        Ok(Some(Err(error))) => {
                             terminal = true;
-                            let error =
-                                crate::AppError::Api(format!("Stream connection error: {error}"));
-                            return Some((Err(error), (source, decoder, ready, terminal)));
+                            let error = crate::AppError::Api(format!(
+                                "Stream connection error: {}",
+                                crate::format_reqwest_error(&error)
+                            ));
+                            return Some((
+                                Err(error),
+                                (source, decoder, ready, terminal, idle_timeout_secs),
+                            ));
                         }
-                        None => {
+                        Ok(None) => {
                             terminal = true;
                             match decoder.finish() {
                                 Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
                                 Err(error) => {
-                                    return Some((Err(error), (source, decoder, ready, terminal)));
+                                    return Some((
+                                        Err(error),
+                                        (source, decoder, ready, terminal, idle_timeout_secs),
+                                    ));
                                 }
                             }
                         }
@@ -449,6 +508,7 @@ impl OpenAiCompatClient {
         }
         let resp = self.send_chat(body, "Streaming chat").await?;
 
+        let idle_timeout_secs = self.timeout_seconds_for(model);
         let source = Box::pin(resp.bytes_stream());
         let stream = stream::unfold(
             (
@@ -456,39 +516,66 @@ impl OpenAiCompatClient {
                 Decoder::new(self.api_type),
                 VecDeque::<Result<ChatStreamEvent>>::new(),
                 false,
+                idle_timeout_secs,
             ),
-            |(mut source, mut decoder, mut ready, mut terminal)| async move {
+            |(mut source, mut decoder, mut ready, mut terminal, idle_timeout_secs)| async move {
                 loop {
                     if let Some(item) = ready.pop_front() {
-                        return Some((item, (source, decoder, ready, terminal)));
+                        return Some((item, (source, decoder, ready, terminal, idle_timeout_secs)));
                     }
                     if terminal {
                         return None;
                     }
 
-                    match source.next().await {
-                        Some(Ok(bytes)) => match decoder.push(&bytes) {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(idle_timeout_secs),
+                        source.next(),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            terminal = true;
+                            let error = crate::AppError::Api(format!(
+                                "[timeout] Stream read timed out after {idle_timeout_secs}s without new data"
+                            ));
+                            return Some((
+                                Err(error),
+                                (source, decoder, ready, terminal, idle_timeout_secs),
+                            ));
+                        }
+                        Ok(Some(Ok(bytes))) => match decoder.push(&bytes) {
                             Ok(tokens) => {
                                 ready.extend(tokens.into_iter().map(Ok));
                                 terminal = decoder.is_done();
                             }
                             Err(error) => {
                                 terminal = true;
-                                return Some((Err(error), (source, decoder, ready, terminal)));
+                                return Some((
+                                    Err(error),
+                                    (source, decoder, ready, terminal, idle_timeout_secs),
+                                ));
                             }
                         },
-                        Some(Err(error)) => {
+                        Ok(Some(Err(error))) => {
                             terminal = true;
-                            let error =
-                                crate::AppError::Api(format!("Stream connection error: {error}"));
-                            return Some((Err(error), (source, decoder, ready, terminal)));
+                            let error = crate::AppError::Api(format!(
+                                "Stream connection error: {}",
+                                crate::format_reqwest_error(&error)
+                            ));
+                            return Some((
+                                Err(error),
+                                (source, decoder, ready, terminal, idle_timeout_secs),
+                            ));
                         }
-                        None => {
+                        Ok(None) => {
                             terminal = true;
                             match decoder.finish() {
                                 Ok(tokens) => ready.extend(tokens.into_iter().map(Ok)),
                                 Err(error) => {
-                                    return Some((Err(error), (source, decoder, ready, terminal)));
+                                    return Some((
+                                        Err(error),
+                                        (source, decoder, ready, terminal, idle_timeout_secs),
+                                    ));
                                 }
                             }
                         }

@@ -562,6 +562,64 @@ Root-cause diagnosis of `Elaina_RP_v8_NativeV1` metallic electronic buzz on voic
 - Affected surfaces: `Tool/voice/sbv2_v4/unified_train/{config,trainer}.py`, `Tool/voice/tests/test_sbv2_v4_unified.py`, `elaina-rs/Docs/programs/SBV2_RP_V4_UPGRADE_PLAN.md`.
 - Compatibility & Verification: backwards-compatible dataclass defaults (callers can still inspect fields without ABI breaks), `uvx ruff check Tool/voice/sbv2_v4 Tool/voice/tests/test_sbv2_v4_*.py`, `python3 -m unittest Tool/voice/tests/test_sbv2_v4_unified.py -v`, `npm --prefix elaina-rs/Web run check:docs`, plus live G4 `Elaina_RP_v8_1_CleanFlow` run (surgical warm-start keeping `v8` `enc_q`/`dec`/lexical-`enc_p`/discriminators while restoring clean `G_0` `flow`/`enc_p.proj`/`sdp`/`dp`, Step-0 `CPP >= 0.80` gate, 24 epochs, Phase 5 ONNX, and listening audit on `:8766`).
 
+### Phase 6 Stock Official FP32 Deployment (`Elaina_Official_JPExtra_Studio_e200_s18693`) & Neutral-Only Voice Policy
+
+- **Scope**:
+  - Install stock official FP32 `Style-Bert-VITS2 2.7.0-JP-Extra` checkpoint `Elaina_Official_JPExtra_Studio_e200_s18693` (trained on 736 dual-ASR aligned studio-dry Drama CD/PV clips, 200 epochs / 18,693 steps, zero architecture hacks) into local `Voice/Engines/Style-Bert-VITS2/model_assets/` and export its FP32 ONNX graph into `Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/` via `elaina-rs/scripts/tts_onnx/export_model.py`.
+  - Update local runtime selectors (`Config/setting.yaml`, `Voice/Engines/Style-Bert-VITS2/onnx-runtime/runtime-settings.json`, `rp-deployment.json`) to `Elaina_Official_JPExtra_Studio/Elaina_Official_JPExtra_Studio_e200_s18693`.
+  - Per user listening decision ("不要搞风格特化了，效果不好"), remove multi-style specialization in `Characters/Elaina/Voice/voice.yaml` by mapping all `style_overrides` (`Normal`, `Happy`, `Angry`, `Sad`) to `Neutral` so single-style stock inference runs cleanly without forced style switching.
+- **Affected surfaces**:
+  - Tracked: `Characters/Elaina/Voice/voice.yaml`, `elaina-rs/Docs/programs/SBV2_RP_V4_UPGRADE_PLAN.md`.
+  - Local/untracked runtime assets: `Voice/Engines/Style-Bert-VITS2/model_assets/Elaina_Official_JPExtra_Studio/`, `Voice/Engines/Style-Bert-VITS2/onnx-runtime/{models/Elaina_Official_JPExtra_Studio,runtime-settings.json,rp-deployment.json}`, `Config/setting.yaml`.
+  - No Rust/Tauri/Web/Startup binary changes.
+- **Verification & Real-Run Plan**:
+  - Run `export_model.py` (includes `onnx.checker.check_model` + finite nonzero CPU synthesis check + externalized weight publish).
+  - Run live ONNX Runtime CUDA synthesis smoke via `Voice/Engines/Style-Bert-VITS2/venv-onnx-rp` loading `Elaina_Official_JPExtra_Studio/Elaina_Official_JPExtra_Studio_e200_s18693` with `style=Neutral` and `use_assist_text=False`, verifying valid 44.1 kHz WAV output and latency.
+  - Run `npm --prefix elaina-rs/Web run check:docs`.
+- **Rollback**:
+  - Previous `Elaina_RP_v3_200ep_b16` weights and ONNX exports are retained untouched; revert `Config/setting.yaml`, `runtime-settings.json`, `rp-deployment.json`, and `Characters/Elaina/Voice/voice.yaml` to roll back.
+
+### Phase 6.1 Pure-Rust In-Process ONNX Execution (`elaina-tts-native` + `ort` + `jpreprocess`)
+
+- **Scope**:
+  - Replace the placeholder `UnavailableBackend` in `elaina-rs/crates/core/src/infra/providers/tts_elaina_native.rs` with a real in-process Rust ONNX Runtime backend (`OrtStockSbv2Backend`) in `elaina-rs/crates/tts-native/` so Elaina synthesizes Japanese speech directly inside the Rust/Tauri process with zero Python and zero PyTorch.
+  - Extend `bundle.rs` to discover the prepared stock official `2.7.0-JP-Extra` ONNX bundle under `Voice/Engines/Style-Bert-VITS2/onnx-runtime/` (`runtime-settings.json`, `models/<default_model>.onnx`, `bert/model_fp16.onnx`, `bert/deberta-v2-large-japanese-char-wwm/vocab.txt`, `model_assets/<family>/style_vectors.npy`, and dynamic ORT library directory) without hard-coded drive letters.
+  - Add pure-Rust Japanese G2P (`jp_g2p.rs`, using `jpreprocess` with bundled `naist-jdic`, exact SBV2 `SYMBOLS`, `LANGUAGE_ID_MAP["JP"]=1`, `LANGUAGE_TONE_START_MAP["JP"]=6`, `add_blank` interspersing, and character-level `vocab.txt` DeBERTa tokenizer) and pure-Rust ORT dynamic-load CUDA/CPU backend (`ort_backend.rs`, `ort = "=2.0.0-rc.11"`, `load-dynamic` + `cuda`, reading row 0 `Neutral` from `style_vectors.npy`, zero style specialization).
+  - Update local untracked `Config/setting.yaml` to set `runtime.models.tts_primary.provider: elaina-native-tts`.
+- **Compatibility & Platform Notes**:
+  - Uses `ort` `load-dynamic` (no compile-time CUDA SDK dependency); Windows CUDA/cuDNN DLL directory registration sits behind `#[cfg(windows)]` with portable non-Windows fallback; reports `Supported` (CUDA), `Degraded` (CPU fallback), or `Unsupported` (missing bundle/dylib).
+- **Verification & Real-Run Plan**:
+  - `cargo test -p elaina-tts-native --features ort-runtime` (unit tests for G2P/tokenizer/npy parser + real end-to-end Rust ONNX CUDA synthesis producing a valid 44.1 kHz WAV from `Elaina_Official_JPExtra_Studio_e200_s18693.onnx`).
+  - `cargo check --workspace` and `cargo test -p elaina-core tts`.
+  - Rebuild and sync debug executable to repository `Startup/` via `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`.
+  - `npm --prefix elaina-rs/Web run check:docs`.
+- **Rollback**:
+  - Revert `elaina-rs/crates/tts-native/`, `elaina-rs/crates/core/Cargo.toml`, and `tts_elaina_native.rs`; `onnx-runtime` model assets remain untouched.
+
+### Phase 6.2 Remove Waiting Speech Filler Cues (`waitingSpeech.ts`)
+
+- **Scope**:
+  - Per user request ("我觉得直接删除算了，没有这个必要，我们的延迟很低了"), remove the waiting-speech filler subsystem (`Web/src/Service/waitingSpeech.ts`, `Web/src/Service/useCompanionWaitingSpeech.ts`) and its wiring in `Web/src/App.tsx`, `Web/src/Service/useCompanionEventBridge.ts`, and `Web/scripts/check-companion-speech-ownership.mjs`.
+  - Eliminates background pre-synthesis of 11 waiting phrases on startup and automatic filler lines before each dialogue reply.
+- **Verification & Real-Run Plan**:
+  - `npm --prefix elaina-rs/Web run build` (typecheck + ownership/docs gates + Vite bundle).
+  - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (rebuilds debug `elaina-tauri` embedding the updated `Web/dist/` and syncs `Startup/elaina-tauri-debug.exe`).
+- **Rollback**:
+  - Restore the two deleted files and the 3 call-site diffs from Git history.
+
+### Phase 6.3 Disable Pre-Generated & Canned Speech Paths
+
+- **Scope**:
+  - Per user request ("把这些给关了吧，我们现在不需要这种，就直接生成"):
+    1. Disable background startup opening pre-synthesis (`prepareOpeningReserve` no-op and direct live synthesis in `showWelcomeBubble` in `elaina-rs/Web/src/Service/openingAudio.ts` & `useCompanionInteractions.ts`, updating `check-startup-opening.mjs` accordingly).
+    2. Switch mascot head/body click voice playback in `useCompanionInteractions.ts` from legacy pre-recorded `Characters/Elaina/Voice/interactive/*.wav` to live `speakText(...)` synthesis via native Rust TTS.
+    3. Disable canned quick replies by creating `Config/fast_replies.yaml` with `fast_replies: []` (per `Config/README.md` canonical override contract) so all greetings/replies go through real LLM + live TTS.
+- **Verification & Real-Run Plan**:
+  - `npm --prefix elaina-rs/Web run build` (all 13 gates + Vite build).
+  - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`.
+- **Rollback**:
+  - Remove `Config/fast_replies.yaml` and revert `openingAudio.ts`, `useCompanionInteractions.ts`, `check-startup-opening.mjs`.
+
 ## Result Record
 
 Changed:
@@ -610,7 +668,33 @@ Real-run result:
   - Replaced inverse-flow prior reconstruction with phase-free forward-flow `c_kl_contrast = 0.75` (`kl_contrast_margin = 0.12`) and launched surgical warmstart `Elaina_RP_v8_1_CleanFlow` on `ultra2::v8-native-u2` (`RTX PRO 6000 96GB`, `24` epochs, `bs=16`, `segment_size=49152`, `71.87 min`): `best_epoch = 24`, `best_score = 0.51312`, `val_mel_ref = 0.47549`, `val_prior_mel_ref = 0.84691` (`prior_mel_gain = +0.0772`), `prosody_kl_gain = +0.1141`, `prosody_dur_gain = +0.0075`; Phase 5 chunked ONNX export passed (`interior_snr_db = 91.71 dB`, `interior_max_abs_diff = 6.89e-07`); `CPP` recovered cleanly (`Q01: 0.0738 -> 0.1392`, `A01: 0.1058 -> 0.1906`, `T03: 0.0844 -> 0.1589`) with zero audible buzz across `Q01`/`Q04`/`Q05`/`A01`/`M02`.
 - Parallel GPT-SoVITS `v8.2` (`elaina_v8_2_pvgold`) comparison on `default::v8-exp-a1` (`A100 40GB`):
   - Retired `v5turbo` (4-step shortcut CFM metallic phase overfit at e4); extracted 4 zero-BGM studio dry clips from theatrical teaser PV (`studio_pv_gold_anchors`, including `pv_gold_02_selfqa_full.wav` `8.55s`) plus pure single-speaker Drama CD emotion anchors; applied `cut0` single-pass segmentation and deterministic `私 -> わたし` reading normalization; trained S1 (`15` ep, `162.5s`) + `v5dev` LoRA r16 (`3` ep, `211.7s`, 48 kHz, `rtf = 0.8279..0.8819`) + `v2ProPlus` (`12` ep, `647.7s`, 32 kHz, `rtf = 0.2986`); published unified A/B review pages on `:8766` (`v8_1_vs_gsv_v8_2_master_ab.html` & `v8_vs_gsv_v5_master_ab.html`, all tested HTML/WAV HTTP `200`).
-Startup sync result: not applicable (no Rust/Tauri/Web changes).
+- Phase 6 local deployment of stock official FP32 `Elaina_Official_JPExtra_Studio_e200_s18693`:
+  - Installed `Elaina_Official_JPExtra_Studio_e200_s18693.safetensors`, `config.json`, and `style_vectors.npy` into `Voice/Engines/Style-Bert-VITS2/model_assets/Elaina_Official_JPExtra_Studio/` (retained `Elaina_RP_v3_200ep_b16` as rollback).
+  - Exported FP32 ONNX graph via `elaina-rs/scripts/tts_onnx/export_model.py` (`onnx.checker` + finite nonzero CPU synthesis + externalized weights published to `Voice/Engines/Style-Bert-VITS2/onnx-runtime/models/Elaina_Official_JPExtra_Studio/`).
+  - Updated local active selectors (`Config/setting.yaml`, `Voice/Engines/Style-Bert-VITS2/onnx-runtime/runtime-settings.json`, `rp-deployment.json`) to `Elaina_Official_JPExtra_Studio/Elaina_Official_JPExtra_Studio_e200_s18693`.
+  - Updated `Characters/Elaina/Voice/voice.yaml` to disable style specialization (`style_overrides` all mapped to `Neutral`, `speed_overrides` unified to `1.0`).
+  - Live local RTX 4070 Laptop CUDA ONNX HTTP smoke (`venv-onnx-rp`, `server.py`, `torch_imported: false`, `providers: [CUDAExecutionProvider, CPUExecutionProvider]`): `/health` OK (`active_model = Elaina_Official_JPExtra_Studio/Elaina_Official_JPExtra_Studio_e200_s18693`, startup `8.74s`, acoustic load `3.78s`, RSS `1.03 GiB`), `/models/info` lists `id=0` (`spk2id: {Elaina: 0}`, `style2id: {Neutral: 0}`), cold synthesis `9.06s` WAV in `637 ms`, warm synthesis `6.03s` WAV in `429 ms` (`RTF = 0.0712`).
+- Phase 6.1 pure-Rust in-process ONNX CUDA execution (`elaina-tts-native` + `elaina-core`):
+  - Removed obsolete `Elaina_RP_v3_200ep_b16` weights/ONNX caches (`957.8 MB` freed).
+  - Downloaded prebuilt `jpreprocess` `naist-jdic` (`v0.17.0`) into `Voice/Engines/Style-Bert-VITS2/onnx-runtime/jpreprocess-dict/naist-jdic/`.
+  - Implemented pure-Rust Japanese G2P + DeBERTa character tokenizer (`crates/tts-native/src/jp_g2p.rs`), stock ONNX bundle + ORT dylib + `jpreprocess-dict` discovery (`crates/tts-native/src/bundle.rs`), and dynamic-load ONNX Runtime CUDA/CPU backend (`crates/tts-native/src/ort_backend.rs`, `ort = "=2.0.0-rc.11"`, `ConvAlgorithmSearch::Heuristic`, `error_on_failure()` CUDA verification, Neutral row-0 `style_vectors.npy`, zero style specialization, zero Python/PyTorch).
+  - Wired `OrtStockSbv2Backend` into `elaina-core` (`crates/core/src/infra/providers/tts_elaina_native.rs`) and updated local `Config/setting.yaml` `tts_primary.provider` to `elaina-native-tts`.
+  - Verified:
+    - `cargo test -p elaina-tts-native --features ort-runtime` -> 14/14 passed.
+    - `cargo test -p elaina-tts-native --features ort-runtime live_pure_rust_onnx_cuda_synthesis_smoke -- --ignored --nocapture` -> passed (`status: Supported`, `Pure-Rust in-process ONNX Runtime (CUDA active)`, prewarm `6.60s`, synth1 `8.16s` WAV in `2592 ms` [`RTF 0.3176`], synth2 `5.44s` WAV in `2081 ms` [`RTF 0.3823`] in debug profile).
+    - `cargo check --workspace` -> passed (0 errors).
+    - `cargo test -p elaina-core tts` -> 16/16 speech/TTS tests passed (1 unrelated `diary_narration_tests` requires `ELAINA_DATABASE_URL`).
+    - `npm --prefix elaina-rs/Web run check:docs` -> passed.
+- Phase 6.2 removal of waiting-speech filler subsystem:
+  - Deleted `elaina-rs/Web/src/Service/waitingSpeech.ts` and `elaina-rs/Web/src/Service/useCompanionWaitingSpeech.ts`.
+  - Removed all wiring and waiting-speech test blocks from `elaina-rs/Web/src/App.tsx`, `elaina-rs/Web/src/Service/useCompanionEventBridge.ts`, and `elaina-rs/Web/scripts/check-companion-speech-ownership.mjs`.
+  - Verified: `npm --prefix elaina-rs/Web run build` -> passed all 13 gates (`tsc`, `check:protocol`, `check:window-shell`, `check:render-sync`, `check:speech-lifecycle`, `check:mouth-signal`, `check:release-gate`, `check:docs` [169 links in 44 files], `check:linux-compat`, `check:core-boundaries`, `check:settings-boundary`, `check:model-catalog`, `check:media-routing`, `check:lumos`, `vite build`).
+- Phase 6.3 disable pre-generated / canned speech paths:
+  - Disabled startup opening background reserve pre-synthesis (`prepareOpeningReserve` no-op and direct live synthesis in `elaina-rs/Web/src/Service/openingAudio.ts` and `useCompanionInteractions.ts`, updated `check-startup-opening.mjs`).
+  - Switched mascot head/body click and long-hover voice playback in `elaina-rs/Web/src/Service/useCompanionInteractions.ts` from legacy pre-recorded `Characters/Elaina/Voice/interactive/*.wav` to live `speakText(...)` synthesis via `elaina-native-tts`.
+  - Created `Config/fast_replies.yaml` with `fast_replies: []` to disable legacy `Data/fast_replies.yaml` canned quick replies.
+  - Verified: `npm --prefix elaina-rs/Web run build` passed all 13 gates + `vite build`.
+Startup sync result: synced `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`41.1 MB`, SHA-256 `D7FF6A7F35B20AC4CAABB2B827DA7B3B316C3C67510B0FF681ABB97671764BA7`, previous copy preserved as `elaina-tauri-debug.previous.exe`).
 Problems encountered:
 - Existing engine venvs pointed to moved Python paths; verified via `uv run --no-project --python 3.11`.
 - Early `v5` L1 launch caught two wiring bugs at Epoch 4 (`l1_work/dataset` fallback and `v3` episode-level `val` over-routing); immediately fixed via explicit symlink + 95/5 split and verified at exact `692` train clips (`28` steps/epoch).

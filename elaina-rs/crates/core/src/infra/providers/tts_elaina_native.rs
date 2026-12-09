@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use elaina_tts_native::{
     discover_bundle, probe_runtime_capability, CapabilityStatus, NativeTtsConfig,
-    NativeTtsStatus, SynthesisRequest, TtsActorHandle, UnavailableBackend,
+    NativeTtsStatus, OrtStockSbv2Backend, SynthesisRequest, TtsActorHandle, UnavailableBackend,
 };
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -24,19 +24,39 @@ fn init_shared_actor() -> TtsActorHandle {
     let mut probe_dirs: Vec<PathBuf> = vec![root.join("Voice/Engines/ElainaNative")];
     if let Some(ref paths) = bundle.paths {
         probe_dirs.push(paths.root_dir.clone());
+        if let Some(ref dylib_dir) = paths.ort_dylib_dir {
+            probe_dirs.push(dylib_dir.clone());
+        }
     }
     let probe_refs: Vec<&std::path::Path> = probe_dirs.iter().map(PathBuf::as_path).collect();
     let runtime = probe_runtime_capability(&probe_refs);
+
+    if let Some(ref paths) = bundle.paths {
+        if paths.acoustic_onnx.is_some()
+            && paths.jpreprocess_dict_dir.is_some()
+            && runtime.status != CapabilityStatus::Unsupported
+        {
+            let backend = OrtStockSbv2Backend::new(paths.ort_dylib_dir.clone(), true);
+            return TtsActorHandle::spawn(NativeTtsConfig::default(), bundle, backend);
+        }
+    }
+
     let reason = if !bundle.ready {
         format!(
-            "Native split-graph ONNX bundle not ready (missing: {})",
+            "Native ONNX bundle not ready (missing: {})",
             bundle.missing_files.join(", ")
         )
+    } else if bundle
+        .paths
+        .as_ref()
+        .is_some_and(|p| p.acoustic_onnx.is_some() && p.jpreprocess_dict_dir.is_none())
+    {
+        "jpreprocess naist-jdic dictionary missing under Voice/Engines/Style-Bert-VITS2/onnx-runtime/jpreprocess-dict".into()
     } else if runtime.status == CapabilityStatus::Unsupported {
         runtime.detail
     } else {
         format!(
-            "ONNX bundle and runtime detected ({}); FFI tensor executor pending activation",
+            "Split-graph ONNX bundle detected ({}); split-graph FFI executor pending activation",
             runtime.detail
         )
     };

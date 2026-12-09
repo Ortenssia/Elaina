@@ -61,6 +61,12 @@ pub struct PromptAssemblyInput<'a> {
     pub stage_state_note: &'a str,
     pub voice_lang: &'a str,
     pub regex_scripts: &'a [RegexScript],
+    pub user_persona_name: &'a str,
+    pub user_persona_description: &'a str,
+    pub story_summary: &'a str,
+    pub author_note: &'a str,
+    pub author_note_depth: usize,
+    pub author_note_role: PromptRole,
 }
 
 pub fn assemble_theater_prompt(
@@ -81,6 +87,11 @@ pub fn assemble_theater_prompt(
     let char_examples = expand_cbs_macros_stateful(&card.mes_example, cbs_ctx, cbs_state);
     let char_post_history =
         expand_cbs_macros_stateful(&card.post_history_instructions, cbs_ctx, cbs_state);
+    let expanded_persona_desc =
+        expand_cbs_macros_stateful(input.user_persona_description, cbs_ctx, cbs_state);
+    let expanded_story_summary =
+        expand_cbs_macros_stateful(input.story_summary, cbs_ctx, cbs_state);
+    let expanded_author_note = expand_cbs_macros_stateful(input.author_note, cbs_ctx, cbs_state);
 
     // Partition lorebook hits by position and build diagnostic hit trace
     let mut lore_before: Vec<(i32, String)> = Vec::new();
@@ -160,6 +171,7 @@ pub fn assemble_theater_prompt(
     let mut saw_history_marker = false;
     let mut saw_wi_before = false;
     let mut saw_wi_after = false;
+    let mut saw_persona = false;
     let mut saw_post_history = false;
 
     if !protocol_block.is_empty() {
@@ -198,6 +210,16 @@ pub fn assemble_theater_prompt(
                     String::new()
                 } else {
                     format!("# 世界观设定（命中典籍）\n{lore_after_text}")
+                }
+            }
+            "personaDescription" | "userPersona" => {
+                saw_persona = true;
+                if expanded_persona_desc.trim().is_empty() {
+                    String::new()
+                } else {
+                    let pname = input.user_persona_name.trim();
+                    let label = if pname.is_empty() { cbs_ctx.user_name } else { pname };
+                    format!("# 玩家人设档案 · {label}\n{}", expanded_persona_desc.trim())
                 }
             }
             "charDescription" => {
@@ -272,7 +294,16 @@ pub fn assemble_theater_prompt(
         }
     }
 
-    // Ensure unmatched worldbook sections & companion memory/stage notes are never silently dropped.
+    // Ensure unmatched worldbook sections, player persona, story summary & stage notes are never silently dropped.
+    if !saw_persona && !expanded_persona_desc.trim().is_empty() {
+        let pname = input.user_persona_name.trim();
+        let label = if pname.is_empty() { cbs_ctx.user_name } else { pname };
+        pre_history.push(DraftMessage {
+            role: PromptRole::System,
+            source: format!("玩家人设 · {label}"),
+            content: format!("# 玩家人设档案 · {label}\n{}", expanded_persona_desc.trim()),
+        });
+    }
     if !saw_wi_before && !lore_before_text.is_empty() {
         pre_history.push(DraftMessage {
             role: PromptRole::System,
@@ -305,6 +336,22 @@ pub fn assemble_theater_prompt(
             role: PromptRole::System,
             source: "当前舞台状态".into(),
             content: input.stage_state_note.trim().to_string(),
+        });
+    }
+    if !expanded_story_summary.trim().is_empty() {
+        pre_history.push(DraftMessage {
+            role: PromptRole::System,
+            source: "前情提要 (Story Summary)".into(),
+            content: format!("# 前情提要（长期剧情摘要）\n{}", expanded_story_summary.trim()),
+        });
+    }
+    if !expanded_author_note.trim().is_empty() {
+        depth_injections.push(DepthInjection {
+            depth: input.author_note_depth,
+            order: 85,
+            role: input.author_note_role,
+            source: format!("作者注释 (@D{})", input.author_note_depth),
+            content: format!("[Author's Note]\n{}", expanded_author_note.trim()),
         });
     }
     if !saw_post_history && !char_post_history.trim().is_empty() {
@@ -545,10 +592,102 @@ fn apply_role_merge(
     out
 }
 
-/// Strip incomplete or complete trailing `<stage .../>` / `<sparks>...</sparks>` tags while
-/// streaming DirectNarrative prose so readers never see control markup flicker on screen.
-pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
+/// Extract `<think>...</think>`, `<thinking>...</thinking>`, and `<thought>...</thought>`
+/// blocks (including trailing unclosed streaming blocks) from raw model output.
+/// Returns `(cleaned_prose, extracted_thinking)` so CoT never pollutes visible prose,
+/// TTS speech extraction, or subsequent prompt history.
+pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
     let mut text = raw.to_string();
+    let mut chunks: Vec<String> = Vec::new();
+
+    // 1. Extract complete closed thinking blocks (case-insensitive).
+    for pat in [
+        r"(?is)<think\b[^>]*>([\s\S]*?)</think>",
+        r"(?is)<thinking\b[^>]*>([\s\S]*?)</thinking>",
+        r"(?is)<thought\b[^>]*>([\s\S]*?)</thought>",
+    ] {
+        if let Ok(re) = regex::Regex::new(pat) {
+            for caps in re.captures_iter(&text) {
+                if let Some(m) = caps.get(1) {
+                    let body = m.as_str().trim();
+                    if !body.is_empty() {
+                        chunks.push(body.to_string());
+                    }
+                }
+            }
+            text = re.replace_all(&text, "").into_owned();
+        }
+    }
+
+    // 2. Extract trailing unclosed <think> / <thinking> / <thought> block (streaming or truncated).
+    for pat in [
+        r"(?is)<think\b[^>]*>([\s\S]*)$",
+        r"(?is)<thinking\b[^>]*>([\s\S]*)$",
+        r"(?is)<thought\b[^>]*>([\s\S]*)$",
+    ] {
+        if let Ok(re) = regex::Regex::new(pat) {
+            if let Some(caps) = re.captures(&text) {
+                if let Some(m) = caps.get(1) {
+                    let body = m.as_str().trim();
+                    if !body.is_empty() {
+                        chunks.push(body.to_string());
+                    }
+                }
+                if let Some(whole) = caps.get(0) {
+                    text.truncate(whole.start());
+                }
+            }
+        }
+    }
+
+    // 3. Trim partial unclosed opening/closing tag prefix at the end of stream buffer.
+    for prefix in [
+        "<think", "</think", "<thinking", "</thinking", "<thought", "</thought",
+    ] {
+        if let Some(idx) = text.to_ascii_lowercase().rfind(prefix) {
+            if !text[idx..].contains('>') {
+                text.truncate(idx);
+            }
+        }
+    }
+
+    let cleaned = text.trim_start_matches(['\r', '\n']).to_string();
+    let combined = if chunks.is_empty() {
+        None
+    } else {
+        Some(chunks.join("\n\n"))
+    };
+    (cleaned, combined)
+}
+
+/// Merge SSE reasoning deltas (`reasoning_content` / `reasoning`) with inline `<think>`
+/// blocks into a single deduplicated thinking string.
+pub fn combine_thinking_texts(
+    sse_reasoning: &str,
+    inline_thinking: Option<&str>,
+) -> Option<String> {
+    let a = sse_reasoning.trim();
+    let b = inline_thinking.map(str::trim).unwrap_or("");
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(a.to_string()),
+        (true, false) => Some(b.to_string()),
+        (false, false) => {
+            if a == b || a.contains(b) {
+                Some(a.to_string())
+            } else if b.contains(a) {
+                Some(b.to_string())
+            } else {
+                Some(format!("{a}\n\n{b}"))
+            }
+        }
+    }
+}
+
+/// Strip `<think>` blocks and incomplete or complete trailing `<stage .../>` / `<sparks>...</sparks>`
+/// tags while streaming DirectNarrative prose so readers never see CoT or control markup flicker.
+pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
+    let (mut text, _) = extract_thinking_blocks(raw);
     // Remove complete <stage .../> or <stage ...>...</stage>
     if let Ok(re) = regex::Regex::new(r"(?is)<stage\b[^>]*(?:/>|>[\s\S]*?</stage>)") {
         text = re.replace_all(&text, "").into_owned();
@@ -705,6 +844,8 @@ fn extract_dialogue_for_tts(prose: &str) -> String {
         r"(?is)\[STATUS\][\s\S]*?\[/STATUS\]",
         r"(?is)<status>[\s\S]*?</status>",
         r"(?is)```status[\s\S]*?```",
+        r"(?is)\[STATUS\][\s\S]*$",
+        r"(?is)<status>[\s\S]*$",
     ] {
         if let Ok(re) = regex::Regex::new(pat) {
             without_status = re.replace_all(&without_status, "").into_owned();
@@ -821,6 +962,12 @@ mod tests {
                 stage_state_note: "",
                 voice_lang: "zh",
                 regex_scripts: &[],
+                user_persona_name: "旅人",
+                user_persona_description: "",
+                story_summary: "",
+                author_note: "",
+                author_note_depth: 4,
+                author_note_role: PromptRole::System,
             },
             &ctx,
             &mut state,
@@ -858,5 +1005,97 @@ mod tests {
             Some("clubroom_dusk")
         );
         assert_eq!(sparks.len(), 3);
+    }
+
+    #[test]
+    fn extracts_closed_and_streaming_unclosed_thinking_blocks_cleanly() {
+        let closed = "<think>\n先分析人物心理与场景光影。\n</think>\n（她轻轻合上手中的书卷）\n「久等了。」<stage mood=\"gentle\"/>";
+        let (cleaned, think) = extract_thinking_blocks(closed);
+        assert_eq!(think.as_deref(), Some("先分析人物心理与场景光影。"));
+        assert!(!cleaned.contains("<think"));
+        assert!(cleaned.starts_with("（她轻轻合上手中的书卷）"));
+
+        let streaming = "<thinking>正在推演下一句台词的语气……";
+        let (stream_prose, stream_think) = extract_thinking_blocks(streaming);
+        assert_eq!(stream_prose, "");
+        assert_eq!(stream_think.as_deref(), Some("正在推演下一句台词的语气……"));
+
+        let (beats, _, _, _) = parse_direct_narrative_output(closed, "伊蕾娜", "zh", &[]);
+        assert!(!beats[0].display_text.contains("先分析人物心理"));
+        assert_eq!(beats[0].speech_text, "久等了。");
+    }
+
+    #[test]
+    fn injects_user_persona_story_summary_and_depth_author_note() {
+        let mut preset = default_direct_narrative_preset();
+        preset.role_merge = RoleMergeStrategy::Native;
+        let card = sample_card();
+        let history = vec![
+            HistoryTurnPair {
+                user_text: Some("第一轮输入".into()),
+                assistant_text: "第一轮回复".into(),
+            },
+            HistoryTurnPair {
+                user_text: Some("第二轮输入".into()),
+                assistant_text: "第二轮回复".into(),
+            },
+        ];
+        let ctx = CbsContext {
+            char_name: &card.name,
+            user_name: "林澄",
+            session_id: "sess_p9",
+            turn_index: 3,
+        };
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            global_vars: &mut global,
+            last_user_message: "第二轮输入",
+            last_char_message: "第二轮回复",
+        };
+        let assembled = assemble_theater_prompt(
+            PromptAssemblyInput {
+                preset: &preset,
+                card: &card,
+                history: &history,
+                current_user_text: "第三轮输入",
+                lore_hits: &[],
+                companion_facts: &[],
+                stage_state_note: "",
+                voice_lang: "zh",
+                regex_scripts: &[],
+                user_persona_name: "林澄",
+                user_persona_description: "{{user}} 是一名魔导机械系二年级生，随身带着怀表。",
+                story_summary: "先前 {{user}} 与 {{char}} 在旧教学楼签下了社团互助契约。",
+                author_note: "本幕保持黄昏微雨的细腻抒情节奏，侧重心理博弈。",
+                author_note_depth: 2,
+                author_note_role: PromptRole::System,
+            },
+            &ctx,
+            &mut state,
+        );
+        let joined: Vec<(&str, &str)> = assembled
+            .trace
+            .messages
+            .iter()
+            .map(|m| (m.source.as_str(), m.content.as_str()))
+            .collect();
+        assert!(joined
+            .iter()
+            .any(|(_, c)| c.contains("林澄 是一名魔导机械系二年级生")));
+        assert!(joined
+            .iter()
+            .any(|(s, c)| s.contains("前情提要") && c.contains("林澄 与 阮轻梦")));
+        let an_pos = joined
+            .iter()
+            .position(|(s, c)| s.contains("作者注释 (@D2)") && c.contains("黄昏微雨"))
+            .expect("author note at @D2 should be present");
+        let last_user_pos = joined
+            .iter()
+            .position(|(s, _)| *s == "当前玩家输入")
+            .expect("current user input should be present");
+        // Depth 2 inserts 2 messages before the end of history+current_user
+        assert!(an_pos < last_user_pos);
     }
 }

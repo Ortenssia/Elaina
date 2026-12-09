@@ -120,6 +120,7 @@ mod tests {
             "Switch".into(),
             ProviderConfig {
                 model_parameters: Default::default(),
+                enabled_models: Vec::new(),
                 api_type: Default::default(),
                 base_url: first_url,
                 api_key: "first-key".into(),
@@ -167,6 +168,7 @@ mod tests {
             "NewProvider".into(),
             ProviderConfig {
                 model_parameters: Default::default(),
+                enabled_models: Vec::new(),
                 api_type: Default::default(),
                 base_url: new_url,
                 api_key: "new-key".into(),

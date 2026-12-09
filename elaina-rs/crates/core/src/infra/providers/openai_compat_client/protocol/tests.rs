@@ -98,6 +98,7 @@ fn client(url: String, api: Api) -> OpenAiCompatClient {
         "fixture".into(),
         ProviderConfig {
             model_parameters: Default::default(),
+            enabled_models: Vec::new(),
             api_type: api,
             base_url: url,
             api_key: "fixture-secret".into(),
@@ -488,5 +489,187 @@ async fn model_timeout_overrides_the_provider_without_affecting_other_models() {
     );
     assert!(patient.is_ok());
     assert!(impatient.is_err());
+    let err_msg = impatient.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("[timeout]"),
+        "expected detailed timeout tag in error, got: {err_msg}"
+    );
     task.await.unwrap();
+}
+
+#[test]
+fn gemini_4_thinking_config_uses_thinking_level_and_rejects_disabled() {
+    let base_body = json!({
+        "model": "gemini-4-argon",
+        "max_tokens": 1024,
+        "temperature": 0.7,
+        "stream": true,
+        "messages": [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "hi"}
+        ]
+    });
+
+    // No thinking_mode -> omit thinkingConfig so Gemini uses native default.
+    let (url, adapted_default) =
+        request(Api::Gemini, "https://generativelanguage.googleapis.com/v1beta", &base_body)
+            .unwrap();
+    assert!(url.ends_with("/models/gemini-4-argon:streamGenerateContent?alt=sse"));
+    assert!(adapted_default["generationConfig"]["thinkingConfig"].is_null());
+
+    // Enabled -> thinkingLevel: high (never legacy thinkingBudget).
+    let mut enabled_body = base_body.clone();
+    enabled_body["thinking"] = json!({"type": "enabled"});
+    let (_, adapted_enabled) =
+        request(Api::Gemini, "https://generativelanguage.googleapis.com/v1beta", &enabled_body)
+            .unwrap();
+    assert_eq!(
+        adapted_enabled["generationConfig"]["thinkingConfig"],
+        json!({"thinkingLevel": "high"})
+    );
+
+    // Disabled -> clean Unsupported error instead of sending thinkingBudget: 0.
+    let mut disabled_body = base_body;
+    disabled_body["thinking"] = json!({"type": "disabled"});
+    let err = request(
+        Api::Gemini,
+        "https://generativelanguage.googleapis.com/v1beta",
+        &disabled_body,
+    )
+    .unwrap_err();
+    assert!(matches!(err, crate::AppError::Unsupported(_)));
+}
+
+#[tokio::test]
+async fn streaming_uses_idle_timeout_so_healthy_long_streams_succeed_past_single_timeout_window() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 4096];
+        let _ = socket.read(&mut req_buf).await.unwrap();
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        // Drip 3 chunks 450ms apart (~1.35s total > 1s timeout_seconds), verifying healthy streaming does not abort.
+        for piece in ["你", "好", "呀"] {
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            let frame = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content":piece}}]})
+            );
+            socket.write_all(frame.as_bytes()).await.unwrap();
+        }
+        socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+    });
+
+    let client = OpenAiCompatClient::new(url, "fixture".into(), 1, 1024, 0.7);
+    let messages = vec![json!({"role":"user","content":"hi"})];
+    let mut stream = client
+        .chat_raw_messages_event_stream("fixture", &messages, None, None)
+        .await
+        .unwrap();
+    let mut collected = String::new();
+    while let Some(ev) = stream.next().await {
+        if let ChatStreamEvent::ContentDelta { text, .. } = ev.unwrap() {
+            collected.push_str(&text);
+        }
+    }
+    assert_eq!(collected, "你好呀");
+    task.await.unwrap();
+}
+
+#[test]
+fn native_stream_decoders_emit_usage_and_cache_hit_metadata() {
+    use crate::domain::stage::build_theater_turn_metrics;
+
+    // 1. Gemini SSE usageMetadata with cachedContentTokenCount + thoughtsTokenCount
+    let mut gemini_dec = streaming::Decoder::new(Api::Gemini);
+    let gemini_sse = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"先思考\",\"thought\":true}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"正文回答\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":11000,\"cachedContentTokenCount\":8800,\"candidatesTokenCount\":500,\"thoughtsTokenCount\":220}}\n\n"
+    );
+    let mut gemini_usage = None;
+    for ev in gemini_dec.push(gemini_sse.as_bytes()).unwrap() {
+        if let ChatStreamEvent::Usage(u) = ev {
+            gemini_usage = Some(u);
+        }
+    }
+    let m = build_theater_turn_metrics(
+        gemini_usage.as_ref(),
+        22000,
+        1000,
+        "Gemini",
+        "gemini-4-argon",
+        500,
+        4000,
+        3500,
+        None,
+    );
+    assert!(!m.usage_estimated);
+    assert_eq!(m.prompt_tokens, 11_000);
+    assert_eq!(m.cached_tokens, 8_800);
+    assert_eq!(m.completion_tokens, 720);
+    assert!((m.cache_hit_ratio - 0.8).abs() < 0.001);
+
+    // 2. Anthropic SSE split message_start + message_delta usage
+    let mut claude_dec = streaming::Decoder::new(Api::Anthropic);
+    let claude_sse = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":9000,\"cache_creation_input_tokens\":0}}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"你好\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":450}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n"
+    );
+    let mut claude_usage = None;
+    for ev in claude_dec.push(claude_sse.as_bytes()).unwrap() {
+        if let ChatStreamEvent::Usage(u) = ev {
+            claude_usage = Some(u);
+        }
+    }
+    let cm = build_theater_turn_metrics(
+        claude_usage.as_ref(),
+        20000,
+        800,
+        "Anthropic",
+        "claude-sonnet-4",
+        400,
+        3000,
+        2600,
+        None,
+    );
+    assert!(!cm.usage_estimated);
+    assert_eq!(cm.prompt_tokens, 10_000);
+    assert_eq!(cm.cached_tokens, 9_000);
+    assert_eq!(cm.completion_tokens, 450);
+    assert!((cm.cache_hit_ratio - 0.9).abs() < 0.001);
+
+    // 3. Gemini safetySettings attached & explicit blockReason/finishReason surfaced
+    let (_, req_body) = request(
+        Api::Gemini,
+        "https://generativelanguage.googleapis.com/v1beta",
+        &json!({
+            "model": "gemini-4-argon",
+            "max_tokens": 4096,
+            "temperature": 0.9,
+            "stream": true,
+            "messages": [{"role":"user","content":"hi"}]
+        }),
+    )
+    .unwrap();
+    let safety = req_body["safetySettings"].as_array().unwrap();
+    assert_eq!(safety.len(), 4);
+    assert!(safety.iter().all(|s| s["threshold"] == "BLOCK_NONE"));
+
+    let mut blocked_dec = streaming::Decoder::new(Api::Gemini);
+    let blocked_err = blocked_dec
+        .push(b"data: {\"promptFeedback\":{\"blockReason\":\"PROHIBITED_CONTENT\"}}\n\n")
+        .unwrap_err()
+        .to_string();
+    assert!(blocked_err.contains("PROHIBITED_CONTENT"), "{blocked_err}");
+
+    let mut safety_stop_dec = streaming::Decoder::new(Api::Gemini);
+    let safety_err = safety_stop_dec
+        .push(b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"...\"}]},\"finishReason\":\"SAFETY\"}]}\n\n")
+        .unwrap_err()
+        .to_string();
+    assert!(safety_err.contains("SAFETY"), "{safety_err}");
 }

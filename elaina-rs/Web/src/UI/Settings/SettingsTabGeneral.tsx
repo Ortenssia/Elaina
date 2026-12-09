@@ -230,36 +230,240 @@ const ManualModelEntry: React.FC<{ provider: string; onCommit: (provider: string
   );
 };
 
-const ProviderModelList: React.FC<{ models: ModelCatalogProvider["models"] }> = ({ models }) => {
+const ProviderModelList: React.FC<{
+  models: ModelCatalogProvider["models"];
+  enabledModels?: string[];
+  onChangeEnabledModels: (next: string[]) => void;
+}> = ({ models, enabledModels, onChangeEnabledModels }) => {
   const [query, setQuery] = React.useState("");
+  const [capFilter, setCapFilter] = React.useState<"all" | "text" | "vision" | "image">("all");
+
+  const cleanedEnabled = React.useMemo(
+    () => Array.from(new Set((enabledModels ?? []).map((id) => id.trim()).filter(Boolean))),
+    [enabledModels],
+  );
+  const isAllowlistMode = cleanedEnabled.length > 0;
+  const enabledSet = React.useMemo(() => new Set(cleanedEnabled), [cleanedEnabled]);
+
   const trimmed = query.trim().toLowerCase();
-  const filtered = trimmed
-    ? models.filter((model) => model.id.toLowerCase().includes(trimmed))
-    : models;
+  const filtered = React.useMemo(() => {
+    return models.filter((model) => {
+      if (trimmed && !model.id.toLowerCase().includes(trimmed)) return false;
+      if (capFilter === "text") return model.capabilities.includes("capability.text_generation");
+      if (capFilter === "vision") return model.capabilities.includes("capability.vision_analysis");
+      if (capFilter === "image") return model.capabilities.includes("capability.image_generation");
+      return true;
+    });
+  }, [models, trimmed, capFilter]);
+
+  const activeInCatalogCount = React.useMemo(
+    () => (isAllowlistMode ? models.filter((m) => enabledSet.has(m.id)).length : models.length),
+    [isAllowlistMode, models, enabledSet],
+  );
+
+  const staleAllowlistIds = React.useMemo(() => {
+    if (!isAllowlistMode) return [];
+    const catalogIds = new Set(models.map((m) => m.id));
+    return cleanedEnabled.filter((id) => !catalogIds.has(id));
+  }, [isAllowlistMode, models, cleanedEnabled]);
+
+  const toggleModel = (modelId: string) => {
+    if (!isAllowlistMode) {
+      // Transition cleanly from "all enabled" into curated mode with the clicked model selected.
+      onChangeEnabledModels([modelId]);
+      return;
+    }
+    if (enabledSet.has(modelId)) {
+      const next = cleanedEnabled.filter((id) => id !== modelId);
+      onChangeEnabledModels(next);
+    } else {
+      onChangeEnabledModels([...cleanedEnabled, modelId]);
+    }
+  };
+
+  const applyOnlyFiltered = () => {
+    const ids = filtered.map((m) => m.id);
+    if (ids.length === 0) return;
+    onChangeEnabledModels(ids);
+  };
+
+  const addFiltered = () => {
+    const merged = Array.from(new Set([...cleanedEnabled, ...filtered.map((m) => m.id)]));
+    onChangeEnabledModels(merged);
+  };
+
+  const removeFiltered = () => {
+    if (!isAllowlistMode) return;
+    const removeSet = new Set(filtered.map((m) => m.id));
+    onChangeEnabledModels(cleanedEnabled.filter((id) => !removeSet.has(id)));
+  };
+
   return (
-    <details className="mt-2 text-xs">
-      <summary className="cursor-pointer select-none text-[#38487E] hover:text-[#26335E] transition-colors font-medium">
-        查看 {models.length} 个模型
+    <details className="mt-2.5 text-xs">
+      <summary className="flex flex-wrap items-center gap-2 cursor-pointer select-none text-[#38487E] hover:text-[#26335E] transition-colors font-medium">
+        <span>
+          {isAllowlistMode
+            ? `管理接入模型（已精选 ${activeInCatalogCount} / ${models.length} 个）`
+            : `管理接入模型（全部接入 · 共 ${models.length} 个）`}
+        </span>
+        <span
+          className={`rounded-full border px-2 py-[0.5px] text-[10px] font-semibold ${
+            isAllowlistMode
+              ? "border-[#9E3B49]/45 bg-[#F6E3DF] text-[#7D2B37]"
+              : "border-[#C5A265]/40 bg-[#F4ECE0] text-[#7A5E38]"
+          }`}
+        >
+          {isAllowlistMode ? "精选白名单" : "全部可见"}
+        </span>
       </summary>
-      <div className="mt-2.5 flex flex-col gap-2">
-        {models.length > 12 && (
+
+      <div className="mt-2.5 flex flex-col gap-2 rounded-lg border border-[#C5A265]/32 bg-[#FAF5E9]/85 p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[#6F6256]">
+          <span>
+            {isAllowlistMode
+              ? "仅已勾选的模型会显示在模型分工、冒险谭切换器与藏书阁中。"
+              : "点击下方任意模型即可切换为「精选白名单」仅接入您勾选的模型；也可搜索后一键「仅接入筛选结果」。"}
+          </span>
+          {isAllowlistMode && (
+            <button
+              type="button"
+              onClick={() => onChangeEnabledModels([])}
+              className="shrink-0 rounded-md border border-[#C5A265]/48 bg-[#FBF7EE] px-2 py-0.5 text-[10.5px] font-medium text-[#5C4B3B] hover:border-[#38487E]/50 hover:text-[#38487E] cursor-pointer"
+            >
+              恢复全部接入
+            </button>
+          )}
+        </div>
+
+        {/* Search + Capability Filter */}
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={`筛选这 ${models.length} 个模型…`}
-            className={modelInputClass}
+            placeholder={`筛选这 ${models.length} 个模型（如 claude / gemini / deepseek）…`}
+            className={`${modelInputClass} flex-1 min-w-[180px]`}
           />
-        )}
-        <div className="max-h-48 overflow-y-auto flex flex-wrap gap-1.5 pr-1">
-          {filtered.map((model) => (
-            <span
-              key={model.id}
-              className="rounded-md border border-[#C5A265]/34 bg-[#F5EFE2] px-2 py-0.5 text-[11px] text-[#3C312A] break-all"
+          <div className="flex items-center gap-1 text-[10.5px]">
+            {(
+              [
+                ["all", "全部"],
+                ["text", "文本"],
+                ["vision", "视觉"],
+                ["image", "绘图"],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setCapFilter(k)}
+                className={`rounded-md border px-2 py-1 transition-colors cursor-pointer ${
+                  capFilter === k
+                    ? "border-[#38487E]/60 bg-[#E6ECF8] font-semibold text-[#2E3F73]"
+                    : "border-[#C5A265]/36 bg-[#FBF7EE] text-[#6F6256] hover:border-[#A88652]"
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Batch Curation Bar */}
+        {filtered.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <button
+              type="button"
+              onClick={applyOnlyFiltered}
+              className="rounded-md border border-[#9E3B49]/45 bg-[#F6E3DF]/85 px-2 py-0.5 font-medium text-[#7D2B37] hover:bg-[#F2D5CF] cursor-pointer"
+              title="将接入白名单设为当前筛选出的全部模型"
             >
-              {model.id}{model.source === "manual" ? " · 手动" : ""}
-            </span>
-          ))}
+              仅接入筛选结果 ({filtered.length})
+            </button>
+            {isAllowlistMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={addFiltered}
+                  className="rounded-md border border-[#C5A265]/45 bg-[#FBF7EE] px-2 py-0.5 text-[#4E3E30] hover:border-[#38487E]/50 cursor-pointer"
+                >
+                  + 勾选当前筛选
+                </button>
+                <button
+                  type="button"
+                  onClick={removeFiltered}
+                  className="rounded-md border border-[#C5A265]/45 bg-[#FBF7EE] px-2 py-0.5 text-[#7A6652] hover:border-[#9E3B49]/50 hover:text-[#7D2B37] cursor-pointer"
+                >
+                  − 取消当前筛选
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Stale / custom allowlist entries not returned in current catalog */}
+        {staleAllowlistIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 border-t border-[#C5A265]/22 pt-1.5 text-[10.5px]">
+            <span className="text-[#8E6F42]">已勾选但接口暂未返回：</span>
+            {staleAllowlistIds.map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => toggleModel(id)}
+                title="点击移出白名单"
+                className="inline-flex items-center gap-1 rounded-md border border-[#B08A4E]/45 bg-[#F7EBD5] px-1.5 py-0.5 font-mono text-[10.5px] text-[#7A5926] hover:border-[#9E3B49] cursor-pointer"
+              >
+                <span>{id}</span>
+                <span>×</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Clickable Model Checklist */}
+        <div className="max-h-60 overflow-y-auto flex flex-wrap gap-1.5 pr-1">
+          {filtered.map((model) => {
+            const checked = !isAllowlistMode || enabledSet.has(model.id);
+            const hasVision = model.capabilities.includes("capability.vision_analysis");
+            const hasImage = model.capabilities.includes("capability.image_generation");
+            return (
+              <button
+                key={model.id}
+                type="button"
+                onClick={() => toggleModel(model.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-left text-[11px] transition-colors cursor-pointer break-all ${
+                  isAllowlistMode && checked
+                    ? "border-[#38487E]/60 bg-[#EAEFF9] font-medium text-[#243463]"
+                    : checked
+                      ? "border-[#C5A265]/36 bg-[#FBF7EE] text-[#3C312A] hover:border-[#38487E]/50"
+                      : "border-[#C5A265]/25 bg-[#F2EBE0]/65 text-[#8F8070] hover:border-[#38487E]/45 hover:text-[#3C312A]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border text-[9px] leading-none ${
+                    isAllowlistMode && checked
+                      ? "border-[#38487E] bg-[#38487E] text-[#FBF7EE]"
+                      : checked
+                        ? "border-[#B08A4E]/60 bg-[#F4ECE0] text-[#7A5E38]"
+                        : "border-[#C5A265]/45 bg-[#FDFBF6] text-transparent"
+                  }`}
+                >
+                  ✓
+                </span>
+                <span className="font-mono text-[10.5px]">{model.id}</span>
+                {hasVision && (
+                  <span className="rounded bg-[#E5EAF5] px-1 text-[9.5px] text-[#38487E]">视觉</span>
+                )}
+                {hasImage && (
+                  <span className="rounded bg-[#F4E3E9] px-1 text-[9.5px] text-[#8E3552]">绘图</span>
+                )}
+                {model.source === "manual" && (
+                  <span className="rounded bg-[#EFE5D1] px-1 text-[9.5px] text-[#7A5E38]">手动</span>
+                )}
+              </button>
+            );
+          })}
           {filtered.length === 0 && (
             <span className="text-[11px] text-[#8A7B6D]">没有匹配的模型 ID</span>
           )}
@@ -712,22 +916,24 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                 return (
                 <div
                   key={name}
-                  className={`rounded-xl border border-[#C5A265]/38 border-l-[3px] ${providerHealthBorder(status)} bg-[#FBF7EE]/94 p-4 shadow-[0_2px_8px_rgba(72,54,34,0.04)]`}
+                  className={`rounded-[4px] border border-[#C5A265]/46 border-l-[3px] ${providerHealthBorder(status)} bg-gradient-to-b from-[#FCF8EE] to-[#F5EDDC] p-4 shadow-[inset_0_1px_0_rgba(255,253,248,0.85),0_2px_8px_rgba(72,54,34,0.05)]`}
                 >
-                  <div className="mb-3 flex items-start justify-between gap-3">
+                  <div className="mb-3 flex items-start justify-between gap-3 border-b border-[#DECBA8]/70 pb-2.5">
                     <div className="flex min-w-0 flex-col gap-1">
                       <ProviderNameInput name={name} onRename={onRenameProvider} />
                       <span className="text-[10.5px] text-[#7D6E5F] truncate">
                         {entry
-                          ? `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
+                          ? provider.enabled_models && provider.enabled_models.length > 0
+                            ? `已接入 ${provider.enabled_models.length} / ${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
+                            : `${entry.models.length} 个模型 · ${formatSyncTime(entry.fetched_at)}`
                           : "尚未同步模型列表"}
                       </span>
                     </div>
-                    <div className="flex flex-shrink-0 items-center gap-1.5 flex-wrap justify-end">
-                      <span className="rounded-full border border-[#C5A265]/38 bg-[#F4ECE0] px-2.5 py-0.5 text-[10px] font-medium text-[#5C4E42]">
+                    <div className="flex flex-shrink-0 items-center gap-2 flex-wrap justify-end text-[10px]">
+                      <span className="rounded-[2px] border border-[#C5A265]/45 bg-[#F4ECE0]/85 px-2 py-0.5 font-medium tracking-[0.04em] text-[#5C4E42]">
                         {providerApiInfo(provider.api_type).label}
                       </span>
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${catalogStatusClass(status)}`}>
+                      <span className={`rounded-[2px] border px-2 py-0.5 font-semibold tracking-[0.04em] ${catalogStatusClass(status)}`}>
                         {CATALOG_STATUS_LABEL[status]}
                       </span>
                     </div>
@@ -785,13 +991,77 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                     {entry?.endpoint ? `模型来源：${entry.endpoint}/models` : "当前连接尚未刷新模型列表；旧接口的列表不会用于当前连接。"}
                   </div>
                   <ManualModelEntry provider={name} onCommit={onCommitManualModel} />
-                  {entry && entry.models.length > 0 && <ProviderModelList models={entry.models} />}
+                  {entry && entry.models.length > 0 && (
+                    <ProviderModelList
+                      models={entry.models}
+                      enabledModels={provider.enabled_models}
+                      onChangeEnabledModels={(enabled_models) =>
+                        onUpdateProvider(name, { enabled_models })
+                      }
+                    />
+                  )}
                   {entry?.last_error && status !== "ok" && (
-                    <div className="mt-2.5 rounded-lg border border-[#B08A4E]/45 bg-[#C5A265]/12 px-3 py-2 text-[10.5px] leading-relaxed text-[#7A5926]">
+                    <div className="mt-2.5 rounded-[3px] border border-[#B08A4E]/45 bg-[#C5A265]/12 px-3 py-2 text-[10.5px] leading-relaxed text-[#7A5926]">
                       上次同步失败：{entry.last_error}
                       {entry.models.length > 0 && `（仍保留 ${entry.models.length} 个模型）`}
                     </div>
                   )}
+
+                  {/* Quiet Low-Contrast Footer Strip for Connection Fallbacks (Zero Accordion, Zero Visual Noise) */}
+                  <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#E2D2B4]/75 pt-2 text-[10.5px] text-[#84725C]">
+                    <span className="tracking-[0.04em] text-[#9A8568]">底层连接回退</span>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>超时(秒)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={600}
+                        value={provider.timeout_seconds}
+                        onChange={(e) => {
+                          const next = Math.max(5, Math.min(600, Math.round(Number(e.target.value) || 120)));
+                          onUpdateProvider(name, { timeout_seconds: next });
+                        }}
+                        title="请求响应头与流式分片空闲超时（秒），思考模型推荐 120~180"
+                        className="w-14 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>默认上限</span>
+                      <input
+                        type="number"
+                        min={128}
+                        max={131072}
+                        step={256}
+                        value={provider.max_tokens}
+                        onChange={(e) => {
+                          const next = Math.max(128, Math.round(Number(e.target.value) || 4096));
+                          onUpdateProvider(name, { max_tokens: next });
+                        }}
+                        title="未在预设或模型档案指定 max_tokens 时的回退输出上限"
+                        className="w-16 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>默认温度</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        value={provider.temperature}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            onUpdateProvider(name, {
+                              temperature: Math.max(0, Math.min(2, parsed)),
+                            });
+                          }
+                        }}
+                        title="未在预设或模型档案指定 temperature 时的回退温度"
+                        className="w-12 border-b border-[#C5A265]/55 bg-transparent px-1 py-0.5 text-right font-mono text-[11px] text-[#4C3B28] focus:border-[#8E3535] focus:outline-none"
+                      />
+                    </label>
+                  </div>
                 </div>
               );
             })}

@@ -22,7 +22,6 @@ import type { TtsServiceStatus } from "./tts";
 import type { CompanionBeat } from "./companionBeatEvents";
 import type { CompanionAudioPlaybackCallbacks } from "./useCompanionAudio";
 import type { AudioStopReason } from "./audio";
-import type { WaitingSpeechControl } from "./waitingSpeech";
 import {
   isProactiveDialogueGenerationCurrent,
   isProactiveRoastFollowUp,
@@ -100,7 +99,6 @@ const isCanonicalRouteId = (value: unknown): value is string => (
 );
 
 interface CompanionEventBridgeOptions {
-  waitingSpeech?: WaitingSpeechControl;
   sessionId: string;
   audio: CompanionAudioController;
   bubbles: CompanionBubbleController;
@@ -141,7 +139,6 @@ interface CompanionEventBridgeOptions {
 const VOICE_OUTCOME_WATCHDOG_MS = 15000;
 
 export const useCompanionEventBridge = ({
-  waitingSpeech,
   sessionId,
   audio,
   bubbles,
@@ -170,8 +167,6 @@ export const useCompanionEventBridge = ({
   onCharacterChanged,
   voiceEnabled,
 }: CompanionEventBridgeOptions) => {
-  const waitingSpeechRef = useRef(waitingSpeech);
-  waitingSpeechRef.current = waitingSpeech;
   const objectRuntimeStateRef = useRef(createObjectRuntimeState());
   const sessionIdRef = useRef(sessionId);
   const sessionTransitioningRef = useRef(false);
@@ -235,7 +230,6 @@ export const useCompanionEventBridge = ({
   const retireCompanionSpeech = useCallback((
     reason: AudioStopReason = "speech_cancelled",
   ) => {
-    waitingSpeechRef.current?.cancel();
     clearPendingVoiceFinish();
     const speechId = activeSpeechOperationIdRef.current;
     const turnId = dialogueStream.getCurrentTurnId() ?? undefined;
@@ -506,11 +500,6 @@ export const useCompanionEventBridge = ({
       activeSpeechOperationIdRef.current = effect.operationId;
       activeSpeechIntentEpochRef.current = intentEpoch;
       speechAudioDispatchedIdRef.current = null;
-      // Confirms that this turn's voice is being synthesized, so waiting
-      // cues may keep covering the first inference after reply text.
-      if (effect.turnId === currentTurnId && voiceEnabledRef.current) {
-        waitingSpeechRef.current?.speechStarted();
-      }
       if (
         effect.turnId === currentTurnId
         && (streamOpenRef.current || finishedStreamTurnRef.current === currentTurnId)
@@ -532,7 +521,6 @@ export const useCompanionEventBridge = ({
         speechAudioDispatchedIdRef.current === effect.operationId
         || Boolean(inc && inc.speechId === effect.operationId && (inc.batch.pendingSegments > 0 || inc.batch.playbackStarted));
       if (!hasDispatchedAudio) {
-        waitingSpeechRef.current?.answerReady();
         activeSpeechOperationIdRef.current = null;
         activeSpeechIntentEpochRef.current = null;
         if (inc && inc.speechId === effect.operationId) {
@@ -547,13 +535,11 @@ export const useCompanionEventBridge = ({
       }
     }
     if (currentSpeechFailure) {
-      waitingSpeechRef.current?.cancel();
       activeSpeechOperationIdRef.current = null;
       activeSpeechIntentEpochRef.current = null;
     }
 
     if (effect.role === "dialogue" && (effect.phase === "failed" || effect.phase === "cancelled")) {
-      waitingSpeechRef.current?.cancel();
       // Dialogue cancellation and multimodal cancellation are delivered by
       // different actors. Retire the local queue before clearing its identity
       // so a late speech terminal cannot leave already-buffered audio playing.
@@ -584,15 +570,6 @@ export const useCompanionEventBridge = ({
       streamOpenRef.current = true;
       setMascotCameraCue?.("center");
       dialogueStream.beginStream(effect.dialogueBeginMood, effect.operationId);
-      waitingSpeechRef.current?.begin(effect.operationId);
-    }
-    if (effect.operationId === dialogueStream.getCurrentTurnId()
-      && (effect.zhText || effect.jaText || effect.enText || effect.streamFinished)) {
-      // Reply text is not reply audio: with voice on, waiting continues
-      // through the first synthesis (the controller verifies that speech
-      // actually starts); without voice, the text itself ends the wait.
-      if (voiceEnabledRef.current) waitingSpeechRef.current?.textArrived();
-      else waitingSpeechRef.current?.answerReady();
     }
     if (effect.companionBeat) {
       streamOpenRef.current = true;
@@ -650,7 +627,6 @@ export const useCompanionEventBridge = ({
         pendingVoiceFinishTimerRef.current = window.setTimeout(() => {
           pendingVoiceFinishTimerRef.current = null;
           if (!awaitingVoiceTextRef.current) return;
-          waitingSpeechRef.current?.cancel();
           showSystemNotice("语音结果等待超时，已改为显示文字。", 5000);
           finishPendingDialogueTurn({ text: "" });
         }, VOICE_OUTCOME_WATCHDOG_MS);
@@ -686,7 +662,6 @@ export const useCompanionEventBridge = ({
         return;
       }
       const playbackTurnId = effect.turnId;
-      waitingSpeechRef.current?.answerReady();
 
       if (!effect.ttsWavPath || !voiceEnabledRef.current) {
         if (activeSpeechOperationIdRef.current === effect.operationId) {
@@ -800,7 +775,6 @@ export const useCompanionEventBridge = ({
       if (!effect.ttsSegmentWavPath) return;
       speechAudioDispatchedIdRef.current = effect.operationId;
       bubbles.clearBubbleTimer();
-      waitingSpeechRef.current?.answerReady();
       const sequence = effect.ttsSegmentSequence ?? 0;
       const readySegments = enqueueOrderedSpeechSegment(inc.ordered, sequence, {
         wavPath: effect.ttsSegmentWavPath,

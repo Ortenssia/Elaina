@@ -57,9 +57,45 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+pub(crate) fn format_reqwest_error(e: &reqwest::Error) -> String {
+    let mut tags: Vec<&str> = Vec::new();
+    if e.is_timeout() {
+        tags.push("timeout");
+    }
+    if e.is_connect() {
+        tags.push("connect");
+    }
+    if e.is_body() {
+        tags.push("body");
+    }
+    if e.is_decode() {
+        tags.push("decode");
+    }
+    let mut causes = Vec::new();
+    let mut current = std::error::Error::source(e);
+    while let Some(source) = current {
+        let text = source.to_string();
+        if !text.is_empty() && causes.last().map(String::as_str) != Some(text.as_str()) {
+            causes.push(text);
+        }
+        current = source.source();
+    }
+    let base = e.to_string();
+    let tag_prefix = if tags.is_empty() {
+        String::new()
+    } else {
+        format!("[{}] ", tags.join(","))
+    };
+    if causes.is_empty() {
+        format!("{tag_prefix}{base}")
+    } else {
+        format!("{tag_prefix}{base} (cause: {})", causes.join(" -> "))
+    }
+}
+
 impl From<reqwest::Error> for AppError {
     fn from(e: reqwest::Error) -> Self {
-        AppError::Api(e.to_string())
+        AppError::Api(format_reqwest_error(&e))
     }
 }
 

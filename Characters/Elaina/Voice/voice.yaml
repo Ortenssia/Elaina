@@ -6,11 +6,11 @@ ref_audio_map:
   Sad: Characters/Elaina/Voice/ref/Sad/Neutral_Soft_01.wav
 style_overrides:
   Normal: Neutral
-  Happy: Happy
-  Angry: Angry
-  Sad: Sad
+  Happy: Neutral
+  Angry: Neutral
+  Sad: Neutral
 speed_overrides:
   Normal: 1.0
-  Happy: 1.02
-  Angry: 1.08
-  Sad: 0.90
+  Happy: 1.0
+  Angry: 1.0
+  Sad: 1.0

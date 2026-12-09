@@ -17,7 +17,13 @@ import {
 } from "../tts";
 import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import { patchProviderScopedModelRoute, type ModelChoiceGroup } from "./modelRoutePolicy";
-import { connectionKey, matchingCatalog, modelCatalogSourceId } from "./modelCatalogState";
+import {
+  connectionKey,
+  filterEnabledProviderModels,
+  matchingCatalog,
+  modelCatalogSourceId,
+  normalizedEnabledModelSet,
+} from "./modelCatalogState";
 
 // Cloud inventories come only from the selected endpoint. Local TTS keeps its
 // provider-specific presets because it has a separate discovery contract.
@@ -108,7 +114,13 @@ export function useModelSettings({
     if (LOCAL_TTS_PROVIDERS.includes(normalizeTtsProvider(provider))) {
       return Array.from(new Set([...(TTS_MODEL_PRESETS[normalizeTtsProvider(provider)] ?? []), currentModel].filter(Boolean) as string[]));
     }
-    return (catalogEntryFor(provider)?.models ?? []).map((model) => model.id);
+    const rawModels = catalogEntryFor(provider)?.models ?? [];
+    const filtered = filterEnabledProviderModels(
+      rawModels,
+      runtimeConfig?.providers[provider],
+      currentModel ? [currentModel] : undefined,
+    );
+    return filtered.map((model) => model.id);
   };
 
   /**
@@ -215,7 +227,15 @@ export function useModelSettings({
       return { provider, models: [...new Set(options)].map((id) => ({ id })) };
     }
     const required = CAPABILITY_BY_ROUTE[key];
-    const models = (catalogEntryFor(provider)?.models ?? []).map((model) => ({
+    const currentRoute = runtimeConfig?.[key];
+    const keepCurrent =
+      currentRoute?.provider === provider && currentRoute.model ? [currentRoute.model] : undefined;
+    const rawModels = filterEnabledProviderModels(
+      catalogEntryFor(provider)?.models ?? [],
+      runtimeConfig?.providers[provider],
+      keepCurrent,
+    );
+    const models = rawModels.map((model) => ({
       id: model.id,
       warning: required && !model.capabilities.includes(required.id) ? `可能不支持${required.label}` : undefined,
     }));
@@ -279,11 +299,30 @@ export function useModelSettings({
       if (connectionKey(configRef.current?.providers[provider]) !== key) return;
       ++mutationRef.current;
       setCatalog((prev) => ({ version: prev?.version ?? 1, providers: { ...prev?.providers, [provider]: entry } }));
+      // If this provider uses a curated allowlist, auto-include the manually added model.
+      const enabledSet = normalizedEnabledModelSet(configRef.current?.providers[provider]);
+      if (enabledSet && !enabledSet.has(trimmed)) {
+        setRuntimeConfig((current) => {
+          if (!current?.providers[provider]) return current;
+          const prevList = current.providers[provider].enabled_models ?? [];
+          if (prevList.includes(trimmed)) return current;
+          return {
+            ...current,
+            providers: {
+              ...current.providers,
+              [provider]: {
+                ...current.providers[provider],
+                enabled_models: [...prevList, trimmed],
+              },
+            },
+          };
+        });
+      }
       showSystemNotice(`已添加 ${provider} 的模型 ${trimmed}，可在模型下拉列表中选择。`, 4000);
     } catch (err) {
       showSystemNotice(`记录手动模型失败: ${err}`, 5000);
     }
-  }, [showSystemNotice]);
+  }, [setRuntimeConfig, showSystemNotice]);
 
   return {
     catalog,

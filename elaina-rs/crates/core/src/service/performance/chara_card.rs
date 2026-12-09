@@ -20,11 +20,11 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_SIGNATURE: &[u8; 2] = b"\xff\xd8";
 const ZIP_LOCAL_HEADER: &[u8; 4] = b"PK\x03\x04";
 
-const MAX_CARD_JSON_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CHARX_ARCHIVE_BYTES: usize = 48 * 1024 * 1024;
+const MAX_CARD_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CHARX_ARCHIVE_BYTES: usize = 96 * 1024 * 1024;
 const MAX_CHARX_ENTRIES: usize = 256;
-const MAX_CHARX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CHARX_TOTAL_BYTES: usize = 48 * 1024 * 1024;
+const MAX_CHARX_ENTRY_BYTES: usize = 24 * 1024 * 1024;
+const MAX_CHARX_TOTAL_BYTES: usize = 96 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct ParsedImportedCard {
@@ -71,7 +71,7 @@ pub fn parse_chara_card_png(bytes: &[u8], avatar_path: Option<String>) -> Result
 /// Parse SillyTavern Chara Card v2/v3 (`{ spec, data }`) or legacy v1 flat JSON.
 pub fn parse_chara_card_json(json_str: &str, avatar_path: Option<String>) -> Result<CharacterCard> {
     if json_str.len() > MAX_CARD_JSON_BYTES {
-        return Err(AppError::Parse("Chara Card JSON exceeds 2 MiB limit".into()));
+        return Err(AppError::Parse("Chara Card JSON exceeds 16 MiB limit".into()));
     }
     let root: Value = serde_json::from_str(json_str)
         .map_err(|e| AppError::Parse(format!("Invalid Chara Card JSON: {e}")))?;
@@ -470,14 +470,14 @@ struct ZipEntryData {
 
 fn parse_charx_archive(bytes: &[u8]) -> Result<ParsedImportedCard> {
     if bytes.len() > MAX_CHARX_ARCHIVE_BYTES {
-        return Err(AppError::Parse("CHARX archive exceeds the 48 MiB limit".into()));
+        return Err(AppError::Parse("CHARX archive exceeds the 96 MiB limit".into()));
     }
     let entries = read_zip_entries_bounded(bytes)?;
     let card_entry = find_charx_card_json(&entries).ok_or_else(|| {
         AppError::Parse("CHARX archive is missing root card.json".into())
     })?;
     if card_entry.bytes.len() > MAX_CARD_JSON_BYTES {
-        return Err(AppError::Parse("CHARX card.json exceeds 2 MiB limit".into()));
+        return Err(AppError::Parse("CHARX card.json exceeds 16 MiB limit".into()));
     }
     let root: Value = serde_json::from_slice(&card_entry.bytes)
         .map_err(|e| AppError::Parse(format!("Invalid CHARX card.json: {e}")))?;

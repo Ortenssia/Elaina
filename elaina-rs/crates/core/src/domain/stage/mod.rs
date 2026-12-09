@@ -15,11 +15,12 @@ pub use character::{
     CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope, VoiceBinding,
 };
 pub use codex::{
-    build_theater_turn_metrics, default_direct_narrative_preset, default_director_ndjson_preset,
-    InjectionPosition, LorebookHitTrace, LorebookPosition, OutputProtocolMode, PrefillMode,
-    PromptAssemblyTrace, PromptBlock, PromptRole, PromptTraceMessage, RegexPlacement, RegexScript,
-    RoleMergeStrategy, SamplingParams, TheaterPreset, TheaterTurnMetrics, Worldbook,
-    BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
+    apply_model_profile_to_preset, build_theater_turn_metrics, default_direct_narrative_preset,
+    default_director_ndjson_preset, default_user_persona, InjectionPosition, LorebookHitTrace,
+    LorebookPosition, OutputProtocolMode, PrefillMode, PromptAssemblyTrace, PromptBlock,
+    PromptRole, PromptTraceMessage, RegexPlacement, RegexScript, RoleMergeStrategy, SamplingParams,
+    TheaterModelProfile, TheaterPreset, TheaterTurnMetrics, UserPersona, Worldbook,
+    BUILTIN_PERSONA_TRAVELER_ID, BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
 };
 pub use lorebook::{
     match_lorebook_entries, match_lorebook_entries_with_turns, LorebookBudget, LorebookMatch,

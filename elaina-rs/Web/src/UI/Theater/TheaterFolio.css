@@ -21,7 +21,7 @@
     linear-gradient(90deg, rgba(164, 138, 102, 0.08) 0%, rgba(255, 253, 246, 0.42) 14%, rgba(255, 252, 245, 0.18) 84%, rgba(126, 98, 66, 0.16) 100%);
   color: #2f231d;
   box-shadow: inset -10px 0 18px -12px rgba(84, 62, 38, 0.24);
-  contain: layout style paint;
+  contain: layout style;
 }
 
 .theater-folio-right {
@@ -552,6 +552,485 @@
   height: 100%;
   border-radius: 9999px;
   transition: width 0.32s ease;
+}
+
+/* ── Sunlit Cotton-Rag Parchment Grimoire Shared Tactile Surfaces (Anti-Flat Craft) ── */
+
+.grimoire-sheet {
+  background: linear-gradient(180deg, #fcf8ee 0%, #f5eddc 100%);
+  border: 1px solid rgba(178, 142, 84, 0.62);
+  border-radius: 3px;
+  box-shadow:
+    inset 0 0 0 3px #faf4e6,
+    inset 0 0 0 4px rgba(182, 146, 86, 0.24),
+    0 12px 30px rgba(64, 46, 26, 0.18);
+}
+
+.grimoire-folio-pane {
+  background: linear-gradient(180deg, #fbf7ec 0%, #f5ecdc 100%);
+  border: 1px solid rgba(184, 150, 94, 0.44);
+  border-radius: 3px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 253, 248, 0.85),
+    0 2px 6px rgba(72, 52, 30, 0.04);
+}
+
+.grimoire-ledger-input {
+  width: 100%;
+  border: 1px solid transparent;
+  border-bottom: 1px solid rgba(166, 134, 84, 0.56);
+  border-radius: 2px 2px 0 0;
+  background: rgba(255, 252, 244, 0.62);
+  padding: 5px 8px;
+  font-size: 12.5px;
+  color: #2f2418;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.grimoire-ledger-input::placeholder {
+  color: #9b886c;
+}
+
+.grimoire-ledger-input:hover {
+  border-bottom-color: rgba(142, 108, 60, 0.78);
+  background: rgba(255, 253, 247, 0.85);
+}
+
+.grimoire-ledger-input:focus {
+  outline: none;
+  border-bottom-color: #8e3535;
+  background: #fffdf8;
+  box-shadow: inset 0 -1px 0 #8e3535;
+}
+
+.grimoire-ledger-area {
+  width: 100%;
+  border: 1px solid rgba(176, 144, 94, 0.46);
+  border-radius: 2px;
+  background: rgba(255, 252, 245, 0.72);
+  padding: 6px 9px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: #2f2418;
+  box-shadow: inset 0 1px 3px rgba(92, 68, 38, 0.06);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.grimoire-ledger-area:focus {
+  outline: none;
+  border-color: #8e3535;
+  background: #fffdf8;
+}
+
+.grimoire-seal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  border-radius: 3px;
+  border: 1px solid #6b222c;
+  background: linear-gradient(180deg, #9d3a46 0%, #7d2833 100%);
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: #fdf7eb;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 224, 0.34),
+    0 1px 3px rgba(92, 30, 38, 0.24);
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.grimoire-seal-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.grimoire-seal-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.grimoire-seal-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.grimoire-brass-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  border-radius: 3px;
+  border: 1px solid rgba(176, 142, 88, 0.58);
+  background: linear-gradient(180deg, #fbf6ea 0%, #efe4ce 100%);
+  padding: 5px 10px;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  color: #4a3926;
+  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.82);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.grimoire-brass-btn:hover:not(:disabled) {
+  border-color: rgba(142, 102, 52, 0.78);
+  color: #2a1e13;
+  background: linear-gradient(180deg, #fdfaf2 0%, #e9dac0 100%);
+}
+
+.grimoire-brass-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.grimoire-subtab-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid rgba(184, 150, 94, 0.42);
+  padding-bottom: 1px;
+}
+
+.grimoire-subtab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 2px 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  color: #7c684d;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.grimoire-subtab:hover {
+  color: #312418;
+}
+
+.grimoire-subtab.active {
+  color: #7c2432;
+  font-weight: 600;
+  border-bottom-color: #8e3535;
+}
+
+.grimoire-section-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid rgba(182, 146, 86, 0.36);
+  padding-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #54412c;
+}
+
+.grimoire-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid rgba(158, 59, 73, 0.48);
+  border-radius: 2px;
+  background: rgba(158, 59, 73, 0.07);
+  padding: 1px 6px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: #7c2432;
+}
+
+.grimoire-stamp.brass {
+  border-color: rgba(176, 142, 88, 0.56);
+  background: rgba(197, 162, 101, 0.11);
+  color: #6b5332;
+}
+
+.grimoire-stamp.indigo {
+  border-color: rgba(56, 72, 126, 0.44);
+  background: rgba(56, 72, 126, 0.08);
+  color: #2f4176;
+}
+
+.grimoire-choice-plate {
+  border: 1px solid rgba(184, 150, 94, 0.48);
+  border-radius: 3px;
+  background: linear-gradient(180deg, #fdfaf2 0%, #f5ecdc 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.85);
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+}
+
+.grimoire-choice-plate:hover {
+  border-color: rgba(146, 106, 56, 0.72);
+  background: linear-gradient(180deg, #fffdf8 0%, #f2e5ce 100%);
+}
+
+.grimoire-choice-plate.active {
+  border-color: #8e3535;
+  background: linear-gradient(180deg, #fcf4ef 0%, #f5e3dc 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(158, 59, 73, 0.18),
+    inset 0 1px 0 rgba(255, 250, 245, 0.9);
+}
+
+.grimoire-ledger-row {
+  border-bottom: 1px solid rgba(186, 154, 102, 0.24);
+  transition: background-color 0.14s ease;
+}
+
+.grimoire-ledger-row:last-child {
+  border-bottom: none;
+}
+
+.grimoire-ledger-row:hover {
+  background: rgba(235, 222, 198, 0.48);
+}
+
+/* ── Light-Touch Filigree Lace Buttons & Custom Ink Checkboxes (Crisp Stationery Craft) ── */
+
+.grimoire-lace-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  border-radius: 2px;
+  font-family: var(--font-serif);
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  overflow: visible;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.grimoire-lace-btn--md {
+  padding: 6px 15px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.grimoire-lace-btn--sm {
+  padding: 4px 12px;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.grimoire-lace-btn--xs {
+  padding: 2.5px 9px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+
+.grimoire-lace-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.grimoire-lace-label {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.grimoire-lace-frame {
+  position: absolute;
+  inset: 2.5px;
+  pointer-events: none;
+  z-index: 1;
+  border-radius: 1px;
+  border: 1px dashed currentColor;
+  opacity: 0.24;
+  transition: opacity 0.16s ease, inset 0.16s ease;
+}
+
+.grimoire-lace-corner {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0.72;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.grimoire-lace-corner-tl {
+  top: 2px;
+  left: 2px;
+}
+
+.grimoire-lace-corner-tr {
+  top: 2px;
+  right: 2px;
+}
+
+.grimoire-lace-corner-bl {
+  bottom: 2px;
+  left: 2px;
+}
+
+.grimoire-lace-corner-br {
+  bottom: 2px;
+  right: 2px;
+}
+
+/* Variant: Light Sunlit Parchment Lace */
+.grimoire-lace-btn--parchment {
+  background: #fbf6ea;
+  border: 1px solid rgba(178, 144, 92, 0.58);
+  color: #55412b;
+  box-shadow: 0 1px 2px rgba(92, 68, 38, 0.06);
+}
+
+.grimoire-lace-btn--parchment .grimoire-lace-corner,
+.grimoire-lace-btn--parchment .grimoire-lace-frame {
+  color: #a9864c;
+}
+
+.grimoire-lace-btn--parchment:hover:not(:disabled) {
+  background: #fdfaf2;
+  border-color: rgba(146, 86, 62, 0.65);
+  color: #362518;
+  box-shadow: 0 2px 6px rgba(92, 68, 38, 0.09);
+}
+
+.grimoire-lace-btn--parchment:hover:not(:disabled) .grimoire-lace-corner {
+  color: #9b3b44;
+  opacity: 0.92;
+}
+
+.grimoire-lace-btn--parchment:hover:not(:disabled) .grimoire-lace-frame {
+  color: #9b3b44;
+  opacity: 0.34;
+}
+
+/* Variant: Cinnabar Seal Lace (Primary) */
+.grimoire-lace-btn--seal {
+  background: #8e333c;
+  border: 1px solid #72242c;
+  color: #fdf7eb;
+  font-weight: 500;
+  box-shadow: 0 1px 4px rgba(110, 36, 44, 0.18);
+}
+
+.grimoire-lace-btn--seal .grimoire-lace-corner,
+.grimoire-lace-btn--seal .grimoire-lace-frame {
+  color: #edd5a4;
+}
+
+.grimoire-lace-btn--seal .grimoire-lace-frame {
+  opacity: 0.34;
+}
+
+.grimoire-lace-btn--seal:hover:not(:disabled) {
+  background: #7e2a33;
+  border-color: #611d24;
+  box-shadow: 0 2px 8px rgba(110, 36, 44, 0.24);
+}
+
+.grimoire-lace-btn--seal:hover:not(:disabled) .grimoire-lace-corner {
+  opacity: 0.98;
+}
+
+.grimoire-lace-btn--seal:hover:not(:disabled) .grimoire-lace-frame {
+  opacity: 0.5;
+}
+
+/* Variant: Quiet Crimson Danger Lace */
+.grimoire-lace-btn--danger {
+  background: #fbf2ee;
+  border: 1px solid rgba(182, 108, 102, 0.56);
+  color: #8b3036;
+}
+
+.grimoire-lace-btn--danger .grimoire-lace-corner,
+.grimoire-lace-btn--danger .grimoire-lace-frame {
+  color: #b25c58;
+}
+
+.grimoire-lace-btn--danger:hover:not(:disabled) {
+  background: #f6e4de;
+  border-color: #9c383e;
+  color: #722026;
+}
+
+/* Variant: Subtle Borderless Ink Marginalia */
+.grimoire-lace-btn--subtle {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom-color: rgba(178, 144, 92, 0.38);
+  border-radius: 0;
+  padding-left: 4px;
+  padding-right: 4px;
+  color: #6a553c;
+}
+
+.grimoire-lace-btn--subtle:hover:not(:disabled) {
+  color: #7d2932;
+  border-bottom-color: #8e333c;
+}
+
+/* Crisp Engraved Filigree Choice Plate Accent */
+.grimoire-choice-plate {
+  position: relative;
+}
+
+.grimoire-choice-plate::before {
+  content: "";
+  position: absolute;
+  inset: 2.5px;
+  pointer-events: none;
+  border: 1px dotted rgba(176, 140, 86, 0.36);
+  border-radius: 1px;
+  transition: border-color 0.15s ease;
+}
+
+.grimoire-choice-plate.active::before {
+  border-color: rgba(142, 51, 60, 0.44);
+}
+
+/* Custom Fine Brass + Cinnabar Ink Checkbox (Replaces Blue OS Checkbox) */
+.grimoire-ink-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  border: 1px solid rgba(168, 134, 82, 0.72);
+  background: #fdfaf2;
+  color: #8e333c;
+  box-shadow: inset 0 0 0 1px rgba(255, 253, 248, 0.9);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.grimoire-ink-check:hover:not(:disabled) {
+  border-color: #8e333c;
+  background: #fffdf8;
+}
+
+.grimoire-ink-check.is-checked {
+  border-color: rgba(142, 51, 60, 0.75);
+  background: #f8ebe6;
+  color: #862934;
+}
+
+.grimoire-ink-check:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {

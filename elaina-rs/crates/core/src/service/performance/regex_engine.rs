@@ -1,8 +1,9 @@
 //! Bounded SillyTavern-compatible Regex Script execution engine.
 //!
-//! Supports JS-style `/pattern/flags` literals as well as plain Rust regex strings,
-//! strictly bounded with `RegexBuilder::size_limit` so malicious or pathological
-//! scripts can never stall or OOM a theater turn.
+//! Supports JS-style `/pattern/flags` literals as well as plain Rust regex strings.
+//! Runs on linear-time `regex` by default (`size_limit = 128 KB`), and automatically
+//! falls back to bounded `fancy-regex` (`backtrack_limit = 100_000`) when a SillyTavern
+//! script uses PCRE lookaround (`(?=...)` / `(?<=...)`) or backreferences (`\1`).
 
 use regex::RegexBuilder;
 
@@ -13,6 +14,72 @@ pub struct RegexRunReport {
     pub output: String,
     pub applied_names: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+enum CompiledScriptRegex {
+    Linear(regex::Regex),
+    Fancy(fancy_regex::Regex),
+}
+
+impl CompiledScriptRegex {
+    fn compile(
+        pattern: &str,
+        case_insensitive: bool,
+        multi_line: bool,
+        dot_matches_new_line: bool,
+    ) -> Result<Self, String> {
+        if let Ok(re) = RegexBuilder::new(pattern)
+            .size_limit(128 * 1024)
+            .case_insensitive(case_insensitive)
+            .multi_line(multi_line)
+            .dot_matches_new_line(dot_matches_new_line)
+            .build()
+        {
+            return Ok(Self::Linear(re));
+        }
+
+        let mut flags = String::new();
+        if case_insensitive {
+            flags.push('i');
+        }
+        if multi_line {
+            flags.push('m');
+        }
+        if dot_matches_new_line {
+            flags.push('s');
+        }
+        let fancy_pat = if flags.is_empty() {
+            pattern.to_string()
+        } else {
+            format!("(?{flags}){pattern}")
+        };
+
+        fancy_regex::RegexBuilder::new(&fancy_pat)
+            .backtrack_limit(100_000)
+            .delegate_size_limit(128 * 1024)
+            .build()
+            .map(Self::Fancy)
+            .map_err(|e| e.to_string())
+    }
+
+    fn apply(&self, input: &str, replacement: &str, global: bool) -> String {
+        match self {
+            Self::Linear(re) => {
+                if global {
+                    re.replace_all(input, replacement).into_owned()
+                } else {
+                    re.replace(input, replacement).into_owned()
+                }
+            }
+            Self::Fancy(re) => {
+                if global {
+                    re.replace_all(input, replacement).into_owned()
+                } else {
+                    re.replace(input, replacement).into_owned()
+                }
+            }
+        }
+    }
 }
 
 /// Apply ordered regex scripts matching `placement` (`UserInput`, `AiOutput`, `PromptOnly`).
@@ -45,18 +112,16 @@ pub fn apply_regex_scripts(
         let (pattern, case_insensitive, multi_line, dot_matches_new_line, global) =
             parse_js_or_plain_regex(script.find_regex.trim());
 
-        let compiled = RegexBuilder::new(pattern)
-            .size_limit(128 * 1024)
-            .case_insensitive(case_insensitive)
-            .multi_line(multi_line)
-            .dot_matches_new_line(dot_matches_new_line)
-            .build();
-
-        let re = match compiled {
+        let re = match CompiledScriptRegex::compile(
+            pattern,
+            case_insensitive,
+            multi_line,
+            dot_matches_new_line,
+        ) {
             Ok(r) => r,
             Err(err) => {
                 warnings.push(format!(
-                    "正则脚本「{}」跳过（不支持或语法错误）: {err}",
+                    "正则脚本「{}」跳过（语法错误或超出复杂度限制）: {err}",
                     if script.name.is_empty() {
                         &script.id
                     } else {
@@ -68,11 +133,7 @@ pub fn apply_regex_scripts(
         };
 
         let replacement = normalize_js_replacement(&script.replace_string);
-        let next = if global {
-            re.replace_all(&current, replacement.as_str()).into_owned()
-        } else {
-            re.replace(&current, replacement.as_str()).into_owned()
-        };
+        let next = re.apply(&current, replacement.as_str(), global);
 
         if next != current {
             current = next;
@@ -160,7 +221,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn applies_js_regex_scripts_and_reports_unsupported_lookaround_safely() {
+    fn applies_js_regex_scripts_with_fancy_lookaround_and_backreference_fallback() {
         let scripts = vec![
             RegexScript {
                 id: "strip_think".into(),
@@ -185,11 +246,33 @@ mod tests {
                 run_on_edit: false,
             },
             RegexScript {
-                id: "bad_lookahead".into(),
-                name: "PCRE Lookahead".into(),
+                id: "pcre_lookaround".into(),
+                name: "PCRE Lookbehind".into(),
                 enabled: true,
-                find_regex: "/(?=foo)bar/g".into(),
-                replace_string: "baz".into(),
+                find_regex: "/(?<=「)world(?=」)/g".into(),
+                replace_string: "Elaina".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: false,
+                run_on_edit: false,
+            },
+            RegexScript {
+                id: "pcre_backref".into(),
+                name: "Dedup Word".into(),
+                enabled: true,
+                find_regex: "/\\b(\\w+)\\s+\\1\\b/gi".into(),
+                replace_string: "$1".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: false,
+                run_on_edit: false,
+            },
+            RegexScript {
+                id: "invalid_syntax".into(),
+                name: "Broken Bracket".into(),
+                enabled: true,
+                find_regex: "/[unclosed/g".into(),
+                replace_string: "x".into(),
                 placement: vec![RegexPlacement::AiOutput],
                 markdown_only: false,
                 prompt_only: false,
@@ -198,13 +281,16 @@ mod tests {
         ];
 
         let report = apply_regex_scripts(
-            "<thinking>draft</thinking>Hello [world]!",
+            "<thinking>draft</thinking>Hello Hello [world]!",
             &scripts,
             RegexPlacement::AiOutput,
             true,
         );
-        assert_eq!(report.output, "Hello 「world」!");
-        assert_eq!(report.applied_names, vec!["Strip Thinking", "Wrap Quotes"]);
+        assert_eq!(report.output, "Hello 「Elaina」!");
+        assert_eq!(
+            report.applied_names,
+            vec!["Strip Thinking", "Wrap Quotes", "PCRE Lookbehind", "Dedup Word"]
+        );
         assert_eq!(report.warnings.len(), 1);
     }
 }
