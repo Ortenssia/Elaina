@@ -2,7 +2,13 @@ pub mod handbook;
 pub mod models;
 pub mod postgres;
 pub mod postgres_memory;
+pub mod sqlite_memory;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagedLoreSyncReport {
+    pub entries: usize,
+    pub removed: usize,
+}
 use crate::interface::memory_types::{
     MemoryConsolidationJob, MemoryConsolidationResult, MemoryDelta,
 };
@@ -15,6 +21,17 @@ use std::collections::HashMap;
 pub trait MemoryRepo: Send + Sync {
     /// Non-secret relational health details used by readiness and diagnostics.
     fn persistence_health(&self) -> Result<serde_json::Value>;
+
+    /// Synchronize a managed canonical character world book source atomically.
+    fn sync_managed_lore_entries(
+        &self,
+        _source: &str,
+        _entries: &[LoreEntry],
+    ) -> Result<ManagedLoreSyncReport> {
+        Err(crate::AppError::Unsupported(
+            "Managed lore sync is unavailable".into(),
+        ))
+    }
 
     /// Persist an exchange atomically, optionally enqueueing durable derivation.
     fn record_memory_exchange(

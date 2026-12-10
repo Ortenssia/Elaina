@@ -145,7 +145,9 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
         actions.setRuntimeConfig(loadedConfig);
         safeUpdateLoadingStep("config", {
           status: "done",
-          sublabel: `TTS: ${loadedConfig.tts_primary.provider} / ${loadedConfig.tts_primary.model}`,
+          sublabel: loadedConfig.tts_primary.provider
+            ? `TTS: ${loadedConfig.tts_primary.provider} / ${loadedConfig.tts_primary.model}`
+            : "纯文字模式",
         });
       } catch (err) {
         safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(err) });
@@ -164,13 +166,16 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
       safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
 
       safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在检查语音路由状态..." });
-      const configuredProvider = loadedConfig?.tts_primary.provider ?? "elaina-native-tts";
+      const configuredProvider = loadedConfig?.tts_primary.provider?.trim() ?? "";
       try {
         const services = await commandBus.getTtsServiceStatus();
         if (disposed) return;
         actions.setTtsServices(services);
-        safeUpdateLoadingStep("tts", { status: "done", sublabel: `${configuredProvider} 语音路由已就绪` });
-        if (loadedConfig) {
+        safeUpdateLoadingStep("tts", {
+          status: "done",
+          sublabel: configuredProvider ? `${configuredProvider} 语音路由已就绪` : "当前为纯文字模式",
+        });
+        if (loadedConfig && configuredProvider) {
           void prepareOpeningReserve(loadedConfig.companion.tts_speech_language || "ja", selectedOpening, () => disposed)
             .catch(error => console.warn("Opening audio reserve preparation failed:", error));
         }

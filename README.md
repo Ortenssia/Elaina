@@ -2,11 +2,11 @@
 
 > *"没错，就是本小姐！" — 伊蕾娜 (Elaina)*
 
-A personal desktop AI companion and SillyTavern-compatible multimodal Visual Novel RP Theater (`《妮可冒险谭》`) built with **Rust**, **Tauri v2**, and **React**. Elaina runs with **zero runtime Python subprocesses**, combining a native D3D11 / Web Canvas animated companion, pure-Rust ONNX TTS, PostgreSQL long-term memory, Lumos life simulation, and a full-featured, sandbox-isolated SillyTavern card/preset/worldbook runtime.
+A personal desktop AI companion and SillyTavern-compatible multimodal Visual Novel RP Theater (`《妮可冒险谭》`) built with **Rust**, **Tauri v2**, and **React**. Elaina runs with **zero runtime Python subprocesses** and **zero external database setup** (embedded SQLite by default, optional PostgreSQL 18), combining a native D3D11 / Web Canvas animated companion with pixel-accurate 7-zone physics, pure-Rust ONNX TTS, Lumos life simulation, and a full-featured, sandbox-isolated SillyTavern card/preset/worldbook runtime.
 
 ---
 
-一个基于 **Rust、Tauri v2 和 React** 构建的个人桌面 AI 伴侣与兼容 SillyTavern 生态的多模态视觉小说剧场（`《妮可冒险谭》`）。运行时**零 Python 子进程依赖**，融合了原生 D3D11 / Web Canvas 角色舞台、纯 Rust ONNX 语音合成、PostgreSQL 持久记忆、Lumos 生命模拟，以及自带隔离沙盒与原生更新中心的剧场 RP 引擎。
+一个基于 **Rust、Tauri v2 和 React** 构建的个人桌面 AI 伴侣与兼容 SillyTavern 生态的多模态视觉小说剧场（`《妮可冒险谭》`）。运行时**零 Python 子进程依赖**、**开箱内置 SQLite 零外部数据库前置**（同时保留 PostgreSQL 18 兼容），融合了原生 D3D11 / Web Canvas 七部位物理交互舞台、纯 Rust ONNX 语音合成、Lumos 生命模拟，以及自带隔离沙盒与原生更新中心的剧场 RP 引擎。
 
 ---
 
@@ -16,10 +16,10 @@ A personal desktop AI companion and SillyTavern-compatible multimodal Visual Nov
 
 | Feature / 功能 | Description / 说明 |
 |---|---|
-| **Animated Companion Stage** | Native Windows D3D11 layered character stage (`elaina-companion-stage`) with Web Canvas fallback; supports expressions, mouth sync, hit testing, window resizing, and zoom. / Windows 原生 D3D11 分层角色舞台（附 Web Canvas 回退），支持表情、口型同步、碰撞点击、窗口缩放与呼吸动效。 |
-| **Native Pure-Rust Voice (TTS / ASR)** | Pure-Rust ONNX voice synthesis (`elaina-tts-native`) plus remote TTS/ASR APIs; Japanese voice output with simplified Chinese subtitles and push-to-talk / continuous voice input. / 纯 Rust ONNX 本地语音合成与远端 TTS/ASR 接口，支持日文配音 + 中文字幕及语音对话。 |
+| **Animated Companion Stage** | Native Windows D3D11 layered character stage (`elaina-companion-stage`) with Web Canvas fallback; pixel-accurate PSD layer 7-zone interactions (`head` / `cheek` / `chest` / `skirt` / `thigh` / `hand` / `foot`), hover rub, cursor micro-breeze, drag inertia, post-touch lingering postures, tool-free fast-lane LLM touch reactions, and adaptive quiet-idle 30 FPS / active full-refresh VSync pacing. / Windows 原生 D3D11 分层角色舞台（附 Web Canvas 回退），支持基于真实 PSD 图层的 7 部位像素级交互、悬停轻抚与微风轻推、拖拽惯性、触碰后情绪余韵姿态、无工具规划直通互动回复，以及静默待机 30 FPS / 互动满刷新率自适应节能。 |
+| **Native Pure-Rust Voice (TTS / ASR)** | Pure-Rust ONNX voice synthesis (`elaina-tts-native`) with official Style-Bert-VITS2 2.7.0-JP-Extra morpheme-level G2P / `word2ph` alignment, DeBERTa context slicing, and rule-based English-to-Katakana fallback, plus remote TTS/ASR APIs. / 纯 Rust ONNX 本地语音合成（完整对齐官方 Style-Bert-VITS2 词粒度 G2P 与 DeBERTa 上下文切片，附未知英文片假名兜底）与远端 TTS/ASR 接口。 |
 | **Lumos Life Simulation** | 60-second autonomous life tick maintaining needs, 2D valence/arousal emotions, energy, private internal monologue, daily rhythm, 5-phase relationship evolution, autonomous intentions, and daily diary reflection. / 每 60 秒演化的生命模拟运行时：需求、二维情绪、能量、内部独白、作息节律、五阶段关系、自主意图与每日日记。 |
-| **PostgreSQL Long-Term Memory** | Episodic, semantic, preference, procedural, relationship, and reviewed-lore layers backed by native PostgreSQL with strict Memory Firewall isolation from Theater RP sessions. / 基于本机 PostgreSQL 的六层长期记忆，与剧场 RP 会话之间具备严格的记忆防火墙隔离。 |
+| **Zero-Config SQLite & Optional PostgreSQL** | Embedded WAL-mode SQLite (`Data/elaina_memory.sqlite`, zero external setup) automatically enabled when `ELAINA_DATABASE_URL` is unset, with full parity to native PostgreSQL 18 for power users and strict Memory Firewall isolation from Theater RP sessions. / 默认零配置内置 WAL SQLite，同时完整保留 PostgreSQL 18 双后端支持，六层伴侣长期记忆与剧场 RP 会话之间严格隔离。 |
 | **Vision & Governed Tools** | Permission-controlled desktop capture, multimodal dialogue, and governed web search / weather / tool loop. / 经授权的桌面视觉感知、多模态对话与受管控搜索/天气工具循环。 |
 
 ### 2. Multimodal VN RP Theater (`《妮可冒险谭》`) / 多模态视觉小说剧场
@@ -71,66 +71,42 @@ All frontend/backend communication passes through the **versioned object protoco
 
 ## Installation & Quickstart / 安装与快速开始
 
-### Prerequisites / 环境要求
+### Option A. Prebuilt Windows Installer / Portable ZIP (Recommended for End Users / 普通用户推荐)
+
+1. Download either the **Windows NSIS Installer (`Elaina_*_x64-setup.exe`)** or the **Portable ZIP (`Elaina_*_x64-portable.zip`)** from **GitHub Releases** (built automatically by `.github/workflows/release.yml`).
+2. Launch Elaina — **no PostgreSQL, no Python, and no `.env` editing required**:
+   - Embedded SQLite (`Data/elaina_memory.sqlite`) initializes automatically.
+   - Installed builds store writable data under `%APPDATA%\com.elaina.rust\` and seed default configs automatically; portable ZIP builds detect `portable.flag` beside `Elaina.exe` and keep all data self-contained in the extracted folder.
+3. Complete the **3-step Grimoire Setup Wizard (`初次启程手记`)**:
+   - **Step 1**: Pick a provider preset (DeepSeek, DashScope, Gemini, Claude, OpenAI, Kimi, GLM, OpenRouter, Ollama, etc.), paste your API key, and click **Test Connection** to verify and load models.
+   - **Step 2**: Choose **Text-Only** (zero setup), **Local Pure-Rust ONNX TTS**, or **Remote TTS API**.
+   - **Step 3**: Save directly to `Config/setting.yaml` and enter the Desktop Companion or open **Theater (`《妮可冒险谭》`)**.
+
+### Option B. Build from Source / 源码编译（开发者）
+
+#### Prerequisites / 环境要求
 
 - **OS / 操作系统**:
   - **Windows 10 / 11 (x64)** — primary verified desktop runtime (WebView2 is preinstalled; requires **Visual Studio Build Tools** with *Desktop development with C++* for Rust native crates).
-  - **Linux (Ubuntu/Debian)** — compatibility rules enforced; run `bash elaina-rs/scripts/linux/install-prereqs-ubuntu.sh` for WebKitGTK/Tauri system libraries (packaged release validation on Linux/macOS is currently paused).
+  - **Linux (Ubuntu/Debian)** — compatibility rules enforced; run `bash elaina-rs/scripts/linux/install-prereqs-ubuntu.sh` for WebKitGTK/Tauri system libraries.
 - **Rust**: stable toolchain via [rustup](https://rustup.rs) compatible with `elaina-rs/Cargo.lock`.
 - **Node.js**: **20.19+** (20.x) or **22.12+** (required by the locked Vite 7 toolchain).
-- **PostgreSQL 18**: native local installation with an application database (user-managed).
-- **LLM API Key**: at least one provider key (DeepSeek, DashScope, OpenAI-compatible, Anthropic Claude, Google Gemini, or Vertex AI).
+- **Database**: **None required** (embedded SQLite is used automatically). Native **PostgreSQL 18** is optional if you set `ELAINA_DATABASE_URL=postgresql://...`.
+- **LLM API Key**: at least one provider key (can be pasted directly in the first-launch Setup Wizard, no `.env` required).
 - **Runtime Python**: **Not required** (Python is only used by optional offline utilities under `Tool/`).
 
-### Step 1. Clone & Enable Local Hook / 克隆仓库并启用提交钩子
+#### Step 1. Clone & Install Frontend Dependencies / 克隆仓库并安装前端依赖
 
 ```bash
 git clone https://github.com/Ortenssia/Elaina.git
 cd Elaina
 git config core.hooksPath .githooks
-```
-
-### Step 2. Initialize PostgreSQL & Configure `.env` / 初始化数据库与环境变量
-
-1. Install native PostgreSQL 18 locally and ensure the PostgreSQL service is running.
-2. Copy `.env.example` to `.env`:
-
-```bash
-cp .env.example .env
-```
-
-3. On **Windows**, run the interactive initializer once to create the `elaina_app` role/database and populate `ELAINA_DATABASE_URL` in `.env`, then verify with the read-only health check:
-
-```powershell
-pwsh -File Tool/postgres/initialize.ps1
-pwsh -File Tool/postgres/health.ps1
-```
-
-4. Edit `.env` to add your LLM provider credentials:
-
-```env
-MAINMODELAPI_BASE_URL="https://api.deepseek.com"
-MAINMODELAPI_API_KEY="sk-your-key-here"
-
-MULTIMODELAPI_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
-MULTIMODELAPI_API_KEY="sk-your-key-here"
-
-ELAINA_DATABASE_URL="postgresql://elaina_app:replace-me@127.0.0.1:5432/elaina"
-```
-
-On first launch, Elaina automatically generates `Config/setting.yaml` referencing `${ENV_VAR}` placeholders from `.env`. Additional providers (Gemini, Vertex AI, Anthropic, custom OpenAI endpoints, image generation, summary sidecar model) can be configured directly inside the in-app **Settings (`星相仪`)** and **Theater Codex (`藏书阁`)**. See [Config/README.md](Config/README.md) for configuration ownership.
-
-首次启动时会自动生成 `Config/setting.yaml`（通过 `${ENV_VAR}` 引用 `.env`）。其余模型提供商（Gemini、Vertex AI、Anthropic、绘图与摘要旁路模型）可直接在应用内「星相仪 / 藏书阁」配置。
-
-### Step 3. Install Frontend Dependencies / 安装前端依赖
-
-```bash
 npm --prefix elaina-rs/Web ci
 ```
 
-### Step 4. Build, Deploy & Launch / 构建、同步并启动
+#### Step 2. Build, Deploy & Launch / 构建、同步并启动
 
-#### Windows (Recommended One-Command Debug Workflow / 推荐日常一键构建部署)
+##### Windows (Recommended One-Command Debug Workflow / 推荐日常一键构建部署)
 
 ```powershell
 # Builds Web bundle (with all 14 frontend gates) + Debug elaina-tauri,
@@ -154,7 +130,7 @@ Other Windows helper scripts:
 - `elaina-rs/start_elaina.bat` — launch the desktop binary from the workspace
 - `elaina-rs/build_debug.bat` / `elaina-rs/build_release.bat` — standalone Debug / Release builds (`target/release/elaina-tauri.exe`)
 
-#### Linux / macOS
+##### Linux / macOS
 
 ```bash
 # Non-mutating environment & config preflight check:
@@ -166,13 +142,25 @@ npm --prefix Web run build
 cargo run -p elaina-tauri
 ```
 
-> **First Launch / 首次启动**: The app opens the **Setup Wizard** to verify model endpoints, voice settings, character resources, and database readiness. Whenever frontend files change, run `npm --prefix elaina-rs/Web run build` (or `deploy-debug.ps1`) before starting the native binary.
+#### Optional: Use Native PostgreSQL 18 Instead of SQLite / 可选：切换本机 PostgreSQL 18
+
+If you prefer PostgreSQL over embedded SQLite, copy `.env.example` to `.env` and run the initializer:
+
+```powershell
+cp .env.example .env
+pwsh -File Tool/postgres/initialize.ps1
+pwsh -File Tool/postgres/health.ps1
+```
+
+Whenever `ELAINA_DATABASE_URL` points to `postgresql://...`, Elaina uses PostgreSQL; leaving it unset or blank automatically uses `<data_root>/Data/elaina_memory.sqlite`. See [Config/README.md](Config/README.md) for configuration ownership.
+
+> **First Launch / 首次启动**: On a fresh directory without `Data/Runtime/first_run_state.json`, Elaina opens the 3-step **Grimoire Setup Wizard** to configure your LLM provider & voice mode directly into `Config/setting.yaml`. Whenever frontend files change in source builds, run `npm --prefix elaina-rs/Web run build` (or `deploy-debug.ps1`) before starting the native binary.
 
 ---
 
 ## Optional Assets & Deployment Boundaries / 可选资源与部署边界
 
-Large character art and voice weights are excluded from Git. Provide them separately if you use local companion skins or native ONNX TTS:
+Large character art and voice weights are excluded from Git. Provide them separately if you use local companion skins or native ONNX TTS (when no local skin is present, Elaina displays a draggable Grimoire quick-launch card so you can immediately enter Theater or Settings):
 
 | Asset / 资源 | Path / 路径 | Description / 说明 |
 |---|---|---|
@@ -181,8 +169,8 @@ Large character art and voice weights are excluded from Git. Provide them separa
 | Native ONNX TTS weights | `Voice/Engines/` | Local Style-Bert-VITS2 / GPT-SoVITS ONNX weights (see [elaina-rs/scripts/tts_onnx/README.md](elaina-rs/scripts/tts_onnx/README.md)) |
 | Private asset restore | [MODEL_AND_RAW_DATA_BACKUP.md](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md) | Pinned restore procedure for private Hugging Face model/asset repositories |
 
-- **Resource Root**: The executable expects a resource root containing `Characters/`, `Config/`, writable `Data/`, and a running PostgreSQL database. Set `ELAINA_ROOT` when launching from outside the repository.
-- **Backup & Upgrade Safety**: Before major upgrades, stop the app and back up PostgreSQL via `pg_dump --format=custom` together with `.env`, `Config/`, `Characters/`, and `Data/` (note: `Data/Theater/catalog.json` stores Theater cards/sessions/presets/worldbooks/subscriptions, while PostgreSQL stores companion relational memory). Validate restores in a fresh database before overwriting a live installation.
+- **Path Resolution (`paths.rs`)**: Precedence is `ELAINA_ROOT` → `portable.flag` beside the executable → Git source workspace (`elaina-rs/Cargo.toml`) → OS app-data directory (`%APPDATA%\com.elaina.rust\` on installed Windows builds, with read-only defaults seeded automatically from Tauri's `resource_dir`).
+- **Backup & Upgrade Safety**: Before major upgrades, stop the app and back up `Config/`, `Characters/`, and `Data/` (including `Data/elaina_memory.sqlite` and `Data/Theater/catalog.json`; if using PostgreSQL, also run `pg_dump --format=custom` and back up `.env`).
 
 ---
 
@@ -190,12 +178,12 @@ Large character art and voice weights are excluded from Git. Provide them separa
 
 | Variable / 变量 | Required / 必填 | Purpose / 用途 |
 |---|---|---|
-| `ELAINA_DATABASE_URL` | Required / 必填 | Native PostgreSQL connection URL (`postgresql://...`) |
-| `MAINMODELAPI_BASE_URL` | Recommended | Primary LLM endpoint (OpenAI-compatible) |
-| `MAINMODELAPI_API_KEY` | Recommended | Primary LLM API key |
+| `ELAINA_DATABASE_URL` | Optional / 可选 | Leave unset for embedded SQLite; set `postgresql://...` for PostgreSQL 18 or `sqlite://<path>` for a custom SQLite path |
+| `MAINMODELAPI_BASE_URL` | Optional | Optional `.env` endpoint override (can instead be configured in Setup Wizard / Settings) |
+| `MAINMODELAPI_API_KEY` | Optional | Optional `.env` API key override |
 | `MULTIMODELAPI_BASE_URL` | Optional | Multimodal / Vision / ASR endpoint |
 | `MULTIMODELAPI_API_KEY` | Optional | Multimodal / Vision / ASR API key |
-| `ELAINA_ROOT` | Optional | Override auto-detected project resource root |
+| `ELAINA_ROOT` | Optional | Override auto-detected writable data & resource root |
 | `ELAINA_LOG_LEVEL` | Optional | Tracing verbosity (`error` / `warn` / `info` / `debug` / `trace`) |
 | `ELAINA_DEVTOOLS` | Optional | Open WebView DevTools in debug sessions |
 | `ELAINA_DISABLE_NATIVE_STAGE` | Optional | Force Web Canvas fallback instead of Windows D3D11 native stage |
@@ -203,19 +191,20 @@ Large character art and voice weights are excluded from Git. Provide them separa
 | `ELAINA_SEARCH_BACKEND` / `ELAINA_SEARCH_API_KEY` | Optional | External web search provider configuration |
 | `ELAINA_EMBEDDING_MODEL` | Optional | Override semantic embedding model identifier |
 
----
-
 ## Development & Verification / 开发与验证
 
 Read [elaina-rs/Docs/ENGINEERING_GUIDE.md](elaina-rs/Docs/ENGINEERING_GUIDE.md) before editing governed files (plan-first protocol enforced locally by `.githooks/pre-commit`). Run commands from `elaina-rs/`:
 
 ```bash
-# Rust workspace checks & tests
+# Rust workspace checks & tests (no PostgreSQL required for core SQLite/paths/theater/tts/stage suites)
 cargo check --workspace
-cargo test -p elaina-core --lib "domain::stage::lorebook"
+cargo test -p elaina-core --lib "infra::loader::paths"
+cargo test -p elaina-core --lib "infra::database::sqlite_memory"
+cargo test -p elaina-core --lib "service::dialogue"
 cargo test -p elaina-core --lib "service::performance"
-cargo test -p elaina-core --lib "runtime::theater"
-cargo test --workspace            # Full DB-backed suite requires a disposable ELAINA_DATABASE_URL
+cargo test -p elaina-tts-native --features ort-runtime
+cargo test -p elaina-companion-stage
+cargo test -p elaina-tauri --lib
 
 # Frontend build (tsc + 14 static/runtime gates + vite build) & Theater stage checks
 npm --prefix Web run build
@@ -223,7 +212,6 @@ node Web/scripts/check-theater-stage.mjs
 node Web/scripts/check-theater-compat-runtime.mjs
 npm --prefix Web run check:docs
 ```
-
 ### Key Documentation / 核心文档
 
 | Document / 文档 | Content / 内容 |
@@ -235,6 +223,8 @@ npm --prefix Web run check:docs
 | [elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md](elaina-rs/Docs/programs/BREATHING_COMPANION_REDESIGN_PLAN.md) | Main redesign roadmap (Breathing Companion & VN Theater) / 主线重构路线 |
 | [elaina-rs/Docs/programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](elaina-rs/Docs/programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | Theater SillyTavern fidelity, memory/RAG, Codex & Updates Center plan / 剧场核心与更新中心记录 |
 | [elaina-rs/Docs/programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md](elaina-rs/Docs/programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md) | Dual-pipeline rendering, `elaina-sandbox` protocol, `TavernBridge` & `SlashEngine` / 沙盒与桥接架构 |
+| [elaina-rs/Docs/programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](elaina-rs/Docs/programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling, zero-config embedded SQLite, Grimoire Setup Wizard & Windows NSIS/portable CI / 零前置安装与便携分发计划 |
+| [elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md](elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md) | Multi-wave performance, quiet-idle D3D11 pacing, chunk splitting & HTTP/SQLite tuning / 性能与渲染演进记录 |
 | [elaina-rs/Docs/reference/BACKEND_PROTOCOL.md](elaina-rs/Docs/reference/BACKEND_PROTOCOL.md) | Versioned object protocol contract / 对象协议规范 |
 | [elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md](elaina-rs/Docs/reference/CORE_INTERNAL_BOUNDARY_STANDARD.md) | Internal layer boundaries for `crates/core` / 核心边界规范 |
 | [elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md](elaina-rs/Docs/reference/LINUX_COMPATIBILITY_PLAN.md) | Linux compatibility rules & notes / Linux 兼容说明 |

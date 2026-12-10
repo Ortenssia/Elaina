@@ -3,7 +3,7 @@
   "productName": "Elaina",
   "identifier": "com.elaina.rust",
   "build": {
-    "beforeBuildCommand": "npm --prefix ../Web run build",
+    "beforeBuildCommand": "npm --prefix ../../Web run build",
     "frontendDist": "../../Web/dist"
   },
   "app": {
@@ -40,9 +40,23 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
     "resources": {
-      "../../../requirements-psd.txt": "./"
+      "../../../Config/prompts/dialogue.yaml": "Config/prompts/dialogue.yaml",
+      "../../../Config/fast_replies.yaml": "Config/fast_replies.yaml",
+      "../../../Characters/Elaina/Persona/elaina.yaml": "Characters/Elaina/Persona/elaina.yaml",
+      "../../../Characters/Elaina/World/Canon/world_book.yaml": "Characters/Elaina/World/Canon/world_book.yaml",
+      "../../../Characters/Elaina/Clothing/wardrobe.yaml": "Characters/Elaina/Clothing/wardrobe.yaml",
+      "../../../Characters/Elaina/Clothing/expressions.yaml": "Characters/Elaina/Clothing/expressions.yaml",
+      "../../../Characters/Elaina/Voice/voice.yaml": "Characters/Elaina/Voice/voice.yaml",
+      "../../../Characters/Elaina/Settei/settei.yaml": "Characters/Elaina/Settei/settei.yaml"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
     },
     "icon": [
       "icons/32x32.png",

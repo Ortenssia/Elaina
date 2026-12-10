@@ -105,6 +105,7 @@ export interface NativeMascotStageSyncReply {
   outfit_revision: number;
   mask_aspect: number;
   hit_rects?: [number, number, number, number][] | null;
+  hit_part_rects?: [number, number, number, number, number][] | null;
   error?: string | null;
 }
 

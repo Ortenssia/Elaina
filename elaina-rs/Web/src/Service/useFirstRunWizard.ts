@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { commandBus } from "./commandBus";
 
-export type WizardStepId = "welcome" | "models" | "voice" | "character" | "scheduler" | "complete";
+export type WizardStepId = "model" | "voice" | "ready";
+export type WizardVoiceMode = "text_only" | "native_onnx" | "remote_tts";
 
 export interface WizardStep {
   id: WizardStepId;
@@ -10,26 +11,37 @@ export interface WizardStep {
 }
 
 export const WIZARD_STEPS: WizardStep[] = [
-  { id: "welcome", label: "欢迎", sublabel: "初次见面，本小姐是伊蕾娜" },
-  { id: "models", label: "模型路由", sublabel: "配置对话与推理模型" },
-  { id: "voice", label: "语音服务", sublabel: "选择语音合成引擎" },
-  { id: "character", label: "角色选择", sublabel: "选择你的伙伴" },
-  { id: "scheduler", label: "调度策略", sublabel: "自动任务与日常行为" },
-  { id: "complete", label: "完成", sublabel: "一切就绪！" },
+  { id: "model", label: "连接大模型", sublabel: "选择模型服务商并填写密钥，无需手动编辑 .env" },
+  { id: "voice", label: "语音与环境", sublabel: "选择纯文字或语音合成方式，确认运行状态" },
+  { id: "ready", label: "启程准备", sublabel: "保存配置，即刻开始陪伴或进入剧场" },
 ];
+
+export interface WizardDraftData {
+  provider_name?: string;
+  provider_api_type?: string;
+  provider_base_url?: string;
+  provider_api_key?: string;
+  reason_model?: string;
+  skip_model?: boolean;
+  voice_mode?: WizardVoiceMode;
+  remote_tts_base_url?: string;
+  remote_tts_api_key?: string;
+  remote_tts_model?: string;
+  [key: string]: unknown;
+}
 
 interface FirstRunWizardState {
   loading: boolean;
   completed: boolean;
   currentStep: WizardStepId;
-  wizardData: Record<string, any>;
+  wizardData: WizardDraftData;
 }
 
 export const useFirstRunWizard = () => {
   const [state, setState] = useState<FirstRunWizardState>({
     loading: true,
     completed: false,
-    currentStep: "welcome",
+    currentStep: "model",
     wizardData: {},
   });
 
@@ -44,7 +56,7 @@ export const useFirstRunWizard = () => {
           ...prev,
           loading: false,
           completed: result.completed,
-          wizardData: result.wizard_data ?? {},
+          wizardData: (result.wizard_data as WizardDraftData) ?? {},
         }));
         return;
       } catch (err) {
@@ -76,35 +88,41 @@ export const useFirstRunWizard = () => {
     });
   };
 
-  const updateWizardData = (patch: Record<string, any>) => {
+  const updateWizardData = (patch: WizardDraftData) => {
     setState((prev) => ({
       ...prev,
       wizardData: { ...prev.wizardData, ...patch },
     }));
   };
 
-  const completeWizard = async () => {
+  const completeWizard = async (extra?: WizardDraftData) => {
+    const payload = extra ? { ...state.wizardData, ...extra } : state.wizardData;
     try {
-      await commandBus.completeFirstRun(state.wizardData);
-      setState((prev) => ({ ...prev, completed: true }));
+      await commandBus.completeFirstRun(payload);
+      setState((prev) => ({ ...prev, wizardData: payload, completed: true }));
     } catch (err) {
       console.error("Failed to persist first-run completion:", err);
     }
   };
 
   const skipWizard = async () => {
-    await completeWizard();
+    await completeWizard({ skipped: true });
   };
+
+  const currentStepIndex = Math.max(
+    0,
+    WIZARD_STEPS.findIndex((s) => s.id === state.currentStep),
+  );
 
   return {
     ...state,
+    currentStepIndex,
+    totalSteps: WIZARD_STEPS.length,
     checkFirstRun,
     advanceStep,
     retreatStep,
     updateWizardData,
     completeWizard,
     skipWizard,
-    currentStepIndex: WIZARD_STEPS.findIndex((s) => s.id === state.currentStep),
-    totalSteps: WIZARD_STEPS.length,
   };
 };

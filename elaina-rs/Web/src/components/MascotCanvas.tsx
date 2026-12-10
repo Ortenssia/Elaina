@@ -24,6 +24,9 @@ import { syncRenderObject } from "../Renderer/RenderObjectSync";
 import { canvasBackingSize } from "./MascotCanvas/CanvasBudget";
 import { MipmapCache } from "./MascotCanvas/MipmapCache";
 import type { MouthSignal } from "../Service/mouthSignal";
+import InteractiveSurface from "../Renderer/InteractiveSurface";
+import { MANAGED_WINDOWS } from "../Service/managedWindows";
+import { elainaPropHat } from "../assets/grimoireAssets";
 
 const CLOSED_MOUTH_SIGNAL: MouthSignal = Object.freeze({ read: () => 0 });
 
@@ -56,10 +59,21 @@ const BODY_KEYWORDS = [
   "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
 ];
 
+const NATIVE_PART_CODE_MAP: Record<number, string> = {
+  1: "head",
+  2: "cheek",
+  3: "chest",
+  4: "skirt",
+  5: "thigh",
+  6: "hand",
+  7: "foot",
+};
+
 interface NativeMaskData {
   revision: number;
   aspect: number;
   hitRects: [number, number, number, number][];
+  partRects?: [number, number, number, number, number][];
 }
 
 function letterboxFrame(rect: DOMRect | { left: number; top: number; width: number; height: number }, maskAspect: number) {
@@ -92,18 +106,32 @@ function hitTestNativeMask(
     ([u0, v0, u1, v1]) => u >= u0 && u <= u1 && v >= v0 && v <= v1,
   );
   if (!opaque) return { opaque: false, part: null };
+  if (mask.partRects && mask.partRects.length > 0) {
+    const matched = mask.partRects.find(
+      ([u0, v0, u1, v1]) => u >= u0 && u <= u1 && v >= v0 && v <= v1,
+    );
+    if (matched) {
+      const mapped = NATIVE_PART_CODE_MAP[Math.round(matched[4])];
+      if (mapped) {
+        return { opaque: true, part: mapped };
+      }
+    }
+  }
+  // Calibrated full-body 7.5-head fallback if partRects are unavailable.
   const part =
-    v < 0.31
+    v < 0.11
       ? "head"
-      : v >= 0.34 && v < 0.76 && (u < 0.24 || u > 0.76)
-        ? "hand"
-        : v < 0.52
-          ? "chest"
-          : v < 0.68
-            ? "skirt"
-            : v < 0.91
-              ? "thigh"
-              : "foot";
+      : v < 0.19
+        ? "cheek"
+        : v >= 0.20 && v < 0.56 && (u < 0.23 || u > 0.77)
+          ? "hand"
+          : v < 0.33
+            ? "chest"
+            : v < 0.56
+              ? "skirt"
+              : v < 0.85
+                ? "thigh"
+                : "foot";
   return { opaque: true, part };
 }
 
@@ -193,6 +221,7 @@ export function prewarmMascotStage(): Promise<PrewarmedMascotState | null> {
             revision: reply.outfit_revision,
             aspect: reply.mask_aspect || 0.66,
             hitRects: reply.hit_rects,
+            partRects: Array.isArray(reply.hit_part_rects) ? reply.hit_part_rects : undefined,
           };
         }
       } catch {
@@ -241,6 +270,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   const nativeMaskRef = useRef<NativeMaskData | null>(
     initialNativeReady ? initialPrewarm!.nativeMask : null,
   );
+  const nativeSyncedLayoutPathRef = useRef<string | null>(
+    initialNativeReady && initialPrewarm ? resolveModelLayoutPath(initialPrewarm.layout.cache_dir) : null,
+  );
   const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
   const nativeMouthRef = useRef<number>(0);
   const nativeLastSpeechRef = useRef<string>("");
@@ -272,6 +304,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           setHitZones(warmed.hitZones);
           if (syncRender && warmed.nativeMode === "active" && warmed.nativeMask) {
             nativeMaskRef.current = warmed.nativeMask;
+            nativeSyncedLayoutPathRef.current = resolveModelLayoutPath(warmed.layout.cache_dir);
             setNativeStageMode("active");
             setLoading(false);
             setError(null);
@@ -285,15 +318,20 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           if (!disposed) setLayout(data);
           return;
         } catch (err) {
-          if (attempt < 9) {
+          const errText = String(err);
+          const isMissingSkin = errText.includes("No skin configured");
+          if (!isMissingSkin && attempt < 9) {
             await new Promise((r) => window.setTimeout(r, 1500));
           } else {
             if (!disposed) {
-              console.error("Failed to load mascot layout:", err);
-              setError(String(err));
+              if (!isMissingSkin) {
+                console.error("Failed to load mascot layout:", err);
+              }
+              setError(errText);
               setLayout(null);
               setLoading(false);
             }
+            return;
           }
         }
       }
@@ -314,7 +352,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   // Falls back transparently to Canvas 2D on Linux/macOS, Playwright fixtures, or ELAINA_DISABLE_NATIVE_STAGE=1.
   useEffect(() => {
     if (!syncRender || !layout) return;
-    if (nativeStageMode === "active" && nativeMaskRef.current) {
+    const layoutPath = resolveModelLayoutPath(layout.cache_dir);
+    if (
+      nativeStageMode === "active"
+      && nativeMaskRef.current
+      && nativeSyncedLayoutPathRef.current === layoutPath
+    ) {
       return () => {
         if (nativeMaskRef.current) {
           void commandBus.hideNativeMascotStage();
@@ -322,9 +365,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       };
     }
     let disposed = false;
-    const layoutPath = resolveModelLayoutPath(layout.cache_dir);
     const rect = canvasRef.current?.getBoundingClientRect();
-
     void commandBus
       .syncNativeMascotStage({
         visible: false,
@@ -355,7 +396,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
             revision: reply.outfit_revision,
             aspect: reply.mask_aspect || 0.66,
             hitRects: reply.hit_rects,
+            partRects: Array.isArray(reply.hit_part_rects) ? reply.hit_part_rects : undefined,
           };
+          nativeSyncedLayoutPathRef.current = layoutPath;
           setNativeStageMode("active");
           setLoading(false);
           setError(null);
@@ -1140,7 +1183,9 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       ro = new ResizeObserver(() => pushNativeGeometry(false));
       ro.observe(canvas);
     }
-    const timer = window.setInterval(() => pushNativeGeometry(false), 160);
+    // ResizeObserver + window resize handle live layout changes; keep a slow 1200ms safety
+    // reconcile instead of forcing 160ms synchronous getBoundingClientRect() reflows while idle.
+    const timer = window.setInterval(() => pushNativeGeometry(false), 1200);
 
     return () => {
       window.clearInterval(timer);
@@ -1315,6 +1360,21 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     isMouseOverMascotRef.current = hovered;
     onHoverChange?.(hovered);
   };
+  const rubTrackerRef = useRef<{
+    part: string | null;
+    lastX: number;
+    dir: number;
+    reversals: number;
+    windowStart: number;
+    cooldownUntil: number;
+  }>({
+    part: null,
+    lastX: 0,
+    dir: 0,
+    reversals: 0,
+    windowStart: 0,
+    cooldownUntil: 0,
+  });
   const handlePointerLeave = () => updateHover(false);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1333,8 +1393,54 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    updateHover(interactionEnabled && isOpaqueAt(e.currentTarget, e.clientX, e.clientY));
+    const hoveredNow = interactionEnabled && isOpaqueAt(e.currentTarget, e.clientX, e.clientY);
+    updateHover(hoveredNow);
     const drag = dragStateRef.current;
+    // Continuous gentle rub/pet gesture when hovering without dragging on head/cheek/hand
+    if (!drag && hoveredNow && onPartClick) {
+      const nowMs = Date.now();
+      const tracker = rubTrackerRef.current;
+      if (nowMs >= tracker.cooldownUntil) {
+        let part: string | null = null;
+        if (nativeStageMode === "active") {
+          part = hitTestNativeMask(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, nativeMaskRef.current).part;
+        } else {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const clickY = ((e.clientY - rect.top) / rect.height) * e.currentTarget.height;
+          const layers = renderedLayersRef.current;
+          if (layers.length > 0) {
+            const ny = clickY / Math.max(e.currentTarget.height, 1);
+            if (ny < 0.11) part = "head";
+            else if (ny < 0.19) part = "cheek";
+          }
+        }
+        if (part === "head" || part === "cheek" || part === "hand") {
+          const dx = e.clientX - tracker.lastX;
+          if (tracker.part !== part || nowMs - tracker.windowStart > 1400) {
+            tracker.part = part;
+            tracker.lastX = e.clientX;
+            tracker.dir = 0;
+            tracker.reversals = 0;
+            tracker.windowStart = nowMs;
+          } else if (Math.abs(dx) >= 12) {
+            const nextDir = dx > 0 ? 1 : -1;
+            if (tracker.dir !== 0 && nextDir !== tracker.dir) {
+              tracker.reversals += 1;
+            }
+            tracker.dir = nextDir;
+            tracker.lastX = e.clientX;
+            if (tracker.reversals >= 3) {
+              tracker.reversals = 0;
+              tracker.cooldownUntil = nowMs + 2800;
+              handlePartClickWithZones(`${part}:rub`);
+            }
+          }
+        } else {
+          tracker.part = null;
+          tracker.reversals = 0;
+        }
+      }
+    }
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (!drag.moved && Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY) <= 5) return;
     drag.moved = true;
@@ -1419,7 +1525,48 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       {loading ? (
         <div className="text-purple-400 animate-pulse text-sm">正在加载魔女魔法阵...✨</div>
       ) : error ? (
-        <div className="text-red-400 text-xs px-4 text-center">无法加载看板娘：{error}</div>
+        error.includes("No skin configured") ? (
+          <InteractiveSurface
+            regionId="mascot_empty_crest"
+            onPointerDown={(e) => {
+              if (e.button === 0 && !(e.target as HTMLElement).closest("button")) {
+                void getCurrentWindow().startDragging().catch(() => {});
+              }
+            }}
+            className="pointer-events-auto mx-3 w-full max-w-[236px] cursor-grab active:cursor-grabbing rounded-2xl border border-[#c4a265]/55 bg-[#faf7f2]/[0.96] px-4 py-4 text-center text-[#261f1d] shadow-[0_14px_36px_rgba(35,31,39,0.22)]"
+          >
+            <img
+              src={elainaPropHat}
+              alt=""
+              aria-hidden="true"
+              className="mx-auto mb-2 h-10 w-10 object-contain opacity-90"
+            />
+            <div className="font-serif text-xs font-semibold text-[#261f1d]">
+              尚未安装本地角色立绘
+            </div>
+            <p className="mt-1 text-[11px] leading-relaxed text-[#665b56]">
+              可先体验《妮可冒险谭》剧场，或将立绘包放入 Characters/Elaina/Clothing/。
+            </p>
+            <div className="mt-3 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void commandBus.openWindow(MANAGED_WINDOWS.theater).catch(() => {})}
+                className="rounded-lg bg-[#3b66b8] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#2a4c8c]"
+              >
+                打开剧场
+              </button>
+              <button
+                type="button"
+                onClick={() => void commandBus.openWindow(MANAGED_WINDOWS.settings).catch(() => {})}
+                className="rounded-lg border border-[#c4a265]/60 bg-[#f5f0e8] px-3 py-1.5 text-[11px] font-medium text-[#261f1d] transition hover:bg-[#ebe3d5]"
+              >
+                星相仪
+              </button>
+            </div>
+          </InteractiveSurface>
+        ) : (
+          <div className="text-red-400 text-xs px-4 text-center">无法加载看板娘：{error}</div>
+        )
       ) : (
         <canvas
           ref={canvasRef}

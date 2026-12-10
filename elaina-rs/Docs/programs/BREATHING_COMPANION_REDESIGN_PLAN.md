@@ -1996,3 +1996,121 @@ Problems encountered & resolved:
 - Multi-sheet visual QA (`research` subagent) caught a cliff carving in `top_main_1_vis.jpg` (`x~0.87..0.96`) and Fran adjacency in `top_main_5_chara_a.png`; tightened crop bounds and verified zero non-Elaina figures remain in final sheets.
 Remaining risks/follow-up: multi-reference `/v1/images/edits` upload + 404 fallback was verified against a local TCP mock server; live upstream image gateway `/v1/images/edits` behavior awaits user runtime API key test.
 Commit: `feat(stage-ui-settei): add Galgame/Theater stage, Wandering Witch UI, native TTS crate, and Elaina visual settei`
+
+### Phase 6.25 Plan — Native ONNX TTS OOD Root-Cause Fix (Phase A) & Multi-Zone Companion Interactions, Spring Physics & Dynamic LLM Reactions (Phase B)
+
+Status: Planned (2026-12-10).
+
+Scope:
+1. **Phase A — Native ONNX TTS OOD Root-Cause Fix (`crates/tts-native`, `crates/core`)**:
+   - `crates/tts-native/src/jp_g2p.rs`: align pure-Rust Japanese G2P 100% with official Style-Bert-VITS2 2.7.0-JP-Extra (`normalizer.py` + `g2p.py` + `mora_list.py`): Japanese digit-to-kanji reading, `~`/`～`/`〜` -> `ー`, `…` -> `...`, exact punctuation preservation (`!`, `?`, `.`, `,`, `'`, `-`), morpheme-level `jpreprocess` `text_to_njd` -> `kata_to_phoneme_list` -> `handle_long` -> `align_tones`, and **per-morpheme `word2ph` alignment** (eliminating global uniform phoneme distribution misalignment); fix `e3` question detection.
+   - `crates/tts-native/src/text_frontend.rs`: expand case-insensitive English-to-Katakana table and prevent splitting tiny `<4`-char orphan clauses that trigger VITS duration-predictor OOD stretching.
+   - `crates/tts-native/src/ort_backend.rs`: encode DeBERTa over `clause.full_context_text` and slice target-clause hidden states; load multi-row `style_vectors.npy` safely; pass clamped mood-driven `prosody.sdp_ratio` (`0.15..0.45`), `noise_scale` (`0.45..0.68`), `noise_scale_w` (`0.65..0.85`), and `length_scale` (`0.80..1.28`) instead of hardcoded constants.
+   - `crates/core/src/service/dialogue/prompt_contract.rs`: tighten Japanese `speech` TTS hygiene constraints (pure spoken Japanese, Katakana loanwords, no decorative `♪`/`♡`/mixed Chinese idioms/tiny 1–2 char beats) and remove unused `assistText` prompt bait.
+2. **Phase B — Multi-Zone Companion Interactions, Physical Motion & Dynamic LLM Reactions (`crates/companion-stage`, `crates/tauri`, `Web/src`)**:
+   - Expand native D3D11 (`MascotCanvas.tsx` `hitTestNativeMask`) and Web Canvas (`HitTestController.ts`) hit classification to 7 distinct zones (`head`, `cheek`, `chest`, `skirt`, `thigh`, `hand`, `foot`), add continuous hover/rub gesture detection + rolling per-zone combo escalation (`1`, `2`, `3+`), and forward live cursor gaze coordinates to the native D3D11 stage while hovering.
+   - Add 7 zone-specific physical animations (`touch_head`, `touch_head_rub`, `touch_cheek`, `touch_chest`, `touch_skirt`, `touch_thigh`, `touch_hand`, `touch_foot`) with direct hair/skirt spring impulses, arm choreography, blush, and eye expressions across both `crates/companion-stage/src/motion.rs` and `Web/src/components/MascotCanvas/MotionController.ts`.
+   - Remove the `head`/`body`-only filter in `Web/src/Service/useCompanionInteractions.ts`, rewrite `Web/src/dialogues.ts` with authentic Elaina personality lines across all 7 zones x familiarity bands x combo escalation (zero preachy customer-service tone, non-repeating rotation), and wire 0ms instant tactile feedback + debounced dynamic Lumos LLM touch responses (coalescing rapid clicks into combo context).
+3. **Verification Commands**:
+   - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native`
+   - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage`
+   - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue"`
+   - `npm --prefix elaina-rs/Web run build`
+   - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+4. **Startup Sync Plan**: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+5. **Rollback/Follow-up Risks**: Live audible voice quality of the fixed SBV2 G2P/DeBERTa alignment and visual feel of the 7-zone D3D11 physics await real-time user confirmation in the restarted Debug client.
+
+### Phase 6.25 Results
+
+Status: Completed, verified (including live CUDA ONNX synthesis smoke), and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- **Phase A — Native ONNX TTS OOD Root-Cause Fix**:
+  - `crates/tts-native/src/jp_g2p.rs`: implemented official Style-Bert-VITS2 2.7.0-JP-Extra parity (`normalizer.py` + `g2p.py` + `mora_list.py`) — Japanese digit/currency-to-kanji conversion, `~`/`～`/`〜` -> `ー`, `…` -> `...`, exact punctuation preservation (`! ? . , ' -`), `jpreprocess` `text_to_njd` -> `kata_to_phoneme_list` -> `handle_long_in_place` -> `align_tones`, **per-morpheme `word2ph` alignment** (eliminating global uniform DeBERTa-phoneme drift), fixed `parse_e3` question detection, and added `prepare_with_context`.
+  - `crates/tts-native/src/text_frontend.rs`: expanded UTF-8-safe case-insensitive `EN_KATAKANA_MAP` (50 entries) and merged `<4`-char trailing fragments in `split_clauses_with_context` to prevent VITS duration-predictor OOD stretching.
+  - `crates/tts-native/src/ort_backend.rs`: switched DeBERTa inference to `clause.full_context_text` with exact target-clause hidden-state slicing, loaded all `style_vectors.npy` rows (`load_style_vectors_npy`), and passed clamped mood-responsive prosody parameters (`sdp_ratio` `0.15..0.45`, `noise_scale` `0.45..0.68`, `noise_scale_w` `0.65..0.85`, `length_scale` `0.80..1.28`) instead of hardcoded constants.
+  - `crates/core/src/service/dialogue/prompt_contract.rs`: tightened Japanese `speech` TTS hygiene rules and removed unused `assistText` prompt field.
+- **Phase B — Multi-Zone Companion Interactions, Spring Physics & Dynamic LLM Reactions**:
+  - `Web/src/components/MascotCanvas.tsx` & `HitTestController.ts`: expanded native D3D11 mask & Web Canvas hit zones to 7 distinct regions (`head`, `cheek`, `chest`, `skirt`, `thigh`, `hand`, `foot`) and added continuous hover rub/pet gesture detection (`head:rub`, `cheek:rub`, `hand:rub`) without interfering with drag.
+  - `crates/companion-stage/src/motion.rs` & `Web/src/components/MascotCanvas/MotionController.ts`: added 7 zone-specific physical animations (`touch_head`, `touch_head_rub`, `touch_cheek`, `touch_chest`, `touch_skirt`, `touch_thigh`, `touch_hand`, `touch_foot`) with monotonic `#seq` re-trigger support and direct `hair_vel` / `skirt_vel` / `residual_blush` spring impulses.
+  - `Web/src/dialogues.ts` & `Web/src/Service/useCompanionInteractions.ts`: removed the `head`/`body`-only filter, added per-zone rolling combo escalation (`1`/`2`/`3+`), rewrote all 7-zone × 4-band + combo fallback lines in authentic Elaina voice with TTS-friendly Japanese and non-repeating rotation, and wired 0ms instant physical reaction + 650ms debounced dynamic Lumos LLM touch replies (with 5s cooldown).
+
+Verification results:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime` — PASS (16/16 unit tests passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime live_pure_rust_onnx_cuda_synthesis_smoke -- --ignored --nocapture` — PASS (real CUDA ONNX synthesis, warm `rtf=0.3973`, `493,544` bytes WAV).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (12/12 passed, including `zone_touch_motions_inject_distinct_spring_impulses_and_retrigger_with_nonce`).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue"` — PASS (62/62 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-tts-native`, `elaina-companion-stage`, `elaina-core` 0 warnings, `54.0 MB`, SHA-256 `22440F9D649126E960A2B544B789DA92F7C1317AC5159E8F83743A2C9E99C965`) — PASS.
+- Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+- Remaining risks: Live audible perception of the fixed Japanese G2P/DeBERTa alignment and real-time feel of the 7-zone D3D11 physics + LLM touch banter remain for user confirmation after restarting Debug client.
+
+### Phase 6.26 Plan — Pixel-Accurate Layer-Driven 7-Zone Semantic Hit Mask
+
+Status: Planned (2026-12-10).
+
+Problem (user-observed in live Debug client):
+- Clicking Elaina's plaid skirt on `学院私服` (`bottomwear` sits at `v = 0.32..0.54` across full-body 7.5-head anime proportions) triggered `"cheek"` because `hitTestNativeMask` / `semanticPartFromPoint` used bust-style hardcoded thresholds (`v < 0.33 => cheek`, `0.51..0.68 => skirt`) instead of actual rendered PSD layer geometry.
+
+Change:
+1. `crates/companion-stage/src/mask.rs`: rasterize a 1-byte-per-pixel semantic part buffer alongside `AlphaMask::from_outfit` using painter's-order PSD layer semantics (`head`, `cheek`, `chest`, `skirt`, `thigh`, `hand`, `foot`), preventing dangling hair strands below `face_rect` from stealing chest/skirt hits; export `normalized_hit_part_rects(grid_rows)` (`[u0, v0, u1, v1, part_code]`) and calibrate fallback full-body proportions (`0.11 / 0.19 / 0.33 / 0.56 / 0.85`).
+2. `crates/companion-stage/src/embedded.rs`, `crates/tauri/src/native_stage.rs`, `Web/src/Service/commandBus.ts`: include optional `hit_part_rects` alongside `hit_rects` on outfit-revision sync replies (zero per-frame overhead).
+3. `Web/src/components/MascotCanvas.tsx` & `HitTestController.ts`: resolve native hit-test and hover-rub zones from exact `hit_part_rects` (with calibrated full-body fallback), and fix Web Canvas `triggerPartAtClientPoint` so exact layer hit takes precedence over bounding-box fallback.
+4. Verification: Rust `elaina-companion-stage` tests (including real multi-layer `学院私服`-proportioned 7-zone test), `npm --prefix elaina-rs/Web run build`, `deploy-debug.ps1 -NoRestart -SkipWeb`, and `check:docs`.
+
+### Phase 6.26 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- `crates/companion-stage/src/mask.rs`: added per-pixel painter's-order `parts: Vec<u8>` semantic rasterization (`head`, `cheek`, `chest`, `skirt`, `thigh`, `hand`, `foot`) in `AlphaMask::from_outfit` using real PSD layer geometry + chin cutoff so dangling hair locks don't steal chest/skirt hits; exported `normalized_hit_part_rects(grid_rows)` (`[u0, v0, u1, v1, part_code]`); calibrated fallback full-body proportions (`0.11 / 0.19 / 0.33 / 0.56 / 0.85`); added multi-layer `layer_driven_semantic_mask_identifies_all_seven_zones_accurately` unit test.
+- `crates/companion-stage/src/embedded.rs`, `crates/tauri/src/native_stage.rs`, `Web/src/Service/commandBus.ts`: added optional `hit_part_rects` to outfit-revision sync replies (zero per-frame overhead).
+- `Web/src/components/MascotCanvas.tsx` & `Web/src/components/MascotCanvas/HitTestController.ts`: resolved native D3D11 click & hover-rub zones from exact `hit_part_rects` (with calibrated full-body fallback), and prioritized exact PSD layer hits over bounding-box fallback in Web Canvas mode.
+
+Verification results:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (13/13 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`54.0 MB`, SHA-256 `4CBCD38B5DC4D74AE139E4587D033757BC53C2A47F74B5591F878AE6E2779802`) — PASS.
+- Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+- Remaining risks: Live click feel across all 12 outfits awaits confirmation in the restarted Debug client.
+
+### Phase 6.27 Plan — Touch Fast-Lane (Tool-Free Dynamic Replies), Continuous Living Physics & Rule-Based English-to-Katakana Fallback
+
+Status: Planned (2026-12-10).
+
+Scope:
+1. **Item 1 — Tool-Free Touch Fast-Lane & Eliminate Cooldown Hardcoded Clobber (`Web/src/Service/useCompanionInteractions.ts`)**:
+   - Pass `turnContext: { origin: "direct", tool_policy: { allowed_capabilities: [], max_tool_calls: 0 } }` on companion touch prompts so `chat_runner::run_agent_loop` skips the 16-tool planning round-trip (~650-800ms saved) and streams the reply directly.
+   - Shrink touch LLM cooldown from `5000ms` to `1800ms` and coalescing debounce from `650ms` to `420ms`.
+   - When a model route is configured (`isModelRouteEnabled(reason_primary)`) and the user pokes again during cooldown or while a reply is already streaming, **never overwrite the active bubble or interrupt speech with hardcoded `dialogues.ts` fallback lines** — only re-trigger 0ms physical springs, blush, and combo count; reserve `dialogues.ts` fallback strictly for offline / unconfigured-model mode.
+2. **Item 2 — Continuous Living Physics & Post-Touch Lingering Posture (`crates/companion-stage/src/{motion.rs,embedded.rs}`)**:
+   - **Cursor-velocity micro-breeze**: compute native cursor velocity inside `embedded.rs` (zero JS IPC) and call `motion.apply_cursor_brush(vx, vy, norm_v)` so sweeping the mouse across hair (`v < 0.34`) or skirt (`0.30..0.60`) gently perturbs `hair_vel` and `skirt_vel`.
+   - **Window drag inertia & landing settle**: track `stage_hwnd` origin velocity `(dx/dt, dy/dt)` in `embedded.rs` and call `motion.apply_drag_velocity(vx, vy)` to drive inertial hair/skirt swing, body tilt, and subtle landing crouch settle on release.
+   - **Post-touch lingering posture (`TouchAfterglow`)**: sustain a smoothly decaying 7-second emotional posture after tactile interactions (`ShyGuarded` after chest/skirt/thigh with gaze aversion, closer arms, blush & shy tilt; `PoutySulking` after cheek pokes; `WarmContent` after head/rub/hand with soft smile & warm lean) instead of snapping back to neutral idle after 1.2s.
+3. **Item 4 — Rule-Based Unknown English / Acronym-to-Katakana Fallback (`crates/tts-native/src/text_frontend.rs`)**:
+   - Keep exact `EN_KATAKANA_MAP` overrides first, then transcode any remaining `[A-Za-z]{2,}` Latin token deterministically (all-caps 2-4 letter acronyms spelled out letter-by-letter; regular words mapped via digraph/vowel/consonant Katakana rules) so unknown English words never pass raw ASCII into `jpreprocess` / SBV2 G2P as OOD.
+4. **Verification**: `cargo test -p elaina-tts-native --features ort-runtime`, `cargo test -p elaina-companion-stage`, `npm --prefix elaina-rs/Web run build`, `deploy-debug.ps1 -NoRestart -SkipWeb`, and `npm --prefix elaina-rs/Web run check:docs`.
+
+### Phase 6.27 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- **Item 1 — Tool-Free Touch Fast-Lane & No Cooldown Hardcoded Clobber (`Web/src/Service/useCompanionInteractions.ts`)**:
+  - Attached `turnContext: { origin: "direct", tool_policy: { allowed_capabilities: [], max_tool_calls: 0 } }` to touch interaction prompts so `chat_runner::run_agent_loop` skips the 16-tool planner round-trip and streams replies directly.
+  - Tightened touch debounce (`650ms` -> `420ms`) and cooldown (`5000ms` -> `1800ms`).
+  - Restricted local `dialogues.ts` bubble/speech fallback strictly to `!hasConfiguredLlm` (offline / unconfigured route) so rapid clicks during cooldown or active streaming only trigger 0ms physical springs/blush and never overwrite an active LLM reply.
+- **Item 2 — Continuous Living Physics & Post-Touch Lingering Posture (`crates/companion-stage/src/{motion.rs,embedded.rs}`)**:
+  - Added `TouchAfterglow` (`ShyGuarded`, `PoutySulking`, `WarmContent`, 6–7.5s smooth cubic ease-out decay) in `StageMotion` for sustained gaze aversion, blush floor, shy arm guard, pout, or warm smile after tactile interactions.
+  - Added `apply_cursor_brush(vx, vy, norm_v)` and `apply_drag_velocity(vx, vy, dt)` (inertial body/head sway, hair & skirt velocity coupling, and soft landing crouch settle upon drag release), driven directly from Win32 `GetCursorPos` + stage origin deltas inside `embedded.rs` with zero JS IPC.
+  - Added `living_physics_supports_cursor_brush_drag_inertia_and_post_touch_afterglow` unit test.
+- **Item 4 — Rule-Based Unknown English & Acronym-to-Katakana Fallback (`crates/tts-native/src/text_frontend.rs`)**:
+  - Added `english_word_to_katakana` (acronyms + plural `s` spelled out letter-by-letter + English grapheme/digraph/CV-syllable Katakana rules) as deterministic fallback after `EN_KATAKANA_MAP`, ensuring zero raw ASCII Latin tokens reach OpenJTalk / Style-Bert-VITS2.
+
+Verification results:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime` — PASS (16/16 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (14/14 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`54.0 MB`, SHA-256 `0595FB06A8DFA3402742C1B730B608550AEEE5E7CF10FEB1D1194613964967E7`) — PASS.
+- Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+- Remaining risks: Live visual feel of drag inertia, cursor breeze sensitivity, and tool-free touch reply latency await confirmation in the restarted Debug client.

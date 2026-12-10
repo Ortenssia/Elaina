@@ -56,9 +56,7 @@ export const useCompanionPresentation = ({
     void settingsWindow.open();
   };
 
-  const toggleTheater = () => {
-    void theaterWindow.open();
-  };
+  const toggleTheater = () => theaterWindow.open();
 
   const toggleVoice = () => {
     setVoiceEnabled((enabled) => {

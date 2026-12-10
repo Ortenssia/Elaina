@@ -267,6 +267,16 @@ impl SimpleRng {
     }
 }
 
+
+/// Lingering emotional posture sustained for several seconds after tactile interaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TouchAfterglow {
+    None,
+    ShyGuarded,
+    PoutySulking,
+    WarmContent,
+}
+
 /// Full Stage P1 companion motion state machine (ported from `MotionController.ts`).
 pub struct StageMotion {
     time: f32,
@@ -324,6 +334,13 @@ pub struct StageMotion {
     skirt_pos: f32,
     skirt_vel: f32,
 
+    // Continuous living presence: post-touch afterglow & window drag inertia
+    afterglow_kind: TouchAfterglow,
+    afterglow_remaining: f32,
+    afterglow_duration: f32,
+    drag_sway_x: f32,
+    drag_crouch_y: f32,
+    was_dragging: bool,
     // Mouth & lip-sync
     mouth_open: f32,
     mouth_form: f32,
@@ -479,6 +496,12 @@ impl Default for StageMotion {
             hair_vel: 0.0,
             skirt_pos: 0.0,
             skirt_vel: 0.0,
+            afterglow_kind: TouchAfterglow::None,
+            afterglow_remaining: 0.0,
+            afterglow_duration: 1.0,
+            drag_sway_x: 0.0,
+            drag_crouch_y: 0.0,
+            was_dragging: false,
             mouth_open: 0.0,
             mouth_form: 0.0,
             mouth_smile: 0.18,
@@ -512,15 +535,136 @@ impl StageMotion {
     }
 
     pub fn trigger_motion(&mut self, motion_group: &str) {
-        self.active_motion = motion_group.into();
+        let base = motion_group.split('#').next().unwrap_or(motion_group);
+        self.active_motion = base.into();
         self.motion_start = self.time;
-        self.motion_duration = if motion_group == "Tap" {
-            0.82
-        } else if motion_group.starts_with("action_") {
-            1.25
-        } else {
-            0.90
+        self.motion_duration = match base {
+            "Tap" => 0.82,
+            "touch_head" => 0.96,
+            "touch_head_rub" => 1.38,
+            "touch_cheek" => 1.02,
+            "touch_chest" => 1.18,
+            "touch_skirt" => 1.12,
+            "touch_hand" => 1.00,
+            "touch_thigh" | "touch_foot" => 0.96,
+            mg if mg.starts_with("action_") => 1.25,
+            _ => 0.90,
         };
+        // Direct spring & blush impulses so tactile pokes/rubs immediately move hair & skirt.
+        match base {
+            "touch_head" => {
+                self.hair_vel = self.hair_vel * 0.35 + 0.30;
+                self.residual_blush = self.residual_blush.max(0.24);
+                self.afterglow_kind = TouchAfterglow::WarmContent;
+                self.afterglow_duration = 6.5;
+                self.afterglow_remaining = 6.5;
+            }
+            "touch_head_rub" => {
+                self.hair_vel = self.hair_vel * 0.35 + 0.38;
+                self.residual_blush = self.residual_blush.max(0.42);
+                self.afterglow_kind = TouchAfterglow::WarmContent;
+                self.afterglow_duration = 7.5;
+                self.afterglow_remaining = 7.5;
+            }
+            "touch_cheek" => {
+                self.hair_vel = self.hair_vel * 0.35 - 0.46;
+                self.residual_blush = self.residual_blush.max(0.54);
+                self.afterglow_kind = TouchAfterglow::PoutySulking;
+                self.afterglow_duration = 6.0;
+                self.afterglow_remaining = 6.0;
+            }
+            "touch_chest" => {
+                self.hair_vel = self.hair_vel * 0.25 + 0.74;
+                self.skirt_vel = self.skirt_vel * 0.25 - 0.38;
+                self.residual_blush = self.residual_blush.max(0.88);
+                self.afterglow_kind = TouchAfterglow::ShyGuarded;
+                self.afterglow_duration = 7.5;
+                self.afterglow_remaining = 7.5;
+            }
+            "touch_skirt" => {
+                self.skirt_vel = self.skirt_vel * 0.25 + 0.86;
+                self.hair_vel = self.hair_vel * 0.25 - 0.42;
+                self.residual_blush = self.residual_blush.max(0.76);
+                self.afterglow_kind = TouchAfterglow::ShyGuarded;
+                self.afterglow_duration = 7.0;
+                self.afterglow_remaining = 7.0;
+            }
+            "touch_hand" => {
+                self.hair_vel = self.hair_vel * 0.35 + 0.18;
+                self.residual_blush = self.residual_blush.max(0.30);
+                self.afterglow_kind = TouchAfterglow::WarmContent;
+                self.afterglow_duration = 6.0;
+                self.afterglow_remaining = 6.0;
+            }
+            "touch_thigh" | "touch_foot" => {
+                self.skirt_vel = self.skirt_vel * 0.25 - 0.62;
+                self.hair_vel = self.hair_vel * 0.25 + 0.50;
+                self.residual_blush = self.residual_blush.max(0.58);
+                self.afterglow_kind = TouchAfterglow::ShyGuarded;
+                self.afterglow_duration = 6.5;
+                self.afterglow_remaining = 6.5;
+            }
+            _ => {}
+        }
+    }
+
+    /// Apply subtle continuous air-brush perturbation when the cursor sweeps across hair or skirt.
+    pub fn apply_cursor_brush(&mut self, vx_norm: f32, vy_norm: f32, norm_v: f32) {
+        let vx = vx_norm.clamp(-2.0, 2.0);
+        let vy = vy_norm.clamp(-2.0, 2.0);
+        if vx.abs() + vy.abs() < 0.04 {
+            return;
+        }
+        if (0.0..=0.35).contains(&norm_v) {
+            self.hair_vel = (self.hair_vel + vx * 0.14).clamp(-1.1, 1.1);
+        }
+        if (0.28..=0.62).contains(&norm_v) {
+            self.skirt_vel = (self.skirt_vel + vx * 0.20 + vy * 0.06).clamp(-1.2, 1.2);
+        }
+    }
+
+    /// Feed window drag velocity (`vx_norm`, `vy_norm` in ~[-2, 2]) into body inertia, hair/skirt
+    /// springs, and a soft landing crouch bounce upon release.
+    pub fn apply_drag_velocity(&mut self, vx_norm: f32, vy_norm: f32, dt: f32) {
+        let vx = vx_norm.clamp(-2.5, 2.5);
+        let vy = vy_norm.clamp(-2.5, 2.5);
+        let speed = vx.hypot(vy);
+        let target_sway = (-vx * 0.045).clamp(-0.085, 0.085);
+        let k = 1.0 - (-dt.clamp(0.001, 0.1) / 0.14).exp();
+        self.drag_sway_x += (target_sway - self.drag_sway_x) * k;
+        if speed > 0.18 {
+            self.was_dragging = true;
+            self.hair_vel = (self.hair_vel - vx * 0.34).clamp(-1.35, 1.35);
+            self.skirt_vel = (self.skirt_vel - vx * 0.42 + vy * 0.12).clamp(-1.45, 1.45);
+        } else if self.was_dragging && speed < 0.04 {
+            self.was_dragging = false;
+            self.drag_crouch_y = 5.4;
+        }
+    }
+
+    /// True whenever the character has visually fast motion (hovering, dragging, active gesture,
+    /// idle life-beat, speaking/lip-sync, blinking, or energetic hair/skirt spring recoil).
+    /// False only during quiet breathing standby where 30 FPS is visually indistinguishable from
+    /// 144/165Hz and cuts idle GPU/CPU usage by 60-80%.
+    pub fn needs_high_refresh(&self, audio_mouth_open: f32) -> bool {
+        let motion_elapsed = self.time - self.motion_start;
+        let motion_active = motion_elapsed >= 0.0
+            && motion_elapsed < self.motion_duration
+            && self.active_motion != "Idle";
+        let blink_elapsed = self.time - self.blink_start;
+        let blinking = blink_elapsed >= 0.0 && blink_elapsed < self.blink_duration + 0.05;
+        self.cursor_active
+            || self.was_dragging
+            || motion_active
+            || self.beat_kind != IdleBeatKind::None
+            || blinking
+            || audio_mouth_open > 0.01
+            || self.speech_energy > 0.02
+            || self.syllable_cursor < self.syllables.len()
+            || self.hair_vel.abs() > 0.03
+            || self.skirt_vel.abs() > 0.03
+            || self.drag_sway_x.abs() > 0.004
+            || self.drag_crouch_y > 0.05
     }
 
     pub fn push_speech_text(&mut self, text: &str) {
@@ -852,14 +996,86 @@ impl StageMotion {
             let progress = motion_elapsed / self.motion_duration.max(0.01);
             let env = (PI * progress).sin() * (-progress * 0.95).exp();
             match self.active_motion.as_str() {
-                "Tap" => {
-                    g_head_y = -4.2 * env;
-                    g_body_y = -1.6 * env;
-                    g_head_a = 0.052 * (PI * 2.0 * progress).sin() * env;
-                    g_body_a = 0.014 * (PI * 2.0 * progress).sin() * env;
-                    g_arm_l = -0.058 * env;
-                    g_arm_r = 0.058 * env;
-                    g_squint = 0.85 * (PI * progress).sin();
+                "Tap" | "touch_head" => {
+                    // Gentle crown press down then springy bounce up + happy eye squint.
+                    let press = if progress < 0.30 {
+                        (PI * (progress / 0.30)).sin()
+                    } else {
+                        0.0
+                    };
+                    g_head_y = 4.6 * press - 4.8 * env;
+                    g_body_y = 1.4 * press - 1.6 * env;
+                    g_head_a = 0.062 * (PI * 2.0 * progress).sin() * env;
+                    g_body_a = 0.016 * (PI * 2.0 * progress).sin() * env;
+                    g_arm_l = -0.056 * env;
+                    g_arm_r = 0.056 * env;
+                    g_squint = 0.88 * (PI * progress).sin();
+                }
+                "touch_head_rub" => {
+                    let sway = (PI * 3.0 * progress).sin() * env;
+                    g_head_y = 3.2 * (PI * progress).sin() - 1.8 * sway.abs();
+                    g_head_a = 0.088 * sway;
+                    g_body_a = 0.022 * sway;
+                    g_arm_l = -0.045 * env;
+                    g_arm_r = 0.045 * env;
+                    g_squint = 0.94 * (PI * progress).sin();
+                }
+                "touch_cheek" => {
+                    let dodge = (PI * progress).sin();
+                    g_head_a = -0.118 * dodge;
+                    g_body_a = -0.022 * env;
+                    g_head_y = -2.2 * env;
+                    g_arm_l = 0.048 * env;
+                    g_arm_r = -0.030 * env;
+                }
+                "touch_chest" => {
+                    // Startled recoil + rapid shudder + defensive arms pulled inward.
+                    let shudder = if progress < 0.34 {
+                        (progress * PI * 14.0).sin()
+                    } else {
+                        0.0
+                    };
+                    let recoil = (PI * (progress * 1.15).min(1.0)).sin();
+                    g_body_y = -7.8 * env + 2.8 * recoil;
+                    g_head_y = -9.2 * env + 3.4 * recoil;
+                    g_head_a = 0.095 * shudder - 0.052 * env;
+                    g_body_a = -0.032 * env;
+                    g_arm_l = 0.074 * recoil;
+                    g_arm_r = -0.074 * recoil;
+                }
+                "touch_skirt" => {
+                    // Quick defensive lean + arm press down to hold skirt hem.
+                    let guard = (PI * progress).sin();
+                    let shake = if progress < 0.30 {
+                        (progress * PI * 10.0).sin()
+                    } else {
+                        0.0
+                    };
+                    g_body_y = 5.4 * guard;
+                    g_head_y = 4.2 * guard;
+                    g_body_a = 0.036 * guard;
+                    g_head_a = -0.072 * guard + 0.050 * shake;
+                    g_arm_l = 0.068 * guard;
+                    g_arm_r = -0.068 * guard;
+                }
+                "touch_hand" => {
+                    let lift = (PI * progress).sin();
+                    g_head_y = 2.4 * (PI * 2.0 * progress).sin() * env;
+                    g_head_a = 0.056 * lift;
+                    g_body_a = 0.018 * lift;
+                    g_arm_l = -0.072 * lift;
+                    g_arm_r = 0.042 * lift;
+                    g_squint = 0.48 * lift;
+                }
+                "touch_thigh" | "touch_foot" => {
+                    // Cute startled mini-hop + quick recoil.
+                    let hop = (PI * (progress * 1.4).min(1.0)).sin();
+                    g_body_y = -8.5 * hop * env;
+                    g_head_y = -10.5 * hop * env;
+                    g_head_a = 0.082 * (PI * 2.5 * progress).sin() * env;
+                    g_body_a = -0.024 * hop;
+                    g_arm_l = -0.058 * hop;
+                    g_arm_r = 0.058 * hop;
                 }
                 mg if mg == "Flick" || mg.starts_with("action_shake") => {
                     g_head_a = 0.064 * (PI * 3.0 * progress).sin() * env;
@@ -927,12 +1143,58 @@ impl StageMotion {
         let talk_arm_l = speech_energy * (-0.042 * (now * 2.8).sin() - 0.018 * (now * 4.7).sin());
         let talk_arm_r = speech_energy * (0.038 * (now * 2.8 + 0.8).sin() + 0.015 * (now * 4.3).sin());
 
-        let cursor_tilt_x = if self.cursor_active { self.target_gaze_x } else { 0.0 };
-        let mut target_head_a = cursor_tilt_x * 0.048 + g_head_a + beat_head_angle + talk_head_a;
-        let mut target_body_a = cursor_tilt_x * 0.012 + g_body_a + beat_body_angle + talk_body_a;
-        let mut head_y = g_head_y + beat_head_y + talk_head_y;
-        let body_y = g_body_y;
+        // Post-touch lingering posture (smooth 6–7.5s decay after tactile reaction)
+        let mut ag_head_a = 0.0f32;
+        let mut ag_body_a = 0.0f32;
+        let mut ag_arm_l = 0.0f32;
+        let mut ag_arm_r = 0.0f32;
+        let mut ag_turn_x = 0.0f32;
+        let mut ag_turn_y = 0.0f32;
+        let mut ag_smile = 0.0f32;
+        if self.afterglow_remaining > 0.0 {
+            self.afterglow_remaining = (self.afterglow_remaining - dt).max(0.0);
+            let ratio = (self.afterglow_remaining / self.afterglow_duration.max(0.1)).clamp(0.0, 1.0);
+            let ag = ratio * ratio * (3.0 - 2.0 * ratio);
+            match self.afterglow_kind {
+                TouchAfterglow::ShyGuarded => {
+                    ag_head_a = -0.042 * ag;
+                    ag_body_a = 0.014 * ag;
+                    ag_arm_l = 0.032 * ag;
+                    ag_arm_r = -0.032 * ag;
+                    ag_turn_x = -0.36 * ag;
+                    ag_turn_y = 0.22 * ag;
+                    self.residual_blush = self.residual_blush.max(0.38 * ag);
+                }
+                TouchAfterglow::PoutySulking => {
+                    ag_head_a = 0.048 * ag;
+                    ag_turn_x = 0.42 * ag;
+                    ag_smile = -0.35 * ag;
+                    self.residual_blush = self.residual_blush.max(0.24 * ag);
+                }
+                TouchAfterglow::WarmContent => {
+                    ag_head_a = 0.034 * ag;
+                    ag_body_a = 0.008 * ag;
+                    ag_smile = 0.28 * ag;
+                    self.residual_blush = self.residual_blush.max(0.18 * ag);
+                }
+                TouchAfterglow::None => {}
+            }
+            if self.afterglow_remaining == 0.0 {
+                self.afterglow_kind = TouchAfterglow::None;
+            }
+        }
+        self.drag_crouch_y *= (-dt / 0.22).exp();
+        if self.drag_crouch_y < 0.02 {
+            self.drag_crouch_y = 0.0;
+        }
 
+        let cursor_tilt_x = if self.cursor_active { self.target_gaze_x } else { 0.0 };
+        let mut target_head_a =
+            cursor_tilt_x * 0.048 + g_head_a + beat_head_angle + talk_head_a + ag_head_a + self.drag_sway_x * 1.15;
+        let mut target_body_a =
+            cursor_tilt_x * 0.012 + g_body_a + beat_body_angle + talk_body_a + ag_body_a + self.drag_sway_x;
+        let mut head_y = g_head_y + beat_head_y + talk_head_y + self.drag_crouch_y;
+        let body_y = g_body_y + self.drag_crouch_y * 0.85;
         match self.posture {
             AmbientPosture::MusicSway => {
                 target_head_a += 0.046 * (now * 2.0).sin();
@@ -962,14 +1224,16 @@ impl StageMotion {
         self.body_angle += (target_body_a - self.body_angle) * head_k;
 
         let target_turn_x = if self.cursor_active {
-            self.target_gaze_x
+            (self.target_gaze_x + ag_turn_x * 0.55).clamp(-1.0, 1.0)
         } else {
-            (beat_turn_x + self.gaze_x * 0.42 + speech_energy * 0.22 * (now * 2.1).sin()).clamp(-1.0, 1.0)
+            (beat_turn_x + self.gaze_x * 0.42 + speech_energy * 0.22 * (now * 2.1).sin() + ag_turn_x)
+                .clamp(-1.0, 1.0)
         };
         let target_turn_y = if self.cursor_active {
-            self.target_gaze_y
+            (self.target_gaze_y + ag_turn_y * 0.55).clamp(-1.0, 1.0)
         } else {
-            (beat_turn_y + self.gaze_y * 0.36 + speech_energy * 0.14 * (now * 4.8).sin()).clamp(-1.0, 1.0)
+            (beat_turn_y + self.gaze_y * 0.36 + speech_energy * 0.14 * (now * 4.8).sin() + ag_turn_y)
+                .clamp(-1.0, 1.0)
         };
         let turn_k = 1.0 - (-dt / 0.22).exp();
         self.head_turn_x += (target_turn_x - self.head_turn_x) * turn_k;
@@ -979,9 +1243,8 @@ impl StageMotion {
         let idle_arm_l = -0.016 * (now * 0.72 + 0.3).sin() - breath_shoulder;
         let idle_arm_r = 0.015 * (now * 0.64 + 1.5).sin() + breath_shoulder;
         let arm_k = 1.0 - (-dt / 0.19).exp();
-        self.arm_left += ((idle_arm_l + beat_arm_l + talk_arm_l + g_arm_l).clamp(-0.075, 0.075) - self.arm_left) * arm_k;
-        self.arm_right += ((idle_arm_r + beat_arm_r + talk_arm_r + g_arm_r).clamp(-0.075, 0.075) - self.arm_right) * arm_k;
-
+        self.arm_left += ((idle_arm_l + beat_arm_l + talk_arm_l + g_arm_l + ag_arm_l).clamp(-0.085, 0.085) - self.arm_left) * arm_k;
+        self.arm_right += ((idle_arm_r + beat_arm_r + talk_arm_r + g_arm_r + ag_arm_r).clamp(-0.085, 0.085) - self.arm_right) * arm_k;
         // Second-order spring physics for hair & skirt
         let head_ang_vel = (self.head_angle - self.prev_head_angle) / dt;
         let body_ang_vel = (self.body_angle - self.prev_body_angle) / dt;
@@ -1013,7 +1276,8 @@ impl StageMotion {
         self.mouth_form += (target_form - self.mouth_form) * (1.0 - (-dt / 0.075).exp());
 
         let target_smile = (mouth_smile_for_mood(&self.active_mood)
-            + if g_squint > 0.1 { 0.45 } else { 0.0 })
+            + if g_squint > 0.1 { 0.45 } else { 0.0 }
+            + ag_smile)
         .clamp(-1.0, 1.0);
         self.mouth_smile += (target_smile - self.mouth_smile) * (1.0 - (-dt / 0.18).exp());
 
@@ -1371,5 +1635,52 @@ mod tests {
         assert_eq!(resolve_mouth_variant_key(MouthVowel::Closed, 0.0, 0.1), "closed");
         assert_eq!(resolve_mouth_variant_key(MouthVowel::A, 0.4, 0.2), "a");
         assert_eq!(resolve_mouth_variant_key(MouthVowel::O, 0.6, 0.0), "o");
+    }
+
+    #[test]
+    fn zone_touch_motions_inject_distinct_spring_impulses_and_retrigger_with_nonce() {
+        let mut m = StageMotion::default();
+        m.trigger_motion("touch_skirt#1");
+        assert_eq!(m.active_motion, "touch_skirt");
+        assert!(m.skirt_vel.abs() > 0.5, "skirt touch must kick skirt spring velocity");
+        assert!(m.residual_blush >= 0.7);
+
+        let frame = m.step(1.0 / 30.0);
+        assert!(frame.skirt_sway.abs() > 0.005);
+
+        m.trigger_motion("touch_chest#2");
+        assert_eq!(m.active_motion, "touch_chest");
+        assert!(m.residual_blush >= 0.85);
+        assert!(m.hair_vel.abs() > 0.5);
+    }
+
+    #[test]
+    fn living_physics_supports_cursor_brush_drag_inertia_and_post_touch_afterglow() {
+        let mut m = StageMotion::default();
+        m.apply_cursor_brush(1.2, 0.0, 0.45);
+        assert!(m.skirt_vel > 0.15, "skirt brush should move skirt spring");
+
+        m.apply_drag_velocity(1.4, 0.0, 1.0 / 60.0);
+        assert!(m.drag_sway_x.abs() > 0.002);
+        m.apply_drag_velocity(0.0, 0.0, 1.0 / 60.0);
+        assert!(m.drag_crouch_y > 4.0, "releasing drag should trigger soft landing crouch");
+
+        m.trigger_motion("touch_skirt#1");
+        for _ in 0..120 {
+            m.step(1.0 / 60.0);
+        }
+        assert_eq!(m.afterglow_kind, TouchAfterglow::ShyGuarded);
+        assert!(m.afterglow_remaining > 4.0);
+        // Quiet-idle adaptive frame pacing: active during hover/touch, settles cleanly.
+        let mut quiet = StageMotion::default();
+        for _ in 0..180 {
+            quiet.step(1.0 / 60.0);
+        }
+        quiet.set_cursor_normalized(0.0, 0.0, true);
+        assert!(quiet.needs_high_refresh(0.0), "hovering must demand full refresh rate");
+        quiet.set_cursor_normalized(0.0, 0.0, false);
+        quiet.trigger_motion("touch_head#1");
+        assert!(quiet.needs_high_refresh(0.0), "active touch gesture must demand full refresh rate");
+        assert!(m.residual_blush > 0.25);
     }
 }

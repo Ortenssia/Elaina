@@ -262,12 +262,10 @@ impl super::super::AppRuntime {
         match scope {
             "tts_models" => Some(Ok(serde_json::json!([]))),
             "runtime_config" => Some(
-                serde_json::to_value(load_runtime_config(&get_config_dir()).ok()?)
-                    .map_err(AppError::from),
+                serde_json::to_value(self.current_runtime_config()).map_err(AppError::from),
             ),
             "skins" => {
-                let config = load_runtime_config(&get_config_dir())
-                    .unwrap_or_else(|_| self.current_runtime_config());
+                let config = self.current_runtime_config();
                 let skins: Vec<_> = list_available_skins()
                     .into_iter()
                     .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))

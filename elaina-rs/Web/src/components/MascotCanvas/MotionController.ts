@@ -524,11 +524,36 @@ export function useMascotMotion(
   }, []);
 
   useEffect(() => {
-    activeMotionRef.current = motionGroup;
+    const base = motionGroup.split("#")[0] || "Idle";
+    activeMotionRef.current = base;
     motionStartRef.current = Date.now() / 1000;
-    if (motionGroup === "Tap") {
+    if (base === "Tap") {
       motionDurationRef.current = 0.82;
-    } else if (motionGroup.startsWith("action_")) {
+    } else if (base === "touch_head_rub") {
+      motionDurationRef.current = 1.38;
+      hairSpringRef.current.v += 0.38;
+    } else if (base === "touch_head") {
+      motionDurationRef.current = 0.96;
+      hairSpringRef.current.v += 0.30;
+    } else if (base === "touch_cheek") {
+      motionDurationRef.current = 1.02;
+      hairSpringRef.current.v -= 0.46;
+    } else if (base === "touch_chest") {
+      motionDurationRef.current = 1.18;
+      hairSpringRef.current.v += 0.74;
+      skirtSpringRef.current.v -= 0.38;
+    } else if (base === "touch_skirt") {
+      motionDurationRef.current = 1.12;
+      skirtSpringRef.current.v += 0.86;
+      hairSpringRef.current.v -= 0.42;
+    } else if (base === "touch_hand") {
+      motionDurationRef.current = 1.00;
+      hairSpringRef.current.v += 0.18;
+    } else if (base === "touch_thigh" || base === "touch_foot") {
+      motionDurationRef.current = 0.96;
+      skirtSpringRef.current.v -= 0.62;
+      hairSpringRef.current.v += 0.50;
+    } else if (base.startsWith("action_")) {
       motionDurationRef.current = 1.25;
     } else {
       motionDurationRef.current = 0.9;
@@ -848,14 +873,64 @@ export function useMascotMotion(
       const progress = elapsed / Math.max(motionDurationRef.current, 0.01);
       const envelope = Math.sin(Math.PI * progress) * Math.exp(-progress * 0.95);
       const mg = activeMotionRef.current;
-      if (mg === "Tap") {
-        gestureHeadY = -4.2 * envelope;
-        gestureBodyY = -1.6 * envelope;
-        gestureHeadAngle = 0.052 * Math.sin(Math.PI * 2 * progress) * envelope;
-        gestureBodyAngle = 0.014 * Math.sin(Math.PI * 2 * progress) * envelope;
-        gestureArmLeft = -0.058 * envelope;
-        gestureArmRight = 0.058 * envelope;
-        gestureHappySquint = 0.85 * Math.sin(Math.PI * progress);
+      if (mg === "Tap" || mg === "touch_head") {
+        const press = progress < 0.3 ? Math.sin(Math.PI * (progress / 0.3)) : 0;
+        gestureHeadY = 4.6 * press - 4.8 * envelope;
+        gestureBodyY = 1.4 * press - 1.6 * envelope;
+        gestureHeadAngle = 0.062 * Math.sin(Math.PI * 2 * progress) * envelope;
+        gestureBodyAngle = 0.016 * Math.sin(Math.PI * 2 * progress) * envelope;
+        gestureArmLeft = -0.056 * envelope;
+        gestureArmRight = 0.056 * envelope;
+        gestureHappySquint = 0.88 * Math.sin(Math.PI * progress);
+      } else if (mg === "touch_head_rub") {
+        const sway = Math.sin(Math.PI * 3 * progress) * envelope;
+        gestureHeadY = 3.2 * Math.sin(Math.PI * progress) - 1.8 * Math.abs(sway);
+        gestureHeadAngle = 0.088 * sway;
+        gestureBodyAngle = 0.022 * sway;
+        gestureArmLeft = -0.045 * envelope;
+        gestureArmRight = 0.045 * envelope;
+        gestureHappySquint = 0.94 * Math.sin(Math.PI * progress);
+      } else if (mg === "touch_cheek") {
+        const dodge = Math.sin(Math.PI * progress);
+        gestureHeadAngle = -0.118 * dodge;
+        gestureBodyAngle = -0.022 * envelope;
+        gestureHeadY = -2.2 * envelope;
+        gestureArmLeft = 0.048 * envelope;
+        gestureArmRight = -0.030 * envelope;
+      } else if (mg === "touch_chest") {
+        const shudder = progress < 0.34 ? Math.sin(progress * Math.PI * 14) : 0;
+        const recoil = Math.sin(Math.PI * Math.min(1, progress * 1.15));
+        gestureBodyY = -7.8 * envelope + 2.8 * recoil;
+        gestureHeadY = -9.2 * envelope + 3.4 * recoil;
+        gestureHeadAngle = 0.095 * shudder - 0.052 * envelope;
+        gestureBodyAngle = -0.032 * envelope;
+        gestureArmLeft = 0.074 * recoil;
+        gestureArmRight = -0.074 * recoil;
+      } else if (mg === "touch_skirt") {
+        const guard = Math.sin(Math.PI * progress);
+        const shake = progress < 0.3 ? Math.sin(progress * Math.PI * 10) : 0;
+        gestureBodyY = 5.4 * guard;
+        gestureHeadY = 4.2 * guard;
+        gestureBodyAngle = 0.036 * guard;
+        gestureHeadAngle = -0.072 * guard + 0.050 * shake;
+        gestureArmLeft = 0.068 * guard;
+        gestureArmRight = -0.068 * guard;
+      } else if (mg === "touch_hand") {
+        const lift = Math.sin(Math.PI * progress);
+        gestureHeadY = 2.4 * Math.sin(Math.PI * 2 * progress) * envelope;
+        gestureHeadAngle = 0.056 * lift;
+        gestureBodyAngle = 0.018 * lift;
+        gestureArmLeft = -0.072 * lift;
+        gestureArmRight = 0.042 * lift;
+        gestureHappySquint = 0.48 * lift;
+      } else if (mg === "touch_thigh" || mg === "touch_foot") {
+        const hop = Math.sin(Math.PI * Math.min(1, progress * 1.4));
+        gestureBodyY = -8.5 * hop * envelope;
+        gestureHeadY = -10.5 * hop * envelope;
+        gestureHeadAngle = 0.082 * Math.sin(Math.PI * 2.5 * progress) * envelope;
+        gestureBodyAngle = -0.024 * hop;
+        gestureArmLeft = -0.058 * hop;
+        gestureArmRight = 0.058 * hop;
       } else if (mg === "Flick" || mg.startsWith("action_shake")) {
         gestureHeadAngle = 0.064 * Math.sin(Math.PI * 3 * progress) * envelope;
         gestureArmLeft = -0.032 * Math.sin(Math.PI * 3 * progress) * envelope;

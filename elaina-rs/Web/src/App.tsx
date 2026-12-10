@@ -653,7 +653,7 @@ function MainWindow() {
     setLoadingVisible,
     showWelcomeBubble: companionInteractions.showWelcomeBubble,
     windowReady: windowShell.isWindowReady,
-    suppressWelcomeBubble: submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
+    suppressWelcomeBubble: showWizard || wizard.loading || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
   });
   useCompanionShortcuts({
     ready: !loadingVisible && !wizard.loading && wizard.completed,
@@ -685,6 +685,8 @@ function MainWindow() {
               onUpdateData={wizard.updateWizardData}
               onComplete={wizard.completeWizard}
               onSkip={wizard.skipWizard}
+              onConfigSaved={setRuntimeConfig}
+              onOpenTheater={toggleTheater}
             />
           </React.Suspense>
         </div>
@@ -693,7 +695,7 @@ function MainWindow() {
         actions={shellPanels.loading.actions}
         model={shellPanels.loading.model}
       />
-      {!loadingVisible && windowShell.isWindowReady && <CompanionStage
+      {!loadingVisible && !showWizard && !wizard.loading && windowShell.isWindowReady && <CompanionStage
         actions={companionStage.actions}
         model={companionStage.model}
         refs={companionStage.refs}

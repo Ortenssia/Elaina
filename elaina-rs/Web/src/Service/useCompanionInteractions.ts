@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
-import { getRandomDialogue, getRandomLongHoverGreeting } from "../dialogues";
+import {
+  getRandomLongHoverGreeting,
+  getTouchReaction,
+  parseInteractionPart,
+  TOUCH_ZONE_LABELS_ZH,
+  type CompanionTouchGesture,
+  type CompanionTouchZone,
+} from "../dialogues";
 import { commandBus } from "./commandBus";
 import type { RuntimeConfig } from "./tts";
 import { isModelRouteEnabled } from "./settings/modelRoutePolicy";
@@ -91,33 +98,128 @@ export const useCompanionInteractions = ({
   submitUserPrompt,
 }: UseCompanionInteractionsParams) => {
   const longHoverGreetingShownRef = useRef(false);
+  const motionSeqRef = useRef(0);
+  const comboStateRef = useRef<{ zone: CompanionTouchZone | null; count: number; lastAt: number }>({
+    zone: null,
+    count: 0,
+    lastAt: 0,
+  });
+  const touchLlmTimerRef = useRef<number | null>(null);
+  const touchLlmCooldownUntilRef = useRef(0);
+  const submissionLockedRef = useRef(submissionLocked);
+  submissionLockedRef.current = submissionLocked;
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
+  const pendingTouchRef = useRef<{
+    zone: CompanionTouchZone;
+    gesture: CompanionTouchGesture;
+    combo: number;
+    fallbackMood: string;
+  } | null>(null);
+  useEffect(() => {
+    return () => {
+      if (touchLlmTimerRef.current !== null) {
+        window.clearTimeout(touchLlmTimerRef.current);
+      }
+    };
+  }, []);
 
-  const handlePartClick = async (partName: string) => {
+  const handlePartClick = async (rawPartName: string) => {
     audio.beginPlaybackIntent();
 
-    if (partName === "head" || partName === "body") {
-      const dialogue = getRandomDialogue(partName, intimacy);
+    const { zone, gesture } = parseInteractionPart(rawPartName);
+    const now = Date.now();
+    const prevCombo = comboStateRef.current;
+    const combo =
+      prevCombo.zone === zone && now - prevCombo.lastAt <= 6000
+        ? prevCombo.count + 1
+        : 1;
+    comboStateRef.current = { zone, count: combo, lastAt: now };
 
-      setMotionGroup(dialogue.motion);
-      setMascotMood(dialogue.mood);
-      setCurrentMood(dialogue.mood);
+    const dialogue = getTouchReaction(zone, gesture, intimacy, combo);
 
+    // 0ms instant tactile reaction (monotonic nonce ensures repeated touches always re-trigger springs)
+    motionSeqRef.current += 1;
+    setMotionGroup(`${dialogue.motion}#${motionSeqRef.current}`);
+    setMascotMood(dialogue.mood);
+    setCurrentMood(dialogue.mood);
+
+    const reasonRoute = runtimeConfig?.reason_primary;
+    const reasonProviderCfg = reasonRoute?.provider ? runtimeConfig?.providers?.[reasonRoute.provider] : undefined;
+    const isPlaceholder = (v?: string) => !v || !v.trim() || v.includes("${");
+    const keyOptional =
+      reasonProviderCfg?.api_type === "ollama"
+      || reasonRoute?.provider === "LM Studio";
+    const hasConfiguredLlm =
+      isModelRouteEnabled(reasonRoute)
+      && Boolean(reasonProviderCfg)
+      && !isPlaceholder(reasonProviderCfg?.base_url)
+      && (keyOptional || !isPlaceholder(reasonProviderCfg?.api_key));
+    const canTriggerLlmNow =
+      hasConfiguredLlm
+      && !submissionLocked
+      && !settingsOpen
+      && now >= touchLlmCooldownUntilRef.current;
+
+    if (canTriggerLlmNow) {
+      // Coalesce rapid clicks (420ms) into a single tool-free fast-lane dynamic LLM reply.
+      pendingTouchRef.current = {
+        zone,
+        gesture,
+        combo,
+        fallbackMood: dialogue.mood,
+      };
+      if (touchLlmTimerRef.current !== null) {
+        window.clearTimeout(touchLlmTimerRef.current);
+      }
+      touchLlmTimerRef.current = window.setTimeout(() => {
+        touchLlmTimerRef.current = null;
+        const pending = pendingTouchRef.current;
+        pendingTouchRef.current = null;
+        if (!pending || submissionLockedRef.current || settingsOpenRef.current) return;
+        touchLlmCooldownUntilRef.current = Date.now() + 1800;
+        const partLabel = TOUCH_ZONE_LABELS_ZH[pending.zone];
+        const gestureLabel =
+          pending.gesture === "rub"
+            ? "温柔地来回轻抚"
+            : pending.combo >= 3
+              ? `连续戳了 ${pending.combo} 下`
+              : pending.combo === 2
+                ? "又戳了一下"
+                : "轻轻碰了一下";
+        void submitUserPrompt(
+          `[桌面触碰互动] 用户刚才${gestureLabel}你的${partLabel}（短时间内第 ${pending.combo} 次互动，当前亲密度 ${Math.round(intimacy)}/100）。请以伊蕾娜本人自然、鲜活、略带傲娇/调侃/害羞或反差感的口吻直接回应（1~2 句短口语即可，切忌客服腔或说教，也不要输出动作旁白）。`,
+          {
+            sessionId: runtimeConfig?.companion.session_id,
+            turnContext: {
+              origin: "direct",
+              tool_policy: {
+                allowed_capabilities: [],
+                max_tool_calls: 0,
+              },
+            },
+          },
+          { initialMood: pending.fallbackMood, showUserBubble: false },
+        );
+      }, 420);
+    } else if (!hasConfiguredLlm) {
+      // Offline / unconfigured-model fallback ONLY: never overwrite an active dynamic LLM bubble
+      // during cooldown or while a reply is streaming.
       dialogueStream.replaceText(dialogue.zh, dialogue.ja);
       scheduleBubbleHide(8000);
-
       if (voiceEnabled) {
         const voiceLang = runtimeConfig?.companion.tts_speech_language ?? "ja";
         const voiceText = voiceLang === "zh" ? dialogue.zh : dialogue.ja;
         void speakText(voiceText, dialogue.mood);
       }
-
-      try {
-        const interaction = partName === "head" ? "head" : "body";
-        const next = await commandBus.recordCompanionInteraction(interaction);
-        setIntimacy(next);
-      } catch (err) {
-        // Background intimacy sync is best-effort; the visible interaction already happened.
-      }
+    }
+    try {
+      const interaction =
+        zone === "head" || zone === "cheek" || zone === "hand" ? "head" : "body";
+      const next = await commandBus.recordCompanionInteraction(interaction);
+      setIntimacy(next);
+    } catch {
+      // Background intimacy sync is best-effort; the visible interaction already happened.
     }
   };
 

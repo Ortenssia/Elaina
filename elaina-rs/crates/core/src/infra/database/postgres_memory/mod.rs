@@ -16,12 +16,11 @@ use crate::{AppError, Result};
 
 use super::postgres::{PgExecutor, PostgresDatabase};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ManagedLoreSyncReport {
-    pub entries: usize,
-    pub removed: usize,
-}
+pub use crate::infra::database::ManagedLoreSyncReport;
 
+pub(crate) fn query_patterns(query: &str) -> Vec<String> {
+    query_terms::patterns(query)
+}
 pub struct PostgresMemoryRepository {
     metadata: ObjectMetadata,
     database: Arc<PostgresDatabase>,
@@ -314,6 +313,14 @@ impl MemoryRepo for PostgresMemoryRepository {
 
     fn persistence_health(&self) -> Result<serde_json::Value> {
         self.database.health_snapshot()
+    }
+
+    fn sync_managed_lore_entries(
+        &self,
+        source: &str,
+        entries: &[LoreEntry],
+    ) -> Result<ManagedLoreSyncReport> {
+        PostgresMemoryRepository::sync_managed_lore_entries(self, source, entries)
     }
 
     fn add_dialogue_turn(
@@ -857,17 +864,17 @@ pub(crate) fn parse_dt(value: &str) -> chrono::NaiveDateTime {
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
         .unwrap_or_else(|_| chrono::Utc::now().naive_utc())
 }
-fn time_decay(confidence: f64, updated: &str) -> f64 {
+pub(crate) fn time_decay(confidence: f64, updated: &str) -> f64 {
     let days = (chrono::Utc::now().naive_utc() - parse_dt(updated)).num_hours() as f64 / 24.0;
     (confidence - 0.05 * days).max(0.1)
 }
-fn escape_like_pattern(input: &str) -> String {
+pub(crate) fn escape_like_pattern(input: &str) -> String {
     input
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
 }
-fn clean_dialogue_query(query: &str) -> String {
+pub(crate) fn clean_dialogue_query(query: &str) -> String {
     query
         .split_whitespace()
         .map(|token| {
@@ -880,7 +887,7 @@ fn clean_dialogue_query(query: &str) -> String {
         .join(" ")
 }
 
-fn rank_dialogue_turn_ids(
+pub(crate) fn rank_dialogue_turn_ids(
     clean: &str,
     limit: usize,
     all: &[(i64, DialogueTurn)],
@@ -975,7 +982,7 @@ fn normalize(tf: &HashMap<String, f64>, idf: &HashMap<String, f64>) -> (HashMap<
     (v, n.sqrt())
 }
 
-fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
+pub(crate) fn is_lore_triggered(entry: &LoreEntry, text: &str) -> bool {
     let keys = entry
         .key
         .split(',')

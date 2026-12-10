@@ -47,6 +47,7 @@ This table is the authoritative list. A plan not listed here is historical.
 | [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS variable macros, regex scripts, and dual-surface Grimoire Codex UI (`藏书阁` + `星相仪`). |
 | [THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md](./programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md) | Performance-bounded dual-pipeline Theater rendering (`Grimoire` vs `TavernCompat`), isolated `elaina-sandbox` protocol with lazy local vendor runtimes, standardized `TavernBridge` RPC + worldbook/floor/variable CRUD, and ST `SlashEngine`. |
 | [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
+| [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling (read-only resources vs writable user data), zero-config embedded SQLite memory backend alongside PostgreSQL, and future installer/asset-pack distribution. |
 
 ## Now And Next
 

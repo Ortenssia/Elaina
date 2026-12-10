@@ -4,6 +4,7 @@ use crate::engine::dialogue_engine::DialogueEngine;
 use crate::engine::multimodal_engine::MultimodalEngine;
 use crate::infra::database::postgres::PostgresDatabase;
 use crate::infra::database::postgres_memory::PostgresMemoryRepository;
+use crate::infra::database::sqlite_memory::SqliteMemoryRepository;
 use crate::infra::database::MemoryRepo;
 use crate::infra::loader::canonical_world_book::load_canonical_world_book;
 use crate::infra::loader::config::load_or_create_runtime_config;
@@ -52,6 +53,64 @@ pub struct AppContext {
     pub vfs_mount: Arc<crate::infra::vfs::VfsMount>,
 }
 
+/// Open the relational memory authority.
+///
+/// - Explicit `ELAINA_DATABASE_URL` pointing to PostgreSQL (`postgres://`, `postgresql://`,
+///   or libpq `host=...`) keeps existing PostgreSQL installations unchanged.
+/// - Absent/blank `ELAINA_DATABASE_URL` (or `sqlite://<path>`) opens zero-config embedded
+///   SQLite at `<data_root>/Data/elaina_memory.sqlite`, eliminating external DB setup.
+fn open_memory_repository(
+    root: &std::path::Path,
+) -> Result<(Arc<dyn MemoryRepo>, Arc<dyn AppObject>)> {
+    let raw_url = std::env::var("ELAINA_DATABASE_URL").unwrap_or_default();
+    let trimmed = raw_url.trim();
+    let use_postgres = !trimmed.is_empty()
+        && !trimmed.starts_with("sqlite:")
+        && !trimmed.eq_ignore_ascii_case("sqlite");
+
+    if use_postgres {
+        let database = Arc::new(PostgresDatabase::from_env()?);
+        let database_health = database.health_snapshot()?;
+        tracing::info!(
+            database = %database_health["database"],
+            user = %database_health["user"],
+            server_version = %database_health["server_version"],
+            migration_count = %database_health["migration_count"],
+            "PostgreSQL persistence authority is ready"
+        );
+        let repo = Arc::new(PostgresMemoryRepository::new(database));
+        Ok((repo.clone() as Arc<dyn MemoryRepo>, repo as Arc<dyn AppObject>))
+    } else {
+        let sqlite_path = if let Some(rest) = trimmed.strip_prefix("sqlite://") {
+            let p = rest.trim();
+            if p.is_empty() {
+                root.join("Data").join("elaina_memory.sqlite")
+            } else {
+                std::path::PathBuf::from(p)
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("sqlite:") {
+            let p = rest.trim();
+            if p.is_empty() {
+                root.join("Data").join("elaina_memory.sqlite")
+            } else {
+                std::path::PathBuf::from(p)
+            }
+        } else {
+            root.join("Data").join("elaina_memory.sqlite")
+        };
+        let repo = Arc::new(SqliteMemoryRepository::open(&sqlite_path)?);
+        let health = repo.persistence_health()?;
+        tracing::info!(
+            backend = "sqlite",
+            database = %health["database"],
+            server_version = %health["server_version"],
+            migration_count = %health["migration_count"],
+            "Embedded SQLite persistence authority is ready"
+        );
+        Ok((repo.clone() as Arc<dyn MemoryRepo>, repo as Arc<dyn AppObject>))
+    }
+}
+
 /// Bootstrap the entire runtime: load config, create DB, build services.
 pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     let root = get_project_root();
@@ -86,16 +145,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         Arc::new(crate::infra::vfs::LocalFsBackend::new(root.join("Data"))),
     );
 
-    let database = Arc::new(PostgresDatabase::from_env()?);
-    let database_health = database.health_snapshot()?;
-    tracing::info!(
-        database = %database_health["database"],
-        user = %database_health["user"],
-        server_version = %database_health["server_version"],
-        migration_count = %database_health["migration_count"],
-        "PostgreSQL persistence authority is ready"
-    );
-    let repo = Arc::new(PostgresMemoryRepository::new(database.clone()));
+    let (repo_dyn, repo_obj) = open_memory_repository(&root)?;
 
     let canonical_world_book_path = root
         .join("Characters")
@@ -103,23 +153,31 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
         .join("World")
         .join("Canon")
         .join("world_book.yaml");
-    let canonical_world_book = load_canonical_world_book(&canonical_world_book_path, "elaina")?;
-    let canonical_lore_report = repo
-        .sync_managed_lore_entries(&canonical_world_book.source, &canonical_world_book.entries)?;
-    tracing::info!(
-        source = %canonical_world_book.source,
-        entries = canonical_lore_report.entries,
-        removed = canonical_lore_report.removed,
-        path = %canonical_world_book_path.display(),
-        "Canonical character World Book synchronized"
-    );
+    if canonical_world_book_path.is_file() {
+        let canonical_world_book = load_canonical_world_book(&canonical_world_book_path, "elaina")?;
+        let canonical_lore_report = repo_dyn.sync_managed_lore_entries(
+            &canonical_world_book.source,
+            &canonical_world_book.entries,
+        )?;
+        tracing::info!(
+            source = %canonical_world_book.source,
+            entries = canonical_lore_report.entries,
+            removed = canonical_lore_report.removed,
+            path = %canonical_world_book_path.display(),
+            "Canonical character World Book synchronized"
+        );
+    } else {
+        tracing::warn!(
+            path = %canonical_world_book_path.display(),
+            "Canonical character World Book file not found; continuing without managed canon lore"
+        );
+    }
 
     let system_prompt = load_persona_system_prompt(&config.companion.skin)?;
 
-    let repo_dyn = repo.clone() as Arc<dyn MemoryRepo>;
     let runtime = Arc::new(AppRuntime::new_with_root(
         config.clone(),
-        repo_dyn,
+        repo_dyn.clone(),
         event_bus.clone(),
         vfs_mount.clone(),
         &root,
@@ -137,7 +195,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     let memory_service = Arc::new(
         MemoryService::new_shared(
-            repo.clone(),
+            repo_dyn.clone(),
             shared_config.clone(),
             runtime.local_embedder.clone(),
         )
@@ -220,7 +278,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_object(renderable_bubble.clone() as Arc<dyn AppObject>)?;
     registry.register_object(renderable_toolbar.clone() as Arc<dyn AppObject>)?;
 
-    registry.register_object(repo.clone() as Arc<dyn AppObject>)?;
+    registry.register_object(repo_obj)?;
     registry.register_capability(memory_service.clone())?;
     registry.register_object(dialogue_service.clone() as Arc<dyn AppObject>)?;
     registry.register_capability(tts_service.clone())?;
@@ -291,7 +349,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
     registry.register_capability(read_system_time)?;
 
     let continuity_planner = Arc::new(crate::service::agent::continuity::ContinuityPlanner::new(
-        repo.clone() as Arc<dyn MemoryRepo>,
+        repo_dyn.clone(),
         shared_config.clone(),
     ));
 
@@ -322,7 +380,7 @@ pub async fn bootstrap(event_bus: EventBus) -> Result<AppContext> {
 
     Ok(AppContext {
         config: shared_config,
-        repo: repo as Arc<dyn MemoryRepo>,
+        repo: repo_dyn,
         event_bus,
         dialogue_service,
         memory_service,

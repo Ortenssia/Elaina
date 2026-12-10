@@ -59,6 +59,7 @@ pub struct EmbeddedStageReply {
     pub outfit_revision: u64,
     pub mask_aspect: f32,
     pub hit_rects: Option<Vec<[f32; 4]>>,
+    pub hit_part_rects: Option<Vec<[f32; 5]>>,
     pub error: Option<String>,
 }
 
@@ -82,6 +83,7 @@ struct SharedControl {
     adapter_name: String,
     mask_aspect: f32,
     hit_rects: Vec<[f32; 4]>,
+    hit_part_rects: Vec<[f32; 5]>,
     last_error: Option<String>,
 }
 
@@ -106,6 +108,7 @@ impl Default for SharedControl {
             adapter_name: String::new(),
             mask_aspect: 0.66,
             hit_rects: Vec::new(),
+            hit_part_rects: Vec::new(),
             last_error: None,
         }
     }
@@ -222,6 +225,11 @@ impl EmbeddedNativeStage {
                     } else {
                         None
                     },
+                    hit_part_rects: if include_rects {
+                        Some(guard.hit_part_rects.clone())
+                    } else {
+                        None
+                    },
                     error: guard.last_error.clone(),
                 }
             }
@@ -231,6 +239,7 @@ impl EmbeddedNativeStage {
                 outfit_revision: 0,
                 mask_aspect: 0.66,
                 hit_rects: None,
+                hit_part_rects: None,
                 error: Some("native stage lock poisoned".into()),
             },
         }
@@ -368,6 +377,8 @@ fn run_embedded_stage_loop(
 
     let mut stage_visible = false;
     let mut last_pos: Option<(i32, i32, u32, u32)> = None;
+    let mut prev_stage_origin: Option<(i32, i32)> = None;
+    let mut prev_cursor_pos: Option<(i32, i32)> = None;
     let mut last_frame = Instant::now();
     let mut msg = MSG::default();
 
@@ -419,6 +430,7 @@ fn run_embedded_stage_loop(
                     Ok(mut loaded) => {
                         let mask = AlphaMask::from_outfit(&loaded, 480);
                         let (mask_aspect, hit_rects) = mask.normalized_hit_rects(48);
+                        let hit_part_rects = mask.normalized_hit_part_rects(48);
                         let init_w = (css_width * css_ratio).round().max(64.0) as u32;
                         let init_h = (css_height * css_ratio).round().max(64.0) as u32;
 
@@ -458,6 +470,7 @@ fn run_embedded_stage_loop(
                                     g.adapter_name = adapter;
                                     g.mask_aspect = mask_aspect;
                                     g.hit_rects = hit_rects;
+                                    g.hit_part_rects = hit_part_rects;
                                     g.last_error = None;
                                 }
                             }
@@ -575,7 +588,19 @@ fn run_embedded_stage_loop(
             }
         }
 
-        // Update cursor gaze directly via Win32 (zero JS IPC!).
+        let now = Instant::now();
+        let dt = (now - last_frame).as_secs_f32().clamp(0.004, 0.1);
+        last_frame = now;
+
+        // Feed window drag velocity directly into spring inertia (zero JS IPC).
+        if let Some((px, py)) = prev_stage_origin {
+            let vx = (target_x - px) as f32 / dt / 1200.0;
+            let vy = (target_y - py) as f32 / dt / 1200.0;
+            motion.apply_drag_velocity(vx, vy, dt);
+        }
+        prev_stage_origin = Some((target_x, target_y));
+
+        // Update cursor gaze and hair/skirt hover micro-breeze directly via Win32 (zero JS IPC!).
         unsafe {
             let mut cursor = POINT::default();
             let mut srect = RECT::default();
@@ -589,12 +614,21 @@ fn run_embedded_stage_loop(
                 let nx = ((cursor.x as f32 - cx) / 520.0).clamp(-1.0, 1.0);
                 let ny = ((cursor.y as f32 - cy) / 420.0).clamp(-1.0, 1.0);
                 motion.set_cursor_normalized(nx, ny, hovering);
+                if hovering {
+                    if let Some((pcx, pcy)) = prev_cursor_pos {
+                        let sh = (srect.bottom - srect.top).max(1) as f32;
+                        let norm_v = ((cursor.y - srect.top) as f32 / sh).clamp(0.0, 1.0);
+                        let cvx = (cursor.x - pcx) as f32 / dt / 900.0;
+                        let cvy = (cursor.y - pcy) as f32 / dt / 900.0;
+                        motion.apply_cursor_brush(cvx, cvy, norm_v);
+                    }
+                    prev_cursor_pos = Some((cursor.x, cursor.y));
+                } else {
+                    prev_cursor_pos = None;
+                }
             }
         }
 
-        let now = Instant::now();
-        let dt = (now - last_frame).as_secs_f32().min(0.1);
-        last_frame = now;
         let frame = motion.step_with_audio(
             dt,
             MouthShapeFrame {
@@ -607,12 +641,21 @@ fn run_embedded_stage_loop(
             let _ = ren.render_frame(outfit, &frame, None);
         }
 
-        // DXGI swap_chain.Present(1, 0) already paces frames to the monitor's exact hardware
-        // VSync refresh rate (60/120/144/165Hz). Avoid calling Windows thread::sleep(~15.6ms
-        // default timer resolution) after VSync, which previously caused 30–44fps judder.
-        // Only yield briefly if Present returned unblocked (e.g. occluded surface).
-        if now.elapsed() < Duration::from_millis(2) {
-            thread::sleep(Duration::from_millis(4));
+        // Adaptive frame pacing:
+        // - Active state (hover, drag, gesture, life-beat, blink, speech, spring recoil):
+        //   run at full monitor hardware VSync (60/120/144/165Hz) with zero extra sleep.
+        // - Quiet breathing standby: pace to ~30 FPS (33ms frame budget) to cut idle GPU/CPU
+        //   wakeups by 60–80%, snapping back to full VSync on the very first active frame.
+        if motion.needs_high_refresh(mouth_open) {
+            if now.elapsed() < Duration::from_millis(2) {
+                thread::sleep(Duration::from_millis(4));
+            }
+        } else {
+            let elapsed = now.elapsed();
+            let quiet_budget = Duration::from_millis(33);
+            if elapsed < quiet_budget {
+                thread::sleep(quiet_budget - elapsed);
+            }
         }
     }
 

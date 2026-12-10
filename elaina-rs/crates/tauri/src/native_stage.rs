@@ -36,6 +36,7 @@ pub struct NativeMascotStageSyncReply {
     pub outfit_revision: u64,
     pub mask_aspect: f32,
     pub hit_rects: Option<Vec<[f32; 4]>>,
+    pub hit_part_rects: Option<Vec<[f32; 5]>>,
     pub error: Option<String>,
 }
 
@@ -90,6 +91,7 @@ pub fn native_mascot_stage_sync(
             outfit_revision: 0,
             mask_aspect: 0.66,
             hit_rects: None,
+            hit_part_rects: None,
             error: Some("Disabled by ELAINA_DISABLE_NATIVE_STAGE".into()),
         };
     }
@@ -105,6 +107,7 @@ pub fn native_mascot_stage_sync(
                     outfit_revision: 0,
                     mask_aspect: 0.66,
                     hit_rects: None,
+                    hit_part_rects: None,
                     error: Some(format!("Unable to resolve owner HWND: {err}")),
                 };
             }
@@ -119,6 +122,7 @@ pub fn native_mascot_stage_sync(
                     outfit_revision: 0,
                     mask_aspect: 0.66,
                     hit_rects: None,
+                    hit_part_rects: None,
                     error: Some("Native stage mutex poisoned".into()),
                 };
             }
@@ -134,6 +138,7 @@ pub fn native_mascot_stage_sync(
                 outfit_revision: 0,
                 mask_aspect: 0.66,
                 hit_rects: None,
+                hit_part_rects: None,
                 error: Some("Failed to initialize embedded stage".into()),
             };
         };
@@ -160,6 +165,7 @@ pub fn native_mascot_stage_sync(
             outfit_revision: reply.outfit_revision,
             mask_aspect: reply.mask_aspect,
             hit_rects: reply.hit_rects,
+            hit_part_rects: reply.hit_part_rects,
             error: reply.error,
         }
     }
@@ -173,6 +179,7 @@ pub fn native_mascot_stage_sync(
             outfit_revision: 0,
             mask_aspect: 0.66,
             hit_rects: None,
+            hit_part_rects: None,
             error: Some("Native Direct3D 11 stage is Windows-only; using Canvas 2D fallback".into()),
         }
     }

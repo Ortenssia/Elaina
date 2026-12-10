@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use elaina_core::infra::loader::bootstrap::bootstrap;
 use elaina_core::infra::loader::bootstrap::AppContext;
-use elaina_core::infra::loader::paths::get_project_root;
+use elaina_core::infra::loader::paths::{
+    configure_runtime_paths, get_project_root, get_resource_root,
+    seed_writable_defaults_from_resources,
+};
 use elaina_core::interface::bus::EventBus;
 use elaina_core::interface::event_types::AppEvent;
 use elaina_core::runtime::AppRuntime;
@@ -889,13 +892,34 @@ pub fn run() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
+            // Separate writable user data from read-only bundled resources (installed/mobile safe).
+            let app_data_dir = app.path().app_data_dir().ok();
+            let resource_dir = app.path().resource_dir().ok();
+            let runtime_paths = configure_runtime_paths(app_data_dir, resource_dir);
+            if let Err(error) = seed_writable_defaults_from_resources() {
+                tracing::warn!("Failed to seed default runtime assets into {:?}: {error}", runtime_paths.data_root);
+            }
+            tracing::info!(
+                data_root = %runtime_paths.data_root.display(),
+                resource_root = %runtime_paths.resource_root.display(),
+                "Elaina runtime paths configured"
+            );
+
             if let Err(error) = app
                 .asset_protocol_scope()
                 .allow_directory(get_project_root(), true)
             {
                 tracing::warn!("Failed to register project asset scope: {error}");
             }
-
+            let res_root = get_resource_root();
+            if res_root != get_project_root() && res_root.exists() {
+                if let Err(error) = app
+                    .asset_protocol_scope()
+                    .allow_directory(res_root, true)
+                {
+                    tracing::warn!("Failed to register resource asset scope: {error}");
+                }
+            }
             if let Ok(mut state) = app_handle.state::<ManagedAppState>().lock() {
                 state.window_manager = Some(Arc::new(window_manager::WindowManager::new(
                     app_handle.clone(),
@@ -1054,6 +1078,7 @@ pub fn run() {
                                 let mut last_button_down: Option<bool> = None;
                                 let mut last_ignore: Option<bool> = None;
                                 let mut idle_ticks: u32 = 0;
+                                let mut still_ticks: u32 = 0;
                                 let mut cached_hit_sources: Option<
                                     Vec<Arc<dyn elaina_core::interface::renderer::HitTestSource>>,
                                 > = None;
@@ -1068,14 +1093,20 @@ pub fn run() {
                                         last_ignore = None;
                                         cached_scale_factor = None;
                                         idle_ticks = 0;
+                                        still_ticks = 0;
                                         tokio::time::sleep(std::time::Duration::from_millis(250))
                                             .await;
                                         continue;
                                     };
-                                    tokio::time::sleep(std::time::Duration::from_millis(
-                                        CLICK_THROUGH_POLL_MS,
-                                    ))
-                                    .await;
+                                    // Stay at 125Hz (8ms) while moving/clicking; back off to ~30Hz
+                                    // (32ms) after ~300ms of pointer stillness to cut idle wakeups.
+                                    let poll_ms = if still_ticks >= 38 {
+                                        32
+                                    } else {
+                                        CLICK_THROUGH_POLL_MS
+                                    };
+                                    tokio::time::sleep(std::time::Duration::from_millis(poll_ms))
+                                        .await;
 
                                     let (cx, cy) =
                                         match crate::commands::window::read_global_cursor_position()
@@ -1087,17 +1118,18 @@ pub fn run() {
                                     let cursor_moved = last_cursor_pos != Some((cx, cy));
                                     let button_changed = last_button_down != primary_down;
 
-                                    if !cursor_moved
-                                        && !button_changed
-                                        && idle_ticks < CLICK_THROUGH_IDLE_REFRESH_TICKS
-                                    {
-                                        idle_ticks += 1;
-                                        continue;
+                                    if !cursor_moved && !button_changed {
+                                        still_ticks = still_ticks.saturating_add(1);
+                                        if idle_ticks < CLICK_THROUGH_IDLE_REFRESH_TICKS {
+                                            idle_ticks += 1;
+                                            continue;
+                                        }
+                                    } else {
+                                        still_ticks = 0;
                                     }
                                     idle_ticks = 0;
                                     last_cursor_pos = Some((cx, cy));
                                     last_button_down = primary_down;
-
                                     if cached_hit_sources.is_none() {
                                         if let Ok(s) =
                                             app_handle_for_loop.state::<ManagedAppState>().lock()
@@ -1273,18 +1305,30 @@ fn configure_webview2_user_data_folder() {
         return;
     }
 
-    let profile_dir = elaina_core::infra::loader::paths::get_project_root()
-        .join("Data")
-        .join("Runtime")
-        .join("WebView2")
-        .join("main");
-    if let Err(error) = std::fs::create_dir_all(&profile_dir) {
+    let root = elaina_core::infra::loader::paths::get_project_root();
+    let primary_dir = root.join("Data").join("Runtime").join("WebView2").join("main");
+    let profile_dir = if std::fs::create_dir_all(&primary_dir).is_ok() {
+        primary_dir
+    } else if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let fallback = std::path::PathBuf::from(local_app_data)
+            .join("com.elaina.rust")
+            .join("WebView2")
+            .join("main");
+        if let Err(error) = std::fs::create_dir_all(&fallback) {
+            tracing::warn!(
+                "Failed to prepare fallback WebView2 user data folder {:?}: {error}",
+                fallback
+            );
+            return;
+        }
+        fallback
+    } else {
         tracing::warn!(
-            "Failed to prepare isolated WebView2 user data folder {:?}: {error}",
-            profile_dir
+            "Failed to prepare isolated WebView2 user data folder {:?}",
+            primary_dir
         );
         return;
-    }
+    };
 
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &profile_dir);
     tracing::info!("Using isolated WebView2 user data folder {:?}", profile_dir);

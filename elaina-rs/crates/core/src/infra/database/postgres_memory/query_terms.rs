@@ -1,7 +1,7 @@
 //! Bounded index probes; full-query scoring still decides final recall order.
 use super::escape_like_pattern;
 
-pub(super) fn patterns(query: &str) -> Vec<String> {
+pub(crate) fn patterns(query: &str) -> Vec<String> {
     let query: String = query.chars().take(512).collect();
     let mut terms = vec![query.clone()];
     // Keep short named subjects (e.g. 京都) after common recall framing. The

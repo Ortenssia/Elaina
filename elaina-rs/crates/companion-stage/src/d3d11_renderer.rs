@@ -91,7 +91,7 @@ pub struct D3D11StageRenderer {
     soft_mesh: D3D11Mesh,
     layers: Vec<D3D11Layer>,
     mouth_sprites: HashMap<String, D3D11Sprite>,
-    eye_sprites: HashMap<String, D3D11Sprite>,
+    eye_sprites: Vec<(String, bool, D3D11Sprite)>,
     adapter_name: String,
     d2d_hud: Option<D2DHudRenderer>,
 }
@@ -493,8 +493,10 @@ impl D3D11StageRenderer {
                     let srv = draw
                         .eye_override_key
                         .and_then(|(var, is_left)| {
-                            let side = if is_left { "left" } else { "right" };
-                            self.eye_sprites.get(&format!("{var}:{side}")).map(|s| &s.srv)
+                            self.eye_sprites
+                                .iter()
+                                .find(|(v, side_left, _)| *side_left == is_left && v == var)
+                                .map(|(_, _, s)| &s.srv)
                         })
                         .unwrap_or(&gpu_layer.srv);
 
@@ -690,7 +692,7 @@ unsafe fn write_cbuffer(
 type UploadedOutfit = (
     Vec<D3D11Layer>,
     HashMap<String, D3D11Sprite>,
-    HashMap<String, D3D11Sprite>,
+    Vec<(String, bool, D3D11Sprite)>,
 );
 
 fn upload_outfit_resources(
@@ -705,9 +707,16 @@ fn upload_outfit_resources(
     for (key, sprite) in &outfit.mouth_variants {
         mouth_sprites.insert(key.clone(), upload_d3d11_mips(device, &sprite.filename, &sprite.mips)?);
     }
-    let mut eye_sprites = HashMap::with_capacity(outfit.eye_variants.len());
+    let mut eye_sprites = Vec::with_capacity(outfit.eye_variants.len());
     for (key, sprite) in &outfit.eye_variants {
-        eye_sprites.insert(key.clone(), upload_d3d11_mips(device, &sprite.filename, &sprite.mips)?);
+        if let Some((variant, side)) = key.split_once(':') {
+            let is_left = side == "left";
+            eye_sprites.push((
+                variant.to_string(),
+                is_left,
+                upload_d3d11_mips(device, &sprite.filename, &sprite.mips)?,
+            ));
+        }
     }
     Ok((layers, mouth_sprites, eye_sprites))
 }

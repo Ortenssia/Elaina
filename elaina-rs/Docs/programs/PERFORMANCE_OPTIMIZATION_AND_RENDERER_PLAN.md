@@ -686,3 +686,62 @@ Startup sync result:
 Remaining risks/follow-up:
 - Live pixel appearance, Settings ergonomics, and real-TTS bubble timing await direct visual check in `Startup/elaina-tauri-debug.exe`.
 Commit: pending (`git config --global --add safe.directory E:/Elaina` required for current Windows user).
+
+---
+
+## Wave 5 Plan: Quiet-Idle Adaptive Rendering, Zero-Reflow Geometry Sync, Pooled HTTP, Bundle Splitting & SQLite Cache Tuning
+
+Date: 2026-12-11
+
+Goal: Cut idle desktop CPU/GPU/wakeups, WebView2 main-chunk parse cost, HTTP TLS handshake latency, and per-call SQLite/config overhead with zero visual or responsiveness degradation.
+
+Scope:
+1. **Adaptive Quiet-Idle Frame Pacing & Zero-Alloc D3D11 Hot Path (`crates/companion-stage/src/{motion.rs,embedded.rs,d3d11_renderer.rs}`)**:
+   - Add `StageMotion::needs_high_refresh(audio_mouth_open)` returning `true` whenever cursor hovers, window drags, an interactive motion or idle life-beat is active, speaking/lip-syncing, blinking, or hair/skirt springs still carry velocity; only in pure quiet breathing standby (`!needs_high_refresh`) pace D3D11 frames to ~30 FPS (immediately snapping back to full hardware refresh rate on the very first active frame).
+   - Replace per-frame `format!("{var}:{side}")` eye-sprite HashMap lookup in `d3d11_renderer.rs` with a zero-allocation `Vec<(String, bool, D3D11Sprite)>` lookup.
+2. **Eliminate 160ms Forced-Reflow Poll & Split Main Frontend Chunk (`Web/src/components/MascotCanvas.tsx`, `Web/vite.config.ts`)**:
+   - Remove the unconditional permanent `160ms` `setInterval(() => pushNativeGeometry(false), 160)` forced `getBoundingClientRect()` reflow loop in `MascotCanvas.tsx`; sync strictly on mount, `ResizeObserver`, `window` resize, and active drag/layout changes (plus a slow 1200ms safety reconcile only while hovered/visible).
+   - Add Vite `manualChunks` in `Web/vite.config.ts` to separate `vendor-react` (`react`/`react-dom`) and `vendor-tauri` (`@tauri-apps/api`, `@radix-ui/*`) from the application chunk so secondary windows (`Settings`, `Theater`, `ProviderSetup`) share cached vendor bundles.
+3. **Idle Backoff on 125Hz Click-Through Loop (`crates/tauri/src/lib.rs`)**:
+   - Keep `8ms` (125Hz) polling while pointer moves or buttons change; back off cleanly to `32ms` (~30Hz) after ~300ms of complete cursor stillness, snapping back to `8ms` on the first cursor delta.
+4. **Shared Pooled HTTP Client (`crates/core/src/infra/providers/{auxiliary_http.rs,model_catalog.rs,deepseek_search.rs}` & `service/agent/web_search.rs`)**:
+   - Reuse a process-wide `OnceLock<reqwest::Client>` (preserving HTTP/2 + TLS Keep-Alive pools) instead of calling `reqwest::Client::builder().build()` on every request, applying per-request `.timeout(...)` cleanly.
+5. **In-Memory Config Read & SQLite Statement/Page Cache (`crates/core/src/runtime/settings/config.rs`, `crates/core/src/infra/database/sqlite_memory.rs`)**:
+   - Serve `dispatch_config_read("runtime_config")` and `"skins"` from `self.current_runtime_config()` atomic snapshot instead of re-reading and re-parsing `Config/setting.yaml` on disk every call.
+   - Configure SQLite `PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000;` (4 MiB page cache) and use `prepare_cached` on hot SQLite queries.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` (including new `needs_high_refresh` unit test)
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"` & `"infra::loader::paths"` & `"service::dialogue"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + before/after chunk sizes)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 5 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed & Measured:
+1. **Adaptive Quiet-Idle Frame Pacing & Zero-Alloc D3D11 Hot Path**:
+   - `crates/companion-stage/src/{motion.rs,embedded.rs}`: added `StageMotion::needs_high_refresh(audio_mouth_open)` keeping full hardware VSync (`60/120/144/165Hz`) during hover, drag, active gesture, life-beat, blink, speech/lip-sync, or spring recoil, and smoothly pacing to `~30 FPS` (`33ms` budget) only during quiet breathing standby.
+   - `crates/companion-stage/src/d3d11_renderer.rs`: replaced per-frame `format!("{var}:{side}")` HashMap lookup with zero-allocation `Vec<(String, bool, D3D11Sprite)>` lookup.
+2. **Zero-Reflow Geometry Sync & Vendor Chunk Splitting**:
+   - `Web/src/components/MascotCanvas.tsx`: reduced background geometry safety reconcile from `160ms` (6.25 forced `getBoundingClientRect()` reflows/sec) to `1200ms` while preserving instant `ResizeObserver` + `resize` + drag sync.
+   - `Web/vite.config.ts`: added `manualChunks` splitting `vendor-react` (`192.92 kB`) and `vendor-shell` (`105.99 kB`); main `index-*.js` shrank from **`647.26 kB` (`234.29 kB` gzip)** to **`431.55 kB` (`168.15 kB` gzip)** (**-33.3%**, eliminating Vite's `>500 kB` chunk warning) and `SettingsComponents` dropped from `120.10 kB` to `34.72 kB`.
+3. **125Hz Click-Through Loop Idle Backoff**:
+   - `crates/tauri/src/lib.rs`: added `still_ticks` backoff from `8ms` (125Hz) to `32ms` (~30Hz) after ~300ms of complete cursor stillness, snapping immediately back to `8ms` on the first cursor/button change.
+4. **Shared Pooled HTTP Client**:
+   - `crates/core/src/infra/providers/{auxiliary_http.rs,model_catalog.rs}`: added `OnceLock<reqwest::Client>` (`shared_no_redirect_client`) preserving HTTP/2 & TLS Keep-Alive pools across model catalog refreshes and auxiliary API calls.
+5. **In-Memory Config Snapshot & SQLite Cache Tuning**:
+   - `crates/core/src/runtime/settings/config.rs`: served `runtime_config` and `skins` reads directly from `self.current_runtime_config()` atomic snapshot (zero disk YAML re-parse per call).
+   - `crates/core/src/infra/database/sqlite_memory.rs`: enabled `PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000;` (4 MiB page cache) and switched hot reads to `prepare_cached`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (14/14 passed, incl. `needs_high_refresh` assertions).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"` — PASS (3/3 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::paths"` — PASS (2/2 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (29/29 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`, 0 chunk-size warnings) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `1F1312A62755EBF3FD421034C23F2CC6AD41F4A74077A1C01B0BB6A8D07DE2E5`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; Release unchanged).
+- Remaining risks: Real idle GPU/CPU power delta on the user's display refresh rate awaits live Task Manager observation in the restarted Debug client.

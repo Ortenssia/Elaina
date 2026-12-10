@@ -1,0 +1,112 @@
+# Portable Distribution, Path Decoupling & Embedded SQLite Plan
+
+**Status**: Active (Step 1 & Step 2 completed & verified; Step 3 planned, 2026-12-10).
+**Aligned With**: [ENGINEERING_GUIDE.md](../ENGINEERING_GUIDE.md), [STATUS.md](../STATUS.md), and [BREATHING_COMPANION_REDESIGN_PLAN.md](./BREATHING_COMPANION_REDESIGN_PLAN.md).
+
+## Scope
+
+Eliminate developer-only installation prerequisites so end users can download, install, and run Elaina without manually installing PostgreSQL 18, editing `.env`, or running from a writable source checkout—while simultaneously preparing the storage and path layer for the future Android build.
+
+## Staged Roadmap
+
+1. **Step 1 (Current) — Path Decoupling + Zero-Config Embedded SQLite Memory Backend**:
+   - **Module 1 (`crates/core/src/infra/loader/paths.rs`, `crates/tauri/src/lib.rs`)**:
+     - Separate read-only `resource_root` (bundled prompts, persona, canon lore, starter assets) from writable `data_root` (settings, databases, Theater saves, TTS cache, downloaded skins/weights).
+     - Resolution order: `ELAINA_ROOT` override → portable `exe_dir` marker (`portable` / `portable.flag`) → dev workspace root (walking ancestors of `cwd` and `exe_dir` for `Config/` + canonical `elaina.yaml`) → Tauri `app_data_dir` / `resource_dir`.
+     - Add idempotent `seed_writable_defaults_from_resources()` so installed binaries seed missing default YAML files from `resource_root` into `data_root` without overwriting user edits.
+     - Inject Tauri `app_data_dir` / `resource_dir` in `crates/tauri/src/lib.rs` prior to `bootstrap()` and register both roots in `asset_protocol_scope()`.
+   - **Module 2 (`crates/core/Cargo.toml`, `crates/core/src/infra/database/`, `crates/core/src/infra/loader/bootstrap.rs`)**:
+     - Add `rusqlite` (`bundled`) and implement `SqliteMemoryRepository` behind the existing `MemoryRepo` trait with full parity to `PostgresMemoryRepository` (WAL mode, schema migrations, ordered consolidation queue with lease/backoff/skip/retry, Stardust room isolation, adjacent-turn dialogue recall, EAV facts with time decay, milestones, managed canonical lore sync, maintenance clears, and compact binary BLOB embedding cache).
+     - Promote `sync_managed_lore_entries` and `ManagedLoreSyncReport` to `MemoryRepo` / `infra::database`.
+     - Auto-select persistence backend in `bootstrap.rs`: explicit `ELAINA_DATABASE_URL` (`postgres://` / `postgresql://`) keeps PostgreSQL unchanged; absent/empty/`sqlite://` opens embedded SQLite at `<data_root>/Data/elaina_memory.sqlite` with zero external services.
+2. **Step 2 (Planned) — Zero-`.env` Setup Wizard + GitHub Actions NSIS / Portable Release CI**:
+   - Let first-run Setup Wizard write provider API keys directly into `<data_root>/Config/setting.yaml` without `.env`.
+   - Clean up `tauri.conf.json` `bundle.resources`, configure Windows NSIS + portable ZIP output, and add `.github/workflows/release.yml`.
+3. **Step 3 (Planned) — Bundled Starter Skin + In-App Asset Pack Downloader**:
+   - Bundle one lightweight distributable starter companion outfit and add an in-app manifest-driven downloader (reusing SSRF-safe SHA-256 verification) for local ONNX TTS weights, `onnxruntime`, `jpreprocess` dictionary, and optional extra outfits.
+
+## Affected Surfaces
+
+- `elaina-rs/crates/core/Cargo.toml`
+- `elaina-rs/crates/core/src/infra/loader/paths.rs`
+- `elaina-rs/crates/core/src/infra/loader/bootstrap.rs`
+- `elaina-rs/crates/core/src/infra/database/{mod.rs,postgres_memory/mod.rs,sqlite_memory.rs}`
+- `elaina-rs/crates/tauri/src/lib.rs`
+- `elaina-rs/Docs/STATUS.md`
+
+## Verification Plan (Step 1)
+
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::paths"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue"`
+- `npm --prefix elaina-rs/Web run build` (all 14 static/boundary gates including `check:core-boundaries` and `check:docs`)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (compile full `elaina-tauri` binary + sync `Startup/elaina-tauri-debug.exe`)
+
+## Execution Log
+
+- **2026-12-10**: Authored Step 1 plan (Module 1 path decoupling + Module 2 embedded SQLite memory backend) before code changes.
+- **2026-12-10 (Step 1 Results — Completed, Verified & Deployed)**:
+  - **Module 1 (Path Decoupling)**:
+    - `crates/core/src/infra/loader/paths.rs`: added `RuntimePaths`, `resolve_runtime_paths` (precedence: `ELAINA_ROOT` -> portable `portable`/`portable.flag` -> dev workspace -> Tauri `app_data_dir`/`resource_dir` -> `cwd`), `configure_runtime_paths`, `get_resource_root`, and idempotent `seed_writable_defaults_between` / `seed_writable_defaults_from_resources`.
+    - `crates/tauri/src/lib.rs`: injected Tauri `app_data_dir` & `resource_dir` before `bootstrap()`, registered both roots in `asset_protocol_scope()`, and added `%LOCALAPPDATA%\com.elaina.rust\WebView2\main` fallback for read-only install directories.
+  - **Module 2 (Embedded SQLite Memory Backend)**:
+    - `crates/core/Cargo.toml`: added `rusqlite = { version = "0.32", features = ["bundled"] }`.
+    - `crates/core/src/infra/database/sqlite_memory.rs`: implemented full `SqliteMemoryRepository` behind `MemoryRepo` + `AppObject` (WAL mode, 3 schema migrations, ordered consolidation queue with lease/backoff/skip/retry, Stardust room isolation, adjacent-turn dialogue recall, EAV facts with time decay, managed canonical lore sync, maintenance clears preserving canon & room rows, and compact little-endian f32 BLOB embedding cache).
+    - `crates/core/src/infra/database/{mod.rs,postgres_memory/mod.rs,postgres_memory/query_terms.rs}`: promoted `ManagedLoreSyncReport` & `sync_managed_lore_entries` onto `MemoryRepo` and shared pure query/ranking/lore helpers between Postgres and SQLite.
+    - `crates/core/src/infra/loader/bootstrap.rs`: added automatic backend selection in `open_memory_repository` (explicit PostgreSQL `ELAINA_DATABASE_URL` keeps PostgreSQL unchanged; absent/empty/`sqlite:` opens embedded SQLite at `<data_root>/Data/elaina_memory.sqlite`); made missing canonical world book non-fatal with a warning.
+  - **Verification**:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::paths"` — PASS (2/2 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"` — PASS (3/3 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue"` — PASS (62/62 passed).
+    - `npm --prefix elaina-rs/Web run build` (all 14 static/boundary gates + `tsc` + `vite build`) — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core` 0 warnings, `55.5 MB`, SHA-256 `C014797073B0E0D00F94D9BB5538B2B089CCEAC08E617AAC42129AD4FE30EA0D`) — PASS.
+    - `npm --prefix elaina-rs/Web run check:docs && npm --prefix elaina-rs/Web run check:core-boundaries` — PASS.
+  - **Startup Sync**: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; Release unchanged).
+  - **Remaining Risks**: Live end-to-end installed-MSI/NSIS run under read-only `C:\Program Files\` will be validated once Step 2 (`release.yml` + NSIS installer) is wired.
+- **2026-12-10 (Step 2 Plan — Zero-.env Grimoire Setup Wizard + Tauri NSIS/Portable Release CI)**:
+  - **Module 4 (`Web/src/Service/useFirstRunWizard.ts`, `Web/src/UI/SetupWizard.tsx`, `Web/src/App.tsx`)**:
+    - Replace the legacy dark-gray 6-step read-only wizard with a 3-step sunlit cotton-rag parchment Grimoire wizard (`model` -> `voice` -> `ready`) styled with the canonical Wandering Witch tokens (`#faf7f2` / `#f5f0e8` / `#c4a265` / `#261f1d` / `#3b66b8`) and Elaina lineart prop.
+    - **Step 1 (Model & API Key)**: select from `PROVIDER_PRESETS` (DeepSeek, DashScope, Gemini, Claude, OpenAI, Kimi, GLM, OpenRouter, SiliconFlow, Ollama, LM Studio, Azure) with recommended default model suggestions, enter API key (with visibility toggle) & custom endpoint/model, run live connectivity check via `commandBus.refreshProviderModels()` (populating discovered models), and persist directly into `Config/setting.yaml` via `commandBus.saveRuntimeConfig()` without touching `.env`.
+    - **Step 2 (Voice & Environment Status)**: show live persistence/skin readiness and offer a 3-way voice selector — `text_only` (default zero-setup), `native_onnx` (pure-Rust ONNX with live availability indicator), or `remote_tts` (OpenAI-compatible remote TTS endpoint/model) — saved directly to `RuntimeConfig.tts_primary` & `companion.prewarm_tts`.
+    - **Step 3 (Ready)**: summarize saved configuration and launch straight into Companion desktop or open Theater (`《妮可冒险谭》`), refreshing `App.tsx` live `runtimeConfig`.
+  - **Module 5 (`elaina-rs/crates/tauri/tauri.conf.json`, `.github/workflows/release.yml`)**:
+    - Replace obsolete `requirements-psd.txt` resource entry in `tauri.conf.json` with the 8 tracked read-only default assets (`Config/prompts/dialogue.yaml`, `Config/fast_replies.yaml`, `Characters/Elaina/{Persona/elaina.yaml,World/Canon/world_book.yaml,Clothing/wardrobe.yaml,Clothing/expressions.yaml,Voice/voice.yaml,Settei/settei.yaml}`) matching `seed_writable_defaults_between`, and set `bundle.targets` to `["nsis"]`.
+    - Add `.github/workflows/release.yml` triggered on `v*` tags or manual `workflow_dispatch`: runs `npm --prefix elaina-rs/Web ci && npm --prefix elaina-rs/Web run build` (all 14 static gates) + `cargo test -p elaina-core --lib "infra::loader::paths"` + `sqlite_memory`, builds the Windows NSIS installer via `tauri-apps/tauri-action` plus a portable ZIP bundle (`portable.flag` + `elaina-tauri.exe` + seeded read-only defaults), and attaches both to GitHub Releases.
+- **2026-12-10 (Step 2 Results — Completed, Verified & Deployed)**:
+  - **Module 4 (Zero-`.env` Grimoire Setup Wizard)**:
+    - `Web/src/Service/useFirstRunWizard.ts`: streamlined wizard from 6 placeholder steps to 3 actionable steps (`model` -> `voice` -> `ready`) with typed `WizardDraftData` and `WizardVoiceMode`.
+    - `Web/src/UI/SetupWizard.tsx` & `Web/src/App.tsx`: redesigned in sunlit cotton-rag parchment Grimoire styling with `PROVIDER_PRESETS` quick pills + default models, API key entry + Show/Hide toggle, live connection probe & model discovery via `commandBus.refreshProviderModels()`, 3-way voice mode selector (`text_only` / `native_onnx` / `remote_tts`) with live skin & ONNX readiness display, real `commandBus.saveRuntimeConfig()` persistence to `Config/setting.yaml` (live-updating `App.tsx` `runtimeConfig`), and one-click launch into Companion desktop or Theater (`MANAGED_WINDOWS.theater`).
+  - **Module 5 (Tauri Bundle & GitHub Release CI)**:
+    - `elaina-rs/crates/tauri/tauri.conf.json`: replaced obsolete `requirements-psd.txt` with the 8 tracked read-only default assets (`Config/prompts/dialogue.yaml`, `Config/fast_replies.yaml`, `Characters/Elaina/{Persona/elaina.yaml,World/Canon/world_book.yaml,Clothing/wardrobe.yaml,Clothing/expressions.yaml,Voice/voice.yaml,Settei/settei.yaml}`) matching `seed_writable_defaults_between`, and configured Windows NSIS (`installMode: currentUser`, `SimpChinese` + `English`).
+    - `.github/workflows/release.yml`: added automated Windows release CI (`v*` tag / manual dispatch) running all 14 Web gates + Rust unit tests (`paths`, `sqlite_memory`, `tts-native`, `companion-stage`), building the Windows NSIS installer and a green portable ZIP (`Elaina.exe` + `portable.flag` + read-only defaults), and publishing both to GitHub Releases.
+  - **Verification**:
+    - `npm --prefix elaina-rs/Web run build` (all 14 static/boundary gates + `tsc` + `vite build`) — PASS.
+    - Real headless Chromium end-to-end verification of all 3 `SetupWizard` steps (DeepSeek preset -> live model probe -> voice mode -> `saveRuntimeConfig` payload assertion, 0 runtime errors) — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (validated `tauri.conf.json` resource paths & NSIS schema via `tauri-build`, `55.5 MB`, SHA-256 `450FA05B8B9B4DD634C3770179166B59972F4ECCEC0537B0435A75FE1D5BA31A`) — PASS.
+  - **Startup Sync**: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; Release unchanged).
+  - **Remaining Risks**: Actual GitHub Actions runner execution of `.github/workflows/release.yml` (NSIS makensis packaging + release upload) awaits the first tagged push or manual `workflow_dispatch`.
+- **2026-12-11 (Step 2.1 Live-Sandbox Polish — Plan)**:
+  - User live sandbox test (`ELAINA_ROOT=%TEMP%\elaina-fresh-test`, zero PG, zero `.env`) confirmed embedded SQLite 3.46.0 + 63 canon lore entries + SetupWizard launch, and surfaced 3 polish bugs:
+    1. `Web/src/App.tsx`: suppress welcome opening bubble (`showWizard || wizard.loading`) and defer mounting `CompanionStage` until the Setup Wizard completes/skips so neither the welcome bubble nor mascot loading text overlaps the wizard card.
+    2. `Web/src/UI/SetupWizard.tsx`: treat unresolved `${...}` env placeholders in default `setting.yaml` (`MainmodelAPI` / `deepseek-v4-flash`) as unconfigured and default cleanly to the `DeepSeek` (`deepseek-chat`) preset; treat legacy `Style-Bert-VITS2-JPEXTRA` when unconfigured as `text_only` instead of `remote_tts`.
+    3. `Web/src/components/MascotCanvas.tsx`: replace raw red `无法加载看板娘：Error: No skin configured` on fresh skinless installs with a clean interactive Grimoire parchment crest (`InteractiveSurface`) offering quick actions to open Theater (`《妮可冒险谭》`) or Settings (`星相仪`).
+- **2026-12-11 (Step 2.1 Live-Sandbox Polish — Completed, Verified & Deployed)**:
+  - Applied all 3 live-sandbox fixes (`App.tsx` welcome-bubble & stage suppression during wizard, `SetupWizard.tsx` `${...}` placeholder filtering + `DeepSeek` / `deepseek-chat` clean default + legacy TTS `text_only` default, `MascotCanvas.tsx` Grimoire empty-skin crest card with Theater & Settings shortcuts).
+  - Verification: `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) — PASS; `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `EEC948FE45EC4F0F2960D09515DEAB4A4265C8F92F6FE15CCDE49586691A7488`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- **2026-12-11 (Step 2.2 Live-Sandbox Fix — Instant Empty-Skin Crest & Reliable Theater Launch)**:
+  - `Web/src/components/MascotCanvas.tsx`: break out of the 10x1.5s retry loop immediately when `loadMascotLayout` returns deterministic `No skin configured` so the Grimoire empty-skin crest (`打开剧场` / `星相仪`) renders in 0ms instead of hanging 15s on `正在加载魔女魔法阵...`; also make the empty-skin crest draggable on non-button areas.
+  - `Web/src/App.tsx` & `Web/src/UI/SetupWizard.tsx`: wire `onOpenTheater={toggleTheater}` into `SetupWizard` and trigger Theater opening cleanly before/alongside `onComplete()` so clicking `保存并打开剧场` opens the managed Theater window reliably without unmount race.
+  - Verification: `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) — PASS; `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `6A1C6FCCE2D3F200FBDAFE644687682FB49C43079F44B88372F46D70D81A771D`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- **2026-12-11 (Step 2.3 Deep Audit Fixes — Plan)**:
+  1. **Critical (`crates/core/src/infra/loader/paths.rs`)**: `is_workspace_root` previously checked only `Config/` + `Characters/Elaina/Persona/elaina.yaml`, which would misclassify an installed NSIS bundle directory (containing `bundle.resources`) as a dev workspace instead of routing `data_root` to `app_data_dir`. Require `elaina-rs/Cargo.toml` for dev workspace detection and add an explicit NSIS-install regression test.
+  2. **Critical (`crates/tauri/tauri.conf.json`)**: fix `build.beforeBuildCommand` from `npm --prefix ../Web run build` to `npm --prefix ../../Web run build` (matching `frontendDist: ../../Web/dist` relative to `crates/tauri/`).
+  3. **High (`Web/src/UI/SetupWizard.tsx`, `Web/src/Service/useRuntimeBootstrap.ts`, `Web/src/Service/useCompanionPresentation.ts`)**:
+     - Clean dead empty placeholder routes (`MainmodelAPI`/`MultimodelAPI` with blank URL & key) when saving from `SetupWizard` so `Config/setting.yaml` stays clean.
+     - Sync `voiceEnabled` preference off when choosing `text_only` in `SetupWizard`, and render `"纯文字模式"` instead of `"TTS:  / "` in `useRuntimeBootstrap.ts` (skipping opening audio reserve when TTS is unconfigured).
+     - Return the `Promise` from `toggleTheater()` and `await onOpenTheater()` in `SetupWizard.tsx` so Theater launch errors are surfaced instead of swallowed.
+  - Verification: `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::paths"` (2/2 passed incl. NSIS install regression), `sqlite_memory` (3/3 passed), `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) — PASS; `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `B1A176FBACB6B014C8CCF940B20086F9BDFE86CF63CE08FC323990C31C758052`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- **2026-12-11 (Step 2.4 Whole-App Bug Audit — Plan & Fixes)**:
+  1. `Web/src/Service/useCompanionInteractions.ts`: verify that `reason_primary`'s provider actually has a non-placeholder `base_url` and (unless local `ollama`/`LM Studio`) non-placeholder `api_key` before treating LLM as configured (preventing error toasts when poking Elaina on a fresh/unconfigured install with default `MainmodelAPI` stub), and re-check live `submissionLocked`/`settingsOpen` refs when the 420ms touch debounce fires.
+  2. `Web/src/components/MascotCanvas.tsx`: track `nativeSyncedLayoutPathRef` so hot-switching outfits when `nativeStageMode === "active"` re-syncs the new `layout_path` and refreshes `nativeMaskRef.current` (`hitRects` + `partRects`) instead of early-returning with the previous outfit's mask.
+  3. `crates/tts-native/src/jp_g2p.rs`: guarantee `word2ph.iter().sum() == phones.len()` by trimming any excess across `word2ph` from back to front instead of saturating only the final `[SEP]` entry.
+  - Verification: `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` (29/29 passed), `elaina-tts-native --features ort-runtime` (16/16 passed), `elaina-companion-stage` (14/14 passed), `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) — PASS; `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `F63AD6A2828B32E191FCDB0827AB4FD3B85905CF49C7A09C6AC9188D936F5D6B`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.

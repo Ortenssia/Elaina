@@ -91,18 +91,18 @@ function semanticPartFromLayer(layerName: string): string {
   if (name.includes("topwear") || name.includes("neck") || name.includes("objects") || name.includes("badge") || name.includes("胸") || name.includes("衣")) {
     return "chest";
   }
+  if (name.includes("face") || name.includes("cheek") || name.includes("mouth") || name.includes("nose") || name.includes("脸") || name.includes("嘴") || name.includes("颊")) {
+    return "cheek";
+  }
   if (
     name.includes("hair") ||
-    name.includes("face") ||
+    name.includes("hat") ||
     name.includes("eye") ||
     name.includes("ear") ||
-    name.includes("nose") ||
-    name.includes("mouth") ||
     name.includes("眉") ||
     name.includes("眼") ||
-    name.includes("脸") ||
-    name.includes("嘴") ||
-    name.includes("头")
+    name.includes("头") ||
+    name.includes("帽")
   ) {
     return "head";
   }
@@ -129,11 +129,12 @@ function semanticPartFromPoint(clickX: number, clickY: number, renderedLayers: R
   const nx = (clickX - bounds.left) / width;
   const ny = (clickY - bounds.top) / height;
 
-  if (ny < 0.31) return "head";
-  if (ny >= 0.34 && ny < 0.76 && (nx < 0.24 || nx > 0.76)) return "hand";
-  if (ny < 0.52) return "chest";
-  if (ny < 0.68) return "skirt";
-  if (ny < 0.91) return "thigh";
+  if (ny < 0.11) return "head";
+  if (ny < 0.19) return "cheek";
+  if (ny >= 0.20 && ny < 0.56 && (nx < 0.23 || nx > 0.77)) return "hand";
+  if (ny < 0.33) return "chest";
+  if (ny < 0.56) return "skirt";
+  if (ny < 0.85) return "thigh";
   return "foot";
 }
 
@@ -155,7 +156,9 @@ export function triggerPartAtClientPoint(
   if (!onPartClick) return;
 
   if (hitPart) {
-    onPartClick(fallbackPart ?? semanticPartFromLayer(hitPart));
+    const semantic = semanticPartFromLayer(hitPart);
+    const knownZones = ["head", "cheek", "chest", "skirt", "thigh", "hand", "foot"];
+    onPartClick(knownZones.includes(semantic) ? semantic : (fallbackPart ?? semantic));
     return;
   }
   if (fallbackPart) {

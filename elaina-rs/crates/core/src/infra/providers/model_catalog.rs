@@ -697,11 +697,7 @@ pub async fn fetch_provider_models_with_api_type(
     api_type: ProviderApiType,
 ) -> Result<Vec<DiscoveredModel>> {
     let trimmed = normalize_model_endpoint(base_url)?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|error| AppError::Other(format!("Failed to build HTTP client: {error}")))?;
+    let client = super::auxiliary_http::shared_no_redirect_client()?;
 
     if api_type == ProviderApiType::AzureOpenai {
         return Err(AppError::Unsupported(

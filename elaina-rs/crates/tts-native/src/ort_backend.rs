@@ -27,7 +27,7 @@ pub struct OrtStockSbv2Backend {
     dylib_dir: Option<PathBuf>,
     g2p: Option<JpG2pEngine>,
     tokenizer: Option<DebertaCharTokenizer>,
-    neutral_style_vec: Option<Vec<f32>>,
+    style_vecs: Vec<Vec<f32>>,
     bert_session: Option<Session>,
     acoustic_session: Option<Session>,
     using_cuda: bool,
@@ -53,7 +53,7 @@ impl OrtStockSbv2Backend {
             dylib_dir,
             g2p: None,
             tokenizer: None,
-            neutral_style_vec: None,
+            style_vecs: Vec::new(),
             bert_session: None,
             acoustic_session: None,
             using_cuda: false,
@@ -150,8 +150,8 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
         if self.tokenizer.is_none() {
             self.tokenizer = Some(DebertaCharTokenizer::from_vocab_file(vocab_path)?);
         }
-        if self.neutral_style_vec.is_none() {
-            self.neutral_style_vec = Some(load_first_style_vector_npy(style_path)?);
+        if self.style_vecs.is_empty() {
+            self.style_vecs = load_style_vectors_npy(style_path)?;
         }
 
         let (bert_sess, bert_cuda) = self.build_session(&bundle.deberta_onnx)?;
@@ -202,15 +202,15 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
             .as_ref()
             .ok_or_else(|| NativeTtsError::Backend("Tokenizer not loaded".into()))?;
         let style_vec = self
-            .neutral_style_vec
-            .as_ref()
+            .style_vecs
+            .first()
             .ok_or_else(|| NativeTtsError::Backend("style_vectors.npy not loaded".into()))?;
 
-        let prep = g2p.prepare(&clause.target_clause, tokenizer)?;
+        let prep = g2p.prepare_with_context(clause, tokenizer)?;
         let seq_len = prep.bert_input_ids.len();
         let phone_len = prep.phones.len();
 
-        // 1. Run DeBERTa ONNX: input_ids [1, L], attention_mask [1, L] -> output [L, 1024]
+        // 1. Run DeBERTa ONNX over full context window: [1, L_full] -> [L_full, 1024]
         let attention_mask = vec![1i64; seq_len];
         let input_ids_t = Tensor::from_array(([1usize, seq_len], prep.bert_input_ids))
             .map_err(|e| NativeTtsError::Backend(format!("bert input_ids tensor: {e}")))?;
@@ -241,13 +241,21 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
             return Err(NativeTtsError::Cancelled);
         }
 
-        // Expand [L, 1024] by word2ph into [1, 1024, T] (channel-first)
+        // Slice `[CLS] + target_clause + [SEP]` hidden rows out of the full context window,
+        // then expand by morpheme-accurate `word2ph` into [1, 1024, T] (channel-first).
         let mut bert_expanded = vec![0.0f32; 1024 * phone_len];
         let mut col = 0usize;
         let max_rows = bert_data.len() / 1024;
+        let total_target_entries = prep.word2ph.len();
         for (tok_idx, &repeat) in prep.word2ph.iter().enumerate() {
-            let row_idx = tok_idx.min(max_rows.saturating_sub(1));
-            let row = &bert_data[row_idx * 1024..(row_idx + 1) * 1024];
+            let src_row_idx = if tok_idx == 0 {
+                0
+            } else if tok_idx + 1 == total_target_entries {
+                max_rows.saturating_sub(1)
+            } else {
+                (prep.bert_left_ctx_tokens + tok_idx).min(max_rows.saturating_sub(1))
+            };
+            let row = &bert_data[src_row_idx * 1024..(src_row_idx + 1) * 1024];
             for _ in 0..repeat {
                 if col >= phone_len {
                     break;
@@ -260,7 +268,7 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
         }
         drop(bert_outputs);
 
-        // 2. Run stock official SBV2 JP-Extra acoustic ONNX (pure neutral, no style specialization)
+        // 2. Run stock official SBV2 JP-Extra acoustic ONNX with clamped mood-responsive prosody.
         let x_tst = Tensor::from_array(([1usize, phone_len], prep.phones))
             .map_err(|e| NativeTtsError::Backend(format!("x_tst tensor: {e}")))?;
         let x_tst_lengths = Tensor::from_array(([1usize], vec![phone_len as i64]))
@@ -276,15 +284,19 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
         let style_t = Tensor::from_array(([1usize, 256usize], style_vec.clone()))
             .map_err(|e| NativeTtsError::Backend(format!("style_vec tensor: {e}")))?;
 
-        let length_scale = Tensor::from_array(([] as [usize; 0], vec![prosody.length_scale.clamp(0.75, 1.35)]))
-            .map_err(|e| NativeTtsError::Backend(format!("length_scale tensor: {e}")))?;
-        let sdp_ratio = Tensor::from_array(([] as [usize; 0], vec![0.2f32]))
-            .map_err(|e| NativeTtsError::Backend(format!("sdp_ratio tensor: {e}")))?;
-        let noise_scale = Tensor::from_array(([] as [usize; 0], vec![0.6f32]))
-            .map_err(|e| NativeTtsError::Backend(format!("noise_scale tensor: {e}")))?;
-        let noise_scale_w = Tensor::from_array(([] as [usize; 0], vec![0.8f32]))
-            .map_err(|e| NativeTtsError::Backend(format!("noise_scale_w tensor: {e}")))?;
+        let safe_length = prosody.length_scale.clamp(0.80, 1.28);
+        let safe_sdp = prosody.sdp_ratio.clamp(0.15, 0.45);
+        let safe_noise = prosody.noise_scale.clamp(0.45, 0.68);
+        let safe_noise_w = prosody.noise_scale_w.clamp(0.65, 0.85);
 
+        let length_scale = Tensor::from_array(([] as [usize; 0], vec![safe_length]))
+            .map_err(|e| NativeTtsError::Backend(format!("length_scale tensor: {e}")))?;
+        let sdp_ratio = Tensor::from_array(([] as [usize; 0], vec![safe_sdp]))
+            .map_err(|e| NativeTtsError::Backend(format!("sdp_ratio tensor: {e}")))?;
+        let noise_scale = Tensor::from_array(([] as [usize; 0], vec![safe_noise]))
+            .map_err(|e| NativeTtsError::Backend(format!("noise_scale tensor: {e}")))?;
+        let noise_scale_w = Tensor::from_array(([] as [usize; 0], vec![safe_noise_w]))
+            .map_err(|e| NativeTtsError::Backend(format!("noise_scale_w tensor: {e}")))?;
         let acoustic_sess = self
             .acoustic_session
             .as_mut()
@@ -312,8 +324,8 @@ impl NativeTtsBackend for OrtStockSbv2Backend {
     }
 }
 
-/// Minimal pure-Rust NumPy `.npy` (v1/v2/v3, little-endian `<f4`) reader for row 0 (256-dim Neutral).
-pub fn load_first_style_vector_npy(path: &Path) -> Result<Vec<f32>> {
+/// Minimal pure-Rust NumPy `.npy` (v1/v2/v3, little-endian `<f4`) reader for all 256-dim style rows.
+pub fn load_style_vectors_npy(path: &Path) -> Result<Vec<Vec<f32>>> {
     let bytes = std::fs::read(path)?;
     if bytes.len() < 16 || &bytes[0..6] != b"\x93NUMPY" {
         return Err(NativeTtsError::Backend(format!(
@@ -335,17 +347,31 @@ pub fn load_first_style_vector_npy(path: &Path) -> Result<Vec<f32>> {
             path.display()
         )));
     }
-    let mut vec = Vec::with_capacity(256);
-    for i in 0..256 {
-        let off = data_offset + i * 4;
-        vec.push(f32::from_le_bytes([
-            bytes[off],
-            bytes[off + 1],
-            bytes[off + 2],
-            bytes[off + 3],
-        ]));
+    let total_floats = (bytes.len() - data_offset) / 4;
+    let num_rows = (total_floats / 256).max(1);
+    let mut rows = Vec::with_capacity(num_rows);
+    for r in 0..num_rows {
+        let mut vec = Vec::with_capacity(256);
+        for i in 0..256 {
+            let off = data_offset + (r * 256 + i) * 4;
+            vec.push(f32::from_le_bytes([
+                bytes[off],
+                bytes[off + 1],
+                bytes[off + 2],
+                bytes[off + 3],
+            ]));
+        }
+        rows.push(vec);
     }
-    Ok(vec)
+    Ok(rows)
+}
+
+/// Backward-compatible loader returning row 0 (256-dim Neutral).
+pub fn load_first_style_vector_npy(path: &Path) -> Result<Vec<f32>> {
+    load_style_vectors_npy(path)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| NativeTtsError::Backend("Empty style_vectors.npy".into()))
 }
 
 fn ort_lib_filename() -> &'static str {
