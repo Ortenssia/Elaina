@@ -837,3 +837,87 @@ async fn vertex_ai_protocol_urls_safety_off_auth_modes_streaming_and_embeddings(
     assert!(reqs[0].0.contains(":generateContent"));
     assert!(!reqs[0].0.contains(":streamGenerateContent"));
 }
+
+#[test]
+fn non_leading_system_messages_stay_in_place_for_gemini_vertex_and_anthropic() {
+    let payload = json!({
+        "model": "gemini-2.5-pro",
+        "max_tokens": 1024,
+        "temperature": 0.7,
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": "LEADING_SYS"},
+            {"role": "user", "content": "TURN_1_USER"},
+            {"role": "assistant", "content": "TURN_1_ASSISTANT"},
+            {"role": "system", "content": "POST_HISTORY_GUARD"},
+            {"role": "user", "content": "TURN_2_USER"}
+        ]
+    });
+
+    for api in [Api::Gemini, Api::VertexAi] {
+        let (_, body) = request(api, "https://example.invalid", &payload).unwrap();
+        assert_eq!(
+            body["systemInstruction"]["parts"][0]["text"],
+            json!("LEADING_SYS")
+        );
+        let turns = body["contents"].as_array().unwrap();
+        let last_turn = turns.last().unwrap();
+        assert_eq!(last_turn["role"], "user");
+        let last_joined = last_turn["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            last_joined.contains("POST_HISTORY_GUARD") && last_joined.contains("TURN_2_USER"),
+            "non-leading system block must stay in-place at the end of contents for {api:?}"
+        );
+    }
+
+    let (_, claude_body) =
+        request(Api::Anthropic, "https://example.invalid", &payload).unwrap();
+    assert_eq!(claude_body["system"], json!("LEADING_SYS"));
+    let claude_turns = claude_body["messages"].as_array().unwrap();
+    let claude_last = claude_turns.last().unwrap();
+    assert_eq!(claude_last["role"], "user");
+    let claude_last_text = claude_last["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(claude_last_text.contains("POST_HISTORY_GUARD"));
+}
+
+#[test]
+fn openai_strips_gemini_top_k_and_anthropic_forwards_sampling_params() {
+    let payload = json!({
+        "model": "deepseek-chat",
+        "temperature": 0.9,
+        "top_p": 0.95,
+        "top_k": 64,
+        "stop": ["</end>"],
+        "max_tokens": 4096,
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+
+    let (_, openai_body) = request(Api::OpenaiChat, "https://example.invalid/v1", &payload).unwrap();
+    assert!(openai_body.get("top_k").is_none(), "OpenAI Chat must strip Gemini-only top_k");
+    assert_eq!(openai_body["top_p"], json!(0.95));
+
+    let (_, claude_body) = request(Api::Anthropic, "https://example.invalid", &payload).unwrap();
+    assert_eq!(claude_body["top_p"], json!(0.95));
+    assert_eq!(claude_body["top_k"], json!(64));
+    assert_eq!(claude_body["stop_sequences"], json!(["</end>"]));
+
+    let mut thinking_payload = payload.clone();
+    thinking_payload["thinking"] = json!({"type": "enabled"});
+    let (_, claude_think_body) =
+        request(Api::Anthropic, "https://example.invalid", &thinking_payload).unwrap();
+    assert!(claude_think_body.get("temperature").is_none());
+    assert!(claude_think_body.get("top_p").is_none());
+}

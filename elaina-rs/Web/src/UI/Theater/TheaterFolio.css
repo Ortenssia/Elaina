@@ -50,6 +50,16 @@
   z-index: 5;
 }
 
+/* TavernCompat clean neutral surface decoupled from Grimoire parchment gradients & spine shadow */
+.theater-folio-right.tavern-compat-surface {
+  background-color: #faf9f7;
+  background-image: none;
+  box-shadow: none;
+}
+.theater-folio-right.tavern-compat-surface::before {
+  background: rgba(180, 174, 166, 0.35);
+}
+
 /* Calm, High-Readability Editorial Leaf Transition (manuscript glides cleanly; header & quill stay rock-steady) */
 .theater-manuscript-leaf {
   contain: layout style;

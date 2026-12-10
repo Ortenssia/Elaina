@@ -4,9 +4,14 @@ import MascotCanvas from "../../components/MascotCanvas";
 import { elainaLineartFace } from "../../assets/grimoireAssets";
 import { commandBus, type ModelCatalogSnapshot } from "../../Service/commandBus";
 import { listenObjectEvents } from "../../Service/eventBus";
+import {
+  broadcastTheaterHostEvent,
+  purgeSandboxProxyCache,
+} from "../../Service/theaterBridgeHost";
 import { createMouthSignal } from "../../Service/mouthSignal";
 import { filterEnabledProviderModels } from "../../Service/settings/modelCatalogState";
 import {
+  detectCardHasTavernFrontend,
   fileToBase64,
   findMatchingModelProfile,
   inferTheaterWeather,
@@ -14,12 +19,16 @@ import {
   mapTheaterCameraToStageCue,
   mapTheaterEmotionToMascotMood,
   resolveCardExpressionSprite,
+  resolveTheaterRenderPipeline,
+  THEATER_PERSONA_CARD_NATIVE_ID,
   theaterApi,
   type TheaterCharacterCard,
   type TheaterChronicleEntry,
   type TheaterCompactionSettings,
   type TheaterDrawingConfig,
   type TheaterGenerateCgOptions,
+  type TheaterMemoryTable,
+  type TheaterRenderMode,
   type TheaterSession,
   type TheaterSessionSummary,
   type TheaterStageBeat,
@@ -37,15 +46,23 @@ import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import { theaterFoley } from "./theaterFoley";
 import {
+  convertStatDataToStatusBlocks,
   extractTheaterStatusBlocks,
-  isRichLongStatusBlocks,
-  parseTheaterInlineRuns,
+  extractTheaterThinkingBlocks,
   type TheaterStatusBlock,
   type TheaterStatusDisplayPlacement,
   type TheaterStatusExtractMode,
-  type TheaterStatusField,
   type TheaterWorldbookGlossTerm,
 } from "./theaterRichText";
+import {
+  buildWidgetSeedContext,
+  extractCardHtmlWidgets,
+  TheaterHtmlWidget,
+} from "./TheaterHtmlWidget";
+import { GrimoirePageRenderer } from "./renderers/GrimoirePageRenderer";
+import { TavernCompatRenderer } from "./renderers/TavernCompatRenderer";
+import { TheaterStatusCard } from "./renderers/theaterRenderPrimitives";
+import { TheaterMemoryLedgerPanel } from "./TheaterMemoryLedgerPanel";
 
 const THEATER_READING_STATE_KEY = "elaina_theater_reading_state_v1";
 
@@ -113,7 +130,6 @@ function restoreSavedPageIndex(session: TheaterSession): number | null {
   if (total <= 1 || saved >= total - 1) return null;
   return Math.floor(saved);
 }
-import { renderTheaterStyledRun } from "./TheaterStyledRun";
 import {
   formatCompactTokens,
   formatTurnCost,
@@ -124,352 +140,6 @@ import {
   type TheaterTypographyConfig,
 } from "./theaterTypography";
 import "./TheaterFolio.css";
-
-const TheaterStaticRichText = React.memo(function TheaterStaticRichText({
-  text,
-  typography,
-  worldbookTerms,
-}: {
-  text: string;
-  typography: TheaterTypographyConfig;
-  worldbookTerms?: TheaterWorldbookGlossTerm[];
-}) {
-  const runs = useMemo(
-    () =>
-      parseTheaterInlineRuns(text, {
-        worldbookTerms,
-        inferActionDialogue: typography.inferActionDialogue,
-      }),
-    [text, worldbookTerms, typography.inferActionDialogue],
-  );
-  return (
-    <>
-      {runs.map((run, idx) => renderTheaterStyledRun(run, run.text, `sr-${idx}`, typography))}
-    </>
-  );
-});
-
-const TheaterInkBleedText = React.memo(function TheaterInkBleedText({
-  text,
-  beatKey,
-  isStreaming,
-  revealNonce,
-  onDoneChange,
-  typography,
-  worldbookTerms,
-}: {
-  text: string;
-  beatKey: string;
-  isStreaming?: boolean;
-  revealNonce: number;
-  onDoneChange: (done: boolean) => void;
-  typography: TheaterTypographyConfig;
-  worldbookTerms?: TheaterWorldbookGlossTerm[];
-}) {
-  const runs = useMemo(
-    () =>
-      parseTheaterInlineRuns(text, {
-        worldbookTerms,
-        inferActionDialogue: typography.inferActionDialogue,
-      }),
-    [text, worldbookTerms, typography.inferActionDialogue],
-  );
-  const totalChars = useMemo(
-    () => runs.reduce((acc, r) => acc + (r.isLineBreak ? 1 : r.text.length), 0),
-    [runs],
-  );
-
-  const [typedLen, setTypedLen] = useState(0);
-  const [instantReveal, setInstantReveal] = useState(false);
-  const typedLenRef = useRef(0);
-  const onDoneRef = useRef(onDoneChange);
-  onDoneRef.current = onDoneChange;
-  const totalCharsRef = useRef(totalChars);
-  totalCharsRef.current = totalChars;
-  // Remember beats that were live-streamed so finalizing the same turn never replays from 0
-  const streamedBeatKeyRef = useRef<string | null>(null);
-  const prevBeatKeyRef = useRef<string>(beatKey);
-  if (isStreaming) {
-    streamedBeatKeyRef.current = beatKey;
-  }
-
-  // Reset reveal progress ONLY when beatKey actually changes (never on streaming growth)
-  useEffect(() => {
-    if (prevBeatKeyRef.current !== beatKey) {
-      prevBeatKeyRef.current = beatKey;
-      typedLenRef.current = 0;
-      setInstantReveal(false);
-      setTypedLen(0);
-    }
-  }, [beatKey]);
-
-  // Native 60/120/144Hz rAF chase-buffer for both live streaming (smooths bursty relays)
-  // and non-streamed beat ink reveal, never resetting to 0 mid-stream.
-  useEffect(() => {
-    if (!isStreaming && streamedBeatKeyRef.current === beatKey) {
-      typedLenRef.current = totalCharsRef.current;
-      setInstantReveal(true);
-      setTypedLen(totalCharsRef.current);
-      onDoneRef.current(true);
-      return;
-    }
-    if (!isStreaming && totalChars === 0) {
-      typedLenRef.current = 0;
-      setTypedLen(0);
-      onDoneRef.current(true);
-      return;
-    }
-
-    if (isStreaming) {
-      setInstantReveal(false);
-      onDoneRef.current(false);
-    } else {
-      onDoneRef.current(false);
-    }
-
-    if (typedLenRef.current >= totalCharsRef.current) {
-      if (!isStreaming) {
-        onDoneRef.current(true);
-      }
-      return;
-    }
-
-    let rafId = 0;
-    let lastTs = 0;
-    const step = (ts: number) => {
-      const target = totalCharsRef.current;
-      const dtMs = lastTs > 0 ? Math.min(48, Math.max(4, ts - lastTs)) : 16.67;
-      lastTs = ts;
-      const prev = typedLenRef.current;
-      if (prev >= target) {
-        if (!isStreaming) {
-          onDoneRef.current(true);
-        }
-        return;
-      }
-      const deficit = target - prev;
-      const inc = isStreaming
-        ? deficit <= 2
-          ? 1
-          : Math.min(deficit, Math.max(1, Math.ceil(deficit * 0.24 * (dtMs / 16.67))))
-        : Math.min(deficit, Math.max(2, Math.round(dtMs / 6)));
-      const next = Math.min(target, prev + inc);
-      typedLenRef.current = next;
-      setTypedLen(next);
-      if (next < target) {
-        rafId = requestAnimationFrame(step);
-      } else if (!isStreaming) {
-        onDoneRef.current(true);
-      }
-    };
-
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [beatKey, isStreaming, totalChars]);
-
-  useEffect(() => {
-    if (revealNonce === 0) return;
-    typedLenRef.current = totalCharsRef.current;
-    setInstantReveal(true);
-    setTypedLen(totalCharsRef.current);
-    onDoneRef.current(true);
-  }, [revealNonce]);
-
-  // Synchronous completion check avoids a 1-frame DOM teardown/re-render flash when streaming ends.
-  const isCompletedStream = !isStreaming && streamedBeatKeyRef.current === beatKey;
-
-  // Keep identical run keys (`${beatKey}-r-${idx}`) across streaming & finalized branches so
-  // React updates text in place without destroying DOM nodes or resetting Chromium's scroll anchor.
-  if (isCompletedStream || (!isStreaming && instantReveal) || (typedLen >= totalChars && totalChars > 0)) {
-    return (
-      <>
-        {runs.map((run, idx) =>
-          run.isLineBreak ? (
-            <br key={`${beatKey}-r-${idx}`} />
-          ) : (
-            renderTheaterStyledRun(run, run.text, `${beatKey}-r-${idx}`, typography)
-          ),
-        )}
-      </>
-    );
-  }
-
-  const freshWindowStart = isStreaming ? Number.POSITIVE_INFINITY : Math.max(0, typedLen - 24);
-  let cursor = 0;
-  const rendered: React.ReactNode[] = [];
-
-  for (let i = 0; i < runs.length; i++) {
-    const run = runs[i];
-    const len = run.isLineBreak ? 1 : run.text.length;
-    if (cursor >= typedLen) break;
-
-    const visibleEnd = Math.min(len, typedLen - cursor);
-    if (run.isLineBreak) {
-      rendered.push(<br key={`${beatKey}-r-${i}`} />);
-    } else {
-      const slice = run.text.slice(0, visibleEnd);
-      const localFreshStart = Math.max(0, freshWindowStart - cursor);
-      rendered.push(
-        renderTheaterStyledRun(
-          run,
-          slice,
-          `${beatKey}-r-${i}`,
-          typography,
-          localFreshStart < slice.length ? localFreshStart : undefined,
-        ),
-      );
-    }
-    cursor += len;
-  }
-
-  return <>{rendered}</>;
-});
-
-const STATUS_BADGE_TONE: Record<NonNullable<TheaterStatusField["tone"]>, string> = {
-  crimson: "bg-[#F8E7EA] border-[#9E3B49]/38 text-[#8C2F3E]",
-  indigo: "bg-[#EAEFFA] border-[#38487E]/34 text-[#2F4478]",
-  gold: "bg-[#F7ECD7] border-[#C5A265]/52 text-[#7A5628]",
-  muted: "bg-[#EFE8DA] border-[#C5A265]/35 text-[#6E6053]",
-};
-
-const STATUS_METER_TONE: Record<NonNullable<TheaterStatusField["tone"]>, string> = {
-  crimson: "bg-gradient-to-r from-[#B85866] to-[#9E3B49]",
-  indigo: "bg-gradient-to-r from-[#566EA8] to-[#38487E]",
-  gold: "bg-gradient-to-r from-[#CFA968] to-[#A67F3E]",
-  muted: "bg-[#A89A89]",
-};
-
-const TheaterStatusCard = React.memo(function TheaterStatusCard({
-  block,
-  onOpenDrawer,
-}: {
-  block: TheaterStatusBlock;
-  onOpenDrawer?: () => void;
-}) {
-  const [expanded, setExpanded] = useState(true);
-  const preview = block.fields.slice(0, 3);
-  const compactFields = block.fields.filter((f) => f.kind !== "text");
-  const textFields = block.fields.filter((f) => f.kind === "text");
-
-  return (
-    <div
-      onClick={(e) => e.stopPropagation()}
-      className="theater-status-card mt-3 rounded-xl px-3.5 py-2.5 text-[#2F231D] select-text"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            theaterFoley.playClick("soft");
-            setExpanded((v) => !v);
-          }}
-          className="flex flex-1 min-w-0 items-center gap-2 text-left cursor-pointer"
-        >
-          <svg viewBox="0 0 12 12" className="h-2.5 w-2.5 text-[#B08A4E] shrink-0" fill="currentColor" aria-hidden="true">
-            <path d="M6 0.6 L11.4 6 L6 11.4 L0.6 6 Z" />
-          </svg>
-          <span
-            style={{ fontFamily: "var(--font-display)" }}
-            className="text-[12.5px] font-semibold tracking-[0.06em] text-[#5C4426] shrink-0"
-          >
-            {block.title}
-          </span>
-          <span className="text-[10.5px] text-[#9A8362] shrink-0">
-            {block.fields.length} 项
-          </span>
-          {!expanded && preview.length > 0 && (
-            <span className="text-[11px] text-[#7D6D5E] truncate">
-              {preview.map((f) => `${f.key} ${f.value}`).join(" · ")}
-            </span>
-          )}
-        </button>
-        <div className="flex shrink-0 items-center gap-2 text-[11px]">
-          {onOpenDrawer && (
-            <button
-              type="button"
-              onClick={onOpenDrawer}
-              className="text-[#38487E] hover:underline cursor-pointer"
-              title="在右侧固定抽屉中对照阅读完整状态档案"
-            >
-              侧栏对照 ↗
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              theaterFoley.playClick("soft");
-              setExpanded((v) => !v);
-            }}
-            className="text-[#8E6F42] hover:text-[#5C4426] cursor-pointer"
-          >
-            {expanded ? "收起 ▴" : "展开 ▾"}
-          </button>
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="mt-2.5 pt-2.5 border-t border-[#C5A265]/28 space-y-2.5">
-          {compactFields.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2">
-              {compactFields.map((field, idx) => {
-                const tone = field.tone ?? "gold";
-                if (field.kind === "meter") {
-                  return (
-                    <div key={`${field.key}-${idx}`} className="flex flex-col gap-1 min-w-0">
-                      <div className="flex items-baseline justify-between gap-1.5">
-                        <span className="text-[11px] text-[#7A6857] truncate">{field.key}</span>
-                        <span className="font-mono text-[11px] font-semibold text-[#3A2B22] shrink-0">
-                          {field.value}
-                        </span>
-                      </div>
-                      <div className="theater-status-meter-track">
-                        <div
-                          className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
-                          style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <div
-                    key={`${field.key}-${idx}`}
-                    className="flex items-center justify-between gap-1.5 min-w-0"
-                  >
-                    <span className="text-[11px] text-[#7A6857] truncate">{field.key}</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 ${STATUS_BADGE_TONE[tone]}`}
-                    >
-                      {field.value}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {textFields.length > 0 && (
-            <div className="space-y-1.5">
-              {textFields.map((field, idx) => (
-                <div
-                  key={`txt-${field.key}-${idx}`}
-                  className={`text-[12px] leading-[1.68] ${
-                    idx > 0 || compactFields.length > 0
-                      ? "border-t border-[#E6D7BA]/70 pt-1.5"
-                      : ""
-                  }`}
-                >
-                  <span className="font-medium text-[#6B4E2D] mr-1.5">{field.key}：</span>
-                  <span className="text-[#352820] whitespace-pre-wrap">{field.value}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-});
 
 /**
  * Isolated Quill Stationery Composer so keystrokes, mirror caret measurement,
@@ -772,11 +442,6 @@ function toRomanNumeral(n: number): string {
   return out;
 }
 
-function canUseDropCap(text: string): boolean {
-  const first = text.trimStart().charAt(0);
-  if (!first) return false;
-  return /[\p{L}\p{Script=Han}]/u.test(first);
-}
 
 /** Sunlit watercolor parchment washes so Live2D integrates naturally into the left folio page. */
 function parchmentWashForMood(lighting?: string | null, bgmMood?: string | null): string {
@@ -974,12 +639,22 @@ export default function TheaterWindow() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [backlogOpen, setBacklogOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
-  const [notesTab, setNotesTab] = useState<"persona" | "chronicles">("chronicles");
+  const [notesTab, setNotesTab] = useState<"persona" | "chronicles" | "tables">("chronicles");
+  const [savingMemoryTables, setSavingMemoryTables] = useState(false);
+  const [refreshingMemoryTables, setRefreshingMemoryTables] = useState(false);
+  const [directorPopoverOpen, setDirectorPopoverOpen] = useState(false);
+  const [guidedNote, setGuidedNote] = useState("");
+  const [impersonating, setImpersonating] = useState(false);
+  const [addingQuickPrompt, setAddingQuickPrompt] = useState(false);
+  const [newQpLabel, setNewQpLabel] = useState("");
+  const [newQpText, setNewQpText] = useState("");
+  const [newQpKind, setNewQpKind] = useState<"ooc" | "send">("ooc");
   const [noteAuthorDraft, setNoteAuthorDraft] = useState("");
   const [noteDepthDraft, setNoteDepthDraft] = useState(4);
   const [noteRoleDraft, setNoteRoleDraft] = useState<"system" | "user" | "assistant">("system");
   const [noteSummaryDraft, setNoteSummaryDraft] = useState("");
   const [notePersonaDraft, setNotePersonaDraft] = useState<string>("");
+  const [noteUserNameOverrideDraft, setNoteUserNameOverrideDraft] = useState<string>("");
   const [compactionDraft, setCompactionDraft] = useState<TheaterCompactionSettings>({
     pruneOldStatusBlocks: true,
     keepRecentStatusTurns: 2,
@@ -988,6 +663,9 @@ export default function TheaterWindow() {
     summaryProvider: null,
     summaryModel: null,
     autoArchiveEnabled: false,
+    autoConsolidateThreshold: 4,
+    historyRagEnabled: true,
+    customSummaryPrompt: null,
   });
   const [archivingBatch, setArchivingBatch] = useState(false);
   const [consolidatingChronicles, setConsolidatingChronicles] = useState(false);
@@ -1015,8 +693,10 @@ export default function TheaterWindow() {
   const [manualProviderDraft, setManualProviderDraft] = useState("");
   const [metricsPopoverOpen, setMetricsPopoverOpen] = useState(false);
   const [sparksPopoverOpen, setSparksPopoverOpen] = useState(false);
-  const [thinkingExpanded, setThinkingExpanded] = useState(false);
-  const [statusDrawerOpen, setStatusDrawerOpen] = useState(false);
+  const [thinkingExpanded, setThinkingExpanded] = useState<boolean | null>(null);
+  const [leftStatusExpanded, setLeftStatusExpanded] = useState(false);
+  const [leftDossierView, setLeftDossierView] = useState<"grimoire" | "card_html">("grimoire");
+  const [wideWidgetModalOpen, setWideWidgetModalOpen] = useState(false);
   const [cgOverlayPath, setCgOverlayPath] = useState<string | null>(null);
 
   // Direct turn-by-turn book page navigation (null = pinned to latest page)
@@ -1085,6 +765,8 @@ export default function TheaterWindow() {
   const wasLiveStreamingRef = useRef(false);
   const streamedTurnIdRef = useRef<string | null>(null);
   const sendingRef = useRef(false);
+  const activeStreamTurnIdRef = useRef<string | null>(null);
+  const recentWidgetSendAtRef = useRef<number>(0);
   const lastScrolledPageKeyRef = useRef<string>("");
   const lastScrolledBeatRef = useRef<number>(0);
   const pageFlipTimerRef = useRef<number | null>(null);
@@ -1275,10 +957,13 @@ export default function TheaterWindow() {
       if (!p || p.sessionId !== activeSessionIdRef.current) return;
 
       if (p.event === "turn_started" && sendingRef.current) {
+        if (typeof p.turnId === "string" && p.turnId) {
+          activeStreamTurnIdRef.current = p.turnId;
+        }
         setViewingPageIndex(null);
         setBeatIndex(0);
         setSparksPopoverOpen(false);
-        setThinkingExpanded(false);
+        setThinkingExpanded(null);
         isUserNearBottomRef.current = true;
         if (p.continued) {
           triggerPageFlip("leaf", false);
@@ -1298,6 +983,14 @@ export default function TheaterWindow() {
         sendingRef.current &&
         (typeof p.displayText === "string" || typeof p.thinkingText === "string")
       ) {
+        if (
+          activeStreamTurnIdRef.current &&
+          typeof p.turnId === "string" &&
+          p.turnId &&
+          p.turnId !== activeStreamTurnIdRef.current
+        ) {
+          return;
+        }
         const incomingProse = typeof p.displayText === "string" ? p.displayText : "";
         const incomingThink = typeof p.thinkingText === "string" ? p.thinkingText : null;
         const liveBeat: TheaterStageBeat | null = incomingProse
@@ -1383,6 +1076,25 @@ export default function TheaterWindow() {
                   ? (p.entry as { title: string }).title
                   : "新卷宗小结";
               showNotice(`后台已自动归档「${title}」并隐藏旧幕原文`);
+            })
+            .catch(() => {});
+        }
+      } else if (p.event === "chronicle_consolidated" && typeof p.sessionId === "string") {
+        if (activeSession?.id === p.sessionId) {
+          void theaterApi
+            .getSession(p.sessionId)
+            .then((fresh) => {
+              setActiveSession(fresh);
+              showNotice("后台已自动将多份小结归并为阶段大总结");
+            })
+            .catch(() => {});
+        }
+      } else if (p.event === "memory_tables_updated" && typeof p.sessionId === "string") {
+        if (activeSession?.id === p.sessionId) {
+          void theaterApi
+            .getSession(p.sessionId)
+            .then((fresh) => {
+              setActiveSession(fresh);
             })
             .catch(() => {});
         }
@@ -1542,7 +1254,7 @@ export default function TheaterWindow() {
   useEffect(() => {
     setEditingNodeId(null);
     setSparksPopoverOpen(false);
-    setThinkingExpanded(false);
+    setThinkingExpanded(null);
   }, [displayedStageTurn?.id, activeSession?.id]);
 
   const currentBeats = displayedStageTurn?.beats ?? [];
@@ -1558,14 +1270,97 @@ export default function TheaterWindow() {
   const statusDisplayPlacement: TheaterStatusDisplayPlacement =
     typography.statusDisplayPlacement ?? (typography.showLeftStatusPanel ? "smart" : "hidden");
 
-  const parsedRevealedBeats = useMemo(
+  const activePreset = useMemo(() => {
+    const pid = activeSession?.presetId ?? theaterSnapshot?.activePresetId;
+    if (!pid) return null;
+    return theaterSnapshot?.presets?.find((p) => p.id === pid) ?? null;
+  }, [activeSession?.presetId, theaterSnapshot?.activePresetId, theaterSnapshot?.presets]);
+
+  const isLiveStreamingTurn =
+    !isViewingHistory &&
+    Boolean(
+      streamingTurn &&
+        streamingTurn.beats.length > 0 &&
+        displayedStageTurn?.id === streamingTurn.id,
+    );
+
+  const activeTurnRawSource = useMemo(
     () =>
-      revealedBeats.map((beat) => ({
-        beat,
-        extracted: extractTheaterStatusBlocks(beat.displayText, statusExtractMode),
-      })),
-    [revealedBeats, statusExtractMode],
+      displayedStageTurn?.rawOutput ??
+      displayedStageTurn?.beats.map((b) => b.displayText).join("\n\n") ??
+      "",
+    [displayedStageTurn?.rawOutput, displayedStageTurn?.beats],
   );
+
+  const activeTurnDisplayText = useMemo(
+    () => revealedBeats.map((b) => b.displayText).join("\n\n"),
+    [revealedBeats],
+  );
+
+  const cardRenderModePref: TheaterRenderMode = activeCard
+    ? (theaterSnapshot?.cardRenderModePrefs?.[activeCard.id] ?? "auto")
+    : "auto";
+
+  const autoDetectedTavernFrontend = useMemo(
+    () =>
+      detectCardHasTavernFrontend({
+        card: activeCard,
+        turnRawOutput: displayedStageTurn?.rawOutput,
+        turnDisplayText: activeTurnDisplayText,
+      }),
+    [activeCard, displayedStageTurn?.rawOutput, activeTurnDisplayText],
+  );
+
+  const effectiveRenderPipeline = useMemo(
+    () =>
+      resolveTheaterRenderPipeline({
+        preferredMode: cardRenderModePref,
+        card: activeCard,
+        turnRawOutput: displayedStageTurn?.rawOutput,
+        turnDisplayText: activeTurnDisplayText,
+      }),
+    [cardRenderModePref, activeCard, displayedStageTurn?.rawOutput, activeTurnDisplayText],
+  );
+
+  const mergedDisplayRegexScripts = useMemo(
+    () => [
+      ...(theaterSnapshot?.regexScripts ?? []),
+      ...(activePreset?.regexScripts ?? []),
+      ...(activeCard?.regexScripts ?? []),
+    ],
+    [theaterSnapshot?.regexScripts, activePreset?.regexScripts, activeCard?.regexScripts],
+  );
+
+  const parsedRevealedBeats = useMemo(() => {
+    if (effectiveRenderPipeline === "tavern_compat") {
+      // TavernCompat mode skips Grimoire heuristic status-panel disassembly completely.
+      return revealedBeats.map((beat) => {
+        const split = extractTheaterThinkingBlocks(beat.displayText);
+        return {
+          beat,
+          extracted: {
+            prose: split.prose,
+            statusBlocks: [],
+            thinkingText: split.thinkingText,
+          },
+        };
+      });
+    }
+    return revealedBeats.map((beat) => ({
+      beat,
+      extracted: extractTheaterStatusBlocks(
+        beat.displayText,
+        statusExtractMode,
+        false,
+        mergedDisplayRegexScripts,
+      ),
+    }));
+  }, [
+    effectiveRenderPipeline,
+    revealedBeats,
+    statusExtractMode,
+    mergedDisplayRegexScripts,
+  ]);
 
   const extractedStatusBlocks = useMemo(() => {
     const blocks: TheaterStatusBlock[] = [];
@@ -1578,7 +1373,8 @@ export default function TheaterWindow() {
   }, [parsedRevealedBeats]);
 
   const effectiveThinkingText = useMemo(() => {
-    const live = !isViewingHistory && streamingTurn?.thinkingText ? streamingTurn.thinkingText.trim() : "";
+    const live =
+      !isViewingHistory && streamingTurn?.thinkingText ? streamingTurn.thinkingText.trim() : "";
     if (live) return live;
     const saved = displayedStageTurn?.thinkingText?.trim() ?? "";
     if (saved) return saved;
@@ -1586,43 +1382,136 @@ export default function TheaterWindow() {
       .map((item) => item.extracted.thinkingText?.trim() ?? "")
       .filter(Boolean);
     return inlineParts.length > 0 ? inlineParts.join("\n\n") : "";
-  }, [isViewingHistory, streamingTurn?.thinkingText, displayedStageTurn?.thinkingText, parsedRevealedBeats]);
+  }, [
+    isViewingHistory,
+    streamingTurn?.thinkingText,
+    displayedStageTurn?.thinkingText,
+    parsedRevealedBeats,
+  ]);
 
-  // Fallback to the most recent status block along the active timeline so the left frontispiece
+  // Resolve active branch MVU `statData` snapshot (falling back to latest ancestor page with statData)
+  const activeNodeStatData = useMemo<Record<string, unknown> | null>(() => {
+    const direct = displayedStageTurn?.statData;
+    if (direct && typeof direct === "object" && Object.keys(direct).length > 0) {
+      return direct;
+    }
+    for (let i = activePageIndex; i >= 0; i--) {
+      const sd = stagePages[i]?.stageTurn?.statData;
+      if (sd && typeof sd === "object" && Object.keys(sd).length > 0) {
+        return sd;
+      }
+    }
+    return null;
+  }, [displayedStageTurn?.statData, stagePages, activePageIndex]);
+
+  const mvuStatusBlocks = useMemo<TheaterStatusBlock[]>(
+    () => convertStatDataToStatusBlocks(activeNodeStatData),
+    [activeNodeStatData],
+  );
+
+  // Fallback to the most recent status block along the active timeline so the dossier
   // stays alive even on turns where the model didn't repeat a status block.
   const frontispieceStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
+    if (mvuStatusBlocks.length > 0) return mvuStatusBlocks;
+    if (effectiveRenderPipeline === "tavern_compat") return [];
     if (extractedStatusBlocks.length > 0) return extractedStatusBlocks;
     for (let i = activePageIndex; i >= 0; i--) {
       const turn = stagePages[i]?.stageTurn;
       if (!turn) continue;
       for (let b = turn.beats.length - 1; b >= 0; b--) {
-        const res = extractTheaterStatusBlocks(turn.beats[b].displayText, statusExtractMode);
+        const res = extractTheaterStatusBlocks(turn.beats[b].displayText, statusExtractMode, false);
         if (res.statusBlocks.length > 0) return res.statusBlocks;
       }
     }
     return [];
-  }, [extractedStatusBlocks, stagePages, activePageIndex, statusExtractMode]);
+  }, [
+    mvuStatusBlocks,
+    effectiveRenderPipeline,
+    extractedStatusBlocks,
+    stagePages,
+    activePageIndex,
+    statusExtractMode,
+  ]);
 
-  const isRichStatusDossier = useMemo(
-    () => isRichLongStatusBlocks(frontispieceStatusBlocks),
-    [frontispieceStatusBlocks],
+  const cardHtmlWidgets = useMemo(() => {
+    // Zero iframe extraction overhead in Grimoire mode or while tokens are actively streaming.
+    if (effectiveRenderPipeline !== "tavern_compat" || isLiveStreamingTurn) {
+      return { statusWidgets: [], inlineWidgets: [] };
+    }
+    return extractCardHtmlWidgets(
+      activeTurnRawSource,
+      mergedDisplayRegexScripts,
+      activeNodeStatData,
+    );
+  }, [
+    effectiveRenderPipeline,
+    isLiveStreamingTurn,
+    activeTurnRawSource,
+    mergedDisplayRegexScripts,
+    activeNodeStatData,
+  ]);
+  const activePersonaName = useMemo(() => {
+    const customName = activeSession?.userNameOverride?.trim();
+    if (customName) return customName;
+    const pid = activeSession?.personaId;
+    if (pid && pid !== THEATER_PERSONA_CARD_NATIVE_ID) {
+      const found = theaterSnapshot?.personas?.find((p) => p.id === pid);
+      if (found?.name?.trim()) return found.name.trim();
+    }
+    const defPid = theaterSnapshot?.defaultPersonaId;
+    const defFound = theaterSnapshot?.personas?.find((p) => p.id === defPid);
+    return defFound?.name?.trim() || theaterSnapshot?.personas?.[0]?.name?.trim() || "旅人";
+  }, [
+    activeSession?.userNameOverride,
+    activeSession?.personaId,
+    theaterSnapshot?.defaultPersonaId,
+    theaterSnapshot?.personas,
+  ]);
+
+  const widgetSeedContext = useMemo(
+    () =>
+      buildWidgetSeedContext({
+        statData: activeNodeStatData,
+        variables: activeSession?.variables,
+        turns: activeSession?.turns ?? [],
+        currentPageIndex: activePageIndex,
+        personaName: activePersonaName,
+        card: activeCard,
+      }),
+    [
+      activeNodeStatData,
+      activeSession?.variables,
+      activeSession?.turns,
+      activePageIndex,
+      activePersonaName,
+      activeCard,
+    ],
   );
+
+  const handleUpdateWidgetStatData = useCallback(
+    async (nextStat: Record<string, unknown>, merge: boolean) => {
+      if (!activeSession?.id) return;
+      try {
+        const updated = await theaterApi.updateStatData(activeSession.id, nextStat, {
+          nodeId: displayedStageTurn?.id ?? null,
+          merge,
+        });
+        setActiveSession(updated);
+      } catch (err) {
+        setNotice(`状态变量写回失败：${String(err)}`);
+      }
+    },
+    [activeSession?.id, displayedStageTurn?.id],
+  );
+
   const totalFrontispieceStatusFields = useMemo(
     () => frontispieceStatusBlocks.reduce((acc, b) => acc + b.fields.length, 0),
     [frontispieceStatusBlocks],
   );
-  const showFullStatusInLeft =
-    frontispieceStatusBlocks.length > 0 &&
-    (statusDisplayPlacement === "left" ||
-      (statusDisplayPlacement === "smart" && !isRichStatusDossier));
-  const showCompactStatusLauncherInLeft =
-    frontispieceStatusBlocks.length > 0 &&
-    (statusDisplayPlacement === "footer" ||
-      (statusDisplayPlacement === "smart" && isRichStatusDossier));
-  const showStatusInPageFooter =
-    extractedStatusBlocks.length > 0 &&
-    (statusDisplayPlacement === "footer" ||
-      (statusDisplayPlacement === "smart" && isRichStatusDossier));
+  const hasStatusDossierContent =
+    frontispieceStatusBlocks.length > 0 || cardHtmlWidgets.statusWidgets.length > 0;
+  const showWideFooterStatusBar =
+    hasStatusDossierContent && statusDisplayPlacement !== "hidden";
 
   const effectiveProvider =
     activeSession?.providerOverride || runtimeConfig?.reason_primary?.provider || "";
@@ -1786,15 +1675,67 @@ export default function TheaterWindow() {
 
   sendingRef.current = sending;
 
-  const isLiveStreamingTurn =
-    !isViewingHistory &&
-    Boolean(streamingTurn && streamingTurn.beats.length > 0 && displayedStageTurn?.id === streamingTurn.id);
-
+  const handleSetCardRenderMode = useCallback(
+    async (nextMode: TheaterRenderMode) => {
+      if (!activeCard?.id) return;
+      const cardId = activeCard.id;
+      theaterFoley.playClick("soft");
+      setTheaterSnapshot((prev) => {
+        if (!prev) return prev;
+        const nextPrefs = { ...(prev.cardRenderModePrefs ?? {}) };
+        if (nextMode === "auto") {
+          delete nextPrefs[cardId];
+        } else {
+          nextPrefs[cardId] = nextMode;
+        }
+        return { ...prev, cardRenderModePrefs: nextPrefs };
+      });
+      try {
+        const res = await theaterApi.setCardRenderMode(cardId, nextMode);
+        setTheaterSnapshot((prev) =>
+          prev ? { ...prev, cardRenderModePrefs: res.cardRenderModePrefs } : prev,
+        );
+        showNotice(
+          nextMode === "grimoire"
+            ? "已为当前角色卡切换为「书卷视图」（纯羊皮纸排版，零沙盒开销）"
+            : nextMode === "tavern_compat"
+              ? "已为当前角色卡切换为「酒馆原版」兼容渲染"
+              : `已恢复自动识别（当前：${autoDetectedTavernFrontend ? "酒馆原版" : "书卷视图"}）`,
+        );
+      } catch (err) {
+        showNotice(`切换渲染视图失败：${String(err)}`);
+        void refreshTheaterCatalog();
+      }
+    },
+    [activeCard?.id, autoDetectedTavernFrontend, refreshTheaterCatalog, showNotice],
+  );
   const currentBeatProse =
     parsedRevealedBeats[parsedRevealedBeats.length - 1]?.extracted.prose ?? "";
 
+  // Flush debounced Theater catalog writes & purge elaina-sandbox proxy LRU cache
+  // when Theater backgrounds (`visibilitychange`) or unmounts (desktop close / mobile OS pause).
   useEffect(() => {
-    if (isViewingHistory || !currentBeat || currentBeatProse.length === 0) {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        void theaterApi.flushCatalog().catch(() => {});
+        void purgeSandboxProxyCache();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      void theaterApi.flushCatalog().catch(() => {});
+      void purgeSandboxProxyCache();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (
+      isViewingHistory ||
+      !currentBeat ||
+      currentBeatProse.length === 0 ||
+      (effectiveRenderPipeline === "tavern_compat" && !isLiveStreamingTurn)
+    ) {
       setBeatRevealDone(true);
     } else if (
       !isLiveStreamingTurn &&
@@ -1802,7 +1743,14 @@ export default function TheaterWindow() {
     ) {
       setBeatRevealDone(false);
     }
-  }, [isViewingHistory, currentBeat?.sequence, displayedStageTurn?.id, isLiveStreamingTurn]);
+  }, [
+    isViewingHistory,
+    currentBeat?.sequence,
+    displayedStageTurn?.id,
+    isLiveStreamingTurn,
+    effectiveRenderPipeline,
+    currentBeatProse.length,
+  ]);
 
   useLayoutEffect(() => {
     const el = manuscriptScrollRef.current;
@@ -2191,6 +2139,7 @@ export default function TheaterWindow() {
         }
       } else if (e.key === "Escape") {
         if (editingNodeId) setEditingNodeId(null);
+        else if (wideWidgetModalOpen) setWideWidgetModalOpen(false);
         else if (cgOverlayPath) setCgOverlayPath(null);
         else if (notesOpen) setNotesOpen(false);
         else if (backlogOpen) setBacklogOpen(false);
@@ -2199,7 +2148,7 @@ export default function TheaterWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [advanceBeat, flipToPreviousPage, flipToNextPage, editingNodeId, cgOverlayPath, notesOpen, backlogOpen, drawerOpen]);
+  }, [advanceBeat, flipToPreviousPage, flipToNextPage, editingNodeId, wideWidgetModalOpen, cgOverlayPath, notesOpen, backlogOpen, drawerOpen]);
 
   const handleSelectSession = useCallback(async (sessionId: string) => {
     setConfirmDeleteSessionId(null);
@@ -2377,22 +2326,35 @@ export default function TheaterWindow() {
   );
 
   const handleSend = useCallback(async (contentRaw: string) => {
-    if (!activeSession || sending) return;
+    if (!activeSession || sendingRef.current || sending) return;
     const content = contentRaw.trim();
     if (!content) return;
+    const armedGuide = guidedNote.trim();
     // If browsing an older page, sending naturally spawns a new branch child right under that page!
     const branchParentId = isViewingHistory ? currentStoryNode?.id : undefined;
+    sendingRef.current = true;
+    activeStreamTurnIdRef.current = null;
     setViewingPageIndex(null);
     setPendingUserPrompt(content);
     setPendingNewPage(true);
-    sendingRef.current = true;
+    setDirectorPopoverOpen(false);
+    if (armedGuide) {
+      setGuidedNote("");
+    }
     setSending(true);
+    broadcastTheaterHostEvent("generation_started", { sessionId: activeSession.id });
     try {
-      const res = await theaterApi.sendTurn(activeSession.id, content, branchParentId);
+      const res = await theaterApi.sendTurn(
+        activeSession.id,
+        content,
+        branchParentId,
+        armedGuide || undefined,
+      );
       // Commit streaming->persisted handoff + sending=false in ONE synchronous React batch
       // before refreshing the sidebar catalog so `isWaitingFirstStreamBeat` never flashes true
       // and never unmounts/resets the manuscript scroll position.
       sendingRef.current = false;
+      activeStreamTurnIdRef.current = null;
       setStreamingTurn(null);
       setActiveSession(res.session);
       setViewingPageIndex(null);
@@ -2400,6 +2362,11 @@ export default function TheaterWindow() {
       setPendingUserPrompt(null);
       setPendingNewPage(false);
       setSending(false);
+      broadcastTheaterHostEvent("message_received", {
+        sessionId: res.session.id,
+        turnId: res.latestTurn?.id ?? null,
+      });
+      broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
       void theaterApi
         .getState()
         .then((refreshed) => setSessions(refreshed.sessions))
@@ -2415,10 +2382,129 @@ export default function TheaterWindow() {
       setPendingUserPrompt(null);
       setPendingNewPage(false);
       setSending(false);
+      broadcastTheaterHostEvent("generation_ended", { sessionId: activeSession.id, error: true });
       setRestoreComposerDraft({ id: Date.now(), text: content });
+      if (armedGuide) {
+        setGuidedNote(armedGuide);
+      }
       showNotice(`推进篇章失败（已保留原文至输入框）：${String(err)}`);
     }
-  }, [activeSession, sending, isViewingHistory, currentStoryNode?.id, showNotice]);
+  }, [activeSession, sending, isViewingHistory, currentStoryNode?.id, guidedNote, showNotice]);
+
+  const handleImpersonate = useCallback(async () => {
+    if (!activeSession || sending || impersonating) return;
+    setImpersonating(true);
+    try {
+      const res = await theaterApi.impersonate(activeSession.id, guidedNote.trim() || null);
+      setRestoreComposerDraft({ id: Date.now(), text: res.draft });
+      setDirectorPopoverOpen(false);
+      theaterFoley.playClick("brass");
+      showNotice("已代写玩家发言填入输入框，可调整后落墨封缄");
+    } catch (err) {
+      showNotice(`替我发言生成失败：${String(err)}`);
+    } finally {
+      setImpersonating(false);
+    }
+  }, [activeSession, sending, impersonating, guidedNote, showNotice]);
+
+  const handleWidgetSetMessage = useCallback(
+    async (messageId: number, message: string, swipeId?: number) => {
+      if (!activeSession || !message.trim()) return;
+      const targetTurn =
+        activeSession.turns[messageId]?.role === "stage"
+          ? activeSession.turns[messageId]
+          : stagePages[messageId]?.stageTurn ?? stagePages[0]?.stageTurn;
+      if (!targetTurn?.id) return;
+      try {
+        const updated = await theaterApi.editNode(activeSession.id, targetTurn.id, {
+          displayText: message,
+          ...(swipeId !== undefined ? { greetingIndex: swipeId } : {}),
+        });
+        setActiveSession(updated);
+        setBeatIndex(0);
+        void theaterApi
+          .getState()
+          .then((refreshed) => setSessions(refreshed.sessions))
+          .catch(() => {});
+        theaterFoley.playPageTurn("forward");
+        showNotice(
+          swipeId !== undefined ? `已切换至开场白 ${swipeId + 1}` : "已同步更新本页内容",
+        );
+      } catch (err) {
+        showNotice(`切换开局失败：${String(err)}`);
+      }
+    },
+    [activeSession, stagePages, showNotice],
+  );
+
+  const handleWidgetCreateMessages = useCallback(
+    (messages: Array<{ role: "user" | "assistant"; message: string }>) => {
+      const firstUser = messages.find((m) => m.role === "user" && m.message.trim());
+      if (firstUser) {
+        recentWidgetSendAtRef.current = Date.now();
+        void handleSend(firstUser.message);
+      }
+    },
+    [handleSend],
+  );
+
+  const handleWidgetSendText = useCallback(
+    (txt: string) => {
+      const trimmed = txt.trim();
+      if (!trimmed) return;
+      // Ignore follow-up `/trigger` ("继续") fired immediately after `createChatMessages`
+      // by opening-card widgets, which would otherwise attempt a duplicate turn.
+      if (
+        (trimmed === "继续" || sendingRef.current) &&
+        Date.now() - recentWidgetSendAtRef.current < 3000
+      ) {
+        return;
+      }
+      void handleSend(trimmed);
+    },
+    [handleSend],
+  );
+
+  const handleUpdateMemoryTables = useCallback(
+    async (opts: {
+      tables?: TheaterMemoryTable[];
+      enabled?: boolean;
+      autoExtract?: boolean;
+      updateMode?: "sidecar" | "inline" | "manual";
+      initDefault?: boolean;
+    }) => {
+      if (!activeSession) return;
+      setSavingMemoryTables(true);
+      try {
+        const updated = await theaterApi.updateMemoryTables(activeSession.id, opts);
+        setActiveSession(updated);
+      } catch (err) {
+        showNotice(`更新记忆表册失败：${String(err)}`);
+      } finally {
+        setSavingMemoryTables(false);
+      }
+    },
+    [activeSession, showNotice],
+  );
+
+  const handleRefreshMemoryTables = useCallback(async () => {
+    if (!activeSession || refreshingMemoryTables) return;
+    setRefreshingMemoryTables(true);
+    try {
+      const res = await theaterApi.refreshMemoryTables(activeSession.id);
+      setActiveSession(res.session);
+      theaterFoley.playWaxSeal();
+      showNotice(
+        res.appliedOps > 0
+          ? `AI 已梳理近期剧情并更新 ${res.appliedOps} 条记忆表项`
+          : "AI 已核对近期剧情，当前记忆表册无需改动",
+      );
+    } catch (err) {
+      showNotice(`AI 梳理填表失败：${String(err)}`);
+    } finally {
+      setRefreshingMemoryTables(false);
+    }
+  }, [activeSession, refreshingMemoryTables, showNotice]);
 
   const handleStartEditCurrentPage = useCallback(() => {
     if (!currentStoryNode || sending) return;
@@ -2456,13 +2542,15 @@ export default function TheaterWindow() {
   }, [activeSession, editingNodeId, savingEdit, editProseDraft, editUserDraft, currentStoryNode?.userInput, showNotice]);
 
   const handleRegenerateCurrentPage = useCallback(async () => {
-    if (!activeSession || !currentStoryNode || sending) return;
+    if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
     theaterFoley.playPageTurn("forward");
+    sendingRef.current = true;
+    activeStreamTurnIdRef.current = null;
     setPendingUserPrompt(currentStoryNode.userInput ?? null);
     setPendingNewPage(false);
-    sendingRef.current = true;
     setSending(true);
     setEditingNodeId(null);
+    broadcastTheaterHostEvent("generation_started", { sessionId: activeSession.id });
     try {
       const res = await theaterApi.regenerateNode(activeSession.id, currentStoryNode.id);
       sendingRef.current = false;
@@ -2473,6 +2561,11 @@ export default function TheaterWindow() {
       setPendingUserPrompt(null);
       setPendingNewPage(false);
       setSending(false);
+      broadcastTheaterHostEvent("message_received", {
+        sessionId: res.session.id,
+        turnId: res.latestTurn?.id ?? null,
+      });
+      broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
       void theaterApi
         .getState()
         .then((refreshed) => setSessions(refreshed.sessions))
@@ -2487,6 +2580,7 @@ export default function TheaterWindow() {
       setStreamingTurn(null);
       setPendingUserPrompt(null);
       setPendingNewPage(false);
+      broadcastTheaterHostEvent("generation_ended", { sessionId: activeSession.id, error: true });
       setSending(false);
       showNotice(`重演失败：${String(err)}`);
     }
@@ -2501,6 +2595,7 @@ export default function TheaterWindow() {
     setNoteRoleDraft(activeSession.authorNoteRole ?? "system");
     setNoteSummaryDraft(activeSession.storySummary ?? "");
     setNotePersonaDraft(activeSession.personaId ?? "");
+    setNoteUserNameOverrideDraft(activeSession.userNameOverride ?? "");
     setCompactionDraft({
       pruneOldStatusBlocks: activeSession.compaction?.pruneOldStatusBlocks ?? true,
       keepRecentStatusTurns: activeSession.compaction?.keepRecentStatusTurns ?? 2,
@@ -2509,6 +2604,9 @@ export default function TheaterWindow() {
       summaryProvider: activeSession.compaction?.summaryProvider ?? null,
       summaryModel: activeSession.compaction?.summaryModel ?? null,
       autoArchiveEnabled: activeSession.compaction?.autoArchiveEnabled ?? false,
+      autoConsolidateThreshold: activeSession.compaction?.autoConsolidateThreshold ?? 4,
+      historyRagEnabled: activeSession.compaction?.historyRagEnabled ?? true,
+      customSummaryPrompt: activeSession.compaction?.customSummaryPrompt ?? null,
     });
     setEditingChronicleId(null);
   }, [
@@ -2518,6 +2616,7 @@ export default function TheaterWindow() {
     activeSession?.authorNoteRole,
     activeSession?.storySummary,
     activeSession?.personaId,
+    activeSession?.userNameOverride,
     activeSession?.compaction,
   ]);
 
@@ -2569,6 +2668,9 @@ export default function TheaterWindow() {
     try {
       const updated = await theaterApi.updateSettings(activeSession.id, {
         personaId: notePersonaDraft.trim() ? notePersonaDraft.trim() : null,
+        userNameOverride: noteUserNameOverrideDraft.trim()
+          ? noteUserNameOverrideDraft.trim()
+          : null,
         authorNote: noteAuthorDraft,
         authorNoteDepth: Math.max(0, Math.min(24, Math.round(noteDepthDraft || 0))),
         authorNoteRole: noteRoleDraft,
@@ -2588,6 +2690,7 @@ export default function TheaterWindow() {
     activeSession,
     savingNotes,
     notePersonaDraft,
+    noteUserNameOverrideDraft,
     noteAuthorDraft,
     noteDepthDraft,
     noteRoleDraft,
@@ -2717,13 +2820,15 @@ export default function TheaterWindow() {
   }, [activeSession, summarizingSession, sending, showNotice]);
 
   const handleContinueCurrentPage = useCallback(async () => {
-    if (!activeSession || !currentStoryNode || sending) return;
+    if (!activeSession || !currentStoryNode || sendingRef.current || sending) return;
     theaterFoley.playClick("soft");
+    sendingRef.current = true;
+    activeStreamTurnIdRef.current = null;
     setPendingUserPrompt(currentStoryNode.userInput ?? null);
     setPendingNewPage(false);
-    sendingRef.current = true;
     setSending(true);
     setEditingNodeId(null);
+    broadcastTheaterHostEvent("generation_started", { sessionId: activeSession.id });
     // Pre-seed streamingTurn with existing page content so the reader watches seamless append
     setStreamingTurn({
       ...currentStoryNode.stageTurn,
@@ -2737,6 +2842,11 @@ export default function TheaterWindow() {
       setPendingUserPrompt(null);
       setPendingNewPage(false);
       setSending(false);
+      broadcastTheaterHostEvent("message_received", {
+        sessionId: res.session.id,
+        turnId: res.latestTurn?.id ?? null,
+      });
+      broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
       void theaterApi
         .getState()
         .then((refreshed) => setSessions(refreshed.sessions))
@@ -2752,6 +2862,7 @@ export default function TheaterWindow() {
       setPendingUserPrompt(null);
       setPendingNewPage(false);
       setSending(false);
+      broadcastTheaterHostEvent("generation_ended", { sessionId: activeSession.id, error: true });
       showNotice(`续写失败：${String(err)}`);
     }
   }, [activeSession, currentStoryNode, sending, showNotice]);
@@ -3097,6 +3208,7 @@ export default function TheaterWindow() {
               theaterFoley.playClick("soft");
               setSparksPopoverOpen(false);
               setMetricsPopoverOpen(false);
+              setDirectorPopoverOpen(false);
               setToolkitMenuOpen((v) => !v);
             }}
             aria-label="打开剧场设定"
@@ -3248,7 +3360,7 @@ export default function TheaterWindow() {
                       });
                     }}
                     className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
-                    title="智能分流：短数值放左侧铭牌，长文本/多角色档案放正文页尾并支持右侧抽屉对照；也可锁定左侧、页尾或隐藏"
+                    title="智能：短数值常驻左侧立绘下，长文/多分节档案在左侧页内一键上拉展开（不遮挡右侧正文）；也可锁定左侧、正文页尾或隐藏"
                   >
                     <span>状态档案</span>
                     <span
@@ -3293,6 +3405,28 @@ export default function TheaterWindow() {
                         : statusExtractMode === "standard_only"
                           ? "◆ 仅标准"
                           : "○ 原文等宽"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      patchTypography({
+                        enableCardHtmlWidgets: !(typography.enableCardHtmlWidgets ?? true),
+                      });
+                    }}
+                    className="grimoire-ledger-row flex w-full items-center justify-between px-1 py-1.5 cursor-pointer"
+                    title="在无宿主权限的沙箱 iframe 内渲染角色卡自带的 HTML/CSS/JS 状态面板与首页交互组件"
+                  >
+                    <span>卡内前端</span>
+                    <span
+                      className={
+                        (typography.enableCardHtmlWidgets ?? true)
+                          ? "text-[#7A2A34] font-medium"
+                          : "text-[#8D7B64]"
+                      }
+                    >
+                      {(typography.enableCardHtmlWidgets ?? true) ? "● 沙箱启用" : "○ 仅羊皮纸"}
                     </span>
                   </button>
                   <button
@@ -3460,6 +3594,237 @@ export default function TheaterWindow() {
           )}
         </div>
 
+        {/* Director Guide / Impersonate / Quick Prompts (`导戏`) */}
+        <div className="relative shrink-0">
+          <GrimoireButton
+            variant={directorPopoverOpen ? "seal" : "parchment"}
+            size="xs"
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setToolkitMenuOpen(false);
+              setSparksPopoverOpen(false);
+              setMetricsPopoverOpen(false);
+              setDirectorPopoverOpen((v) => !v);
+            }}
+            title="单次导演引导（OOC 发完自动清空）、快捷指令签与 AI 替我发言（Impersonate）"
+          >
+            <span>导戏</span>
+            {guidedNote.trim().length > 0 && (
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  directorPopoverOpen ? "bg-[#F5E0B5]" : "bg-[#9E3B49]"
+                }`}
+              />
+            )}
+          </GrimoireButton>
+
+          {directorPopoverOpen && (
+            <div className="grimoire-sheet absolute bottom-full left-0 z-50 mb-2 w-[388px] max-w-[78vw] p-3 text-left text-[11.5px] text-[#2F2418] space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#D8C29B] pb-1.5">
+                <span
+                  style={{ fontFamily: "var(--font-display)" }}
+                  className="text-[12px] font-semibold tracking-[0.06em] text-[#3B2C1D]"
+                >
+                  ✦ 导戏引导 · 替我发言 · 快捷签
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDirectorPopoverOpen(false)}
+                  className="text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Single-Turn OOC Guided Instruction */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+                  <span>本轮导演引导（仅下一幕生效，发送后自动清空）</span>
+                  {guidedNote.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setGuidedNote("")}
+                      className="text-[#963434] hover:underline cursor-pointer"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  value={guidedNote}
+                  onChange={(e) => setGuidedNote(e.target.value)}
+                  placeholder="例：推进到次日清晨，让角色主动提起昨夜的约定；或作为「替我发言」的意图提示……"
+                  className="w-full resize-none rounded-md border border-[#D8C29B] bg-[#FBF6EB] px-2.5 py-1.5 text-[11.5px] leading-relaxed text-[#2F231D] focus:border-[#7A2A34] focus:outline-none"
+                />
+              </div>
+
+              {/* Impersonate Action */}
+              <div className="flex items-center justify-between gap-2 border-y border-[#E6D7BA] py-2">
+                <span className="text-[10.5px] text-[#6E5B48]">
+                  让模型以玩家视角代写回复并填入输入框
+                </span>
+                <GrimoireButton
+                  variant="seal"
+                  size="xs"
+                  disabled={impersonating || sending}
+                  onClick={() => void handleImpersonate()}
+                >
+                  {impersonating ? "代写中…" : "✦ 替我发言"}
+                </GrimoireButton>
+              </div>
+
+              {/* Quick Prompt Chips */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] text-[#7D6A50]">
+                  <span>快捷指令签（点击即填入导戏或直接预填正文）</span>
+                  <button
+                    type="button"
+                    onClick={() => setAddingQuickPrompt((v) => !v)}
+                    className="text-[#38487E] hover:underline cursor-pointer"
+                  >
+                    {addingQuickPrompt ? "收起" : "+ 自定义"}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(typography.quickPrompts ?? []).map((qp) => (
+                    <div
+                      key={qp.id}
+                      className="group inline-flex items-center rounded-full border border-[#D6BE96] bg-[#FBF6EB] text-[10.5px] text-[#463628] overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          theaterFoley.playClick("soft");
+                          if (qp.kind === "ooc") {
+                            setGuidedNote((prev) =>
+                              prev.trim() ? `${prev.trim()}；${qp.text}` : qp.text,
+                            );
+                          } else {
+                            setRestoreComposerDraft({ id: Date.now(), text: qp.text });
+                            setDirectorPopoverOpen(false);
+                          }
+                        }}
+                        title={`${qp.kind === "ooc" ? "[单次导戏] " : "[填入发言] "}${qp.text}`}
+                        className="px-2 py-0.5 hover:bg-[#EFE2C6] cursor-pointer flex items-center gap-1"
+                      >
+                        <span
+                          className={
+                            qp.kind === "ooc"
+                              ? "text-[9px] text-[#7A2A34]"
+                              : "text-[9px] text-[#38487E]"
+                          }
+                        >
+                          {qp.kind === "ooc" ? "导" : "言"}
+                        </span>
+                        <span>{qp.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          patchTypography({
+                            quickPrompts: (typography.quickPrompts ?? []).filter(
+                              (item) => item.id !== qp.id,
+                            ),
+                          });
+                        }}
+                        title="移除该快捷签"
+                        className="pr-1.5 pl-0.5 text-[#9B8568] hover:text-[#8E313D] cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {addingQuickPrompt && (
+                  <div className="rounded-md border border-[#D8C29B] bg-[#FBF6EB] p-2 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newQpLabel}
+                        onChange={(e) => setNewQpLabel(e.target.value)}
+                        placeholder="短标题（如：加快节奏）"
+                        className="flex-1 rounded border border-[#D8C29B] bg-white/85 px-2 py-1 text-[11px] focus:border-[#7A2A34] focus:outline-none"
+                      />
+                      <select
+                        value={newQpKind}
+                        onChange={(e) => setNewQpKind(e.target.value as "ooc" | "send")}
+                        className="rounded border border-[#D8C29B] bg-white/85 px-1.5 py-1 text-[11px]"
+                      >
+                        <option value="ooc">单次导戏</option>
+                        <option value="send">填入发言</option>
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      value={newQpText}
+                      onChange={(e) => setNewQpText(e.target.value)}
+                      placeholder="指令内容…"
+                      className="w-full rounded border border-[#D8C29B] bg-white/85 px-2 py-1 text-[11px] focus:border-[#7A2A34] focus:outline-none"
+                    />
+                    <div className="flex justify-end">
+                      <GrimoireButton
+                        variant="seal"
+                        size="xs"
+                        onClick={() => {
+                          const label = newQpLabel.trim();
+                          const text = newQpText.trim();
+                          if (!label || !text) return;
+                          patchTypography({
+                            quickPrompts: [
+                              ...(typography.quickPrompts ?? []),
+                              {
+                                id: `qp_${Date.now().toString(36)}`,
+                                label,
+                                kind: newQpKind,
+                                text,
+                              },
+                            ],
+                          });
+                          setNewQpLabel("");
+                          setNewQpText("");
+                          setAddingQuickPrompt(false);
+                        }}
+                      >
+                        保存快捷签
+                      </GrimoireButton>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {showWideFooterStatusBar && (
+          <GrimoireButton
+            variant={wideWidgetModalOpen ? "seal" : "parchment"}
+            size="xs"
+            onClick={() => {
+              theaterFoley.playClick("brass");
+              setToolkitMenuOpen(false);
+              setDirectorPopoverOpen(false);
+              setMetricsPopoverOpen(false);
+              setSparksPopoverOpen(false);
+              if (cardHtmlWidgets.statusWidgets.length > 0 && frontispieceStatusBlocks.length === 0) {
+                setLeftDossierView("card_html");
+              }
+              setWideWidgetModalOpen(true);
+            }}
+            title="打开宽幅状态档案视窗（支持羊皮纸多栏总览与卡内原版交互面板）"
+          >
+            <span aria-hidden="true" className="text-[9px] text-[#B08A4E]">
+              ✦
+            </span>
+            <span>
+              状态档案
+              {totalFrontispieceStatusFields > 0 ? ` (${totalFrontispieceStatusFields})` : ""}
+            </span>
+          </GrimoireButton>
+        )}
+
         {!isViewingHistory &&
           latestStageTurn &&
           latestStageTurn.suggestedActions.length > 0 && (
@@ -3470,6 +3835,7 @@ export default function TheaterWindow() {
                 onClick={() => {
                   theaterFoley.playClick("soft");
                   setToolkitMenuOpen(false);
+                  setDirectorPopoverOpen(false);
                   setMetricsPopoverOpen(false);
                   setSparksPopoverOpen((v) => !v);
                 }}
@@ -3682,12 +4048,25 @@ export default function TheaterWindow() {
     effectiveProvider,
     effectiveModel,
     sparksPopoverOpen,
+    showWideFooterStatusBar,
+    wideWidgetModalOpen,
+    totalFrontispieceStatusFields,
+    cardHtmlWidgets.statusWidgets.length,
+    frontispieceStatusBlocks.length,
+    directorPopoverOpen,
+    guidedNote,
+    impersonating,
+    addingQuickPrompt,
+    newQpLabel,
+    newQpText,
+    newQpKind,
     typography,
     currentTurnMetrics,
     currentTurnModelProfile,
     metricsPopoverOpen,
     sessionLedgerTotals,
     handleSend,
+    handleImpersonate,
     handleGenerateCg,
     patchTypography,
     showNotice,
@@ -3883,6 +4262,55 @@ export default function TheaterWindow() {
                     </div>
                   </div>
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* Compact Per-Card Dual-Pipeline Render Mode Toggle (`书卷视图` / `酒馆原版`) */}
+          {activeSession && activeCard && (
+            <div className="flex items-center gap-1" data-no-drag>
+              <div
+                role="group"
+                aria-label="渲染模式切换"
+                className="inline-flex items-center rounded-full border border-[#C5A265]/45 bg-[#FBF7EE]/85 p-0.5 text-[10.5px]"
+                title={
+                  cardRenderModePref === "auto"
+                    ? `当前自动识别为：${effectiveRenderPipeline === "tavern_compat" ? "酒馆原版" : "书卷视图"}（点击可为本角色卡固定视图）`
+                    : `已为「${activeCard.name}」记住：${effectiveRenderPipeline === "tavern_compat" ? "酒馆原版" : "书卷视图"}`
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleSetCardRenderMode("grimoire")}
+                  className={`rounded-full px-2 py-0.5 transition-colors cursor-pointer ${
+                    effectiveRenderPipeline === "grimoire"
+                      ? "bg-[#9E3B49] text-[#FDF8EE] font-medium shadow-[0_1px_2px_rgba(92,32,40,0.2)]"
+                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                  }`}
+                >
+                  书卷视图
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSetCardRenderMode("tavern_compat")}
+                  className={`rounded-full px-2 py-0.5 transition-colors cursor-pointer ${
+                    effectiveRenderPipeline === "tavern_compat"
+                      ? "bg-[#38487E] text-[#FDF8EE] font-medium shadow-[0_1px_2px_rgba(38,52,96,0.22)]"
+                      : "text-[#6D5B47] hover:text-[#2B231E]"
+                  }`}
+                >
+                  酒馆原版
+                </button>
+              </div>
+              {cardRenderModePref !== "auto" && (
+                <button
+                  type="button"
+                  onClick={() => void handleSetCardRenderMode("auto")}
+                  className="rounded-full border border-[#C5A265]/40 bg-[#FBF7EE]/80 px-1.5 py-0.5 text-[10px] text-[#7D684A] hover:border-[#A88652] hover:text-[#2B231E] cursor-pointer"
+                  title={`恢复自动识别（本卡自动识别为：${autoDetectedTavernFrontend ? "酒馆原版" : "书卷视图"}）`}
+                >
+                  自动
+                </button>
               )}
             </div>
           )}
@@ -4099,130 +4527,48 @@ export default function TheaterWindow() {
               </div>
             </div>
 
-            {/* Lower Frontispiece Live Status / Character Dossier Plate */}
-            {statusDisplayPlacement !== "hidden" && (
-              <div className="relative z-20 shrink-0 mx-2 mb-2 rounded-[9px] border border-[#C5A265]/42 bg-[#FBF6EB]/92 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(72,54,34,0.06)]">
-                {showFullStatusInLeft ? (
-                  <div className="max-h-[126px] space-y-1 overflow-y-auto pr-0.5">
-                    {frontispieceStatusBlocks.map((block, bIdx) => (
-                      <div key={`lf-st-${bIdx}`} className="space-y-1">
-                        <div className="flex items-center justify-between gap-1.5 text-[10px] font-medium text-[#8B6A3A]">
-                          <span className="truncate">✦ {block.title}</span>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span className="opacity-75">{block.fields.length} 项</span>
-                            {bIdx === 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  theaterFoley.playClick("soft");
-                                  setStatusDrawerOpen(true);
-                                }}
-                                className="text-[#38487E] hover:underline cursor-pointer"
-                                title="在右侧展开完整状态档案"
-                              >
-                                详览 ↗
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px]">
-                          {block.fields.map((field, fIdx) => (
-                            <div
-                              key={fIdx}
-                              className={field.kind === "text" ? "col-span-2 min-w-0" : "min-w-0"}
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="truncate text-[#6E5B48]">{field.key}</span>
-                                <span
-                                  className={`shrink-0 max-w-[62%] truncate font-medium ${
-                                    field.tone === "crimson"
-                                      ? "text-[#8E313D]"
-                                      : field.tone === "indigo"
-                                        ? "text-[#31477A]"
-                                        : field.tone === "muted"
-                                          ? "text-[#8A7B6B]"
-                                          : "text-[#7A5726]"
-                                  }`}
-                                  title={field.value}
-                                >
-                                  {field.value}
-                                </span>
-                              </div>
-                              {field.kind === "meter" && typeof field.percent === "number" && (
-                                <div className="mt-0.5 h-[3px] w-full overflow-hidden rounded-full bg-[#E6DAC4]">
-                                  <div
-                                    className="h-full rounded-full transition-all duration-300"
-                                    style={{
-                                      width: `${Math.max(0, Math.min(100, field.percent))}%`,
-                                      backgroundColor:
-                                        field.tone === "crimson"
-                                          ? "#9E3B49"
-                                          : field.tone === "indigo"
-                                            ? "#3B5288"
-                                            : "#B08A4E",
-                                    }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : showCompactStatusLauncherInLeft ? (
+            {/* Lower Frontispiece Preset & Worldbook Plate (status dossier relocated to wide footer/modal) */}
+            <div className="relative z-20 shrink-0 mx-2 mb-2 rounded-[9px] border border-[#C5A265]/42 bg-[#FBF6EB]/92 px-2.5 py-1.5 shadow-[0_2px_8px_rgba(72,54,34,0.06)]">
+              <div className="flex flex-col gap-0.5 text-[10.5px] text-[#6B5A48]">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate font-medium text-[#463628]">
+                    {theaterSnapshot?.presets?.find(
+                      (p) => p.id === (activeSession?.presetId ?? theaterSnapshot?.activePresetId),
+                    )?.name ?? "叙事卷轴"}
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
                       theaterFoley.playClick("soft");
-                      setStatusDrawerOpen(true);
+                      setCodexInitialSection("inspector");
+                      setCodexOpen(true);
                     }}
-                    className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[10.5px] text-[#5C4426] hover:text-[#7A2A34] cursor-pointer"
-                    title="长文档案已自动呈现在正文页尾；点此可同时在右侧抽屉对照查看"
+                    className="shrink-0 text-[10px] text-[#38487E] hover:underline cursor-pointer"
                   >
-                    <span className="truncate font-medium">
-                      ✦ 状态档案 · {frontispieceStatusBlocks.length > 1 ? `${frontispieceStatusBlocks.length} 节 ` : ""}
-                      {totalFrontispieceStatusFields} 项
-                    </span>
-                    <span className="shrink-0 text-[10px] text-[#38487E]">侧栏展开 ↗</span>
+                    世界书 {activeCard?.lorebook?.length ?? 0}
+                    {(activeSession?.lastPromptTrace?.lorebookHits?.length ?? 0) > 0
+                      ? ` · 命中 ${activeSession?.lastPromptTrace?.lorebookHits?.length}`
+                      : ""}
                   </button>
-                ) : (
-                  <div className="flex flex-col gap-0.5 text-[10.5px] text-[#6B5A48]">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate font-medium text-[#463628]">
-                        {theaterSnapshot?.presets?.find(
-                          (p) => p.id === (activeSession?.presetId ?? theaterSnapshot?.activePresetId),
-                        )?.name ?? "叙事卷轴"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setCodexInitialSection("inspector");
-                          setCodexOpen(true);
-                        }}
-                        className="shrink-0 text-[10px] text-[#38487E] hover:underline cursor-pointer"
-                      >
-                        世界书 {activeCard?.lorebook?.length ?? 0}
-                        {(activeSession?.lastPromptTrace?.lorebookHits?.length ?? 0) > 0
-                          ? ` · 命中 ${activeSession?.lastPromptTrace?.lorebookHits?.length}`
-                          : ""}
-                      </button>
-                    </div>
-                    {(activeCard?.personality || (activeCard?.tags?.length ?? 0) > 0) && (
-                      <div className="line-clamp-2 text-[10px] leading-snug text-[#7E6B56]">
-                        {activeCard?.personality || activeCard?.tags.join(" · ")}
-                      </div>
-                    )}
+                </div>
+                {(activeCard?.personality || (activeCard?.tags?.length ?? 0) > 0) && (
+                  <div className="line-clamp-2 text-[10px] leading-snug text-[#7E6B56]">
+                    {activeCard?.personality || activeCard?.tags.join(" · ")}
                   </div>
                 )}
               </div>
-            )}
+            </div>
           </div>
         </section>
 
         {/* RIGHT FOLIO PAGE: Expanded Reading Surface + Compact Single-Line Rubric + End-of-Page Choices */}
-        <section className="group/page theater-folio-right flex flex-col min-h-0 pl-5 pr-4 pt-2 pb-2 gap-1.5">
+        <section
+          className={`group/page theater-folio-right flex flex-col min-h-0 pt-2 pb-2 gap-1.5 ${
+            effectiveRenderPipeline === "tavern_compat"
+              ? "tavern-compat-surface px-3"
+              : "pl-5 pr-4"
+          }`}
+        >
           {/* Translucent Parchment Sheen Sweep During Page Turn (clipped strictly to right page) */}
           {pageFlipMode === "chapter" || pageFlipMode === "chapter-back" ? (
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden z-[18]">
@@ -4277,14 +4623,28 @@ export default function TheaterWindow() {
                   </button>
                 )}
               </div>
-              <span className="h-3 w-px shrink-0 bg-[#C5A265]/40" aria-hidden="true" />
-              <span
-                style={{ fontFamily: "var(--font-display)" }}
-                title={currentBeat?.speakerId ?? activeCard?.name ?? "旁白"}
-                className="text-[14px] font-semibold tracking-[0.04em] text-[#2B231E] truncate"
-              >
-                {currentBeat?.speakerId ?? activeCard?.name ?? "旁白"}
-              </span>
+              {(() => {
+                const speakerLabel = currentBeat?.speakerId ?? activeCard?.name ?? "旁白";
+                // Avoid duplicate card title right beside the Left Folio frontispiece when identical.
+                if (
+                  activeCard?.name &&
+                  speakerLabel.trim() === activeCard.name.trim()
+                ) {
+                  return null;
+                }
+                return (
+                  <>
+                    <span className="h-3 w-px shrink-0 bg-[#C5A265]/40" aria-hidden="true" />
+                    <span
+                      style={{ fontFamily: "var(--font-display)" }}
+                      title={speakerLabel}
+                      className="text-[14px] font-semibold tracking-[0.04em] text-[#2B231E] truncate"
+                    >
+                      {speakerLabel}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
 
             {/* Quiet Serif Marginalia Actions: Draft Switcher + 润色 · 重演 · 从此分岔 */}
@@ -4444,44 +4804,47 @@ export default function TheaterWindow() {
                   )}
 
                   {/* Collapsible Sunlit Parchment CoT Foldout (`✦ 思绪折页`) */}
-                  {typography.showThinkingPanel && effectiveThinkingText && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="mb-3 rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          theaterFoley.playClick("soft");
-                          setThinkingExpanded((v) => !v);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[#EFE4CE]/65 rounded-[9px] transition-colors cursor-pointer"
+                  {typography.showThinkingPanel && effectiveThinkingText && (() => {
+                    const isThinkingOpen = thinkingExpanded ?? isWaitingFirstStreamBeat;
+                    return (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="mb-3 rounded-[9px] border border-[#D4C09B]/80 bg-[#F6EFE0]/88 text-[12px] text-[#5D4C3B] shadow-[inset_0_1px_0_rgba(255,253,246,0.7)]"
                       >
-                        <span className="inline-flex items-center gap-1.5 font-medium text-[#7A5E36]">
-                          <span
-                            className={`text-[11px] ${
-                              isWaitingFirstStreamBeat ? "animate-pulse text-[#9E3B49]" : ""
-                            }`}
-                          >
-                            ✦
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setThinkingExpanded(!isThinkingOpen);
+                          }}
+                          className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[#EFE4CE]/65 rounded-[9px] transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#7A5E36]">
+                            <span
+                              className={`text-[11px] ${
+                                isWaitingFirstStreamBeat ? "animate-pulse text-[#9E3B49]" : ""
+                              }`}
+                            >
+                              ✦
+                            </span>
+                            <span>
+                              {isWaitingFirstStreamBeat
+                                ? `正在构思剧情……（已推演 ${effectiveThinkingText.length} 字）`
+                                : `思绪折页 · 已收录 ${effectiveThinkingText.length} 字推演`}
+                            </span>
                           </span>
-                          <span>
-                            {isWaitingFirstStreamBeat
-                              ? `正在构思剧情……（已推演 ${effectiveThinkingText.length} 字）`
-                              : `思绪折页 · 已收录 ${effectiveThinkingText.length} 字推演`}
+                          <span className="shrink-0 text-[10.5px] text-[#8A7557]">
+                            {isThinkingOpen ? "收起 ▴" : "展开 ▾"}
                           </span>
-                        </span>
-                        <span className="shrink-0 text-[10.5px] text-[#8A7557]">
-                          {thinkingExpanded ? "收起 ▴" : "展开 ▾"}
-                        </span>
-                      </button>
-                      {(thinkingExpanded || isWaitingFirstStreamBeat) && (
-                        <div className="max-h-[200px] overflow-y-auto border-t border-[#DFCFAF]/75 px-3 py-2 font-serif text-[12px] leading-[1.7] text-[#6B5947] whitespace-pre-wrap select-text">
-                          {effectiveThinkingText}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                        </button>
+                        {isThinkingOpen && (
+                          <div className="max-h-[200px] overflow-y-auto border-t border-[#DFCFAF]/75 px-3 py-2 font-serif text-[12px] leading-[1.7] text-[#6B5947] whitespace-pre-wrap select-text">
+                            {effectiveThinkingText}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {isWaitingFirstStreamBeat ? (
                     effectiveThinkingText ? null : (
@@ -4493,71 +4856,71 @@ export default function TheaterWindow() {
                     )
                   ) : parsedRevealedBeats.length > 0 ? (
                     <>
-                      {parsedRevealedBeats.map(({ beat, extracted }, idx) => {
-                        const isActive = !isViewingHistory && idx === clampedBeatIndex;
-                        const proseText = extracted.prose;
-                        if (!proseText && extracted.statusBlocks.length > 0) {
-                          return null;
-                        }
-                        const plainLead = proseText.replace(/^(?:\*\*|__|\*|~~|<[^>]+>)+/, "");
-                        const useDropCap = idx === 0 && canUseDropCap(plainLead);
-                        const beatSpeakerDiffers =
-                          idx > 0 && beat.speakerId && beat.speakerId !== parsedRevealedBeats[idx - 1]?.beat.speakerId;
-                        return (
-                          <p
-                            key={`${displayedStageTurn?.id ?? "none"}:${beat.sequence}`}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              handleStartEditCurrentPage();
-                            }}
-                            className={`theater-manuscript-para whitespace-pre-wrap ${
-                              useDropCap ? "drop-cap" : ""
-                            } ${isActive ? "newly-arrived text-[#2A1F19]" : "text-[#46382E]"}`}
-                          >
-                            {beatSpeakerDiffers ? (
-                              <span
-                                style={{ fontFamily: "var(--font-display)" }}
-                                className="mr-1.5 text-[13.5px] font-semibold text-[#7C2432]"
-                              >
-                                {beat.speakerId}：
-                              </span>
-                            ) : null}
-                            {isActive ? (
-                              <TheaterInkBleedText
-                                text={proseText}
-                                beatKey={`${displayedStageTurn?.id ?? "none"}:${beat.sequence}`}
-                                isStreaming={isLiveStreamingTurn}
-                                revealNonce={revealNonce}
-                                onDoneChange={setBeatRevealDone}
-                                typography={typography}
-                                worldbookTerms={activeWorldbookGlossTerms}
-                              />
-                            ) : (
-                              <TheaterStaticRichText
-                                text={proseText}
-                                typography={typography}
-                                worldbookTerms={activeWorldbookGlossTerms}
-                              />
-                            )}
-                          </p>
-                        );
-                      })}
-
-                      {showStatusInPageFooter &&
-                        extractedStatusBlocks.map((block, bIdx) => (
-                          <TheaterStatusCard
-                            key={`status-${displayedStageTurn?.id ?? "none"}-${bIdx}`}
-                            block={block}
-                            onOpenDrawer={
-                              bIdx === 0
-                                ? () => {
-                                    theaterFoley.playClick("soft");
-                                    setStatusDrawerOpen(true);
-                                  }
-                                : undefined
-                            }
-                          />
-                        ))}
+                      {effectiveRenderPipeline === "tavern_compat" ? (
+                        <TavernCompatRenderer
+                          sessionId={activeSession?.id ?? null}
+                          turnId={displayedStageTurn?.id ?? "none"}
+                          rawSource={activeTurnRawSource}
+                          streamingPreviewText={activeTurnDisplayText}
+                          isLiveStreamingTurn={isLiveStreamingTurn}
+                          revealNonce={revealNonce}
+                          onBeatRevealDone={setBeatRevealDone}
+                          onStartEditCurrentPage={handleStartEditCurrentPage}
+                          mergedDisplayRegexScripts={mergedDisplayRegexScripts}
+                          activeNodeStatData={activeNodeStatData}
+                          widgetSeedContext={widgetSeedContext}
+                          typography={typography}
+                          activeWorldbookGlossTerms={activeWorldbookGlossTerms}
+                          frontispieceStatusBlocks={frontispieceStatusBlocks}
+                          totalFrontispieceStatusFields={totalFrontispieceStatusFields}
+                          showStatusDossierBar={showWideFooterStatusBar}
+                          statusExpanded={leftStatusExpanded}
+                          dossierView={leftDossierView}
+                          wideWidgetModalOpen={wideWidgetModalOpen}
+                          onToggleStatusExpanded={() => setLeftStatusExpanded((v) => !v)}
+                          onChangeDossierView={setLeftDossierView}
+                          onOpenWideStatusModal={() => setWideWidgetModalOpen(true)}
+                          onSwitchToGrimoireMode={() => void handleSetCardRenderMode("grimoire")}
+                          onUpdateStatData={(nextStat, merge) =>
+                            void handleUpdateWidgetStatData(nextStat, merge)
+                          }
+                          onSetMessage={(mid, msg, sid) =>
+                            void handleWidgetSetMessage(mid, msg, sid)
+                          }
+                          onCreateMessages={handleWidgetCreateMessages}
+                          onSendText={handleWidgetSendText}
+                          onSetInput={(txt) =>
+                            setRestoreComposerDraft({ id: Date.now(), text: txt })
+                          }
+                          onNotice={(msg) => setNotice(msg)}
+                          onSessionUpdated={(nextSession) => setActiveSession(nextSession)}
+                          onWorldbooksUpdated={(nextWorldbooks) =>
+                            setTheaterSnapshot((prev) =>
+                              prev ? { ...prev, worldbooks: nextWorldbooks } : prev,
+                            )
+                          }
+                          onTriggerContinue={() => void handleContinueCurrentPage()}
+                        />
+                      ) : (
+                        <GrimoirePageRenderer
+                          turnId={displayedStageTurn?.id ?? "none"}
+                          parsedRevealedBeats={parsedRevealedBeats}
+                          isViewingHistory={isViewingHistory}
+                          clampedBeatIndex={clampedBeatIndex}
+                          isLiveStreamingTurn={isLiveStreamingTurn}
+                          revealNonce={revealNonce}
+                          onBeatRevealDone={setBeatRevealDone}
+                          onStartEditCurrentPage={handleStartEditCurrentPage}
+                          typography={typography}
+                          activeWorldbookGlossTerms={activeWorldbookGlossTerms}
+                          frontispieceStatusBlocks={frontispieceStatusBlocks}
+                          totalFrontispieceStatusFields={totalFrontispieceStatusFields}
+                          showStatusDossierBar={showWideFooterStatusBar}
+                          statusExpanded={leftStatusExpanded}
+                          onToggleStatusExpanded={() => setLeftStatusExpanded((v) => !v)}
+                          onOpenWideStatusModal={() => setWideWidgetModalOpen(true)}
+                        />
+                      )}
 
                       {/* Inline Light-Novel Event CG Illustration Plate embedded permanently on this page */}
                       {displayedStageTurn?.cgPath && (
@@ -4629,44 +4992,6 @@ export default function TheaterWindow() {
                           </figcaption>
                         </figure>
                       )}
-
-                      {/* End-of-Page Suggested Choices inside manuscript flow (Plan A) */}
-                      {!isViewingHistory &&
-                        !sending &&
-                        latestStageTurn &&
-                        latestStageTurn.suggestedActions.length > 0 && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-4 border-t border-[#C5A265]/34 pt-2.5 pb-1 flex flex-col gap-0.5"
-                          >
-                            <div className="mb-1 flex items-center gap-1.5 text-[10.5px] tracking-[0.14em] text-[#8E6F42]">
-                              <span aria-hidden="true">✦</span>
-                              <span>续写灵感</span>
-                            </div>
-                            {latestStageTurn.suggestedActions.map((spark, idx) => (
-                              <button
-                                type="button"
-                                key={`end-spark-${idx}-${spark}`}
-                                onClick={() => {
-                                  theaterFoley.playClick("brass");
-                                  setSparksPopoverOpen(false);
-                                  void handleSend(spark);
-                                }}
-                                className="theater-ink-choice"
-                              >
-                                <svg
-                                  viewBox="0 0 12 12"
-                                  className="theater-ink-choice-ornament h-2.5 w-2.5"
-                                  fill="currentColor"
-                                  aria-hidden="true"
-                                >
-                                  <path d="M6 0.8 L11.2 6 L6 11.2 L0.8 6 Z" />
-                                </svg>
-                                <span className="leading-snug">{spark}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
                     </>
                   ) : (
                     <p className="theater-manuscript-para drop-cap text-[#4A3B31]">
@@ -4780,44 +5105,95 @@ export default function TheaterWindow() {
                     </button>
                   )}
                 </div>
-                {(theaterSnapshot?.presets?.length ?? 0) > 0 && (
-                  <select
-                    value={activeSession.presetId ?? theaterSnapshot?.activePresetId ?? ""}
-                    onChange={async (e) => {
-                      const pid = e.target.value;
-                      try {
-                        const updated = await theaterApi.updateSettings(activeSession.id, {
-                          presetId: pid,
-                        });
-                        setActiveSession(updated);
-                        await refreshTheaterCatalog();
-                        showNotice("已切换本场叙事预设");
-                      } catch (err) {
-                        showNotice(`切换预设失败：${String(err)}`);
-                      }
-                    }}
-                    className="grimoire-ledger-input !w-auto max-w-[210px] !py-0.5 !text-[11px]"
-                    title="切换本场使用的叙事预设"
-                  >
-                    {(theaterSnapshot?.presets ?? []).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        预设：{p.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
+                {(theaterSnapshot?.presets?.length ?? 0) > 0 && (() => {
+                  const currentPid =
+                    activeSession.presetId ?? theaterSnapshot?.activePresetId ?? "";
+                  const isGlobalDefault =
+                    Boolean(currentPid) && currentPid === theaterSnapshot?.activePresetId;
+                  return (
+                    <div className="flex items-center gap-1 min-w-0">
+                      <select
+                        value={currentPid}
+                        onChange={async (e) => {
+                          const pid = e.target.value;
+                          try {
+                            const updated = await theaterApi.updateSettings(activeSession.id, {
+                              presetId: pid,
+                            });
+                            setActiveSession(updated);
+                            await refreshTheaterCatalog();
+                            showNotice("已切换本场叙事预设");
+                          } catch (err) {
+                            showNotice(`切换预设失败：${String(err)}`);
+                          }
+                        }}
+                        className="grimoire-ledger-input !w-auto max-w-[168px] !py-0.5 !text-[11px]"
+                        title="切换本场使用的叙事预设"
+                      >
+                        {(theaterSnapshot?.presets ?? []).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            预设：{p.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!currentPid || isGlobalDefault}
+                        onClick={async () => {
+                          if (!currentPid || isGlobalDefault) return;
+                          try {
+                            await theaterApi.setActivePreset(currentPid);
+                            await refreshTheaterCatalog();
+                            showNotice("已将该预设设为全局默认（后续新开篇章自动沿用）");
+                          } catch (err) {
+                            showNotice(`设为默认预设失败：${String(err)}`);
+                          }
+                        }}
+                        className={`shrink-0 rounded-[4px] border px-1.5 py-0.5 text-[10px] transition-colors ${
+                          isGlobalDefault
+                            ? "border-[#C5A265]/45 bg-[#EFE4CE]/70 text-[#8A714C] cursor-default"
+                            : "border-[#9C3845]/50 bg-[#FBF4E7] text-[#7A2A34] hover:bg-[#F3E2D4] cursor-pointer"
+                        }`}
+                        title={
+                          isGlobalDefault
+                            ? "当前预设已是全局默认，新开篇章会自动使用"
+                            : "设为全局默认预设，后续所有新开角色卡篇章都会自动使用此预设"
+                        }
+                      >
+                        {isGlobalDefault ? "全局默认" : "设为默认"}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               {(theaterSnapshot?.worldbooks?.length ?? 0) > 0 && (
                 <div className="flex flex-wrap gap-1">
                   {(theaterSnapshot?.worldbooks ?? []).map((wb) => {
-                    const mounted =
-                      wb.enabledGlobally || (activeSession.worldbookIds ?? []).includes(wb.id);
+                    const normWbName = wb.name
+                      .trim()
+                      .replace(/\.json$/i, "")
+                      .trim()
+                      .toLowerCase();
+                    const isCardLinked = Boolean(
+                      normWbName &&
+                        (activeCard?.linkedWorldbooks ?? []).some(
+                          (link) =>
+                            link
+                              .trim()
+                              .replace(/\.json$/i, "")
+                              .trim()
+                              .toLowerCase() === normWbName,
+                        ),
+                    );
+                    const isManuallyMounted = (activeSession.worldbookIds ?? []).includes(wb.id);
+                    const lockedAuto = wb.enabledGlobally || isCardLinked;
+                    const mounted = lockedAuto || isManuallyMounted;
                     return (
                       <button
                         key={wb.id}
                         type="button"
-                        disabled={wb.enabledGlobally}
+                        disabled={lockedAuto}
                         onClick={async () => {
                           const set = new Set(activeSession.worldbookIds ?? []);
                           if (set.has(wb.id)) set.delete(wb.id);
@@ -4832,11 +5208,26 @@ export default function TheaterWindow() {
                             showNotice(`挂载世界书失败：${String(err)}`);
                           }
                         }}
-                        className={`grimoire-stamp cursor-pointer ${
-                          mounted ? "" : "brass opacity-75"
-                        }`}
+                        title={
+                          wb.enabledGlobally
+                            ? "全局启用世界书（所有角色卡自动引用）"
+                            : isCardLinked
+                              ? "角色卡声明绑定的专用世界书（自动引用）"
+                              : isManuallyMounted
+                                ? "已挂载并按角色卡记住（同卡新开篇章自动沿用，点击取消）"
+                                : "点击挂载到当前角色卡（自动按卡记忆）"
+                        }
+                        className={`grimoire-stamp ${
+                          lockedAuto ? "cursor-default" : "cursor-pointer"
+                        } ${mounted ? "" : "brass opacity-75"}`}
                       >
-                        {wb.enabledGlobally ? "★ " : mounted ? "✓ " : "+ "}
+                        {wb.enabledGlobally
+                          ? "★ "
+                          : isCardLinked
+                            ? "🔗 "
+                            : isManuallyMounted
+                              ? "✓ "
+                              : "+ "}
                         {wb.name}
                       </button>
                     );
@@ -5006,13 +5397,25 @@ export default function TheaterWindow() {
                                       onClick={() => void handleSelectSession(s.id)}
                                       className="min-w-0 flex-1 text-left cursor-pointer"
                                     >
-                                      <div className="truncate text-[11.5px] font-medium text-[#2F231D]">
-                                        {s.title}
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="truncate text-[11.5px] font-medium text-[#2F231D]">
+                                          {s.title}
+                                        </span>
+                                        {typeof s.greetingIndex === "number" && (
+                                          <span className="shrink-0 rounded border border-[#C5A265]/55 bg-[#F4E9D6] px-1 py-[0.5px] text-[9.5px] font-medium text-[#7A4F24]">
+                                            开场白 {s.greetingIndex + 1}
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="mt-0.5 text-[10px] text-[#7D6C5C]">
                                         共 {s.turnCount} 幕
                                         {s.updatedAt ? ` · ${formatRelativeTimeShort(s.updatedAt)}` : ""}
                                       </div>
+                                      {s.openingPreview && (
+                                        <div className="mt-0.5 truncate font-serif text-[10px] text-[#8E7B64]">
+                                          {s.openingPreview}
+                                        </div>
+                                      )}
                                     </button>
 
                                     {isConfirmingDel ? (
@@ -5313,7 +5716,11 @@ export default function TheaterWindow() {
 
       {/* Story Notes & Long-Term Compaction Slide-Over (`备忘`: Chronicles / Persona / Author's Note @D) */}
       {notesOpen && activeSession && (
-        <aside className="grimoire-sheet absolute right-3 top-[52px] bottom-3 z-40 w-[436px] max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden">
+        <aside
+          className={`grimoire-sheet absolute right-3 top-[52px] bottom-3 z-40 max-w-[94vw] flex flex-col text-[#2F2418] overflow-hidden transition-[width] duration-200 ${
+            notesTab === "tables" ? "w-[580px]" : "w-[436px]"
+          }`}
+        >
           <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/65 px-4 py-2.5">
             <div>
               <div
@@ -5323,7 +5730,7 @@ export default function TheaterWindow() {
                 ✦ 剧情备忘与长篇卷宗
               </div>
               <div className="text-[10.5px] text-[#7D6A50]">
-                仅对当前篇章生效 · 批量归档隐藏保缓存 · 分支隔离不串线
+                仅对当前篇章生效 · 批量归档隐藏保缓存 · 结构化记忆表册
               </div>
             </div>
             <button
@@ -5345,14 +5752,38 @@ export default function TheaterWindow() {
             </button>
             <button
               type="button"
+              onClick={() => setNotesTab("tables")}
+              className={`grimoire-subtab ${notesTab === "tables" ? "active" : ""}`}
+            >
+              ▤ 记忆表册
+              {activeSession.memoryTableEnabled
+                ? ` (${(activeSession.memoryTables ?? []).reduce((a, t) => a + t.rows.length, 0)})`
+                : ""}
+            </button>
+            <button
+              type="button"
               onClick={() => setNotesTab("persona")}
               className={`grimoire-subtab ${notesTab === "persona" ? "active" : ""}`}
             >
-              ◆ 人设 · 作者注 · 手记
+              ◆ 人设 · 作者注
             </button>
           </div>
 
-          {notesTab === "chronicles" ? (
+          {notesTab === "tables" ? (
+            <TheaterMemoryLedgerPanel
+              tables={activeSession.memoryTables ?? []}
+              enabled={Boolean(activeSession.memoryTableEnabled)}
+              autoExtract={activeSession.memoryTableAutoExtract ?? true}
+              updateMode={
+                activeSession.memoryTableUpdateMode ??
+                (activeSession.memoryTableAutoExtract === false ? "manual" : "sidecar")
+              }
+              busy={savingMemoryTables}
+              refreshing={refreshingMemoryTables}
+              onUpdate={handleUpdateMemoryTables}
+              onRefreshWithAi={handleRefreshMemoryTables}
+            />
+          ) : notesTab === "chronicles" ? (
             <div className="flex-1 min-h-0 overflow-y-auto space-y-4 p-4 text-[12px]">
               {/* Live Context Compaction Meter + Primary Actions */}
               <div className="border-b border-[#DECBA8] pb-3 space-y-2.5">
@@ -5607,6 +6038,34 @@ export default function TheaterWindow() {
                       </span>
                     </button>
                   </div>
+                  <div className="flex items-start gap-2">
+                    <GrimoireCheckbox
+                      checked={compactionDraft.historyRagEnabled ?? true}
+                      onChange={(checked) =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          historyRagEnabled: checked,
+                        }))
+                      }
+                      ariaLabel="远古剧情精准召回 (本分支历史 RAG)"
+                      className="mt-0.5 shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompactionDraft((prev) => ({
+                          ...prev,
+                          historyRagEnabled: !(prev.historyRagEnabled ?? true),
+                        }))
+                      }
+                      className="text-left text-[11.5px] leading-snug text-[#3E2F20] cursor-pointer"
+                    >
+                      远古剧情精准召回（本分支历史 RAG）
+                      <span className="ml-1 text-[10.5px] text-[#836C4E]">
+                        （自动检索已归档与窗口外原文片段，严格不跨分支）
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#5C4934]">
@@ -5753,6 +6212,9 @@ export default function TheaterWindow() {
                     )?.name ?? "旅人"}
                     ）
                   </option>
+                  <option value={THEATER_PERSONA_CARD_NATIVE_ID}>
+                    ✦ 跟随卡内自带身份（不注入外部人设描述）
+                  </option>
                   {(theaterSnapshot?.personas ?? []).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -5760,6 +6222,35 @@ export default function TheaterWindow() {
                     </option>
                   ))}
                 </select>
+                {notePersonaDraft === THEATER_PERSONA_CARD_NATIVE_ID && (
+                  <p className="text-[10.5px] leading-relaxed text-[#7A5B3A] bg-[#F4EAD8]/75 border border-[#C9B38C]/50 rounded-[3px] px-2.5 py-1.5">
+                    已关闭外部人设描述注入，本篇完全遵循角色卡与世界书自带的主角身份；保存后该卡下次新开篇章将自动沿用此设定。
+                  </p>
+                )}
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between text-[10.5px] text-[#6E5B45]">
+                    <span>
+                      本篇称呼覆盖（替换{" "}
+                      <code className="font-mono text-[10px]">{"{{user}}"}</code>，留空沿用上方人设名）
+                    </span>
+                    <span className="text-[10px] text-[#8E775E]">按卡记忆</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={noteUserNameOverrideDraft}
+                    onChange={(e) => setNoteUserNameOverrideDraft(e.target.value)}
+                    placeholder={`留空沿用当前称呼（如：${
+                      theaterSnapshot?.personas?.find(
+                        (p) =>
+                          p.id ===
+                          (notePersonaDraft && notePersonaDraft !== THEATER_PERSONA_CARD_NATIVE_ID
+                            ? notePersonaDraft
+                            : theaterSnapshot?.defaultPersonaId),
+                      )?.name ?? "旅人"
+                    }）`}
+                    className="grimoire-ledger-input !text-[12px]"
+                  />
+                </div>
               </div>
 
               {/* 2. Author's Note (@D) */}
@@ -5835,28 +6326,30 @@ export default function TheaterWindow() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                setNotesOpen(false);
-                setCodexInitialSection("inspector");
-                setCodexOpen(true);
-              }}
-              className="theater-marginalia-btn !text-[11px] !text-[#38487E]"
-            >
-              拼装透视查看注入 →
-            </button>
-            <GrimoireButton
-              variant="seal"
-              size="md"
-              disabled={savingNotes}
-              onClick={() => void handleSaveStoryNotes()}
-            >
-              {savingNotes ? "保存中…" : "落笔保存"}
-            </GrimoireButton>
-          </div>
+          {notesTab !== "tables" && (
+            <div className="flex items-center justify-between gap-2 border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  theaterFoley.playClick("soft");
+                  setNotesOpen(false);
+                  setCodexInitialSection("inspector");
+                  setCodexOpen(true);
+                }}
+                className="theater-marginalia-btn !text-[11px] !text-[#38487E]"
+              >
+                拼装透视查看注入 →
+              </button>
+              <GrimoireButton
+                variant="seal"
+                size="md"
+                disabled={savingNotes}
+                onClick={() => void handleSaveStoryNotes()}
+              >
+                {savingNotes ? "保存中…" : "落笔保存"}
+              </GrimoireButton>
+            </div>
+          )}
         </aside>
       )}
 
@@ -5878,121 +6371,6 @@ export default function TheaterWindow() {
             }}
           />
         </div>
-      )}
-
-      {/* Sunlit Parchment Right Slide-Over: Full Status Dossier (`✦ 本幕状态档案`) */}
-      {statusDrawerOpen && (
-        <aside className="grimoire-floating-card absolute bottom-3 right-3 top-[52px] z-30 flex w-[410px] max-w-[92vw] flex-col overflow-hidden rounded-[13px]">
-          <div className="flex items-center justify-between border-b border-[#D8C29B] bg-[#F4E9D6]/90 px-4 py-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[#9E3B49] text-[11px]">✦</span>
-              <span
-                style={{ fontFamily: "var(--font-display)" }}
-                className="text-[13.5px] font-semibold text-[#2F231A]"
-              >
-                本幕状态档案
-              </span>
-              <span className="text-[10.5px] text-[#846D4E]">
-                CAPUT {toRomanNumeral(displayedPageNumber)}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                setStatusDrawerOpen(false);
-              }}
-              className="text-[12px] text-[#7D6A50] hover:text-[#2F2418] cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 select-text">
-            {frontispieceStatusBlocks.length === 0 ? (
-              <div className="py-8 text-center text-[12px] text-[#8B7658]">
-                本幕暂无结构化状态栏记录。
-              </div>
-            ) : (
-              frontispieceStatusBlocks.map((block, bIdx) => (
-                <div
-                  key={`drawer-st-${bIdx}`}
-                  className="rounded-[10px] border border-[#D4C09B]/85 bg-[#FBF6EB]/95 p-3 space-y-2 shadow-[inset_0_1px_0_rgba(255,253,246,0.8)]"
-                >
-                  <div className="flex items-center justify-between border-b border-[#E3D3B3] pb-1.5">
-                    <span
-                      style={{ fontFamily: "var(--font-display)" }}
-                      className="text-[12.5px] font-semibold text-[#5C4426]"
-                    >
-                      ✦ {block.title}
-                    </span>
-                    <span className="text-[10px] text-[#8D785B]">{block.fields.length} 项</span>
-                  </div>
-                  <div className="space-y-2">
-                    {block.fields.map((field, fIdx) => {
-                      const tone = field.tone ?? "gold";
-                      if (field.kind === "meter") {
-                        return (
-                          <div key={fIdx} className="space-y-1">
-                            <div className="flex items-baseline justify-between gap-2 text-[11.5px]">
-                              <span className="text-[#6E5B48]">{field.key}</span>
-                              <span className="font-mono font-semibold text-[#3A2B22]">
-                                {field.value}
-                              </span>
-                            </div>
-                            <div className="theater-status-meter-track">
-                              <div
-                                className={`theater-status-meter-fill ${STATUS_METER_TONE[tone]}`}
-                                style={{ width: `${Math.max(0, Math.min(100, field.percent ?? 0))}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      }
-                      if (field.kind === "badge") {
-                        return (
-                          <div key={fIdx} className="flex items-center justify-between gap-2 text-[11.5px]">
-                            <span className="text-[#6E5B48]">{field.key}</span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${STATUS_BADGE_TONE[tone]}`}
-                            >
-                              {field.value}
-                            </span>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div
-                          key={fIdx}
-                          className="border-t border-[#E6D7BA]/65 pt-1.5 text-[12px] leading-[1.68]"
-                        >
-                          <div className="font-medium text-[#6B4E2D]">{field.key}</div>
-                          <div className="mt-0.5 text-[#352820] whitespace-pre-wrap">
-                            {field.value}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-          <div className="flex items-center justify-between border-t border-[#D8C29B] bg-[#F4E9D6]/85 px-4 py-2 text-[10.5px] text-[#7D684A]">
-            <span>旧轮次状态栏将在发送给模型时自动减脂（保留近 2 轮）</span>
-            <button
-              type="button"
-              onClick={() => {
-                theaterFoley.playClick("soft");
-                setStatusDrawerOpen(false);
-                setNotesTab("chronicles");
-                setNotesOpen(true);
-              }}
-              className="text-[#38487E] hover:underline cursor-pointer shrink-0 ml-2"
-            >
-              调整裁剪 →
-            </button>
-          </div>
-        </aside>
       )}
 
       {/* Sunlit Parchment Illustration Studio Modal (`✦ 本幕插画工坊`) */}
@@ -6318,6 +6696,191 @@ export default function TheaterWindow() {
           </div>
         </div>
       )}
+
+      {/* Wide Status Dossier Modal (both spacious Grimoire cards & sandboxed Card HTML HUD) */}
+      {wideWidgetModalOpen && hasStatusDossierContent && (() => {
+        const showingCardHtmlHud =
+          effectiveRenderPipeline === "tavern_compat" &&
+          (leftDossierView === "card_html" || frontispieceStatusBlocks.length === 0) &&
+          cardHtmlWidgets.statusWidgets.length > 0;
+        return (
+          <div
+            onClick={() => {
+              theaterFoley.playClick("soft");
+              setWideWidgetModalOpen(false);
+            }}
+            className="absolute inset-0 z-50 bg-[#141318]/72 flex items-center justify-center p-5"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-[min(980px,95vw)] max-h-[90vh] flex flex-col rounded-[14px] border shadow-[0_18px_48px_rgba(16,14,22,0.42)] overflow-hidden ${
+                showingCardHtmlHud
+                  ? "border-[#3A384A] bg-[#16151C] text-[#E6E2DC]"
+                  : "border-[#C5A265]/75 bg-[#FAF4E7] text-[#2F231D]"
+              }`}
+            >
+              <div
+                className={`flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 ${
+                  showingCardHtmlHud
+                    ? "border-[#2D2B3A] bg-[#1D1B26]"
+                    : "border-[#DFCEB0] bg-[#F3E8D3]"
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`text-[12.5px] font-semibold truncate ${
+                      showingCardHtmlHud ? "text-[#EAE4D9]" : "text-[#5E4122]"
+                    }`}
+                  >
+                    ✦ {activeCard?.name ?? "本幕"} · 状态档案
+                    {totalFrontispieceStatusFields > 0
+                      ? `（${totalFrontispieceStatusFields} 项）`
+                      : ""}
+                  </span>
+                  {effectiveRenderPipeline === "tavern_compat" &&
+                    cardHtmlWidgets.statusWidgets.length > 0 &&
+                    frontispieceStatusBlocks.length > 0 && (
+                      <div className="inline-flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setLeftDossierView("grimoire");
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            leftDossierView === "grimoire"
+                              ? showingCardHtmlHud
+                                ? "font-semibold text-[#F0D4A0] underline underline-offset-[3px]"
+                                : "font-semibold text-[#7A2A34] underline decoration-[#C5A265]/80 underline-offset-[3px]"
+                              : showingCardHtmlHud
+                                ? "text-[#9C96AA] hover:text-[#EAE4D9]"
+                                : "text-[#867154] hover:text-[#3B2E24]"
+                          }`}
+                        >
+                          羊皮纸档案
+                        </button>
+                        <span className={showingCardHtmlHud ? "text-[#4D4A5E]" : "text-[#C5A265]/60"}>
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            theaterFoley.playClick("soft");
+                            setLeftDossierView("card_html");
+                          }}
+                          className={`cursor-pointer transition-colors ${
+                            leftDossierView === "card_html"
+                              ? showingCardHtmlHud
+                                ? "font-semibold text-[#A7B9F8] underline underline-offset-[3px]"
+                                : "font-semibold text-[#38487E] underline decoration-[#38487E]/70 underline-offset-[3px]"
+                              : showingCardHtmlHud
+                                ? "text-[#9C96AA] hover:text-[#EAE4D9]"
+                                : "text-[#867154] hover:text-[#3B2E24]"
+                          }`}
+                        >
+                          卡内原版面板
+                        </button>
+                      </div>
+                    )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setWideWidgetModalOpen(false);
+                      setNotesTab("chronicles");
+                      setNotesOpen(true);
+                    }}
+                    className={`text-[10.5px] hover:underline cursor-pointer ${
+                      showingCardHtmlHud
+                        ? "text-[#9C96AA] hover:text-[#E6E2DC]"
+                        : "text-[#7D684A] hover:text-[#38487E]"
+                    }`}
+                  >
+                    旧状态减脂设置
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      theaterFoley.playClick("soft");
+                      setWideWidgetModalOpen(false);
+                    }}
+                    className={`shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                      showingCardHtmlHud
+                        ? "border-[#413E52] bg-[#252331] text-[#EAE4D9] hover:bg-[#312E40]"
+                        : "border-[#C5A265]/60 bg-[#FBF6EB] text-[#7A2A34] hover:bg-[#F5EBD6]"
+                    }`}
+                  >
+                    关闭 ✕
+                  </button>
+                </div>
+              </div>
+              <div
+                className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden select-text ${
+                  showingCardHtmlHud ? "p-0" : "p-4 space-y-3"
+                }`}
+              >
+                {showingCardHtmlHud ? (
+                  cardHtmlWidgets.statusWidgets.slice(0, 1).map((w) => (
+                    <TheaterHtmlWidget
+                      sessionId={activeSession?.id ?? null}
+                      key={`wide-widget-${w.id}-${displayedStageTurn?.id ?? "init"}`}
+                      widget={w}
+                      seed={widgetSeedContext}
+                      minHeight={240}
+                      maxHeight={16000}
+                      onUpdateStatData={(nextStat, merge) =>
+                        void handleUpdateWidgetStatData(nextStat, merge)
+                      }
+                      onSetMessage={(mid, msg, sid) => {
+                        setWideWidgetModalOpen(false);
+                        void handleWidgetSetMessage(mid, msg, sid);
+                      }}
+                      onCreateMessages={(msgs) => {
+                        setWideWidgetModalOpen(false);
+                        handleWidgetCreateMessages(msgs);
+                      }}
+                      onSendText={(txt) => {
+                        setWideWidgetModalOpen(false);
+                        handleWidgetSendText(txt);
+                      }}
+                      onSetInput={(txt) => {
+                        setWideWidgetModalOpen(false);
+                        setRestoreComposerDraft({ id: Date.now(), text: txt });
+                      }}
+                      onNotice={(msg) => setNotice(msg)}
+                      onFallbackToGrimoire={() => {
+                        setWideWidgetModalOpen(false);
+                        void handleSetCardRenderMode("grimoire");
+                      }}
+                      onSessionUpdated={(nextSession) => setActiveSession(nextSession)}
+                      onWorldbooksUpdated={(nextWorldbooks) =>
+                        setTheaterSnapshot((prev) =>
+                          prev ? { ...prev, worldbooks: nextWorldbooks } : prev,
+                        )
+                      }
+                      onTriggerContinue={() => {
+                        setWideWidgetModalOpen(false);
+                        void handleContinueCurrentPage();
+                      }}
+                    />
+                  ))
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {frontispieceStatusBlocks.map((block, bIdx) => (
+                      <TheaterStatusCard
+                        key={`wide-modal-status-${displayedStageTurn?.id ?? "none"}-${bIdx}`}
+                        block={block}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Full Event CG Overlay */}
       {cgOverlayPath && (

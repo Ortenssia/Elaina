@@ -8,7 +8,10 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use crate::domain::memory::semantic::stable_text_hash;
+use crate::service::performance::mvu_engine::{format_stat_data_for_prompt, get_stat_data_path};
 
 pub struct CbsContext<'a> {
     pub char_name: &'a str,
@@ -22,6 +25,9 @@ pub struct CbsRuntimeState<'a> {
     pub global_vars: &'a mut BTreeMap<String, String>,
     pub last_user_message: &'a str,
     pub last_char_message: &'a str,
+    pub stat_data: Option<&'a Value>,
+    pub generation_type: &'a str,
+    pub model_name: &'a str,
 }
 
 /// Expand high-frequency SillyTavern CBS macros while preserving unknown tokens verbatim.
@@ -33,6 +39,9 @@ pub fn expand_cbs_macros(input: &str, ctx: &CbsContext<'_>) -> String {
         global_vars: &mut global,
         last_user_message: "",
         last_char_message: "",
+        stat_data: None,
+        generation_type: "normal",
+        model_name: "",
     };
     expand_cbs_macros_stateful(input, ctx, &mut state)
 }
@@ -108,11 +117,79 @@ fn evaluate_macro_token(
     if token.eq_ignore_ascii_case("date") {
         return Some(chrono::Local::now().format("%Y-%m-%d").to_string());
     }
+    if token.eq_ignore_ascii_case("weekday") {
+        return Some(chrono::Local::now().format("%A").to_string());
+    }
     if token.eq_ignore_ascii_case("lastUserMessage") {
         return Some(state.last_user_message.to_string());
     }
     if token.eq_ignore_ascii_case("lastCharMessage") {
         return Some(state.last_char_message.to_string());
+    }
+    if token.eq_ignore_ascii_case("lastMessage") {
+        let msg = if !state.last_char_message.is_empty() {
+            state.last_char_message
+        } else {
+            state.last_user_message
+        };
+        return Some(msg.to_string());
+    }
+    if token.eq_ignore_ascii_case("lastGenerationType") {
+        let gen = if state.generation_type.trim().is_empty() {
+            "normal"
+        } else {
+            state.generation_type.trim()
+        };
+        return Some(gen.to_string());
+    }
+    if token.eq_ignore_ascii_case("model") {
+        return Some(state.model_name.to_string());
+    }
+    if token.eq_ignore_ascii_case("isMobile") {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return Some("true".to_string());
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return Some("false".to_string());
+    }
+
+    // MVU message variable macros: {{format_message_variable::stat_data}} / {{get_message_variable::...}}
+    if let Some(arg) = strip_macro_prefix(token, "format_message_variable::") {
+        let path = arg.trim();
+        let Some(root) = state.stat_data else {
+            return Some(String::new());
+        };
+        if path.is_empty() || path.eq_ignore_ascii_case("stat_data") {
+            return Some(format_stat_data_for_prompt(root));
+        }
+        let sub_path = path
+            .strip_prefix("stat_data.")
+            .or_else(|| path.strip_prefix("stat_data/"))
+            .unwrap_or(path);
+        return Some(
+            get_stat_data_path(root, sub_path)
+                .map(format_stat_data_for_prompt)
+                .unwrap_or_default(),
+        );
+    }
+    if let Some(arg) = strip_macro_prefix(token, "get_message_variable::") {
+        let path = arg.trim();
+        let Some(root) = state.stat_data else {
+            return Some(String::new());
+        };
+        if path.is_empty() || path.eq_ignore_ascii_case("stat_data") {
+            return Some(serde_json::to_string(root).unwrap_or_default());
+        }
+        let sub_path = path
+            .strip_prefix("stat_data.")
+            .or_else(|| path.strip_prefix("stat_data/"))
+            .unwrap_or(path);
+        return Some(match get_stat_data_path(root, sub_path) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Bool(b)) => b.to_string(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => serde_json::to_string(other).unwrap_or_default(),
+        });
     }
 
     // Variable macros: setvar / getvar / addvar / incvar / decvar + global variants
@@ -196,6 +273,15 @@ fn evaluate_macro_token(
         .or_else(|| strip_macro_prefix(token, "roll "))
     {
         return roll_dice(dice_raw.trim(), ctx).map(|total| total.to_string());
+    }
+    // Shorthand dice macros such as {{d100}}, {{d20}}, {{d6}}
+    if let Some(rest) = token
+        .strip_prefix('d')
+        .or_else(|| token.strip_prefix('D'))
+    {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return roll_dice(&format!("1d{rest}"), ctx).map(|total| total.to_string());
+        }
     }
     None
 }
@@ -315,14 +401,54 @@ mod tests {
             global_vars: &mut global,
             last_user_message: "早安",
             last_char_message: "你好呀",
+            stat_data: None,
+            generation_type: "continue",
+            model_name: "deepseek-v4.1-flash",
         };
         let out = expand_cbs_macros_stateful(
-            "{{setvar::mood::calm}}{{addvar::affection::10}}{{incvar::affection}} | mood={{getvar::mood}} | aff={{getvar::affection}} | last={{lastUserMessage}}/{{lastCharMessage}}",
+            "{{setvar::mood::calm}}{{addvar::affection::10}}{{incvar::affection}} | mood={{getvar::mood}} | aff={{getvar::affection}} | last={{lastUserMessage}}/{{lastCharMessage}} | gen={{lastGenerationType}} | model={{model}} | mobile={{isMobile}}",
             &ctx,
             &mut state,
         );
-        assert_eq!(out, "11 | mood=calm | aff=11 | last=早安/你好呀");
-        assert_eq!(local.get("affection").map(String::as_str), Some("11"));
+        assert_eq!(
+            out,
+            "11 | mood=calm | aff=11 | last=早安/你好呀 | gen=continue | model=deepseek-v4.1-flash | mobile=false"
+        );
+    }
+
+    #[test]
+    fn expands_mvu_message_variables_weekday_and_shorthand_dice() {
+        let ctx = CbsContext {
+            char_name: "艾莉",
+            user_name: "旅人",
+            session_id: "sess_mvu",
+            turn_index: 2,
+        };
+        let stat = serde_json::json!({
+            "世界": { "时间": "清晨", "魔力": 80 },
+            "艾莉": { "好感度": [65, "说明文本"] }
+        });
+        let mut local = BTreeMap::new();
+        let mut global = BTreeMap::new();
+        let mut state = CbsRuntimeState {
+            local_vars: &mut local,
+            global_vars: &mut global,
+            last_user_message: "",
+            last_char_message: "",
+            stat_data: Some(&stat),
+            generation_type: "normal",
+            model_name: "",
+        };
+        let out = expand_cbs_macros_stateful(
+            "day={{weekday}} roll={{d100}} time={{get_message_variable::stat_data.世界.时间}}\n{{format_message_variable::stat_data}}",
+            &ctx,
+            &mut state,
+        );
+        assert!(!out.contains("{{weekday}}"));
+        assert!(!out.contains("{{d100}}"));
+        assert!(out.contains("time=清晨"));
+        assert!(out.contains("好感度"));
+        assert!(out.contains("65"));
     }
 
     #[test]

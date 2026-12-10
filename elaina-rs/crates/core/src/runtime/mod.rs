@@ -10,6 +10,8 @@ pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 pub(crate) mod theater;
+pub(crate) mod theater_bridge;
+pub(crate) mod theater_updater;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -143,6 +145,10 @@ impl AppRuntime {
             vfs_mount,
             &get_project_root(),
         )
+    }
+
+    pub fn flush_theater_catalog(&self) -> Result<bool> {
+        self.theater.flush_catalog_now()
     }
 
     pub fn new_with_root(

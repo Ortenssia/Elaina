@@ -15,6 +15,13 @@ export default defineConfig(async () => ({
     rollupOptions: {
       input: {
         index: resolve(webRoot, "index.html"),
+        "sandbox/host": resolve(webRoot, "sandbox/host.html"),
+      },
+      output: {
+        entryFileNames: (chunkInfo) =>
+          chunkInfo.name === "sandbox/host"
+            ? "sandbox/bridge.js"
+            : "assets/[name]-[hash].js",
       },
     },
   },

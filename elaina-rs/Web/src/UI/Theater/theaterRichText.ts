@@ -14,10 +14,43 @@ export interface TheaterStatusBlock {
   fields: TheaterStatusField[];
 }
 
+export interface TheaterInlineHtmlBlock {
+  id: string;
+  title: string;
+  html: string;
+}
+
+export interface TheaterInlineFoldBlock {
+  id: string;
+  summary: string;
+  body: string;
+  isTruncated?: boolean;
+}
+
+export interface TheaterInlineBannerBlock {
+  id: string;
+  label?: string;
+  text: string;
+}
+
+export interface TheaterDisplayRegexScriptLike {
+  id?: string;
+  name?: string;
+  enabled: boolean;
+  findRegex: string;
+  replaceString: string;
+  placement?: string[];
+  markdownOnly?: boolean;
+  promptOnly?: boolean;
+}
+
 export interface ExtractedTheaterContent {
   prose: string;
   statusBlocks: TheaterStatusBlock[];
   thinkingText?: string;
+  inlineHtmlBlocks?: TheaterInlineHtmlBlock[];
+  inlineFoldBlocks?: TheaterInlineFoldBlock[];
+  inlineBannerBlocks?: TheaterInlineBannerBlock[];
 }
 
 export type TheaterRunSemantic =
@@ -172,9 +205,9 @@ function classifyStatusTone(key: string, value: string): TheaterStatusField["ton
   return "gold";
 }
 
-const BOX_DRAWING_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║╭╮╰╯━┃]/;
-const BOX_DRAWING_GLOBAL_RE = /[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║╭╮╰╯━┃]/g;
-const BOX_EDGE_STRIP_RE = /^[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║╭╮╰╯━┃\s]+|[┌┐└┘├┤┬┴┼─│╔╗╚╝╠╣╦╩╬═║╭╮╰╯━┃\s]+$/g;
+const BOX_DRAWING_RE = /[\u2500-\u257F\u00A6]/;
+const BOX_DRAWING_GLOBAL_RE = /[\u2500-\u257F\u00A6]/g;
+const BOX_EDGE_STRIP_RE = /^[\u2500-\u257F\u00A6\uFF5C|\s]+|[\u2500-\u257F\u00A6\uFF5C|\s]+$/g;
 
 function normalizeSpacedSectionTitle(raw: string): string {
   let cleaned = raw
@@ -210,7 +243,7 @@ function looksLikeStatusPanelBody(body: string): boolean {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     const boxMatches = trimmed.match(BOX_DRAWING_GLOBAL_RE);
-    const startsOrEndsPipe = /^[│┃║]|[│┃║]$/.test(trimmed);
+    const startsOrEndsPipe = /^[\u2500-\u257F\u00A6|]|[\u2500-\u257F\u00A6|]$/.test(trimmed);
     if ((boxMatches && boxMatches.length >= 2) || startsOrEndsPipe) {
       boxLines += 1;
     }
@@ -267,12 +300,18 @@ export function isRichLongStatusBlocks(blocks: TheaterStatusBlock[]): boolean {
 
 function parseStatusField(rawKey: string, rawVal: string): TheaterStatusField | null {
   const key = rawKey
-    .replace(/^[-•*✦◆▪\s]+/, "")
+    .replace(BOX_EDGE_STRIP_RE, "")
+    .replace(/^[-•*✦◆▪『「\s]+/, "")
+    .replace(/[』」\s]+$/, "")
     .replace(/[*_`~]/g, "")
     .trim();
   const value = rawVal
+    .replace(BOX_EDGE_STRIP_RE, "")
     .replace(/[*_`~]/g, "")
     .replace(/<[^>]+>/g, "")
+    .trim()
+    .replace(/^[『「]+([^』」]+)$/, "$1")
+    .replace(/^([^『「]+)[』」]+$/, "$1")
     .trim();
   if (!key) return null;
 
@@ -352,8 +391,11 @@ function parseStatusSections(body: string, defaultTitle = "状态栏"): TheaterS
     if (!trimmed) continue;
 
     // Pure border or divider line
-    const inner = stripBoxLineEdges(trimmed);
-    if (!inner || /^[-=─━═_*#~·|]+$/.test(inner)) continue;
+    const inner = stripBoxLineEdges(trimmed)
+      .replace(/^『\s*([\s\S]*?)\s*』$/, "$1")
+      .replace(/^「\s*([\s\S]*?)\s*」$/, "$1")
+      .trim();
+    if (!inner || /^[-=_*#~·|\u2500-\u257F\u00A6\uFF5C]+$/.test(inner)) continue;
 
     // Markdown table row: | Key | Value |
     if (/^\|.*\|$/.test(trimmed)) {
@@ -419,8 +461,12 @@ function parseStatusSections(body: string, defaultTitle = "状态栏"): TheaterS
     // Multi-line continuation for long descriptive status fields
     if (!matchedKvOnLine && current.fields.length > 0) {
       const prev = current.fields[current.fields.length - 1];
-      const cleanedCont = inner.replace(/[*_`~]/g, "").replace(/<[^>]+>/g, "").trim();
-      if (cleanedCont) {
+      const cleanedCont = inner
+        .replace(BOX_EDGE_STRIP_RE, "")
+        .replace(/[*_`~]/g, "")
+        .replace(/<[^>]+>/g, "")
+        .trim();
+      if (cleanedCont && !/^[-=_*#~·|\u2500-\u257F\u00A6\uFF5C]+$/.test(cleanedCont)) {
         prev.value = prev.value ? `${prev.value}\n${cleanedCont}` : cleanedCont;
         prev.kind = "text";
         prev.percent = undefined;
@@ -519,25 +565,437 @@ function extractUnfencedBoxStatusBlocks(
   return lines.filter((_, idx) => keep[idx]).join("\n");
 }
 
+const STANDARD_INLINE_HTML_TAGS = new Set([
+  "a",
+  "b",
+  "br",
+  "code",
+  "del",
+  "div",
+  "em",
+  "font",
+  "hr",
+  "i",
+  "img",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "q",
+  "s",
+  "small",
+  "span",
+  "strike",
+  "strong",
+  "sub",
+  "sup",
+  "u",
+  "ul",
+]);
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&");
+}
+
+function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): string {
+  let out = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+  if (preserveNewlines) {
+    out = out
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|li|tr|h[1-6]|pre|blockquote)>/gi, "\n");
+  } else {
+    out = out
+      .replace(/<\/span>\s*<span\b[^>]*>/gi, " · ")
+      .replace(/<br\s*\/?>/gi, " · ")
+      .replace(/<\/(?:p|div|li)>/gi, " · ");
+  }
+  out = decodeBasicHtmlEntities(out.replace(/<[^>]+>/g, ""));
+  if (preserveNewlines) {
+    return out
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+  return out
+    .replace(/\s+/g, " ")
+    .replace(/(?:\s*·\s*){2,}/g, " · ")
+    .replace(/^·\s*|\s*·$/g, "")
+    .trim();
+}
+
+function parseDisplayJsRegex(raw: string): RegExp | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    if (trimmed.startsWith("/")) {
+      const lastSlash = trimmed.lastIndexOf("/");
+      if (lastSlash > 0) {
+        const pattern = trimmed.slice(1, lastSlash);
+        const rawFlags = trimmed.slice(lastSlash + 1);
+        const validFlags = rawFlags.replace(/[^gimsuyd]/g, "");
+        return new RegExp(pattern, validFlags || "g");
+      }
+    }
+    return new RegExp(trimmed, "g");
+  } catch {
+    return null;
+  }
+}
+
+function isFullHtmlDisplayWidget(replaceString: string): boolean {
+  const lower = (replaceString ?? "").toLowerCase();
+  return (
+    lower.includes("<!doctype") ||
+    lower.includes("<html") ||
+    lower.includes("<script") ||
+    lower.includes("<style") ||
+    lower.includes("<iframe") ||
+    lower.includes("```html") ||
+    lower.includes("```htm")
+  );
+}
+
+function isStatusWidgetPlaceholderScript(script: TheaterDisplayRegexScriptLike): boolean {
+  const combined = `${script.name ?? ""} ${script.findRegex}`.toLowerCase();
+  const replLower = (script.replaceString ?? "").toLowerCase();
+  const hasHtml =
+    isFullHtmlDisplayWidget(script.replaceString) ||
+    replLower.includes("<div") ||
+    replLower.includes("<table") ||
+    replLower.includes("<svg");
+  return (
+    hasHtml &&
+    (combined.includes("statusplaceholderimpl") ||
+      combined.includes("updatevariable") ||
+      combined.includes("状态栏") ||
+      combined.includes("状态面板") ||
+      combined.includes("statusbar") ||
+      combined.includes("status_bar"))
+  );
+}
+
+/**
+ * Evaluates SillyTavern display-side (`markdownOnly` / `ai_output`) regex scripts in the
+ * browser's native JS RegExp engine (full ES2018 variable-length lookbehind support).
+ * Full HTML/JS widgets (handled separately by sandboxed `<TheaterHtmlWidget>`) have their
+ * raw source tags stripped from prose so they never leak as naked protocol markup.
+ */
+export function applyTheaterDisplayRegexScripts(
+  rawText: string,
+  scripts?: TheaterDisplayRegexScriptLike[] | null,
+): string {
+  if (!rawText || !scripts || scripts.length === 0) return rawText;
+  let current = rawText;
+
+  for (const script of scripts) {
+    if (!script.enabled || !script.findRegex?.trim()) continue;
+    if (
+      script.placement &&
+      script.placement.length > 0 &&
+      !script.placement.includes("ai_output")
+    ) {
+      continue;
+    }
+    if (script.promptOnly && !script.markdownOnly) continue;
+
+    const re = parseDisplayJsRegex(script.findRegex);
+    if (!re) continue;
+
+    try {
+      if (isFullHtmlDisplayWidget(script.replaceString) || isStatusWidgetPlaceholderScript(script)) {
+        // Strip raw placeholder/control markup from prose; the widget itself renders in `<TheaterHtmlWidget>`
+        current = current.replace(re, "");
+      } else {
+        const replacement = (script.replaceString ?? "").replace(/\{\{match\}\}/gi, "$$&");
+        current = current.replace(re, replacement);
+      }
+    } catch {
+      // Ignore malformed runtime replacement gracefully
+    }
+  }
+
+  return current;
+}
+
+const JSON_SKIP_KEYS = new Set(["version", "schema", "schema_version", "$schema"]);
+
+function formatStructuredJsonValue(val: unknown, depth: number): string {
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") return val.trim();
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (Array.isArray(val)) {
+    const items = val
+      .map((item) => formatStructuredJsonValue(item, depth + 1))
+      .filter(Boolean);
+    return items.join("、");
+  }
+  if (typeof val === "object" && depth < 3) {
+    const obj = val as Record<string, unknown>;
+    const pairs = Object.entries(obj)
+      .filter(([k, v]) => v !== null && v !== undefined && v !== "" && !JSON_SKIP_KEYS.has(k.toLowerCase()))
+      .map(([k, v]) => {
+        const formatted = formatStructuredJsonValue(v, depth + 1);
+        return formatted ? `${k}：${formatted}` : "";
+      })
+      .filter(Boolean);
+    return pairs.join(" · ");
+  }
+  return "";
+}
+
+function formatStructuredJsonProtocolBlock(
+  tagName: string,
+  parsed: Record<string, unknown>,
+): { summary: string; body: string } | null {
+  const lines: string[] = [];
+  const metaParts: string[] = [];
+  let entityCount = 0;
+
+  for (const [key, val] of Object.entries(parsed)) {
+    if (val === null || val === undefined || JSON_SKIP_KEYS.has(key.toLowerCase())) continue;
+
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      const text = String(val).trim();
+      if (!text) continue;
+      if (/^(?:time|date|datetime|timestamp|时间|日期)$/i.test(key)) {
+        metaParts.push(text);
+        lines.push(`时间：${text}`);
+      } else if (/^(?:location|place|scene|地点|场景)$/i.test(key)) {
+        metaParts.push(text);
+        lines.push(`地点：${text}`);
+      } else {
+        lines.push(`${key}：${text}`);
+      }
+      continue;
+    }
+
+    if (Array.isArray(val) && val.length > 0) {
+      const objItems = val.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === "object" && !Array.isArray(item),
+      );
+      if (objItems.length > 0) {
+        entityCount += objItems.length;
+        if (lines.length > 0) lines.push("");
+        for (const item of objItems) {
+          const title = String(
+            item.name ?? item.title ?? item.label ?? item.character ?? item.id ?? "条目",
+          ).trim();
+          lines.push(`◆ ${title}`);
+          for (const [ck, cv] of Object.entries(item)) {
+            if (
+              cv === null ||
+              cv === undefined ||
+              cv === "" ||
+              ck === "name" ||
+              ck === "title" ||
+              (ck === "id" && title !== String(cv).trim())
+            ) {
+              continue;
+            }
+            const formatted = formatStructuredJsonValue(cv, 1);
+            if (formatted) {
+              lines.push(`  · ${ck}：${formatted}`);
+            }
+          }
+        }
+        continue;
+      }
+
+      const flat = formatStructuredJsonValue(val, 1);
+      if (flat) lines.push(`${key}：${flat}`);
+      continue;
+    }
+
+    if (typeof val === "object") {
+      const nested = formatStructuredJsonValue(val, 1);
+      if (nested) lines.push(`${key}：${nested}`);
+    }
+  }
+
+  const body = lines.join("\n").trim();
+  if (!body) return null;
+
+  const isRelTag = /(?:hub|rel|relation|char|npc|bond|favor)/i.test(tagName) || entityCount > 0;
+  const baseLabel = isRelTag
+    ? entityCount > 0
+      ? `人物关系与动态（${entityCount} 项）`
+      : "人物关系与动态"
+    : `结构化档案（${tagName}）`;
+  const summary = metaParts.length > 0 ? `${baseLabel} · ${metaParts.join(" · ")}` : baseLabel;
+  return { summary, body };
+}
+
+/**
+ * Extracts closed custom protocol tags whose body is valid structured JSON (e.g. `<ta_hub>{...}</ta_hub>`)
+ * into readable parchment foldouts BEFORE preset fallback regexes overwrite them with "unmounted helper" notices.
+ */
+function extractClosedJsonProtocolBlocks(
+  text: string,
+  outFoldBlocks: TheaterInlineFoldBlock[],
+): string {
+  if (!text.includes("<") || !text.includes("{")) return text;
+  return text.replace(
+    /(?:^|\n)[ \t]*<([a-zA-Z][a-zA-Z0-9_-]{1,31})>[ \t]*\r?\n?(\{[\s\S]*?\})\s*<\/\1\s*>[ \t]*(?=\r?\n|$)/g,
+    (fullMatch, tagName: string, rawJson: string) => {
+      const lowerTag = tagName.toLowerCase();
+      if (
+        STANDARD_INLINE_HTML_TAGS.has(lowerTag) ||
+        lowerTag === "updatevariable" ||
+        lowerTag === "jsonpatch" ||
+        lowerTag === "memorytableupdate"
+      ) {
+        return fullMatch;
+      }
+      if (!tagName.includes("_") && !/[a-z][A-Z]/.test(tagName)) {
+        return fullMatch;
+      }
+      try {
+        const parsed = JSON.parse(rawJson.trim());
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return fullMatch;
+        }
+        const formatted = formatStructuredJsonProtocolBlock(
+          tagName,
+          parsed as Record<string, unknown>,
+        );
+        if (!formatted) return fullMatch;
+        const idx = outFoldBlocks.length;
+        outFoldBlocks.push({
+          id: `fold_json_${idx}`,
+          summary: formatted.summary,
+          body: formatted.body,
+        });
+        return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+      } catch {
+        return fullMatch;
+      }
+    },
+  );
+}
+
 /**
  * Extracts SillyTavern status blocks ([STATUS], <status>, <details> status panels,
  * ```status```, bare fenced Unicode box-drawing / KV blocks, unfenced box frames,
- * Markdown status tables, and 【状态栏】 sections) plus any stray `<think>` CoT blocks.
+ * Markdown status tables, and 【状态栏】 sections), preset `<details>` foldables /
+ * lightweight `<div>` banners, closed structured JSON protocol blocks, unclosed
+ * truncated protocol blocks, and stray `<think>` blocks.
  */
 export function extractTheaterStatusBlocks(
   rawText: string,
   mode: TheaterStatusExtractMode = "auto",
+  extractHtmlWidgets = true,
+  displayRegexScripts?: TheaterDisplayRegexScriptLike[] | null,
 ): ExtractedTheaterContent {
   if (!rawText) return { prose: "", statusBlocks: [] };
   const statusBlocks: TheaterStatusBlock[] = [];
-  const thinkExtracted = extractTheaterThinkingBlocks(rawText);
+  const inlineHtmlBlocks: TheaterInlineHtmlBlock[] = [];
+  const inlineFoldBlocks: TheaterInlineFoldBlock[] = [];
+  const inlineBannerBlocks: TheaterInlineBannerBlock[] = [];
+
+  // Preserve closed structured JSON protocol blocks as readable parchment foldouts
+  // before preset fallback regexes replace them with "unmounted helper" stubs.
+  const withJsonPreserved =
+    mode === "preserve_raw"
+      ? rawText
+      : extractClosedJsonProtocolBlocks(rawText, inlineFoldBlocks);
+
+  const preprocessed =
+    displayRegexScripts && displayRegexScripts.length > 0
+      ? applyTheaterDisplayRegexScripts(withJsonPreserved, displayRegexScripts)
+      : withJsonPreserved;
+  const thinkExtracted = extractTheaterThinkingBlocks(preprocessed);
   let prose = thinkExtracted.prose;
+
+  const pushInlineHtml = (rawHtml: string): string => {
+    const trimmedHtml = rawHtml.trim();
+    const idx = inlineHtmlBlocks.length;
+    const titleMatch =
+      trimmedHtml.match(/<title[^>]*>([^<]{1,42})<\/title>/i) ||
+      trimmedHtml.match(/class=["'][^"']*title[^"']*["'][^>]*>([^<]{1,42})</i);
+    inlineHtmlBlocks.push({
+      id: `inline_html_${idx}`,
+      title: titleMatch?.[1]?.trim() || "剧情图文卡片",
+      html: trimmedHtml,
+    });
+    return `\n\n@@ELAINA_HTML_BLOCK_${idx}@@\n\n`;
+  };
+
+  // Single-pass strict open/close paired fence scanner so a preceding ```html (or any
+  // language-tagged fence) can NEVER throw subsequent bare ``` status fences out of phase.
+  if (prose.includes("```")) {
+    prose = prose.replace(
+      /```([^\r\n`]*)\r?\n([\s\S]*?)(?:```|$)/g,
+      (fullMatch, rawLang: string, inner: string) => {
+        const lang = (rawLang ?? "").trim().toLowerCase();
+        const trimmedInner = inner.trim();
+
+        // 1. Inline HTML / visual prop blocks (```html ... ``` or bare fenced <!DOCTYPE html>)
+        const isHtmlFence =
+          lang === "html" ||
+          lang === "htm" ||
+          (!lang && /^(?:<!doctype\s+html|<html[\s>]|<style[\s>])/i.test(trimmedInner));
+        if (isHtmlFence && extractHtmlWidgets && trimmedInner) {
+          return pushInlineHtml(trimmedInner);
+        }
+
+        if (mode === "preserve_raw") {
+          return fullMatch;
+        }
+
+        // 2. Explicit status fences: ```status / ```stats / ```状态栏
+        if (/^(?:status|stats|state|statusbar|状态栏)$/.test(lang)) {
+          const blocks = parseStatusSections(inner, "状态栏");
+          if (blocks.length > 0) {
+            statusBlocks.push(...blocks);
+            return "";
+          }
+          return fullMatch;
+        }
+
+        // 3. Bare or generic text fences containing box-drawing frames or dense KV status sheets
+        if (
+          mode === "auto" &&
+          (!lang || /^(?:text|txt|plain|markdown|md|yaml|ascii)$/.test(lang)) &&
+          looksLikeStatusPanelBody(inner)
+        ) {
+          const blocks = parseStatusSections(inner, "状态档案");
+          if (blocks.length > 0) {
+            statusBlocks.push(...blocks);
+            return "";
+          }
+        }
+
+        return fullMatch;
+      },
+    );
+  }
+
+  // Unfenced standalone complete HTML documents (<!DOCTYPE html>...</html>)
+  if (extractHtmlWidgets && /<!doctype\s+html/i.test(prose)) {
+    prose = prose.replace(
+      /<!doctype\s+html[\s\S]*?<\/html>/gi,
+      (match) => pushInlineHtml(match),
+    );
+  }
 
   if (mode === "preserve_raw") {
     return {
       prose: prose.replace(/\n{3,}/g, "\n\n").trim(),
       statusBlocks: [],
       ...(thinkExtracted.thinkingText ? { thinkingText: thinkExtracted.thinkingText } : {}),
+      ...(inlineHtmlBlocks.length > 0 ? { inlineHtmlBlocks } : {}),
     };
   }
 
@@ -569,19 +1027,6 @@ export function extractTheaterStatusBlocks(
     },
   );
 
-  // 3. Fenced markdown code blocks explicitly tagged as status: ```status ... ```
-  prose = prose.replace(
-    /```(?:status|stats|state|statusbar|状态栏)\s*\r?\n([\s\S]*?)```/gi,
-    (_m, inner: string) => {
-      const blocks = parseStatusSections(inner, "状态栏");
-      if (blocks.length > 0) {
-        statusBlocks.push(...blocks);
-        return "";
-      }
-      return _m;
-    },
-  );
-
   if (mode === "auto") {
     // 3b. HTML <details><summary>...状态...</summary>...</details> status cards
     prose = prose.replace(
@@ -589,20 +1034,6 @@ export function extractTheaterStatusBlocks(
       (_m, summary: string, inner: string) => {
         const cleanTitle = summary.replace(/<[^>]+>/g, "").trim() || "状态档案";
         const blocks = parseStatusSections(inner, cleanTitle);
-        if (blocks.length > 0) {
-          statusBlocks.push(...blocks);
-          return "";
-        }
-        return _m;
-      },
-    );
-
-    // 3c. Bare or generic fenced code blocks containing box-drawing frames or dense KV status sheets
-    prose = prose.replace(
-      /```(?:text|txt|plain|markdown|md|yaml|ascii)?[ \t]*\r?\n([\s\S]*?)(?:```|$)/gi,
-      (_m, inner: string) => {
-        if (!looksLikeStatusPanelBody(inner)) return _m;
-        const blocks = parseStatusSections(inner, "状态档案");
         if (blocks.length > 0) {
           statusBlocks.push(...blocks);
           return "";
@@ -662,11 +1093,91 @@ export function extractTheaterStatusBlocks(
     },
   );
 
+  // 6. Generic `<details><summary>...</summary>...</details>` blocks (e.g. preset CoT briefs, records, notes)
+  // Discard empty `<details>` shells whose inner status/HTML payload was already extracted earlier.
+  prose = prose.replace(
+    /<details(?:\s[^>]*)?>\s*<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi,
+    (_m, rawSummary: string, rawBody: string) => {
+      const summary = htmlFragmentToCleanText(rawSummary, false) || "折页附注";
+      const body = htmlFragmentToCleanText(rawBody, true);
+      if (!body) {
+        return "";
+      }
+      const idx = inlineFoldBlocks.length;
+      inlineFoldBlocks.push({
+        id: `fold_${idx}`,
+        summary,
+        body,
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 7. Standalone lightweight single-line HTML banner `<div>...</div>` (e.g. story time badges)
+  prose = prose.replace(
+    /(?:^|\n)[ \t]*<div\b[^>]*>([\s\S]*?)<\/div>[ \t]*(?=\r?\n|$)/gi,
+    (fullMatch, innerHtml: string) => {
+      if (/<(?:div|table|script|style|iframe|details|ul|ol)\b/i.test(innerHtml)) {
+        return fullMatch;
+      }
+      const spanParts: string[] = [];
+      const spanRe = /<span\b[^>]*>([\s\S]*?)<\/span>/gi;
+      let sm: RegExpExecArray | null;
+      while ((sm = spanRe.exec(innerHtml)) !== null) {
+        const piece = htmlFragmentToCleanText(sm[1], false);
+        if (piece) spanParts.push(piece);
+      }
+      const fullText = htmlFragmentToCleanText(innerHtml, false);
+      if (!fullText || fullText.length > 180) return fullMatch;
+
+      let label: string | undefined;
+      let text = fullText;
+      if (spanParts.length >= 2 && spanParts[0].length <= 16) {
+        label = spanParts[0];
+        text = spanParts.slice(1).join(" · ");
+      }
+      const idx = inlineBannerBlocks.length;
+      inlineBannerBlocks.push({
+        id: `banner_${idx}`,
+        ...(label ? { label } : {}),
+        text,
+      });
+      return `\n\n@@ELAINA_BANNER_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
+  // 8. Guard against unclosed trailing custom protocol tags truncated mid-stream by upstream
+  // content filters or max_tokens (e.g. `<ta_hub>\n{"version":1,...` without `</ta_hub>`).
+  prose = prose.replace(
+    /(?:^|\n)[ \t]*<([a-zA-Z][a-zA-Z0-9_-]{1,31})(?:\s[^>]*)?>[ \t]*\r?\n?([\s\S]*)$/,
+    (fullMatch, tagName: string, body: string) => {
+      const lowerTag = tagName.toLowerCase();
+      if (STANDARD_INLINE_HTML_TAGS.has(lowerTag)) return fullMatch;
+      const trimmedBody = body.trim();
+      const looksLikeProtocolTag =
+        tagName.includes("_") ||
+        /[a-z][A-Z]/.test(tagName) ||
+        /^[\[{]/.test(trimmedBody);
+      if (!looksLikeProtocolTag) return fullMatch;
+      const idx = inlineFoldBlocks.length;
+      inlineFoldBlocks.push({
+        id: `fold_trunc_${idx}`,
+        summary: `未闭合协议块 <${tagName}>（可能因长度上限或接口审核截断）`,
+        body: trimmedBody || `<${tagName}>`,
+        isTruncated: true,
+      });
+      return `\n\n@@ELAINA_FOLD_BLOCK_${idx}@@\n\n`;
+    },
+  );
+
   prose = prose.replace(/\n{3,}/g, "\n\n").trim();
   return {
     prose,
     statusBlocks,
     ...(thinkExtracted.thinkingText ? { thinkingText: thinkExtracted.thinkingText } : {}),
+    ...(inlineHtmlBlocks.length > 0 ? { inlineHtmlBlocks } : {}),
+    ...(inlineFoldBlocks.length > 0 ? { inlineFoldBlocks } : {}),
+    ...(inlineBannerBlocks.length > 0 ? { inlineBannerBlocks } : {}),
   };
 }
 
@@ -1132,4 +1643,184 @@ export function parseTheaterInlineRuns(
     return annotateWorldbookTerms(runs, options.worldbookTerms);
   }
   return runs;
+}
+
+function unwrapMvuTupleValue(raw: unknown): unknown {
+  if (
+    Array.isArray(raw) &&
+    raw.length === 2 &&
+    typeof raw[1] === "string" &&
+    (typeof raw[0] === "number" ||
+      typeof raw[0] === "string" ||
+      typeof raw[0] === "boolean" ||
+      (raw[0] !== null && typeof raw[0] === "object"))
+  ) {
+    return raw[0];
+  }
+  return raw;
+}
+function estimateVisualWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    width += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  }
+  return width;
+}
+
+function isCompactMvuBadge(key: string, val: string): boolean {
+  if (!val || val.includes("\n")) return false;
+  const valWidth = estimateVisualWidth(val);
+  const keyWidth = estimateVisualWidth(key);
+  return valWidth <= 12 && keyWidth + valWidth <= 22;
+}
+
+function formatMvuScalarField(key: string, val: unknown): TheaterStatusField {
+  const unwrapped = unwrapMvuTupleValue(val);
+  if (typeof unwrapped === "number" && Number.isFinite(unwrapped)) {
+    const strVal = Number.isInteger(unwrapped) ? String(unwrapped) : unwrapped.toFixed(1);
+    const isPercentScale = unwrapped >= 0 && unwrapped <= 100;
+    return {
+      key,
+      value: strVal,
+      kind: isPercentScale ? "meter" : "badge",
+      ...(isPercentScale ? { percent: unwrapped } : {}),
+      tone: classifyStatusTone(key, strVal),
+    };
+  }
+  if (typeof unwrapped === "boolean") {
+    const strVal = unwrapped ? "是" : "否";
+    return {
+      key,
+      value: strVal,
+      kind: "badge",
+      tone: unwrapped ? "crimson" : "muted",
+    };
+  }
+  if (typeof unwrapped === "string") {
+    const trimmed = unwrapped.trim();
+    const fracMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)(?:\s*(.*))?$/);
+    if (fracMatch) {
+      const num = Number(fracMatch[1]);
+      const den = Number(fracMatch[2]);
+      if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+        return {
+          key,
+          value: trimmed,
+          kind: "meter",
+          percent: Math.max(0, Math.min(100, (num / den) * 100)),
+          tone: classifyStatusTone(key, trimmed),
+        };
+      }
+    }
+    const pctMatch = trimmed.match(/^(-?\d+(?:\.\d+)?)\s*%$/);
+    if (pctMatch) {
+      const pct = Number(pctMatch[1]);
+      if (Number.isFinite(pct)) {
+        return {
+          key,
+          value: trimmed,
+          kind: "meter",
+          percent: Math.max(0, Math.min(100, pct)),
+          tone: classifyStatusTone(key, trimmed),
+        };
+      }
+    }
+    return {
+      key,
+      value: trimmed || "—",
+      kind: isCompactMvuBadge(key, trimmed) ? "badge" : "text",
+      tone: classifyStatusTone(key, trimmed),
+    };
+  }
+  if (Array.isArray(unwrapped)) {
+    const parts = unwrapped
+      .filter((item) => item !== null && item !== undefined && item !== "")
+      .map((item) => {
+        const inner = unwrapMvuTupleValue(item);
+        if (typeof inner === "string" || typeof inner === "number" || typeof inner === "boolean") {
+          return String(inner);
+        }
+        return JSON.stringify(inner);
+      });
+    const joined = parts.join("、") || "无";
+    return {
+      key,
+      value: joined,
+      kind: isCompactMvuBadge(key, joined) ? "badge" : "text",
+      tone: classifyStatusTone(key, joined),
+    };
+  }
+  const fallback = unwrapped === null || unwrapped === undefined ? "—" : JSON.stringify(unwrapped);
+  return {
+    key,
+    value: fallback,
+    kind: isCompactMvuBadge(key, fallback) ? "badge" : "text",
+    tone: classifyStatusTone(key, fallback),
+  };
+}
+
+function collectMvuFieldsRecursive(
+  obj: Record<string, unknown>,
+  prefix: string,
+  out: TheaterStatusField[],
+  depth: number,
+): void {
+  for (const [rawKey, rawVal] of Object.entries(obj)) {
+    if (!rawKey || rawKey.startsWith("$")) continue;
+    const label = prefix ? `${prefix} · ${rawKey}` : rawKey;
+    const unwrapped = unwrapMvuTupleValue(rawVal);
+    if (
+      unwrapped !== null &&
+      typeof unwrapped === "object" &&
+      !Array.isArray(unwrapped) &&
+      depth < 3
+    ) {
+      const nested = unwrapped as Record<string, unknown>;
+      const validKeys = Object.keys(nested).filter((k) => !k.startsWith("$"));
+      if (validKeys.length === 0) continue;
+      collectMvuFieldsRecursive(nested, label, out, depth + 1);
+    } else {
+      out.push(formatMvuScalarField(label, unwrapped));
+    }
+  }
+}
+
+/**
+ * Convert an MVU `stat_data` structured JSON tree into native Grimoire `TheaterStatusBlock[]`
+ * so every MVU card renders cleanly in the Left-Folio Sunlit Parchment Dossier even without
+ * executing custom HTML/JS widgets.
+ */
+export function convertStatDataToStatusBlocks(
+  statData: Record<string, unknown> | null | undefined,
+): TheaterStatusBlock[] {
+  if (!statData || typeof statData !== "object" || Array.isArray(statData)) {
+    return [];
+  }
+  const blocks: TheaterStatusBlock[] = [];
+  const rootFields: TheaterStatusField[] = [];
+
+  for (const [rawKey, rawVal] of Object.entries(statData)) {
+    if (!rawKey || rawKey.startsWith("$")) continue;
+    const unwrapped = unwrapMvuTupleValue(rawVal);
+    if (unwrapped !== null && typeof unwrapped === "object" && !Array.isArray(unwrapped)) {
+      const sectionFields: TheaterStatusField[] = [];
+      collectMvuFieldsRecursive(unwrapped as Record<string, unknown>, "", sectionFields, 1);
+      if (sectionFields.length > 0) {
+        blocks.push({
+          title: rawKey,
+          fields: sectionFields,
+        });
+      }
+    } else {
+      rootFields.push(formatMvuScalarField(rawKey, unwrapped));
+    }
+  }
+
+  if (rootFields.length > 0) {
+    blocks.unshift({
+      title: "状态总览",
+      fields: rootFields,
+    });
+  }
+  return blocks;
 }

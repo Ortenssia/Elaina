@@ -53,6 +53,21 @@ impl Default for MemoryScope {
     }
 }
 
+/// SillyTavern secondary-key boolean logic when `selective == true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LorebookSelectiveLogic {
+    /// Primary hit AND at least one secondary key hits (ST code `0`).
+    #[default]
+    AndAny,
+    /// Primary hit AND NOT all secondary keys hit (ST code `1`).
+    NotAll,
+    /// Primary hit AND zero secondary keys hit (ST code `2`).
+    NotAny,
+    /// Primary hit AND every secondary key hits (ST code `3`).
+    AndAll,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LorebookEntry {
@@ -92,6 +107,32 @@ pub struct LorebookEntry {
     pub match_whole_words: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan_depth: Option<usize>,
+    #[serde(default)]
+    pub selective_logic: LorebookSelectiveLogic,
+    /// If true, this entry cannot be triggered by recursion from other entries (ST `excludeRecursion`).
+    #[serde(default)]
+    pub exclude_recursion: bool,
+    /// Keep entry active for N subsequent turns after activation (ST `sticky`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky: Option<usize>,
+    /// Prevent re-triggering for N turns after activation / sticky expiry (ST `cooldown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown: Option<usize>,
+    /// Prevent triggering until branch turn count reaches at least `delay` (ST `delay`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<usize>,
+    /// Gate activation on `probability` percentage (ST `useProbability`).
+    #[serde(default)]
+    pub use_probability: bool,
+    /// Activation probability 0..=100 when `use_probability` is enabled (ST `probability`).
+    #[serde(default = "default_lore_probability")]
+    pub probability: u8,
+    /// Mutual-exclusion inclusion group name; at most one entry per group activates (ST `group`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// Relative weight within `group` (ST `groupWeight`, default 100).
+    #[serde(default = "default_lore_group_weight")]
+    pub group_weight: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<serde_json::Value>,
 }
@@ -112,11 +153,23 @@ fn default_true() -> bool {
     true
 }
 
+fn default_lore_probability() -> u8 {
+    100
+}
+
+fn default_lore_group_weight() -> u32 {
+    100
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterCard {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_update_url: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -149,6 +202,8 @@ pub struct CharacterCard {
     pub memory_scope: MemoryScope,
     #[serde(default)]
     pub lorebook: Vec<LorebookEntry>,
+    #[serde(default)]
+    pub linked_worldbooks: Vec<String>,
     #[serde(default)]
     pub regex_scripts: Vec<RegexScript>,
 }

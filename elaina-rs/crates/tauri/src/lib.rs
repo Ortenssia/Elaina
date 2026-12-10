@@ -21,6 +21,7 @@ mod memory_release;
 mod native_stage;
 mod companion_shortcuts;
 mod global_shortcuts;
+pub mod sandbox_protocol;
 pub mod window_manager;
 
 pub struct AppState {
@@ -224,6 +225,16 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     if let Some(context) = app_context {
         let release = context.memory_service.release_transient_caches();
         tracing::info!(local_e5 = release.local_e5_release, "Released transient memory for low-memory sleep");
+        if let Err(err) = context.runtime.flush_theater_catalog() {
+            tracing::warn!("Theater catalog sleep flush failed: {err}");
+        }
+    }
+    let freed_proxy_bytes = app_handle.state::<sandbox_protocol::SandboxProxyCache>().purge();
+    if freed_proxy_bytes > 0 {
+        tracing::info!(
+            freed_proxy_bytes,
+            "Purged elaina-sandbox proxy LRU cache for low-memory sleep"
+        );
     }
 }
 
@@ -849,9 +860,24 @@ pub fn run() {
 
     let bootstrap_bus = event_bus.clone();
     let forward_bus = event_bus.clone();
+    let sandbox_proxy_cache = sandbox_protocol::SandboxProxyCache::default();
+    let sandbox_proxy_cache_for_proto = sandbox_proxy_cache.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(
+            sandbox_protocol::SANDBOX_SCHEME,
+            move |ctx, request, responder| {
+                let app_handle = ctx.app_handle().clone();
+                let cache = sandbox_proxy_cache_for_proto.clone();
+                tauri::async_runtime::spawn(async move {
+                    let response =
+                        sandbox_protocol::handle_sandbox_request(&app_handle, &cache, request).await;
+                    responder.respond(response);
+                });
+            },
+        )
+        .manage(sandbox_proxy_cache)
         .manage(Mutex::new(AppState {
             app_context: None,
             bootstrap_error: None,
@@ -861,7 +887,6 @@ pub fn run() {
         }))
         .manage(native_stage::NativeStageBridge::new())
         .setup(move |app| {
-            tracing::info!("Tauri setup entered");
             let app_handle = app.handle().clone();
 
             if let Err(error) = app
@@ -1230,6 +1255,7 @@ pub fn run() {
             memory_release::release_memory,
             native_stage::native_mascot_stage_sync,
             native_stage::native_mascot_stage_hide,
+            sandbox_protocol::sandbox_purge_proxy_cache,
         ])
         .build(tauri_context)
         .expect("error while building tauri application")

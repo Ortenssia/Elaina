@@ -46,6 +46,7 @@ import {
   GrimoireCheckbox,
 } from "../Grimoire/GrimoireControls";
 import "./TheaterFolio.css";
+import { TheaterUpdatesPanel } from "./TheaterUpdatesPanel";
 
 export type CodexSection =
   | "presets"
@@ -54,6 +55,7 @@ export type CodexSection =
   | "models"
   | "personas"
   | "typography"
+  | "updates"
   | "inspector";
 
 const TYPOGRAPHY_PREVIEW_SAMPLE = `【黄昏 · 旧教学楼心理社活动室】
@@ -163,6 +165,9 @@ export function TheaterCodexView({
   const [presetDraft, setPresetDraft] = useState<TheaterPreset | null>(null);
   const [presetSubTab, setPresetSubTab] = useState<"basic" | "tuning">("basic");
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
+  const [promptSearch, setPromptSearch] = useState("");
+  const [promptEnabledOnly, setPromptEnabledOnly] = useState(false);
+  const [collapsedPromptGroups, setCollapsedPromptGroups] = useState<Record<string, boolean>>({});
 
   // Worldbook editor state (`"card:<id>"` for card-embedded lorebook, or worldbook.id)
   const [selectedWbKey, setSelectedWbKey] = useState<string>("");
@@ -575,7 +580,7 @@ export function TheaterCodexView({
           description: "自定义剧场叙事卷轴预设",
           builtin: false,
           outputMode: "direct_narrative",
-          roleMerge: "merge_consecutive",
+          roleMerge: "native",
           prefillMode: "disabled",
           assistantPrefill: "",
           sampling: {
@@ -1053,6 +1058,14 @@ export function TheaterCodexView({
                 ["models", `模型配置 (${modelProfiles.length})`],
                 ["personas", `玩家人设 (${personas.length})`],
                 ["typography", "墨韵排版"],
+                [
+                  "updates",
+                  (() => {
+                    const subs = snapshot?.subscriptions ?? [];
+                    const pending = subs.filter((s) => s.hasUpdate).length;
+                    return pending > 0 ? `更新中心 (${pending} 新)` : `更新中心 (${subs.length})`;
+                  })(),
+                ],
                 ...(activeSession ? [["inspector", "拼装透视"] as const] : []),
               ] as const
             ).map(([key, label]) => {
@@ -1344,15 +1357,32 @@ export function TheaterCodexView({
                     {/* Row 3: Prompt Stack */}
                     <div>
                       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#DECBA8] pb-2">
-                        <div>
+                        <div className="min-w-0">
                           <span className="text-[12.5px] font-semibold tracking-[0.04em] text-[#3A2C1D]">
                             ✦ 提示词槽位编排栈
                           </span>
                           <span className="ml-2 text-[11px] text-[#8B7658]">
-                            共 {presetDraft.prompts.length} 项 · 支持相对排序与 @D 深度注入
+                            启用 {presetDraft.prompts.filter((p) => p.enabled).length}/{presetDraft.prompts.length} 项 · 策略：
+                            {presetDraft.roleMerge === "native"
+                              ? "原生多角色（保留 system 破甲）"
+                              : presetDraft.roleMerge === "strict_alternating"
+                                ? "严格 User/Assistant 交替"
+                                : "合并相邻同角色（会降级尾部 system）"}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {presetDraft.roleMerge !== "native" && (
+                            <GrimoireButton
+                              variant="parchment"
+                              size="sm"
+                              onClick={() =>
+                                setPresetDraft({ ...presetDraft, roleMerge: "native" })
+                              }
+                              title="切回原生多角色：保留尾部 system 破甲与独立 assistant 预填锚点"
+                            >
+                              切原生多角色
+                            </GrimoireButton>
+                          )}
                           <GrimoireButton
                             variant="parchment"
                             size="sm"
@@ -1370,18 +1400,171 @@ export function TheaterCodexView({
                         </div>
                       </div>
 
-                      <div className="divide-y divide-[#E4D5B8]/80 border-t border-b border-[#DFCEAE]">
-                        {presetDraft.prompts.map((blk, idx) => {
-                          const expanded = expandedBlockId === blk.id;
+                      {/* Search & Enabled-Only Filter Bar */}
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          className={`${inputCls} !w-56 flex-1 min-w-[160px]`}
+                          placeholder="搜索槽位名称 / 文本 / 角色…"
+                          value={promptSearch}
+                          onChange={(e) => setPromptSearch(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPromptEnabledOnly((v) => !v)}
+                          className={`grimoire-choice-plate px-2.5 py-1 text-[11px] cursor-pointer ${
+                            promptEnabledOnly ? "active text-[#7C2432] font-medium" : "text-[#584530]"
+                          }`}
+                        >
+                          {promptEnabledOnly ? "● 仅看已启用" : "○ 仅看已启用"}
+                        </button>
+                        {(() => {
+                          const enabledList = presetDraft.prompts.filter((p) => p.enabled);
+                          const sysCnt = enabledList.filter((p) => p.role === "system").length;
+                          const usrCnt = enabledList.filter((p) => p.role === "user").length;
+                          const astCnt = enabledList.filter((p) => p.role === "assistant").length;
                           return (
-                            <div
-                              key={blk.id}
-                              className={`transition-colors ${
-                                blk.enabled
-                                  ? "bg-[#FCF8EE]/65 hover:bg-[#F5EBD7]/55"
-                                  : "bg-[#F3EBDC]/45 opacity-60"
-                              }`}
-                            >
+                            <span className="text-[10.5px] font-mono text-[#7D684A]">
+                              sys {sysCnt} · usr {usrCnt} · ast {astCnt}
+                            </span>
+                          );
+                        })()}
+                      </div>
+
+                      {(() => {
+                        const isDividerBlock = (blk: TheaterPromptBlock): boolean => {
+                          if (blk.marker) return false;
+                          const n = blk.name.trim();
+                          const emptyBody = !blk.content.trim();
+                          return (
+                            /^(?:━{2,}|═{2,}|─{2,}|={3,}|-{3,}|📍|【.*】$)/.test(n) ||
+                            (emptyBody && n.length > 0 && n.length <= 36)
+                          );
+                        };
+                        const query = promptSearch.trim().toLowerCase();
+                        type PromptEntry = { blk: TheaterPromptBlock; idx: number };
+                        type PromptGroup = {
+                          key: string;
+                          title: string;
+                          divider?: PromptEntry;
+                          items: PromptEntry[];
+                        };
+                        const groups: PromptGroup[] = [];
+                        let current: PromptGroup = {
+                          key: "grp_default",
+                          title: "基础槽位",
+                          items: [],
+                        };
+                        presetDraft.prompts.forEach((blk, idx) => {
+                          if (isDividerBlock(blk) && presetDraft.prompts.length > 14) {
+                            if (current.items.length > 0 || current.divider) {
+                              groups.push(current);
+                            }
+                            current = {
+                              key: `grp_${blk.id}`,
+                              title: blk.name.replace(/^[━═─=\-\s📍]+|[━═─=\-\s]+$/g, "").trim() || blk.name,
+                              divider: { blk, idx },
+                              items: [],
+                            };
+                          } else {
+                            current.items.push({ blk, idx });
+                          }
+                        });
+                        if (current.items.length > 0 || current.divider) {
+                          groups.push(current);
+                        }
+                        const useGrouped = groups.length > 1;
+                        const toggleGroupEnabled = (entries: PromptEntry[], enableAll: boolean) => {
+                          const idSet = new Set(entries.map((e) => e.blk.id));
+                          setPresetDraft((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  prompts: prev.prompts.map((p) =>
+                                    idSet.has(p.id) && !p.marker ? { ...p, enabled: enableAll } : p,
+                                  ),
+                                }
+                              : prev,
+                          );
+                        };
+
+                        return (
+                          <div className="space-y-2">
+                            {groups.map((grp) => {
+                              const visibleItems = grp.items.filter(({ blk }) => {
+                                if (promptEnabledOnly && !blk.enabled) return false;
+                                if (!query) return true;
+                                return (
+                                  blk.name.toLowerCase().includes(query) ||
+                                  blk.role.toLowerCase().includes(query) ||
+                                  blk.content.toLowerCase().includes(query)
+                                );
+                              });
+                              if (query && visibleItems.length === 0) return null;
+                              if (promptEnabledOnly && visibleItems.length === 0) return null;
+                              const enabledInGroup = grp.items.filter((e) => e.blk.enabled).length;
+                              const isCollapsed =
+                                useGrouped && !query && Boolean(collapsedPromptGroups[grp.key]);
+
+                              return (
+                                <div
+                                  key={grp.key}
+                                  className="rounded-lg border border-[#DFCEAE] overflow-hidden"
+                                >
+                                  {useGrouped && (
+                                    <div className="flex items-center justify-between gap-2 bg-[#F4EBD7]/85 px-2.5 py-1.5 text-[11px] text-[#5C4426]">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setCollapsedPromptGroups((prev) => ({
+                                            ...prev,
+                                            [grp.key]: !prev[grp.key],
+                                          }))
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium hover:text-[#7C2432] cursor-pointer"
+                                      >
+                                        <span className="shrink-0 text-[10px] text-[#8E6F42]">
+                                          {isCollapsed ? "▸" : "▾"}
+                                        </span>
+                                        <span className="truncate">{grp.title}</span>
+                                        <span className="shrink-0 font-mono text-[10px] text-[#8A7557]">
+                                          ({enabledInGroup}/{grp.items.length})
+                                        </span>
+                                      </button>
+                                      {grp.items.some((e) => !e.blk.marker) && (
+                                        <div className="flex shrink-0 items-center gap-1.5 text-[10px]">
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleGroupEnabled(grp.items, true)}
+                                            className="text-[#38487E] hover:underline cursor-pointer"
+                                          >
+                                            整组开
+                                          </button>
+                                          <span className="text-[#C5A265]/60">·</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleGroupEnabled(grp.items, false)}
+                                            className="text-[#8A4A36] hover:underline cursor-pointer"
+                                          >
+                                            整组关
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                  {!isCollapsed && (
+                                    <div className="divide-y divide-[#E4D5B8]/80">
+                                      {visibleItems.map(({ blk, idx }) => {
+                                        const expanded = expandedBlockId === blk.id;
+                                        return (
+                                          <div
+                                            key={blk.id}
+                                            className={`transition-colors ${
+                                              blk.enabled
+                                                ? "bg-[#FCF8EE]/65 hover:bg-[#F5EBD7]/55"
+                                                : "bg-[#F3EBDC]/45 opacity-60"
+                                            }`}
+                                          >
                               <div className="flex items-center gap-2.5 px-2.5 py-2">
                                 <GrimoireCheckbox
                                   checked={blk.enabled}
@@ -1561,10 +1744,17 @@ export function TheaterCodexView({
                             </div>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                                          );
+                                        })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                    </div>
                   </>
                 ) : (
                   /* Tuning Tab: Clean Two-Column Archival Ledger (Sampling | Protocol & Worldbook) */
@@ -1747,8 +1937,8 @@ export function TheaterCodexView({
                                 })
                               }
                             >
-                              <option value="merge_consecutive">合并相邻同角色（推荐）</option>
-                              <option value="native">保持原生分块</option>
+                              <option value="native">保持原生多角色（推荐 OpenAI / DeepSeek，保留尾部 system 破甲）</option>
+                              <option value="merge_consecutive">合并相邻同角色（会降级尾部 system 为 user）</option>
                               <option value="strict_alternating">严格 User/Assistant 交替</option>
                             </select>
                           </div>
@@ -3596,8 +3786,8 @@ export function TheaterCodexView({
                             }
                           >
                             <option value="">跟随叙事预设</option>
-                            <option value="native">原生保留 (Native)</option>
-                            <option value="merge_consecutive">合并相邻同角色</option>
+                            <option value="native">保持原生多角色（保留尾部 system 破甲）</option>
+                            <option value="merge_consecutive">合并相邻同角色（降级尾部 system）</option>
                             <option value="strict_alternating">严格 User/Assistant 交替</option>
                           </select>
                         </div>
@@ -3845,6 +4035,9 @@ export function TheaterCodexView({
                   </div>
                   <div className="text-[#6F5C43]">
                     模式：{previewTrace.outputMode === "direct_narrative" ? "叙事直出" : "导演 NDJSON"} ·
+                    {typeof previewTrace.estimatedTokens === "number" && previewTrace.estimatedTokens > 0
+                      ? ` ${previewTrace.estimatedTokens}${previewTrace.contextBudgetTokens ? ` / ${previewTrace.contextBudgetTokens}` : ""} tok ·`
+                      : ""}{" "}
                     总字符 {previewTrace.totalChars} · 历史 {previewTrace.historyTurnsIncluded} 轮
                   </div>
                   {previewTrace.appliedRegexNames.length > 0 && (
@@ -3934,6 +4127,17 @@ export function TheaterCodexView({
             </div>
           )}
         </div>
+      )}
+
+      {section === "updates" && (
+        <TheaterUpdatesPanel
+          cards={snapshot?.cards ?? []}
+          worldbooks={worldbooks}
+          presets={presets}
+          subscriptions={snapshot?.subscriptions ?? []}
+          onRefreshState={reloadAll}
+          onNotice={setNotice}
+        />
       )}
     </div>
   );

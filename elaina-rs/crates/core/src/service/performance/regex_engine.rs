@@ -19,6 +19,52 @@ pub struct RegexRunReport {
 enum CompiledScriptRegex {
     Linear(regex::Regex),
     Fancy(fancy_regex::Regex),
+    BoaJs { pattern: String, flags: String },
+}
+
+const REGEX_SIZE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
+const FANCY_BACKTRACK_LIMIT: usize = 250_000;
+const BOA_REGEX_LOOP_LIMIT: u64 = 100_000;
+const BOA_REGEX_RECURSION_LIMIT: usize = 64;
+
+fn validate_boa_js_regex(pattern: &str, flags: &str) -> Result<(), String> {
+    let pat_js = serde_json::to_string(pattern).map_err(|e| e.to_string())?;
+    let flags_js = serde_json::to_string(flags).map_err(|e| e.to_string())?;
+    let script = format!("new RegExp({pat_js}, {flags_js}); true");
+    let mut ctx = boa_engine::Context::default();
+    ctx.runtime_limits_mut()
+        .set_loop_iteration_limit(BOA_REGEX_LOOP_LIMIT);
+    ctx.runtime_limits_mut()
+        .set_recursion_limit(BOA_REGEX_RECURSION_LIMIT);
+    ctx.eval(boa_engine::Source::from_bytes(script.as_bytes()))
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn apply_boa_js_regex(
+    input: &str,
+    pattern: &str,
+    flags: &str,
+    raw_replacement: &str,
+) -> Result<String, String> {
+    let input_js = serde_json::to_string(input).map_err(|e| e.to_string())?;
+    let pat_js = serde_json::to_string(pattern).map_err(|e| e.to_string())?;
+    let flags_js = serde_json::to_string(flags).map_err(|e| e.to_string())?;
+    let repl_js = serde_json::to_string(raw_replacement).map_err(|e| e.to_string())?;
+    let script = format!(
+        "(function() {{ const re = new RegExp({pat_js}, {flags_js}); return ({input_js}).replace(re, {repl_js}); }})()"
+    );
+    let mut ctx = boa_engine::Context::default();
+    ctx.runtime_limits_mut()
+        .set_loop_iteration_limit(BOA_REGEX_LOOP_LIMIT);
+    ctx.runtime_limits_mut()
+        .set_recursion_limit(BOA_REGEX_RECURSION_LIMIT);
+    let val = ctx
+        .eval(boa_engine::Source::from_bytes(script.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    val.to_string(&mut ctx)
+        .map(|s| s.to_std_string_escaped())
+        .map_err(|e| e.to_string())
 }
 
 impl CompiledScriptRegex {
@@ -27,9 +73,10 @@ impl CompiledScriptRegex {
         case_insensitive: bool,
         multi_line: bool,
         dot_matches_new_line: bool,
+        global: bool,
     ) -> Result<Self, String> {
         if let Ok(re) = RegexBuilder::new(pattern)
-            .size_limit(128 * 1024)
+            .size_limit(REGEX_SIZE_LIMIT_BYTES)
             .case_insensitive(case_insensitive)
             .multi_line(multi_line)
             .dot_matches_new_line(dot_matches_new_line)
@@ -54,42 +101,103 @@ impl CompiledScriptRegex {
             format!("(?{flags}){pattern}")
         };
 
-        fancy_regex::RegexBuilder::new(&fancy_pat)
-            .backtrack_limit(100_000)
-            .delegate_size_limit(128 * 1024)
+        match fancy_regex::RegexBuilder::new(&fancy_pat)
+            .backtrack_limit(FANCY_BACKTRACK_LIMIT)
+            .delegate_size_limit(REGEX_SIZE_LIMIT_BYTES)
             .build()
-            .map(Self::Fancy)
-            .map_err(|e| e.to_string())
+        {
+            Ok(re) => Ok(Self::Fancy(re)),
+            Err(fancy_err) => {
+                // Fallback to bounded ES2018 JS RegExp via `boa_engine` for SillyTavern scripts
+                // using variable-length lookbehind `(?<!...)` or large NFA patterns.
+                let mut js_flags = String::new();
+                if global {
+                    js_flags.push('g');
+                }
+                if case_insensitive {
+                    js_flags.push('i');
+                }
+                if multi_line {
+                    js_flags.push('m');
+                }
+                if dot_matches_new_line {
+                    js_flags.push('s');
+                }
+                match validate_boa_js_regex(pattern, &js_flags) {
+                    Ok(()) => Ok(Self::BoaJs {
+                        pattern: pattern.to_string(),
+                        flags: js_flags,
+                    }),
+                    Err(_) => Err(fancy_err.to_string()),
+                }
+            }
+        }
     }
 
-    fn apply(&self, input: &str, replacement: &str, global: bool) -> String {
+    fn apply(&self, input: &str, rust_replacement: &str, raw_js_replacement: &str, global: bool) -> String {
         match self {
             Self::Linear(re) => {
                 if global {
-                    re.replace_all(input, replacement).into_owned()
+                    re.replace_all(input, rust_replacement).into_owned()
                 } else {
-                    re.replace(input, replacement).into_owned()
+                    re.replace(input, rust_replacement).into_owned()
                 }
             }
             Self::Fancy(re) => {
                 if global {
-                    re.replace_all(input, replacement).into_owned()
+                    re.replace_all(input, rust_replacement).into_owned()
                 } else {
-                    re.replace(input, replacement).into_owned()
+                    re.replace(input, rust_replacement).into_owned()
                 }
+            }
+            Self::BoaJs { pattern, flags } => {
+                apply_boa_js_regex(input, pattern, flags, raw_js_replacement)
+                    .unwrap_or_else(|_| input.to_string())
             }
         }
     }
 }
 
+/// Detect SillyTavern `markdownOnly` UI/widget regex scripts that inject rich HTML/CSS/JS
+/// (such as status dashboards or interactive `<StatusPlaceHolderImpl/>` widgets).
+/// These scripts are evaluated live inside the sandboxed frontend iframe renderer rather than
+/// mutating stored backend plain-text prose.
+pub fn is_html_ui_regex_script(script: &RegexScript) -> bool {
+    if !script.markdown_only || script.prompt_only {
+        return false;
+    }
+    let lower = script.replace_string.to_ascii_lowercase();
+    lower.contains("<!doctype")
+        || lower.contains("<html")
+        || lower.contains("<style")
+        || lower.contains("<script")
+        || lower.contains("<div")
+        || lower.contains("<iframe")
+        || lower.contains("<table")
+        || lower.contains("<svg")
+}
+
 /// Apply ordered regex scripts matching `placement` (`UserInput`, `AiOutput`, `PromptOnly`).
-/// When `for_display` is true, scripts flagged `prompt_only` are skipped; when false,
-/// scripts flagged `markdown_only` are skipped.
+/// When `for_display` is true, scripts flagged `prompt_only` and HTML/CSS/JS UI widget
+/// `markdown_only` scripts are skipped; when false, scripts flagged `markdown_only` are skipped.
 pub fn apply_regex_scripts(
     input: &str,
     scripts: &[RegexScript],
     placement: RegexPlacement,
     for_display: bool,
+) -> RegexRunReport {
+    apply_regex_scripts_with_depth(input, scripts, placement, for_display, None)
+}
+
+/// Apply ordered regex scripts matching `placement`, honoring SillyTavern `min_depth` / `max_depth`
+/// when `message_depth` is supplied (`0` = newest turn, `1` = previous turn, ...), `{{match}}`
+/// replacement macros, and `trim_strings`.
+pub fn apply_regex_scripts_with_depth(
+    input: &str,
+    scripts: &[RegexScript],
+    placement: RegexPlacement,
+    for_display: bool,
+    message_depth: Option<usize>,
 ) -> RegexRunReport {
     let mut current = input.to_string();
     let mut applied_names = Vec::new();
@@ -102,7 +210,18 @@ pub fn apply_regex_scripts(
         if !script.placement.contains(&placement) {
             continue;
         }
+        if let Some(depth) = message_depth {
+            if script.min_depth.is_some_and(|min| depth < min) {
+                continue;
+            }
+            if script.max_depth.is_some_and(|max| depth > max) {
+                continue;
+            }
+        }
         if for_display && script.prompt_only && !script.markdown_only {
+            continue;
+        }
+        if for_display && is_html_ui_regex_script(script) {
             continue;
         }
         if !for_display && script.markdown_only && !script.prompt_only {
@@ -117,6 +236,7 @@ pub fn apply_regex_scripts(
             case_insensitive,
             multi_line,
             dot_matches_new_line,
+            global,
         ) {
             Ok(r) => r,
             Err(err) => {
@@ -132,8 +252,16 @@ pub fn apply_regex_scripts(
             }
         };
 
-        let replacement = normalize_js_replacement(&script.replace_string);
-        let next = re.apply(&current, replacement.as_str(), global);
+        let js_replacement = expand_match_macro_for_js(&script.replace_string);
+        let rust_replacement = normalize_js_replacement(&js_replacement);
+        let mut next = re.apply(&current, rust_replacement.as_str(), js_replacement.as_str(), global);
+        if next != current && !script.trim_strings.is_empty() {
+            for trim_tok in &script.trim_strings {
+                if !trim_tok.is_empty() {
+                    next = next.replace(trim_tok, "");
+                }
+            }
+        }
 
         if next != current {
             current = next;
@@ -150,6 +278,16 @@ pub fn apply_regex_scripts(
         applied_names,
         warnings,
     }
+}
+
+fn expand_match_macro_for_js(raw: &str) -> String {
+    if !raw.contains("{{") {
+        return raw.to_string();
+    }
+    static MATCH_MACRO_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\{\{\s*match\s*\}\}").expect("valid {{match}} regex")
+    });
+    MATCH_MACRO_RE.replace_all(raw, "$$&").into_owned()
 }
 
 fn parse_js_or_plain_regex(raw: &str) -> (&str, bool, bool, bool, bool) {
@@ -233,6 +371,9 @@ mod tests {
                 markdown_only: true,
                 prompt_only: false,
                 run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
             },
             RegexScript {
                 id: "wrap_tag".into(),
@@ -244,6 +385,9 @@ mod tests {
                 markdown_only: false,
                 prompt_only: false,
                 run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
             },
             RegexScript {
                 id: "pcre_lookaround".into(),
@@ -255,6 +399,9 @@ mod tests {
                 markdown_only: false,
                 prompt_only: false,
                 run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
             },
             RegexScript {
                 id: "pcre_backref".into(),
@@ -266,6 +413,9 @@ mod tests {
                 markdown_only: false,
                 prompt_only: false,
                 run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
             },
             RegexScript {
                 id: "invalid_syntax".into(),
@@ -277,6 +427,9 @@ mod tests {
                 markdown_only: false,
                 prompt_only: false,
                 run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
             },
         ];
 
@@ -292,5 +445,125 @@ mod tests {
             vec!["Strip Thinking", "Wrap Quotes", "PCRE Lookbehind", "Dedup Word"]
         );
         assert_eq!(report.warnings.len(), 1);
+    }
+
+    #[test]
+    fn skips_markdown_only_html_ui_widget_scripts_in_backend_text_pass() {
+        let html_widget = RegexScript {
+            id: "status_panel".into(),
+            name: "Status HTML Panel".into(),
+            enabled: true,
+            find_regex: "/<StatusPlaceHolderImpl\\/>/g".into(),
+            replace_string: "```html\n<!DOCTYPE html><html><style>.box{}</style><div>UI</div><script>window.Mvu</script></html>\n```".into(),
+            placement: vec![RegexPlacement::AiOutput],
+            markdown_only: true,
+            prompt_only: false,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+        };
+        assert!(is_html_ui_regex_script(&html_widget));
+
+        let report = apply_regex_scripts(
+            "旅途继续。<StatusPlaceHolderImpl/>",
+            &[html_widget],
+            RegexPlacement::AiOutput,
+            true,
+        );
+        assert_eq!(report.output, "旅途继续。<StatusPlaceHolderImpl/>");
+        assert!(report.applied_names.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_bounded_boa_js_regex_for_variable_length_lookbehind() {
+        // Variable-length lookbehind `(?<!['"`]|[:=][ \t]+['"])` is rejected by fancy-regex
+        // ("Look-behind assertion without constant size") but valid in ES2018 JS RegExp.
+        let script = RegexScript {
+            id: "var_lb".into(),
+            name: "ES2018 Variable Lookbehind".into(),
+            enabled: true,
+            find_regex: r#"/(?<!`|[=:]\s+")<note>([^<]+)<\/note>/g"#.into(),
+            replace_string: "($1)".into(),
+            placement: vec![RegexPlacement::PromptOnly],
+            markdown_only: false,
+            prompt_only: true,
+            run_on_edit: false,
+            min_depth: None,
+            max_depth: None,
+            trim_strings: Vec::new(),
+        };
+        let report = apply_regex_scripts(
+            r#"正常文本 <note>保留括号</note> 以及示例 = "<note>不替换</note>""#,
+            &[script],
+            RegexPlacement::PromptOnly,
+            false,
+        );
+        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        assert_eq!(
+            report.output,
+            r#"正常文本 (保留括号) 以及示例 = "<note>不替换</note>""#
+        );
+        assert_eq!(report.applied_names, vec!["ES2018 Variable Lookbehind"]);
+    }
+
+    #[test]
+    fn expands_match_macro_and_respects_min_max_depth() {
+        let scripts = vec![
+            RegexScript {
+                id: "wrap_match".into(),
+                name: "Wrap Match Macro".into(),
+                enabled: true,
+                find_regex: "/secret_word/gi".into(),
+                replace_string: "«{{match}}»".into(),
+                placement: vec![RegexPlacement::PromptOnly],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: None,
+                max_depth: None,
+                trim_strings: Vec::new(),
+            },
+            RegexScript {
+                id: "prune_old_summary".into(),
+                name: "Prune Older Than Depth 2".into(),
+                enabled: true,
+                find_regex: "/<summary>[\\s\\S]*?<\\/summary>/gi".into(),
+                replace_string: "".into(),
+                placement: vec![RegexPlacement::AiOutput],
+                markdown_only: false,
+                prompt_only: true,
+                run_on_edit: false,
+                min_depth: Some(2),
+                max_depth: None,
+                trim_strings: Vec::new(),
+            },
+        ];
+
+        let wrapped = apply_regex_scripts_with_depth(
+            "Keep SECRET_WORD safe",
+            &scripts,
+            RegexPlacement::PromptOnly,
+            false,
+            Some(0),
+        );
+        assert_eq!(wrapped.output, "Keep «SECRET_WORD» safe");
+
+        let recent = apply_regex_scripts_with_depth(
+            "正文。<summary>近期小结</summary>",
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(1),
+        );
+        assert!(recent.output.contains("<summary>近期小结</summary>"));
+        let older = apply_regex_scripts_with_depth(
+            "旧正文。<summary>陈旧小结</summary>",
+            &scripts,
+            RegexPlacement::AiOutput,
+            false,
+            Some(2),
+        );
+        assert_eq!(older.output, "旧正文。");
     }
 }

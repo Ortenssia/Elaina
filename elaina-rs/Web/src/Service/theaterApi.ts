@@ -43,6 +43,8 @@ export type TheaterOutputProtocolMode = "direct_narrative" | "director_ndjson";
 export type TheaterRoleMergeStrategy = "native" | "merge_consecutive" | "strict_alternating";
 export type TheaterPrefillMode = "disabled" | "assistant_message" | "fallback_user_hint";
 export type TheaterRegexPlacement = "user_input" | "ai_output" | "prompt_only";
+export type TheaterRenderMode = "auto" | "grimoire" | "tavern_compat";
+export type TheaterResolvedRenderPipeline = "grimoire" | "tavern_compat";
 
 export interface TheaterLorebookEntry {
   id: string;
@@ -64,6 +66,15 @@ export interface TheaterLorebookEntry {
   caseSensitive?: boolean;
   matchWholeWords?: boolean;
   scanDepth?: number | null;
+  selectiveLogic?: "and_any" | "not_all" | "not_any" | "and_all";
+  excludeRecursion?: boolean;
+  sticky?: number | null;
+  cooldown?: number | null;
+  delay?: number | null;
+  useProbability?: boolean;
+  probability?: number;
+  group?: string;
+  groupWeight?: number;
 }
 
 export interface TheaterRegexScript {
@@ -76,6 +87,9 @@ export interface TheaterRegexScript {
   markdownOnly: boolean;
   promptOnly: boolean;
   runOnEdit: boolean;
+  minDepth?: number | null;
+  maxDepth?: number | null;
+  trimStrings?: string[];
 }
 
 export interface TheaterSamplingParams {
@@ -117,6 +131,7 @@ export interface TheaterPreset {
   lorebookMaxChars: number;
   lorebookSemanticThreshold: number;
   lorebookRecursiveDepth: number;
+  lorebookScanDepth?: number;
   prompts: TheaterPromptBlock[];
   regexScripts: TheaterRegexScript[];
   updatedAt: string;
@@ -157,6 +172,8 @@ export interface TheaterPromptAssemblyTrace {
   presetName: string;
   outputMode: TheaterOutputProtocolMode;
   totalChars: number;
+  estimatedTokens?: number;
+  contextBudgetTokens?: number;
   historyTurnsIncluded: number;
   lorebookHits: TheaterLorebookHitTrace[];
   appliedRegexNames: string[];
@@ -167,6 +184,8 @@ export interface TheaterPromptAssemblyTrace {
 export interface TheaterCharacterCard {
   id: string;
   name: string;
+  characterVersion?: string;
+  sourceUpdateUrl?: string | null;
   description: string;
   personality: string;
   scenario: string;
@@ -183,6 +202,7 @@ export interface TheaterCharacterCard {
   voiceBinding?: TheaterVoiceBinding | null;
   memoryScope: TheaterMemoryScope;
   lorebook: TheaterLorebookEntry[];
+  linkedWorldbooks?: string[];
   regexScripts?: TheaterRegexScript[];
 }
 
@@ -211,6 +231,8 @@ export interface TheaterTurn {
   cgPath?: string | null;
   thinkingText?: string | null;
   metrics?: TheaterTurnMetrics | null;
+  statData?: Record<string, unknown> | null;
+  rawOutput?: string | null;
   createdAt: string;
 }
 
@@ -226,10 +248,13 @@ export interface TheaterSessionSummary {
   id: string;
   title: string;
   cardId: string;
+  greetingIndex?: number | null;
+  openingPreview?: string | null;
   memoryScope: TheaterMemoryScope;
   flowbackOptIn: boolean;
   presetId?: string | null;
   personaId?: string | null;
+  userNameOverride?: string | null;
   providerOverride?: string | null;
   modelOverride?: string | null;
   worldbookIds?: string[];
@@ -244,8 +269,19 @@ export interface TheaterStoryNode {
   parentId?: string | null;
   userInput?: string | null;
   stageTurn: TheaterTurn;
+  statData?: Record<string, unknown> | null;
   createdAt: string;
 }
+
+export interface TheaterMemoryTable {
+  id: string;
+  name: string;
+  columns: string[];
+  rows: string[][];
+  note: string;
+}
+
+export type TheaterMemoryTableUpdateMode = "sidecar" | "inline" | "manual";
 
 export interface TheaterChronicleEntry {
   id: string;
@@ -268,6 +304,9 @@ export interface TheaterCompactionSettings {
   summaryProvider?: string | null;
   summaryModel?: string | null;
   autoArchiveEnabled: boolean;
+  autoConsolidateThreshold?: number;
+  historyRagEnabled?: boolean;
+  customSummaryPrompt?: string | null;
 }
 
 export interface TheaterDrawingConfig {
@@ -285,6 +324,7 @@ export interface TheaterSession {
   id: string;
   title: string;
   cardId: string;
+  greetingIndex?: number | null;
   memoryScope: TheaterMemoryScope;
   flowbackOptIn: boolean;
   currentSceneTag?: string | null;
@@ -296,11 +336,16 @@ export interface TheaterSession {
   activeLeafId?: string | null;
   presetId?: string | null;
   personaId?: string | null;
+  userNameOverride?: string | null;
   authorNote?: string;
   authorNoteDepth?: number;
   authorNoteRole?: TheaterPromptRole;
   storySummary?: string;
   chronicles?: TheaterChronicleEntry[];
+  memoryTables?: TheaterMemoryTable[];
+  memoryTableEnabled?: boolean;
+  memoryTableAutoExtract?: boolean;
+  memoryTableUpdateMode?: TheaterMemoryTableUpdateMode;
   compaction?: TheaterCompactionSettings;
   streamOutput?: boolean;
   drawing?: TheaterDrawingConfig;
@@ -357,6 +402,74 @@ export function findMatchingModelProfile(
   );
 }
 
+export type TheaterAssetKind = "card" | "worldbook" | "preset" | "bundle";
+export type TheaterUpdateSourceKind =
+  | "manifest_json"
+  | "github_release"
+  | "direct_url"
+  | "local_path";
+export type TheaterPresetMergePolicy = "preserve_user_toggles" | "replace_all";
+
+export interface TheaterAssetSubscription {
+  id: string;
+  name: string;
+  assetKind: TheaterAssetKind;
+  targetId: string;
+  linkedWorldbookIds: string[];
+  linkedPresetId?: string | null;
+  sourceKind: TheaterUpdateSourceKind;
+  source: string;
+  mirrorPrefix?: string | null;
+  assetPattern?: string | null;
+  installedVersion: string;
+  installedSha256: string;
+  etag?: string | null;
+  lastModified?: string | null;
+  presetMergePolicy: TheaterPresetMergePolicy;
+  autoCheck: boolean;
+  lastCheckedAt?: string | null;
+  lastUpdatedAt?: string | null;
+  latestVersion?: string | null;
+  latestChangelog?: string | null;
+  hasUpdate: boolean;
+  lastError?: string | null;
+}
+
+export interface TheaterBundleUpdatePreviewItem {
+  kind: TheaterAssetKind;
+  name: string;
+  sourceUrl: string;
+  sha256?: string | null;
+  selected: boolean;
+}
+
+export interface TheaterAssetUpdateCheckResult {
+  subscriptionId: string;
+  name: string;
+  assetKind: TheaterAssetKind;
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  changelog: string;
+  remoteSha256?: string | null;
+  etag?: string | null;
+  lastModified?: string | null;
+  summaryLines: string[];
+  bundleItems: TheaterBundleUpdatePreviewItem[];
+  error?: string | null;
+}
+
+export interface TheaterAssetBackupEntry {
+  backupId: string;
+  assetKind: TheaterAssetKind;
+  targetId: string;
+  label: string;
+  version: string;
+  createdAt: string;
+  fileName: string;
+  sizeBytes: number;
+}
+
 export interface TheaterStateSnapshot {
   cards: TheaterCharacterCard[];
   sessions: TheaterSessionSummary[];
@@ -368,6 +481,8 @@ export interface TheaterStateSnapshot {
   personas?: TheaterUserPersona[];
   defaultPersonaId?: string | null;
   globalVars?: Record<string, string>;
+  cardRenderModePrefs?: Record<string, TheaterRenderMode>;
+  subscriptions?: TheaterAssetSubscription[];
   activeAudioSurface?: string | null;
 }
 
@@ -497,9 +612,141 @@ export function mapTheaterCameraToStageCue(
   }
 }
 
+export const THEATER_PERSONA_CARD_NATIVE_ID = "__card_native__";
+
 export function isTheaterNarratorSpeaker(speakerId?: string | null): boolean {
   const trimmed = (speakerId ?? "").trim().toLowerCase();
   return trimmed === "旁白" || trimmed === "narrator" || trimmed === "system";
+}
+
+function isMvuVariableUpdateDebugScriptLike(
+  script: Pick<TheaterRegexScript, "name" | "findRegex">,
+): boolean {
+  const nameLower = (script.name ?? "").toLowerCase();
+  const findLower = (script.findRegex ?? "").toLowerCase();
+  if (findLower.includes("statusplaceholderimpl")) return false;
+  const targetsUpdateTag =
+    /<\s*\(?\s*(?:global)?update(?:\(\?:)?variable|<jsonpatch\b/i.test(findLower) ||
+    findLower.includes("update(?:variable)?") ||
+    findLower.includes("updatevariable");
+  if (!targetsUpdateTag) return false;
+  const looksStatus =
+    findLower.includes("状态栏") ||
+    findLower.includes("状态面板") ||
+    findLower.includes("statusbar") ||
+    findLower.includes("status_bar") ||
+    nameLower.includes("状态栏") ||
+    nameLower.includes("状态面板");
+  return (
+    nameLower.includes("变量更新") ||
+    nameLower.includes("updatevariable") ||
+    !looksStatus
+  );
+}
+
+function looksLikeCardHtmlWidgetScript(script: TheaterRegexScript): boolean {
+  if (!script.enabled || !script.markdownOnly || script.promptOnly) return false;
+  if (isMvuVariableUpdateDebugScriptLike(script)) return false;
+  if (script.placement && script.placement.length > 0 && !script.placement.includes("ai_output")) {
+    return false;
+  }
+  const rep = (script.replaceString ?? "").toLowerCase();
+  if (!rep.trim()) return false;
+  if (
+    rep.includes("<!doctype") ||
+    rep.includes("<html") ||
+    rep.includes("<script") ||
+    rep.includes("<style") ||
+    rep.includes("<iframe") ||
+    rep.includes("```html") ||
+    rep.includes("```htm")
+  ) {
+    return true;
+  }
+  const combined = `${script.name ?? ""} ${script.findRegex ?? ""}`.toLowerCase();
+  const isStatusPlaceholder =
+    combined.includes("statusplaceholderimpl") ||
+    combined.includes("状态栏") ||
+    combined.includes("状态面板") ||
+    combined.includes("statusbar") ||
+    combined.includes("status_bar");
+  return (
+    isStatusPlaceholder &&
+    (rep.includes("<div") || rep.includes("<table") || rep.includes("<svg"))
+  );
+}
+
+function looksLikeRawEmbeddedHtmlFrontend(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("<!doctype html") ||
+    /<html[\s>]/i.test(text) ||
+    /<script[\s>]/i.test(text) ||
+    /<iframe[\s>]/i.test(text)
+  ) {
+    return true;
+  }
+  if (/<style[\s>][\s\S]*?<\/style>/i.test(text) && /<(?:div|section|table|main|article|form|button)\b/i.test(text)) {
+    return true;
+  }
+  const fencedHtmlMatch = text.match(/```(?:html|htm)\s*\r?\n([\s\S]*?)```/i);
+  if (fencedHtmlMatch) {
+    const inner = fencedHtmlMatch[1].toLowerCase();
+    if (
+      inner.includes("<!doctype") ||
+      inner.includes("<html") ||
+      inner.includes("<style") ||
+      inner.includes("<script") ||
+      inner.includes("<div") ||
+      inner.includes("<table")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministic `Auto` detector for card-authored HTML/CSS/JS frontends.
+ * Plain-text cards, MVU-only cards, and presets with simple `<details>`/`<div>` prose badges
+ * resolve to `false` (Grimoire), while light- and heavy-frontend cards resolve to `true`.
+ */
+export function detectCardHasTavernFrontend(params: {
+  card?: Pick<TheaterCharacterCard, "firstMes" | "alternateGreetings" | "regexScripts"> | null;
+  turnRawOutput?: string | null;
+  turnDisplayText?: string | null;
+}): boolean {
+  const cardScripts = params.card?.regexScripts ?? [];
+  if (cardScripts.some(looksLikeCardHtmlWidgetScript)) {
+    return true;
+  }
+  if (
+    looksLikeRawEmbeddedHtmlFrontend(params.turnRawOutput) ||
+    looksLikeRawEmbeddedHtmlFrontend(params.turnDisplayText)
+  ) {
+    return true;
+  }
+  if (looksLikeRawEmbeddedHtmlFrontend(params.card?.firstMes)) {
+    return true;
+  }
+  for (const alt of params.card?.alternateGreetings ?? []) {
+    if (looksLikeRawEmbeddedHtmlFrontend(alt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveTheaterRenderPipeline(params: {
+  preferredMode?: TheaterRenderMode | null;
+  card?: Pick<TheaterCharacterCard, "firstMes" | "alternateGreetings" | "regexScripts"> | null;
+  turnRawOutput?: string | null;
+  turnDisplayText?: string | null;
+}): TheaterResolvedRenderPipeline {
+  if (params.preferredMode === "grimoire") return "grimoire";
+  if (params.preferredMode === "tavern_compat") return "tavern_compat";
+  return detectCardHasTavernFrontend(params) ? "tavern_compat" : "grimoire";
 }
 
 export const theaterApi = {
@@ -521,6 +768,7 @@ export const theaterApi = {
       providerOverride?: string | null;
       modelOverride?: string | null;
       personaId?: string | null;
+      userNameOverride?: string | null;
       authorNote?: string;
       authorNoteDepth?: number;
       authorNoteRole?: TheaterPromptRole;
@@ -592,16 +840,72 @@ export const theaterApi = {
     commandBus.previewTheaterPrompt<TheaterPromptAssemblyTrace>(sessionId, text),
   updateCardVoice: (cardId: string, voiceBinding: TheaterVoiceBinding | null) =>
     commandBus.updateTheaterCardVoice<TheaterCharacterCard>(cardId, voiceBinding),
+  setCardRenderMode: (cardId: string, renderMode: TheaterRenderMode) =>
+    commandBus.setTheaterCardRenderMode<{
+      cardId: string;
+      renderMode: TheaterRenderMode;
+      cardRenderModePrefs: Record<string, TheaterRenderMode>;
+    }>(cardId, renderMode),
   acquireAudioLease: () => commandBus.manageTheaterAudioLease("acquire"),
   releaseAudioLease: (token: number) => commandBus.manageTheaterAudioLease("release", token),
   rewind: (sessionId: string, keepTurns: number) =>
     commandBus.rewindTheaterSession<TheaterSession>(sessionId, keepTurns),
-  sendTurn: (sessionId: string, text: string, parentNodeId?: string | null) =>
-    commandBus.sendTheaterTurn<TheaterSendTurnResponse>(sessionId, text, parentNodeId),
+  sendTurn: (
+    sessionId: string,
+    text: string,
+    parentNodeId?: string | null,
+    guidedInstruction?: string | null,
+  ) =>
+    commandBus.sendTheaterTurn<TheaterSendTurnResponse>(
+      sessionId,
+      text,
+      parentNodeId,
+      guidedInstruction,
+    ),
+  impersonate: (sessionId: string, hint?: string | null) =>
+    commandBus.impersonateTheaterReply<{ draft: string }>(sessionId, hint),
+  updateMemoryTables: (
+    sessionId: string,
+    opts: {
+      tables?: TheaterMemoryTable[];
+      enabled?: boolean;
+      autoExtract?: boolean;
+      updateMode?: TheaterMemoryTableUpdateMode;
+      initDefault?: boolean;
+    },
+  ) => commandBus.updateTheaterMemoryTables<TheaterSession>(sessionId, opts),
+  saveSubscription: (subscription: TheaterAssetSubscription) =>
+    commandBus.saveTheaterSubscription<TheaterAssetSubscription>(subscription),
+  deleteSubscription: (subscriptionId: string) =>
+    commandBus.deleteTheaterSubscription(subscriptionId),
+  checkSubscriptions: (subscriptionId?: string) =>
+    commandBus.checkTheaterSubscriptions<TheaterAssetUpdateCheckResult[]>(subscriptionId),
+  applySubscription: (
+    subscriptionId: string,
+    opts?: { selectedKinds?: TheaterAssetKind[]; mergePolicy?: TheaterPresetMergePolicy },
+  ) =>
+    commandBus.applyTheaterSubscription<{
+      subscription: TheaterAssetSubscription;
+      appliedSummary: string[];
+      backupIds: string[];
+      snapshot: TheaterStateSnapshot;
+    }>(subscriptionId, opts),
+  listAssetBackups: (assetKind: TheaterAssetKind, targetId: string) =>
+    commandBus.listTheaterAssetBackups<TheaterAssetBackupEntry[]>(assetKind, targetId),
+  rollbackAsset: (assetKind: TheaterAssetKind, targetId: string, backupId: string) =>
+    commandBus.rollbackTheaterAsset<{
+      restoredVersion: string;
+      backupId: string;
+      snapshot: TheaterStateSnapshot;
+    }>(assetKind, targetId, backupId),
+  refreshMemoryTables: (sessionId: string) =>
+    commandBus.refreshTheaterMemoryTables<{ session: TheaterSession; appliedOps: number }>(
+      sessionId,
+    ),
   editNode: (
     sessionId: string,
     nodeId: string,
-    opts: { userInput?: string; displayText?: string },
+    opts: { userInput?: string; displayText?: string; greetingIndex?: number },
   ) => commandBus.editTheaterNode<TheaterSession>(sessionId, nodeId, opts),
   selectNode: (sessionId: string, nodeId: string, followLatestDescendant = true) =>
     commandBus.selectTheaterNode<TheaterSession>(sessionId, nodeId, followLatestDescendant),
@@ -611,6 +915,50 @@ export const theaterApi = {
     commandBus.regenerateTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
   continueNode: (sessionId: string, nodeId: string) =>
     commandBus.continueTheaterNode<TheaterSendTurnResponse>(sessionId, nodeId),
+  updateStatData: (
+    sessionId: string,
+    statData: Record<string, unknown>,
+    opts?: { nodeId?: string | null; merge?: boolean },
+  ) => commandBus.updateTheaterStatData<TheaterSession>(sessionId, statData, opts),
+  flushCatalog: () => commandBus.flushTheaterCatalog(),
+  bridgeVariablesBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
+    commandBus.theaterBridgeVariablesBatch<{
+      session: TheaterSession;
+      globalVars: Record<string, string>;
+      charVars: Record<string, string>;
+      activeStatData: Record<string, unknown>;
+      mutated: boolean;
+      results: unknown[];
+    }>(sessionId, ops),
+  bridgeMessagesBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
+    commandBus.theaterBridgeMessagesBatch<{
+      session: TheaterSession;
+      messages: unknown[];
+      lastMessageId: number;
+      mutated: boolean;
+      results: unknown[];
+    }>(sessionId, ops),
+  bridgeLorebookBatch: (sessionId: string, ops: Array<Record<string, unknown>>) =>
+    commandBus.theaterBridgeLorebookBatch<{
+      worldbooks: TheaterWorldbook[];
+      cardLorebook: TheaterLorebookEntry[];
+      session: TheaterSession;
+      mutated: boolean;
+      results: unknown[];
+    }>(sessionId, ops),
+  executeSlash: (sessionId: string, command: string, executeGeneration = false) =>
+    commandBus.executeTheaterSlash<{
+      pipeOutput: string;
+      echoes: string[];
+      setInput?: string | null;
+      queuedSends: string[];
+      triggerRequested: boolean;
+      variablesMutated: boolean;
+      messagesMutated: boolean;
+      unsupportedCommands: string[];
+      session: TheaterSession;
+      turnResponse?: TheaterSendTurnResponse | null;
+    }>(sessionId, command, executeGeneration),
   draftCgPrompt: (sessionId: string, turnId: string) =>
     commandBus.draftTheaterCgPrompt<TheaterDraftCgPromptResponse>(sessionId, turnId),
   generateCg: (sessionId: string, turnId: string, opts?: TheaterGenerateCgOptions) =>

@@ -556,7 +556,455 @@ Remaining risks:
     - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
   - Remaining risks:
     - Live desktop visual ergonomics across diverse third-party SillyTavern character cards with custom HTML/ASCII status blocks remain for user runtime verification.
+- Phase 27 Plan — Continuous In-Place Left-Folio Status Expansion & Broken-Bar (`¦`) / Bracket Parser Polish:
+  - Scope:
+    - Rust core (`crates/core/src/service/performance/prompt_assembler.rs`) & Frontend parser (`Web/src/UI/Theater/theaterRichText.ts`):
+      1. Add Unicode broken vertical bar `¦` (`U+00A6`) to box-drawing edge detection/stripping in both `prompt_assembler.rs` and `theaterRichText.ts` so `¦`-bordered cards leave zero leading/trailing `¦` artifacts or dangling `\n¦` continuation lines.
+      2. Trim outer decorative corner brackets (`『...』` / `「...」`) from parsed status keys/values when a card wraps a whole pipe-separated header row inside `『 ... 』`.
+    - Theater UI (`Web/src/UI/Theater/TheaterWindow.tsx`):
+      1. Remove the detached right-side floating `本幕状态档案` drawer that overlapped the reading surface; instead expand the status dossier **in place inside the Left Folio arched parchment frame** (upward from the bottom status bar) using continuous engraved Grimoire typography (no nested floating boxes), keeping `MascotCanvas` mounted (`hidden` while viewing dossier) for zero-reload 0ms toggling between Portrait and Status Dossier.
+      2. Stop duplicating status cards at the bottom of the right page in default `智能` mode (Left Folio = Portrait & Status Dossier, Right Folio = pure story manuscript); keep `页尾` available in `✦ 剧场设定 → 状态档案` for users who explicitly want status appended to the page footer.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 27 Results — Continuous In-Place Left-Folio Status Expansion & Broken-Bar (`¦`) / Bracket Parser Polish (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/prompt_assembler.rs` & `Web/src/UI/Theater/theaterRichText.ts`: added Unicode broken vertical bar `¦` (`U+00A6`) to box-drawing edge detection and stripping across both backend pruning and frontend extraction, and trimmed outer decorative corner brackets (`『...』`/`「...」`) from parsed status keys/values.
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: removed the detached right-side floating `本幕状态档案` drawer and replaced it with a continuous in-place Left-Folio expansion inside the arched sunlit parchment frame (with subtle `角色立绘 · 状态档案` switch in the arch header, continuous Grimoire section dividers without nested floating cards, bottom `收起回立绘 ▾` bar, and hidden-preserving `MascotCanvas` mounting for 0ms toggle without Live2D reload); eliminated duplicate status rendering on the right page in default `智能` mode (keeping `页尾` as an explicit option in `✦ 剧场设定`).
+  - Verified:
+    - Node/esbuild executable parser verification on `¦`-bordered & `『...』`-wrapped status sample (zero `¦` or bracket artifacts) — PASS.
+    - `cargo test -p elaina-core --lib prompt_assembler` (6/6 passed) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.75s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, SHA-256 `5CA5C4D12858D45320753E20BB25BCE222A04AE506D9F2E908CC4A2A701A5189`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop visual smoothness of the in-place Left-Folio expansion and portrait/dossier toggle remains for runtime verification.
+- Phases 28–30 Plan — Full SillyTavern High-Tier Card Compatibility (Stage A: MVU Variable Engine, Stage B: ST-Prompt-Template EJS Evaluator, Stage C: Sandboxed HTML/CSS/JS `TavernHelper` Renderer):
+  - Scope:
+    - Stage A (Phase 28 — MVU Structured Variable Engine):
+      1. Add `crates/core/src/service/performance/mvu_engine.rs` supporting `[initvar]`/`[InitVar]` JSON/YAML/`<initvar>` parsing from enabled or disabled card lorebook entries, `<UpdateVariable>`/`<updatevariable>`/`<JSONPatch>` extraction & mutation via both RFC 6902 JSON Patch (`add`/`replace`/`remove`/`move`/`copy`) and `_.set`/`_.add`/`_.assign`/`_.insert`/`_.remove` helpers, prompt YAML formatting (`format_stat_data_for_prompt`), and clean prose/history stripping.
+      2. Extend `cbs_macros.rs` with `stat_data` lookup (`{{format_message_variable::stat_data}}`, `{{get_message_variable::stat_data}}`, `{{weekday}}`, `{{d100}}`/`{{d20}}`).
+      3. Update `regex_engine.rs` so `markdown_only` HTML/CSS/JS UI-producing regex scripts are skipped during backend plain-text storage (keeping `display_text` clean and lightweight while Stage C evaluates them live in sandboxed iframes).
+      4. Persist branch-safe `stat_data` and `raw_output` on `TheaterStoryNode` / `TheaterTurn` in `theater.rs`; initialize on session creation, propagate & mutate across `send_turn`/`regenerate_node`/`continue_node`, add `theater_update_stat_data`, and map `stat_data` natively into Left-Folio Grimoire `TheaterStatusBlock[]`.
+    - Stage B (Phase 29 — `ST-Prompt-Template` EJS Evaluator):
+      1. Add pure-Rust `boa_engine = "0.20"` to `crates/core/Cargo.toml` and build `crates/core/src/service/performance/ejs_template.rs` with bounded execution limits (`loop_iteration_limit`, `recursion_limit`, zero OS/network/DOM access).
+      2. Support full EJS syntax (`<% %>`, `<%_ _%>`, `<%- %>`, `<%= %>`, `<%# %>`, rewritten `await getwi`/`await getvar`) with `getvar(path, opts?)`, `setvar(path, val)`, `getwi(book, entryName)` (searching both enabled & disabled lorebook entries), `print`/`echo`, `char`, `user`, `lastUserMessage`, `lastCharMessage`, `variables`, and lightweight `_` helpers (`_.get`, `_.set`, `_.has`, `_.isEmpty`, `_.cloneDeep`, `_.clamp`).
+      3. Integrate EJS evaluation into `prompt_assembler.rs` across character fields, activated lorebooks, author notes, and preset prompts, recording hits/warnings in `PromptAssemblyTrace`.
+    - Stage C (Phase 30 — Sandboxed `iframe` HTML/CSS/JS Renderer & `TavernHelper` Bridge):
+      1. Add `Web/src/UI/Theater/TheaterHtmlWidget.tsx` evaluating `markdownOnly` HTML/CSS/JS regex scripts against turn `rawOutput` + live `statData` inside strictly isolated `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, zero Tauri IPC / parent DOM access) with ResizeObserver auto-height and pre-seeded synchronous `window.TavernHelper` + `window.Mvu` shim (`getVariables`, `replaceVariables`, `insertOrAssignVariables`, `getChatMessages`, `getCurrentMessageId`, `getLastMessageId`, `triggerSlash`, `eventOn`/`eventEmit`, `getCurrentPersonaName`, `getCharData`).
+      2. Integrate into `TheaterWindow.tsx` with per-session `卡内前端面板` toggle (`✦ 剧场设定`), seamless `羊皮纸档案` / `卡内面板` view toggle inside the Left Folio Status Dossier (plus wide-panel modal expand for wide RPG dashboards), and inline rendering for non-status card widgets (`【首页】`, `<CreateCardPlaceHolder/>`, `<customized>`).
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib mvu_engine`
+    - `cargo test -p elaina-core --lib ejs_template`
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `cargo test -p elaina-core --lib theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phases 28–30 Results — Native MVU Engine, Sandboxed Boa EJS Evaluator & `TavernHelper` HTML Widget Renderer (verified & deployed):
+  - Changed:
+    - Stage A (Phase 28):
+      - Added `crates/core/src/service/performance/mvu_engine.rs` (`extract_init_stat_data`, `extract_and_apply_mvu_updates`, `format_stat_data_for_prompt`, `get_stat_data_path`, `set_stat_data_path`, `strip_mvu_tags_for_display_and_history`) supporting JSON/YAML/Chinese-colon YAML/`<initvar>` from enabled or disabled lorebook entries, RFC 6902 JSON Patch, and `_.set`/`_.add`/`_.assign`/`_.insert`/`_.remove`.
+      - Extended `cbs_macros.rs` (`stat_data` lookup for `{{format_message_variable::...}}` and `{{get_message_variable::...}}`, plus `{{weekday}}` and `{{dN}}` shorthand dice).
+      - Updated `regex_engine.rs` (`is_html_ui_regex_script`) so `markdown_only` HTML/CSS/JS UI widget scripts are skipped during backend plain-text storage.
+      - Updated `prompt_assembler.rs` (`strip_status_blocks_for_prompt` and `strip_direct_narrative_tags_for_stream` strip MVU blocks & placeholder tags cleanly) and `theater.rs` (branch-safe `stat_data` + `raw_output` persisted on `TheaterTurn`/`TheaterStoryNode`, initialized on `create_session`/`regenerate_node`, updated on `send_turn_with_parent`/`continue_node`, plus `theater_update_stat_data` write action).
+    - Stage B (Phase 29):
+      - Added pure-Rust `boa_engine = "0.20"` to `crates/core/Cargo.toml` and implemented `crates/core/src/service/performance/ejs_template.rs` with bounded loop/recursion limits (`25,000` / `128`), `<% %>`/`<%_ _%>`/`<%- %>`/`<%= %>`/`<%# %>`, synchronous `await getwi`/`await getvar` rewriting, nested `getwi` evaluation (including disabled lorebook entries), `print`/`echo`, and lightweight `_` helpers.
+      - Integrated EJS evaluation before CBS expansion across character fields, lorebook hits, persona/summary/author note, and preset prompt blocks in `prompt_assembler.rs`, recording evaluation counts & warnings in `PromptAssemblyTrace`.
+    - Stage C (Phase 30):
+      - Added `updateTheaterStatData` (`theater_update_stat_data`) and `statData`/`rawOutput` fields across `Web/src/Service/commandBus.ts` and `Web/src/Service/theaterApi.ts`, plus `enableCardHtmlWidgets` toggle in `Web/src/UI/Theater/theaterTypography.ts`.
+      - Added `convertStatDataToStatusBlocks` in `Web/src/UI/Theater/theaterRichText.ts` to map any MVU `stat_data` JSON tree (filtering `$` metadata keys and unwrapping `[value, doc]` 2-tuples) directly into the Left-Folio Sunlit Grimoire Status Dossier.
+      - Added `Web/src/UI/Theater/TheaterHtmlWidget.tsx` rendering card `markdownOnly` HTML/CSS/JS widgets inside strictly sandboxed `<iframe sandbox="allow-scripts">` (no `allow-same-origin`, zero Tauri IPC) with pre-seeded synchronous `window.TavernHelper` + `window.Mvu` + `window.SillyTavern.getContext()` bridge, `ResizeObserver` auto-height, and parent `postMessage` handlers for variable writeback and `/send`/`/setinput`/`/echo`/`/trigger` slash commands.
+      - Integrated into `Web/src/UI/Theater/TheaterWindow.tsx`: `卡内前端` toggle in `✦ 剧场设定`, `羊皮纸档案` / `卡内原版面板` switch + `宽幅 ⤢` modal inside the Left-Folio Status Dossier, and sandboxed inline card widgets in the manuscript flow.
+  - Verified:
+    - `cargo test -p elaina-core --lib` across all 6 suites (`mvu_engine` 2/2, `ejs_template` 2/2, `cbs_macros` 4/4, `regex_engine` 2/2, `prompt_assembler` 6/6, `runtime::theater` 9/9) — PASS.
+    - Frontend Node/esbuild smoke verification for `convertStatDataToStatusBlocks` (tuple unwrapping + `$meta` filtering) & `extractCardHtmlWidgets` (synthesized `<StatusPlaceHolderImpl/>` HTML extraction) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build`, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.6 MB`, SHA-256 `F4946BCF136FAE6C2B1F92D58056B78E2B752F8BD65172E7A7A7C158469D5A4B`) — PASS.
+  - Remaining risks:
+    - Live desktop visual verification with complex third-party cards (especially cards that depend on external CDN scripts/CSS or uncommon SillyTavern DOM hooks beyond `TavernHelper`/`Mvu`/`SillyTavern.getContext`) remains for runtime testing; `羊皮纸档案` always remains available as the guaranteed fallback view.
+- Phases 31–33 Plan — GVU Composite Bundle Import, Guided Generation & Impersonate, and Universal Structured Memory Ledger (`ST-Memory-Enhancement`):
+  - Scope:
+    - Phase 31 (Native GVU Composite Bundle Importer):
+      1. Extend `crates/core/src/service/performance/preset_importer.rs` with GVU bundle detection (`{ "gvu包", "世界书", "正则" }`) so both `import_sillytavern_worldbook_json` and `TheaterManager::import_worldbook_json` seamlessly unpack GVU bundles into worldbooks (`enabled_globally = false`) plus optional bundled regex scripts (`[GVU]` prefix, disabled by default, deduped by id).
+      2. Add unit tests using neutral fantasy GVU bundle fixtures.
+    - Phase 32 (Guided Single-Turn OOC Director Note + Impersonate + Quick Prompts):
+      1. Extend `PromptAssemblyInput` (`prompt_assembler.rs`) and `TheaterManager::send_turn_with_parent` (`theater.rs`) with an ephemeral `guided_instruction: Option<&str>` injected at `@D0` only for that turn (never saved to `author_note` or chat history).
+      2. Add `TheaterManager::impersonate_reply` + `theater_impersonate` write action so the active LLM drafts an in-character `{{user}}` reply/action into the composer based on current branch context, persona, worldbooks, `stat_data`, and optional user hint.
+      3. Add persisted `quickPrompts` (OOC / direct-send chips) to `TheaterTypographyConfig` and expose a compact `导戏` popover in `TheaterWindow.tsx` (single-turn OOC input, custom quick prompt chips, and `✦ 替我发言` button).
+    - Phase 33 (Universal Structured Memory Ledger — `ST-Memory-Enhancement` style):
+      1. Create `crates/core/src/service/performance/memory_table.rs` defining `TheaterMemoryTable`, default 4-sheet Grimoire ledger (`时空与场景`, `人物与关系`, `重要事件`, `物品与约定`), compact Markdown prompt rendering, `<MemoryTableUpdate>` incremental row mutation parser (`add`/`update`/`delete`), and prose/stream tag stripping.
+      2. Persist `memory_tables`, `memory_table_enabled`, and `memory_table_auto_extract` on `TheaterSession` (`theater.rs`); wire into `prompt_assembler.rs` and `send_turn_with_parent` / `continue_node`; add `theater_update_memory_tables` and `theater_refresh_memory_tables` (LLM-driven backfill from recent chapter prose) commands.
+      3. Add a third `记忆表册` tab inside the `备忘` Grimoire drawer in `TheaterWindow.tsx` with toggle switches, `✦ AI 梳理填表`, sheet switcher, inline cell editing, row add/delete, and template initialization.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib preset_importer`
+    - `cargo test -p elaina-core --lib memory_table`
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `cargo test -p elaina-core --lib theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phases 31–33 Results — GVU Composite Bundle Import, Guided Generation & Impersonate, and Universal Structured Memory Ledger (verified & deployed):
+  - Changed:
+    - Phase 31 (`crates/core/src/service/performance/preset_importer.rs`, `crates/core/src/runtime/theater.rs`): added `import_worldbook_or_gvu_bundle_json` detecting `{ "gvu包", "世界书", "正则" }` composite bundles, unpacking worldbooks (`enabled_globally: false`) and deduped bundled regex scripts (`[GVU]` prefix, disabled by default) seamlessly inside `TheaterManager::import_worldbook_json`.
+    - Phase 32 (`prompt_assembler.rs`, `theater.rs`, `commandBus.ts`, `theaterApi.ts`, `theaterTypography.ts`, `TheaterWindow.tsx`): added ephemeral single-turn `@D0` `guided_instruction` injection (auto-cleared after send, restored on send failure), `TheaterManager::impersonate_reply` (`theater_impersonate` drafting in-character `{{user}}` replies into composer), persisted customizable `quickPrompts` (OOC guide / direct reply chips), and a compact `导戏` popover in the composer toolbar.
+    - Phase 33 (`crates/core/src/service/performance/memory_table.rs`, `prompt_assembler.rs`, `theater.rs`, `Web/src/UI/Theater/TheaterMemoryLedgerPanel.tsx`, `TheaterWindow.tsx`): added card-agnostic 4-sheet Grimoire Memory Ledger (`时空与场景`, `人物与关系`, `重要事件`, `物品与约定`), Markdown prompt injection, `<MemoryTableUpdate>` incremental row mutation (`add`/`update`/`upsert`/`delete`/`clear`) with clean stream/history stripping, `theater_update_memory_tables`, `theater_refresh_memory_tables` (LLM-driven backfill from recent chapter prose), and the inline-editable `▤ 记忆表册` tab inside the `备忘` drawer.
+  - Verified:
+    - `cargo test -p elaina-core --lib` across `preset_importer` (2/2), `memory_table` (2/2), `prompt_assembler` (6/6), `runtime::theater` (9/9) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.33s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.7 MB`, SHA-256 `E70F3D2BF08584B943A3E2EB3D10F9F176D5958C25969984F273BD6A8A31ED84`) — PASS.
+  - Remaining risks:
+    - Live runtime verification of LLM `<MemoryTableUpdate>` adherence, `✦ AI 梳理填表`, and `✦ 替我发言` across different model providers remains for interactive desktop testing.
+- Phase 34 Plan — Strict Paired Fence Scanner, Full Unicode Box-Drawing Range (`U+2500..U+257F`) & In-Place Sandboxed HTML Block Rendering:
+  - Scope:
+    1. Replace the partial hand-listed box-drawing character set with the complete Unicode Box Drawing block (`U+2500..=U+257F`) plus `¦` (`U+00A6`) and `｜` (`U+FF5C`) in both `crates/core/src/service/performance/prompt_assembler.rs` and `Web/src/UI/Theater/theaterRichText.ts`, eliminating stray dashed vertical bars (`┆`/`┊`/`|`) inside Left-Folio status dossiers.
+    2. Replace non-paired fenced-block regexes with a single-pass strict open/close paired fence scanner in both `prompt_assembler.rs` and `theaterRichText.ts` so a preceding ```` ```html ```` (or any other language fence) can never throw subsequent bare ```` ``` ```` status fences out of phase (eliminating duplicate/stale status panels).
+    3. Extract LLM-authored ```` ```html ... ``` ```` blocks (preserving `<style>` and `<script>`) in `extractTheaterStatusBlocks` with exact in-place markers (`@@ELAINA_HTML_BLOCK_N@@`), and render them in-place inside `<TheaterHtmlWidget sandbox="allow-scripts">` in `TheaterWindow.tsx` when `enableCardHtmlWidgets` is enabled.
+  - Verification Commands:
+    - Node/esbuild regression test reproducing mixed ```` ```html ```` + ```` ``` ```` box-status (`┆`/`╔═`) in one turn
+    - `cargo test -p elaina-core --lib prompt_assembler`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 34 Results — Strict Paired Fence Scanner, Full Unicode Box-Drawing Strip & In-Place Sandboxed HTML Rendering (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/prompt_assembler.rs` & `Web/src/UI/Theater/theaterRichText.ts`: expanded box-drawing detection/stripping to the full Unicode Box Drawing range `U+2500..=U+257F` plus `¦` (`U+00A6`) and `｜` (`U+FF5C`) / edge `|`, eliminating stray `┆`/`|` artifacts inside Left-Folio status dossiers.
+    - Replaced non-paired fenced-block regexes with a single-pass strict open/close paired fence scanner (` ```lang\n...\n``` `) in both `prompt_assembler.rs` and `theaterRichText.ts` so a preceding ```` ```html ```` block can never desync subsequent bare ```` ``` ```` status fences (fixing duplicate/stale status blocks).
+    - Extracted LLM-authored ```` ```html ... ``` ```` (and standalone `<!DOCTYPE html>...</html>`) blocks intact with `<style>`/`<script>` preserved via `inlineHtmlBlocks` + `@@ELAINA_HTML_BLOCK_N@@` markers, and rendered them in-place inside `<TheaterHtmlWidget sandbox="allow-scripts">` in `Web/src/UI/Theater/TheaterWindow.tsx`.
+  - Verified:
+    - Node/esbuild mixed ```` ```html ```` + ```` ``` ```` `┆`-bordered status regression check (HTML + `<style>` preserved, both status blocks extracted cleanly, zero stray box chars) — PASS.
+    - `cargo test -p elaina-core --lib prompt_assembler` (6/6 passed, including mixed HTML + `┆`-bordered box-status pruning test) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.26s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.7 MB`, SHA-256 `4ED615D4BFC0B2343841F5421F47E23D9364677DFC4C36C50301C8A6781F4A21`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live desktop visual check on the existing `CAPUT III` page remains for runtime confirmation after restarting the updated debug binary.
+- Phase 35 Plan — Complete `TavernHelper` Opening-Switch & Message-Mutation Shim (`setChatMessage`, `setChatMessages`, `createChatMessages`, `include_swipes`, `tavern_events`):
+  - Scope:
+    1. Populate `chatMessages[0].swipes` (`[card.firstMes, ...card.alternateGreetings]` with `{{user}}`/`{{char}}` expansion), `swipe_id`, and `charData.alternate_greetings` in `Web/src/UI/Theater/TheaterHtmlWidget.tsx`.
+    2. Implement `setChatMessage`, `setChatMessages`, `createChatMessages`, lowercase `window.tavernHelper` alias, and `window.tavern_events` inside the strict `<iframe sandbox="allow-scripts">` bridge, forwarding mutations to parent via source-validated `postMessage`.
+    3. Wire `onSetMessage` and `onCreateMessages` in `Web/src/UI/Theater/TheaterWindow.tsx`, and update `TheaterManager::edit_node` in `crates/core/src/runtime/theater.rs` to keep `raw_output` and CBS/MVU display stripping in sync when switching opening greetings.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib runtime::theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 35 Results — Complete `TavernHelper` Opening-Switch & Message-Mutation Shim (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterHtmlWidget.tsx`: added `swipes` (`[firstMes, ...alternateGreetings]` with `{{user}}`/`{{char}}` expansion) & `swipe_id` on opening message `0`, exposed `first_mes` & `alternate_greetings` in `getCharData()`, implemented `setChatMessage`, `setChatMessages`, `createChatMessages`, lowercase `window.tavernHelper` alias, and `window.tavern_events` inside the strict `<iframe sandbox="allow-scripts">` bridge, forwarding mutations via source-validated `postMessage`.
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: wired `handleWidgetSetMessage` (edits target opening/stage node via `theaterApi.editNode` and refreshes active session) and `handleWidgetCreateMessages` (forwards user messages to `handleSend`) across all 4 `<TheaterHtmlWidget>` mount sites.
+    - `crates/core/src/runtime/theater.rs`: updated `TheaterManager::edit_node` to persist `raw_output` and strip MVU control tags on `display_text` so switched opening greetings retain both clean prose and live HTML widget / MVU rendering.
+  - Verified:
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.52s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.7 MB`, SHA-256 `DA1BC333AE905617637BBC58C91AF93A8406B017699D4CF81FA2E92ED61A3DAD`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live click-through verification of interactive opening switch buttons inside the updated debug build remains for runtime confirmation.
+- Phase 36 Plan — Session Opening Greeting Tagging, Auto-Title Sync & Drawer Opening Preview:
+  - Scope:
+    1. Add serde-defaulted `greeting_index: Option<usize>` on `TheaterSession` (`crates/core/src/runtime/theater.rs`); auto-label multi-greeting new sessions (`<card> · 开场白 N`), record `greeting_index` on `create_session`, `regenerate_node`, and `edit_node` (accepting optional `greeting_index` and auto-updating default auto-generated titles on opening switch).
+    2. Emit `greetingIndex` (with automatic fallback matching against `first_mes` / `alternate_greetings` for existing legacy sessions) and a concise plain-text `openingPreview` in `TheaterManager::snapshot()`.
+    3. Display crisp `开场白 N` badges and 1-line opening excerpts on each session row inside the `冒险谭 · 角色与卷宗` drawer in `Web/src/UI/Theater/TheaterWindow.tsx`, and pass `swipeId` as `greetingIndex` from `handleWidgetSetMessage`.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib runtime::theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 36 Results — Session Opening Greeting Tagging, Auto-Title Sync & Drawer Opening Preview (verified & deployed):
+  - Changed:
+    - `crates/core/src/runtime/theater.rs`: added serde-defaulted `greeting_index: Option<usize>` on `TheaterSession`; auto-titled multi-greeting sessions as `<card> · 开场白 N` on `create_session`; updated `greeting_index` and auto-generated titles on `regenerate_node` (alternate greeting switch) and `edit_node` (root node switch via `greeting_index` while preserving user-renamed titles); added `infer_session_greeting_index` (backward-compatible matching for legacy sessions) and `extract_session_opening_preview` in `TheaterManager::snapshot()`.
+    - `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`: added `greetingIndex` and `openingPreview` to session summaries, rendered crisp `开场白 N` badges and 1-line opening excerpts on each chapter row inside `冒险谭 · 角色与卷宗`, and wired `swipeId` -> `greetingIndex` + sidebar refresh inside `handleWidgetSetMessage`.
+  - Verified:
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed) — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.23s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.8 MB`, SHA-256 `58B2B54F22F9F8A118285528EDE36BA1B3AF4C761596A251EA553FAC459575B8`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+  - Remaining risks:
+    - Live visual check of the drawer badges & opening preview lines across existing multi-greeting sessions remains for runtime confirmation.
+- Phase 37 Plan — Card-Native Player Identity Mode, Per-Session `{{user}}` Override & Per-Card Persona Memory:
+  - Scope:
+    1. Add `PERSONA_CARD_NATIVE_ID` (`"__card_native__"`), serde-defaulted `user_name_override: Option<String>` on `TheaterSession`, and `card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>` on `TheaterCatalog` in `crates/core/src/runtime/theater.rs`.
+    2. Update `resolve_effective_persona` so `"__card_native__"` suppresses external `persona.description` injection completely (letting card/lorebook built-in player identity take full effect), while `user_name_override` overrides `{{user}}` for the current session only.
+    3. Persist per-card persona & name preference in `update_session_narrative_meta` and auto-inherit it in `create_session` for subsequent chapters under the same card.
+    4. Expose `✦ 跟随卡内自带身份（不注入外部人设描述）` and the optional per-session `{{user}}` call-name input in `TheaterWindow.tsx` (`备忘 → 人设 · 作者注`), and sync `activePersonaName` in `TheaterHtmlWidget` seed context.
+  - Verification Commands:
+    - `cargo test -p elaina-core --lib runtime::theater`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- Phase 37 Results — Card-Native Player Identity Mode, Per-Session `{{user}}` Override & Per-Card Persona Memory (verified & deployed):
+  - Changed:
+    - `crates/core/src/runtime/theater.rs`: added `PERSONA_CARD_NATIVE_ID = "__card_native__"`, `TheaterCardPersonaPref`, `TheaterCatalog::card_persona_prefs`, and `TheaterSession::user_name_override`; unified `resolve_persona_for_ids` / `resolve_effective_persona` so `"__card_native__"` leaves `description` empty (suppressing `# 玩家人设档案` injection in `prompt_assembler.rs`) while preserving `{{user}}` macro expansion and optional `user_name_override`; updated `update_session_narrative_meta` to persist per-card persona & call-name preferences (and clear them when reverted to global default); updated `create_session` to auto-inherit saved per-card preferences and expand the opening greeting with the inherited call-name; extended `user_persona_crud_and_session_notes_persist_across_reload` to verify card-native suppression, call-name override, per-card inheritance across new chapters, and reload persistence.
+    - `Web/src/Service/commandBus.ts`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`: added `THEATER_PERSONA_CARD_NATIVE_ID` and `userNameOverride` end-to-end; added `✦ 跟随卡内自带身份（不注入外部人设描述）` option, contextual parchment hint, and optional `本篇称呼覆盖（{{user}}）` input in `备忘 → ◆ 人设 · 作者注`; updated `activePersonaName` so `TheaterHtmlWidget` (`getCurrentPersonaName()`) reflects `userNameOverride` and card-native fallback accurately.
+  - Verified:
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed, including new Phase 37 assertions) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.26s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.8 MB`, SHA-256 `14E71C5362569E404151CF69359434D2783DDF473549B55AAF7F10D29427ED60`) — PASS.
+  - Remaining risks:
+    - Live UI verification in the restarted debug binary (toggling card-native mode, saving a per-session call-name, and creating a fresh chapter to confirm inheritance) remains for runtime confirmation.
+- Phase 38 Plan — Frontend Native-JS `markdownOnly` Display Regex Pipeline, Parchment Foldables/Banners, Truncated Protocol Block Guard & Drop-Cap Safety:
+  - Scope:
+    1. Add `isFullHtmlWidgetReplaceString` in `Web/src/UI/Theater/TheaterHtmlWidget.tsx` so full HTML/CSS/JS widgets (`<!doctype>`, `<html>`, `<script>`, `<style>`, `<iframe>`, fenced ` ```html `) route to sandboxed `<TheaterHtmlWidget>` while lightweight `<details>` foldables and `<div>` badges stay in the parchment prose renderer.
+    2. Add `applyTheaterDisplayRegexScripts` in `Web/src/UI/Theater/theaterRichText.ts` using browser-native JS `RegExp` (full support for ES2018 variable-length lookbehind `(?<!...)` and large patterns skipped by Rust `fancy-regex`) over merged `global + activePreset + activeCard` display scripts (`ai_output` + `markdownOnly || !promptOnly`), stripping raw tags of full-HTML widgets to avoid raw tag leakage.
+    3. Extend `extractTheaterStatusBlocks` in `Web/src/UI/Theater/theaterRichText.ts` to extract generic `<details><summary>...</summary>...</details>` into `inlineFoldBlocks` (`@@ELAINA_FOLD_BLOCK_N@@`), lightweight single-line HTML `<div>` banners into `inlineBannerBlocks` (`@@ELAINA_BANNER_BLOCK_N@@`), and unclosed truncated trailing custom protocol tags (e.g. mid-stream API-filtered `<ta_hub>{"version":1,...`) into a clearly labeled truncated foldout instead of leaking raw JSON into prose.
+    4. Wire `activePreset` + merged display regex scripts into `TheaterWindow.tsx` (`parsedRevealedBeats` and `cardHtmlWidgets`), render sunlit parchment `<details>` foldables and compact banner pills inline, and tighten `canUseDropCap` so only leading CJK/Latin characters (never raw `<` tags or punctuation) receive drop-cap styling.
+    5. Add regression assertions to `Web/scripts/check-theater-stage.mjs`.
+  - Verification Commands:
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+- Phase 38 Results — Frontend Native-JS `markdownOnly` Display Regex Pipeline, Parchment Foldables/Banners, Truncated Protocol Block Guard & Drop-Cap Safety (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterHtmlWidget.tsx`: added `isFullHtmlWidgetReplaceString` so full HTML/CSS/JS interactive widgets (`<!doctype>`, `<html>`, `<script>`, `<style>`, `<iframe>`, fenced ` ```html `) route to sandboxed `<TheaterHtmlWidget>` while lightweight `<details>` foldables and single-line `<div>` badges stay in the parchment prose renderer.
+    - `Web/src/UI/Theater/theaterRichText.ts`: added `applyTheaterDisplayRegexScripts` using browser-native JS `RegExp` (supporting ES2018 variable-length lookbehinds `(?<!...)` and large patterns skipped by Rust `fancy-regex`) over merged `global + activePreset + activeCard` display scripts; extended `extractTheaterStatusBlocks` with generic `<details>` -> `inlineFoldBlocks` (`@@ELAINA_FOLD_BLOCK_N@@`), lightweight single-line `<div>` -> `inlineBannerBlocks` (`@@ELAINA_BANNER_BLOCK_N@@`), and unclosed truncated trailing custom protocol tag guard (`isTruncated: true` foldout).
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: resolved `activePreset` and `mergedDisplayRegexScripts` (`global + preset + card`), passed them to both `extractTheaterStatusBlocks` and `extractCardHtmlWidgets`, rendered sunlit parchment `<details>` foldouts and compact banner pills in-place, and tightened the drop-cap lead-tag strip regex to only known inline formatting tags so raw `<` or punctuation never triggers drop-cap styling.
+    - `Web/scripts/check-theater-stage.mjs`: added executable regression checks covering preset display regex with lookbehind, `<details>` foldables, `<div>` time banners, full-HTML widget stripping, and unclosed truncated protocol blocks.
+  - Verified:
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - Local dry-run replay against the latest saved session turn in `Data/Theater/catalog.json` confirmed zero leaked `<ta_plan>`/`<ta_time>`/`<ta_hub>`/raw HTML tags, 2 structured foldables (creative brief + truncated `<ta_hub>` guard), and 1 extracted `TIME` banner.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 4.79s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.8 MB`, SHA-256 `4356FEA0E618EB233DC3C69B427127F650D065E57F8768C1A4AA8E85C7D8660A`) — PASS.
+  - Remaining risks:
+    - `Startup/elaina-tauri.exe` (Release build) still reflects Phase 37 until rebuilt; live visual check of the rendered parchment foldables and time banner remains for runtime confirmation.
+- Phase 39 Plan — Sandbox jQuery/$.load Shim, Empty `<details>` Shell Cleanup & Structured Protocol JSON Foldout Rendering:
+  - Scope:
+    1. In `Web/src/UI/Theater/TheaterHtmlWidget.tsx`, add a zero-dependency lightweight `$` / `jQuery` compatibility shim inside `buildSandboxedSrcDoc` supporting `$(selector).load(url, cb)` (via `fetch` + HTML injection + inline/external `<script>` reactivation + auto-resize), common DOM methods (`.html`, `.text`, `.append`, `.empty`, `.on`, `.off`, `.find`, `.addClass`, `.removeClass`, `.toggleClass`, `.attr`, `.css`, `.show`, `.hide`, `.val`, `.each`, `.ready`), and visible inline error fallback if a remote CDN URL fails to load instead of rendering a blank white iframe.
+    2. In `Web/src/UI/Theater/theaterRichText.ts`, discard empty `<details><summary>...</summary></details>` shells whose inner body was already extracted (e.g. fenced status blocks moved to Left-Folio Status Dossier) so unopenable empty foldout bars never remain at the bottom of prose.
+    3. In `Web/src/UI/Theater/theaterRichText.ts`, before display regexes overwrite structured JSON protocol blocks (e.g. `<ta_hub>{"version":1,"time":...,"characters":[...]}</ta_hub>` replaced with an "unmounted external helper" fallback notice), generically parse closed JSON-bearing custom protocol tags containing structured entity arrays/maps into clean, readable sunlit parchment foldouts (and allow their data to stay visible without external helper scripts).
+    4. Extend `Web/scripts/check-theater-stage.mjs` with executable tests covering empty `<details>` shell removal, closed structured JSON protocol block rendering, and the sandbox `$`/`jQuery.load` shim presence.
+  - Verification Commands:
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+- Phase 39 Results — Sandbox jQuery/$.load Shim, Empty `<details>` Shell Cleanup & Structured Protocol JSON Foldout Rendering (verified & deployed):
+  - Changed:
+    - `Web/src/UI/Theater/TheaterHtmlWidget.tsx`: added zero-dependency `$` / `jQuery` compatibility shim inside `buildSandboxedSrcDoc` (`$(sel).load(url, cb)` with CORS `fetch`, remote head `<style>`/`<link>` mounting, relative `src`/`href` URL resolution, sequential inline/external `<script>` reactivation, auto-height reporting, common DOM/event helpers, and visible error cards on HTTP/network/runtime failure instead of blank white iframes).
+    - `Web/src/UI/Theater/theaterRichText.ts`: added `extractClosedJsonProtocolBlocks` + `formatStructuredJsonProtocolBlock` before display regexes run so closed structured JSON protocol blocks (e.g. `<ta_hub>{"version":1,...}</ta_hub>`) render into readable sunlit parchment foldouts instead of being replaced by "unmounted external helper" fallback notices; updated generic `<details>` extraction to discard empty `<details>` shells left behind after fenced status extraction.
+    - `Web/scripts/check-theater-stage.mjs`: added Phase 39 regression assertions covering empty `<details>` shell cleanup, closed JSON protocol block extraction overriding fallback stubs, and the sandbox `$`/`jQuery.load` shim.
+  - Verified:
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.03s, `cargo build -p elaina-tauri` 5.45s, stopped running debug PID 34272, synced `Startup/elaina-tauri-debug.exe`, `51.8 MB`, SHA-256 `F6B8982B6B072880747948E1ECA86A53377756253CD5FB46A65F7ECF6572B51A`) — PASS.
+  - Remaining risks:
+    - Live visual verification in the restarted desktop window (confirming remote jsDelivr opening card renders or shows a clear network diagnostic, empty status `<details>` shell disappears, and closed `<ta_hub>` JSON renders as a readable foldout) remains for runtime confirmation; `Startup/elaina-tauri.exe` (Release) still reflects Phase 37 until rebuilt.
+- Phase 40 Plan — SillyTavern Preset Fidelity Alignment (Pure Third-Party Framing, Mid-Chat System-to-User Preservation, Full `promptOnly` Regex Scope + Bounded Boa JS Regex Fallback, Global Default Preset Action):
+  - Scope:
+    1. **Pure Third-Party Preset Framing (`prompt_assembler.rs`)**: for non-builtin imported SillyTavern presets (`!preset.builtin` in `DirectNarrative` mode), do NOT inject Elaina's `# 舞台直出协议` ahead of token 0 of the preset's system prompt, and do NOT append a standalone mid-chat `当前舞台状态` (`role: system`) block after `pre_history` user/assistant anchors (fold any stage-state note into the leading system block only for builtin presets, keeping imported preset message topology intact).
+    2. **Preserve Post-History / `@D0` / `@D1` Recency (`prompt_assembler.rs` & `protocol.rs`)**: in `apply_role_merge` (`MergeConsecutive` / `StrictAlternating`), convert non-leading `PromptRole::System` messages (any `system` block appearing after the first `user`/`assistant` message) in-place to `PromptRole::User` WITHOUT synthetic `[System Note]` wrappers (matching SillyTavern Semi-Strict semantics), AND in `protocol.rs` (Gemini / VertexAI / Anthropic adapters) only extract LEADING `role == "system"` messages into `systemInstruction` / `system` while mapping any remaining non-leading `system` messages in-place to `user` turns so `@D0`/`@D1`/`postHistory` blocks are NEVER hoisted back to the top of the prompt!
+    3. **Full `promptOnly` Regex Coverage & Bounded Boa JS Fallback (`regex_engine.rs` & `prompt_assembler.rs`)**:
+       - Raise `regex` / `fancy-regex` compiled size limit from `128 KB` to `2 MiB` (`backtrack_limit = 200_000`), and when a SillyTavern script uses JS ES2018 variable-length lookbehind `(?<!...)` rejected by `fancy-regex`, fall back to a bounded `boa_engine` JS `RegExp` evaluation (`loop_iteration_limit`, `recursion_limit`) so valid SillyTavern `promptOnly` / display scripts execute without being skipped.
+       - Apply `RegexPlacement::PromptOnly` scripts (scripts with `prompt_only == true` and `placement` including `PromptOnly` or `WorldInfo` or `AiOutput`+`UserInput` prompt-wide scripts) across character card fields, lorebook blocks, history, and final outgoing prompt content consistently.
+    4. **Drawer Global Default Preset Action (`TheaterWindow.tsx`)**: add a crisp one-click `设为默认` / `默认` indicator next to the left-drawer preset selector so users can promote an imported preset (`TRANS-AM`, `Ny`, etc.) to `activePresetId` immediately without hunting in the Codex modal.
+    5. Add Rust unit tests covering pure imported preset framing, non-leading system-to-user preservation in both `prompt_assembler` and `protocol` (Gemini/Vertex/Anthropic), variable-length lookbehind JS regex fallback, and `promptOnly` card/lorebook coverage.
+  - Verification Commands:
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "protocol::tests"`
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "runtime::theater"`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+- Phase 40 Results — SillyTavern Preset Fidelity Alignment (Pure Third-Party Framing, Mid-Chat System-to-User Preservation, Full `promptOnly` Regex Scope + Bounded Boa JS Regex Fallback, Global Default Preset Action) (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/prompt_assembler.rs`: stopped prepending `# 舞台直出协议` and appending `当前舞台状态` for non-builtin imported DirectNarrative presets (`!preset.builtin`), keeping token 0 and pre-history user/assistant anchors intact; updated `apply_role_merge` (`MergeConsecutive` / `StrictAlternating`) to convert non-leading `PromptRole::System` blocks in-place to `PromptRole::User` (without synthetic `[System Note]` prefixes in `MergeConsecutive`, matching SillyTavern Semi-Strict); fixed history turn regex placements (`UserInput` on user history, `AiOutput` on assistant history so `prompt_only` cleanup scripts actually run on old turns) and added a final `RegexPlacement::PromptOnly` pass across all outgoing messages (covering character description, worldbook, preset system, history, and current user input); added `imported_preset_keeps_pure_framing_preserves_recency_and_applies_prompt_regexes`.
+    - `crates/core/src/infra/providers/openai_compat_client/protocol.rs` & `protocol/tests.rs`: updated `protocol::request` for `OpenaiResponses`, `Anthropic`, `Gemini`, and `VertexAi` to extract ONLY leading `role == "system"` messages into `systemInstruction`/`system`/`instructions` while mapping any non-leading `system` blocks in-place to `user` turns so `@D0`/`@D1`/`postHistory` blocks are never hoisted back to the top; added `non_leading_system_messages_stay_in_place_for_gemini_vertex_and_anthropic`.
+    - `crates/core/src/service/performance/regex_engine.rs`: raised `regex`/`fancy-regex` size limit to `2 MiB` (`backtrack_limit = 250_000`) and added bounded `boa_engine` ES2018 JS `RegExp` fallback (`CompiledScriptRegex::BoaJs`) for variable-length lookbehind `(?<!...)` and large NFA patterns; added `falls_back_to_bounded_boa_js_regex_for_variable_length_lookbehind`.
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: added a one-click `设为默认` / `全局默认` button next to the left-drawer preset selector calling `theaterApi.setActivePreset`.
+  - Verified:
+    - `cargo test -p elaina-core --lib service::performance` (36/36 passed) — PASS.
+    - `cargo test -p elaina-core --lib protocol::tests` (13/13 passed) — PASS.
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 2.79s, `cargo build -p elaina-tauri` 17.58s, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.9 MB`, SHA-256 `3C34831D9DA558237192AD8B82AD8DFADD8126E39816BF537496A905ADC037EB`) — PASS.
+  - Remaining risks:
+    - Upstream provider hard safety classifiers (such as official DeepSeek output moderation or Gemini non-disableable `PROHIBITED_CONTENT`) remain external to client-side preset fidelity; live runtime test with imported presets in the restarted desktop app remains for user verification; `Startup/elaina-tauri.exe` (Release) remains at Phase 37 until rebuilt.
+- Phase 41 Plan — Card-Linked Dedicated Worldbooks (`extensions.world` / `extra_worlds`), Per-Card Worldbook Memory & Constant-Safe Lorebook Budgets:
+  - Scope:
+    1. Add serde-defaulted `linked_worldbooks: Vec<String>` to `CharacterCard` (`crates/core/src/domain/stage/character.rs`) and extract SillyTavern `data.extensions.world` + `data.extensions.extra_worlds` during card import (`crates/core/src/service/performance/chara_card.rs`).
+    2. Add `card_worldbook_prefs: BTreeMap<String, Vec<String>>` to `TheaterCatalog` (`crates/core/src/runtime/theater.rs`); persist per-card worldbook bindings in `update_session_settings`, auto-inherit them in `create_session`, clean up stale IDs on `delete_card` / `delete_worldbook`, and update `collect_active_worldbooks` to auto-mount any worldbook whose name matches `card.linked_worldbooks` (case-insensitive / optional `.json` stem match) alongside `enabled_globally` and `session.worldbook_ids`.
+    3. Raise default lorebook budgets (`codex.rs`, `preset_importer.rs`, `theater.rs`) from `12 entries / 4,800 chars` to `32 entries / 24,000 chars`, and protect `constant` worldbook entries in `lorebook_retriever.rs` and `theater.rs` so core constant lore in large dedicated worldbooks is not prematurely dropped by small keyword-entry budgets (while capping at a bounded safety ceiling).
+    4. Expose `linkedWorldbooks` on `TheaterCharacterCard` (`Web/src/Service/theaterApi.ts`) and distinguish `全局` / `卡绑定` / `本篇(按卡记忆)` states on the drawer worldbook pills in `Web/src/UI/Theater/TheaterWindow.tsx`.
+    5. Add Rust unit tests covering `extensions.world` + `extra_worlds` parsing, auto-mounting by name, per-card worldbook inheritance across new sessions, and constant-entry budget protection.
+  - Verification Commands:
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "runtime::theater"`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+- Phase 41 Results — Card-Linked Dedicated Worldbooks (`extensions.world` / `extra_worlds`), Per-Card Worldbook Memory & Constant-Safe Lorebook Budgets (verified & deployed):
+  - Changed:
+    - `crates/core/src/domain/stage/character.rs` & `crates/core/src/service/performance/chara_card.rs`: added serde-defaulted `linked_worldbooks: Vec<String>` on `CharacterCard` and parsed SillyTavern `data.extensions.world` + `data.extensions.extra_worlds` during card import (case-insensitive deduplication); added `extracts_primary_and_extra_linked_worldbooks_from_card_extensions`.
+    - `crates/core/src/domain/stage/lorebook.rs`, `codex.rs`, `preset_importer.rs`, `theater.rs`: raised default lorebook budgets from `12 entries / 4,800 chars` to `32 entries / 24,000 chars`, and protected `constant` lorebook entries up to a bounded safety ceiling (`max(max_chars * 4, 32_000)` / `max(max_entries * 4, 64)`) so core constant rules in large dedicated worldbooks do not drop or starve dynamic keyword hits; added `protects_constant_entries_without_starving_dynamic_keyword_budget`.
+    - `crates/core/src/runtime/theater.rs`: added `card_worldbook_prefs: BTreeMap<String, Vec<String>>` on `TheaterCatalog` with per-card persistence in `update_session_settings`, automatic inheritance in `create_session`, cleanup on `delete_card`/`delete_worldbook`, and dynamic name matching (case-insensitive / optional `.json` suffix) against `card.linked_worldbooks` in `collect_active_worldbooks`; extended `codex_presets_worldbooks_and_session_bindings_persist`.
+    - `Web/src/Service/theaterApi.ts` & `Web/src/UI/Theater/TheaterWindow.tsx`: exposed `linkedWorldbooks` on `TheaterCharacterCard` and rendered distinct `★ ` (global) / `🔗 ` (card-linked auto-mounted) / `✓ ` (manually mounted & remembered per card) / `+ ` pills with clear tooltips in the left drawer.
+  - Verified:
+    - `cargo test -p elaina-core --lib domain::stage::lorebook` (4/4 passed) — PASS.
+    - `cargo test -p elaina-core --lib service::performance` (37/37 passed) — PASS.
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 3.87s, `cargo build -p elaina-tauri` 37.72s, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.9 MB`, SHA-256 `A50E6EE813B7AF64111CCB4BF2EB1BA76070E21D055B821278DDFA5D98B7D488`) — PASS.
+  - Remaining risks:
+    - Existing already-imported cards in `Data/Theater/catalog.json` will only gain `linkedWorldbooks` if re-imported (though manually clicking a dedicated worldbook once in the drawer now remembers it per card automatically); live desktop UI verification remains for runtime confirmation; `Startup/elaina-tauri.exe` (Release) remains at Phase 37 until rebuilt.
+- Phase 42 Plan — Dual-Stream Race Fix, MVU Diff Debug Box Suppression, Vue/Lodash/Toastr Sandbox Shims, Wide Status Dossier Relocation & On-Demand Sparks Cleanup:
+  - Scope:
+    1. **Eliminate Dual-Stream Strobe & Post-Stream Ink-Bleed Reset (`TheaterWindow.tsx`, `theater.rs`)**:
+       - Guard `handleSend`, `handleContinueCurrentPage`, and `handleRegenerateCurrentPage` with synchronous `sendingRef.current` (preventing 2ms double-fire from interactive opening widgets calling `createChatMessages` + `triggerSlash`), debounce follow-up widget `onSendText` right after `handleWidgetCreateMessages`, lock streaming deltas to `activeStreamTurnIdRef`, and prevent `TheaterInkBleedText` from resetting `typedLen` back to 0 when handing off from live streaming to persisted turn.
+       - Add per-session `in_flight_sessions` RAII guard in `TheaterManager` (`theater.rs`) so concurrent `send_turn` / `continue_node` / `regenerate_node` requests on the same session cannot interleave two streams.
+    2. **Suppress Dark MVU `<UpdateVariable>` Debug Boxes (`TheaterHtmlWidget.tsx`)**: skip card regex scripts that exclusively target MVU update tags (`<updatevariable>` / `<update(?:variable)?>` / `<jsonpatch>`) since `mvu_engine` already parses and applies them natively into `stat_data`.
+    3. **Sandbox `Vue 3` Auto-Loader + `toastr` / `_` (Lodash) Shims (`TheaterHtmlWidget.tsx`)**: inject lightweight `window.toastr` and `window._` helpers into `buildSandboxedSrcDoc`, and automatically load Vue 3 (`vue.global.prod.js` via CDN fallback chain) before running inline scripts when remote card HTML references `Vue` without bundling it.
+    4. **Relocate Status Dossier Out of Narrow Left Column (`TheaterWindow.tsx`)**: keep the Left Folio strictly for character portrait / Live2D + chapter header; render status dossier exclusively via a spacious full-width collapsible page-footer strip (supporting both multi-column `羊皮纸档案` and full-width `卡内原版面板`) plus a 1-click `✦ 状态档案 (N)` button in the toolbar/header opening the wide centered Status Modal.
+    5. **Remove Inline Manuscript Sparks & Unsolicited Dummy Opening Sparks (`TheaterWindow.tsx`, `theater.rs`, `prompt_assembler.rs`)**: remove inline `✦ 续写灵感` rendered inside the prose flow (keep toolbar popover strictly on-demand when sparks exist), stop seeding 3 hardcoded dummy opening suggestions in `create_session`, and remove the mandatory `<sparks>` tail prompt from builtin `DirectNarrative`.
+  - Verification Commands:
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "runtime::theater"`
+    - `cargo test --manifest-path "e:\Elaina\elaina-rs\Cargo.toml" -p elaina-core --lib "service::performance"`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart`
+- Phase 42 Results — Dual-Stream Race Fix, MVU Diff Debug Box Suppression, Vue/Lodash/Toastr Sandbox Shims, Wide Status Dossier Relocation & On-Demand Sparks Cleanup (verified & deployed):
+  - Changed:
+    - `crates/core/src/runtime/theater.rs`: added per-session `in_flight_sessions` RAII guard (`SessionInFlightGuard`) in `TheaterManager` serializing `send_turn_with_parent` and `continue_node` so concurrent calls from interactive opening widgets never interleave two streams; cleared hardcoded 3 dummy opening `suggested_actions` in `create_session`.
+    - `crates/core/src/service/performance/prompt_assembler.rs`: removed mandatory `<sparks>` tail prompt from builtin `DirectNarrative` protocol instruction.
+    - `Web/src/UI/Theater/TheaterHtmlWidget.tsx`: added `isMvuVariableUpdateDebugRegex` so raw MVU `<UpdateVariable>`/`<JSONPatch>` diff debug regexes (`[美化]完整变量更新` / `变量更新中`) are no longer rendered as dark boxes inside prose; injected lightweight `window.toastr` and `window._` (Lodash subset) shims plus automatic Vue 3 (`vue.global.prod.js` CDN fallback chain) loading before executing inline scripts when remote card frontends reference global `Vue`; surfaced failed external script URLs in error banners.
+    - `Web/src/UI/Theater/TheaterWindow.tsx`: guarded `handleSend`, `handleContinueCurrentPage`, and `handleRegenerateCurrentPage` with synchronous `sendingRef.current`; debounced follow-up widget `onSendText` after `handleWidgetCreateMessages`; locked `prose_delta` events to `activeStreamTurnIdRef`; fixed `TheaterInkBleedText` so finalizing a streamed turn never replays from character 0; relocated Status Dossier out of the narrow Left Folio into a full-width collapsible right-column Page-Footer bar + toolbar `✦ 状态档案` button + upgraded spacious Wide Status Modal supporting both multi-column `羊皮纸档案` and full-width `卡内原版面板`; removed inline `✦ 续写灵感` from the manuscript flow.
+    - `Web/scripts/check-theater-stage.mjs`: added Phase 42 assertions for `isMvuVariableUpdateDebugRegex` and `__ensureVueLoaded`.
+  - Verified:
+    - `cargo test -p elaina-core --lib runtime::theater` (9/9 passed) — PASS.
+    - `cargo test -p elaina-core --lib service::performance` (37/37 passed) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart` (all 14 frontend gates, `tsc`, `vite build` 4.06s, `cargo build -p elaina-tauri`, Startup sync to `Startup/elaina-tauri-debug.exe`, `51.9 MB`, SHA-256 `B92E448150BAF4F8782BC49E4A4DA203C747EB2575258024A3A2AF22447FD988`) — PASS.
+  - Remaining risks:
+    - Live visual verification in the restarted desktop app (confirming smooth single-stream typing after opening-widget submission, remote Vue 3 card rendering under local network conditions, clean wide Status Dossier modal/footer, and absence of MVU debug boxes / inline sparks) remains for runtime confirmation; `Startup/elaina-tauri.exe` (Release) remains at Phase 37 until rebuilt.
+- Phase 43 Plan — Preset & Jailbreak Fidelity Repair (`Native` Default Role Strategy, `prompt_order` Orphan Isolation, `{{lastGenerationType}}`/`{{model}}`/`{{isMobile}}` Macros & Divider-Grouped Codex Preset UI):
+  - Scope:
+    1. **`preset_importer.rs`**: default imported SillyTavern presets to `RoleMergeStrategy::Native` when `squash_system_messages` is false (preventing mid-chat/tail `system` jailbreaks from being downgraded into `user` messages and preventing fake `assistant` confirmation anchors from merging with opening messages); disable unlisted `prompts[]` entries not present in `prompt_order` (`enabled: false`) so orphaned blocks are never auto-enabled after tail `assistant` prefills.
+    2. **`cbs_macros.rs`, `prompt_assembler.rs`, `theater.rs`**: expand `{{lastGenerationType}}` (`normal` / `continue` / `regenerate`), `{{model}}`, `{{isMobile}}`, and `{{lastMessage}}` via `CbsRuntimeState` (threaded from `send_turn_with_parent`, `continue_node`, `regenerate_node`, and `preview_prompt`).
+    3. **`TheaterCodexView.tsx`**: update `Native` role-merge labeling as recommended for OpenAI/DeepSeek, add live outgoing role-stack summary pill on the preset editor, and add divider-based collapsible prompt groups with bulk group enable/disable toggle + search & enabled-only filter.
+    4. **Local Catalog Migration**: switch existing imported presets (`Ny-Gemini-1.4.6_SogonSigon`, `TRANS-AM-v1.4.1.2`) in local `Data/Theater/catalog.json` from `merge_consecutive` to `native`.
+  - Affected Surfaces: `crates/core/src/service/performance/{preset_importer.rs,cbs_macros.rs,prompt_assembler.rs}`, `crates/core/src/runtime/theater.rs`, `Web/src/UI/Theater/TheaterCodexView.tsx`.
+  - Verification Commands:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+    - `npm --prefix elaina-rs/Web run build`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Startup Sync Plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+  - Rollback/Follow-up Risks: Users can switch any preset's `roleMerge` back to `merge_consecutive` or `strict_alternating` per preset or per model profile in `藏书阁`; Gemini/Vertex/Anthropic HTTP protocol adapters (`protocol.rs`) continue to automatically fold mid-chat `system` and merge consecutive turns at the wire boundary.
+- Phase 43 Results — Preset & Jailbreak Fidelity Repair (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/preset_importer.rs`: switched default imported SillyTavern preset `role_merge` from `MergeConsecutive` to `Native` (when `squash_system_messages` is false), disabled orphaned `prompts[]` entries absent from `prompt_order` (`enabled = false`), and added `unlisted_prompts_stay_disabled_and_default_role_merge_is_native`.
+    - `crates/core/src/service/performance/{cbs_macros.rs,prompt_assembler.rs}` & `crates/core/src/runtime/theater.rs`: added `generation_type` & `model_name` on `CbsRuntimeState`, expanded `{{lastGenerationType}}`, `{{model}}`, `{{isMobile}}`, and `{{lastMessage}}`, and threaded `normal` / `continue` / `impersonate` + effective model ID through `build_turn_assembly`.
+    - `Web/src/UI/Theater/TheaterCodexView.tsx`: added divider-based collapsible prompt groups with bulk group enable/disable (`整组开`/`整组关`), prompt search + enabled-only filter, live outgoing role-stack counts (`sys`/`usr`/`ast`) + one-click `切原生多角色`, and updated `Native` role-merge labeling.
+    - Local `Data/Theater/catalog.json`: migrated `Ny-Gemini-1.4.6_SogonSigon` and `TRANS-AM-v1.4.1.2` from `merge_consecutive` to `native`.
+  - Verified:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"` — PASS (41/41 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"` — PASS (14/14 passed).
+    - `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + multi-entry `vite build`) — PASS.
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs` & `check-theater-compat-runtime.mjs` — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core --lib` 0 warnings, `cargo build -p elaina-tauri`, Startup sync) — PASS.
+  - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+  - Remaining risks: Foreground live-LLM verification on `Ny-Gemini` and `TRANS-AM` remains for user confirmation after restarting Debug client.
+- Phase 44 Plan — SillyTavern Core Fidelity Loose-Ends Cleanup (`jailbreak` vs `postHistory` Separation, Raw Imported Anchor Emission, Regex `{{match}}` & `minDepth`/`maxDepth`, Protocol `top_k`/Anthropic Sampling, EJS `await` + `getpreset`/`getmessage` & Prefill EJS):
+  - Scope:
+    1. **`preset_importer.rs` & `prompt_assembler.rs`**: keep `"jailbreak"` distinct from `"postHistory"` (`post_history_instructions`) so presets containing both never overwrite each other; raise default fallback `context_budget_chars` from `24_000` to `96_000`; omit synthetic Chinese `# ...` headers on dynamic marker slots for user-imported presets (`!preset.builtin`); run full EJS + CBS `expand_field` on `preset.assistant_prefill`.
+    2. **`domain/stage/codex.rs`, `chara_card.rs`, `regex_engine.rs`, `prompt_assembler.rs`, `theaterApi.ts`**: add serde-defaulted `min_depth`, `max_depth`, and `trim_strings` on `RegexScript`; expand `{{match}}` in Rust & Boa JS regex replacements; enforce `min_depth` / `max_depth` per history turn depth in `prompt_assembler.rs`.
+    3. **`infra/providers/openai_compat_client/protocol.rs`**: strip Gemini-only `top_k` from `Api::OpenaiChat` / `AzureOpenai` payloads and forward `top_p`, `top_k`, and `stop_sequences` in `Api::Anthropic` payloads (dropping `top_p` alongside `temperature` when Claude extended thinking is enabled).
+    4. **`service/performance/ejs_template.rs` & `prompt_assembler.rs`**: add string-safe `await` stripping so `ST-Prompt-Template` async EJS syntax (`await getvar(...)`, `await getwi(...)`, `await getpreset(...)`) executes cleanly in `boa_engine`, and add `getpreset`/`getPresetPrompt`, `getmessage`/`getChatMessage`, `setGlobalVar`, `incvar`/`decvar`, and `matchKeys` bindings.
+  - Verification Commands:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::providers::openai_compat_client::protocol"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+    - `npm --prefix elaina-rs/Web run build`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Startup Sync Plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+  - Rollback/Follow-up Risks: Existing presets imported before Phase 44 retain their saved prompt array until re-imported; all new `RegexScript` fields use `#[serde(default)]` for 100% backward compatibility with `catalog.json`.
+- Phase 44 Results — SillyTavern Core Fidelity Loose-Ends Cleanup (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/preset_importer.rs`: kept `"jailbreak"` distinct from `"postHistory"` (`post_history_instructions`) in `normalize_st_identifier`, raised default fallback `context_budget_chars` from `24_000` to `96_000`, and added `keeps_jailbreak_and_post_history_instructions_as_distinct_slots` unit test.
+    - `crates/core/src/domain/stage/codex.rs`, `crates/core/src/service/performance/chara_card.rs`, `crates/core/src/service/performance/regex_engine.rs`, `crates/core/src/service/performance/mod.rs`, `Web/src/Service/theaterApi.ts`: added `min_depth`, `max_depth`, and `trim_strings` to `RegexScript` / `TheaterRegexScript`, implemented `apply_regex_scripts_with_depth` with case-insensitive `{{match}}` expansion (`$&`) and `trim_strings`, and added `expands_match_macro_and_respects_min_max_depth` unit test.
+    - `crates/core/src/service/performance/prompt_assembler.rs`: omitted synthetic Chinese `# ...` Markdown headers on dynamic marker slots and fallbacks for user-imported presets (`!preset.builtin`), wired per-turn message depth into `apply_regex_scripts_with_depth`, passed `preset_prompts` and flattened `history_messages` into `EjsEvalContext`, and routed `preset.assistant_prefill` through full EJS + CBS `expand_field`.
+    - `crates/core/src/service/performance/ejs_template.rs`: expanded `rewrite_sync_awaits` to cover all sync ST-Prompt-Template bindings and added `getpreset`/`getPresetPrompt`, `getmessage`/`getChatMessage`, `setGlobalVar`, `incvar`/`decvar`, and `matchKeys` (including nested EJS evaluation), verified by `supports_await_getpreset_getmessage_incvar_decvar_and_match_keys`.
+    - `crates/core/src/infra/providers/openai_compat_client/protocol.rs` & `protocol/tests.rs`: stripped Gemini-only `top_k` from `Api::OpenaiChat`/`AzureOpenai` bodies and forwarded `top_p`, `top_k`, and `stop_sequences` in `Api::Anthropic` (dropping `top_p` alongside `temperature` when extended thinking is enabled), verified by `openai_strips_gemini_top_k_and_anthropic_forwards_sampling_params`.
+  - Verified:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"` — PASS (44/44 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::providers::openai_compat_client::protocol"` — PASS (14/14 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"` — PASS (14/14 passed).
+    - `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) & `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core --lib` 0 warnings, `elaina-tauri` debug `52.8 MB`, SHA-256 `EBC2AD618EE1499856972CA2EBEAB49CDB43C8958573DD5B393F08BE72CC29E4`) — PASS.
+  - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+  - Remaining risks: Previously imported presets that had both `jailbreak` and `post_history_instructions` collided at import time should be re-imported once to restore both slots; live foreground verification on target providers remains for user confirmation after restarting Debug client.
+- Phase 45 Plan — Branch-Isolated Memory/Variables, Real Token Budgeting, E5 Lorebook Vector Cache & Full SillyTavern World Info Controls:
+  - Scope:
+    1. **Branch-Isolated Memory Tables, Local Variables & Lorebook Temporal State (`runtime/theater.rs`, `domain/stage/lorebook.rs`)**: snapshot `memory_tables`, `variables`, and `lorebook_state` (`sticky` / `cooldown` timers) on each `TheaterStoryNode`, restore them automatically on branch switch / rewind / edit / regenerate / send (`rebuild_active_turns` + branch resolvers), and eliminate cross-branch memory/variable/timer leakage.
+    2. **Visible-Only Global-Scan-Depth Lorebook Scanning & Persistent E5 Vector Cache (`runtime/theater.rs`, `service/performance/lorebook_retriever.rs`, `domain/stage/codex.rs`)**: filter `visible_context_turns` (excluding archived/hidden turns) before building lorebook scan windows; add configurable preset-level `lorebook_scan_depth` (default `4`) and honor `Worldbook.scan_depth` & per-entry `scan_depth`; add a bounded shared in-memory `LorebookEmbeddingCache` keyed by `(entry_id, content_hash)` on `TheaterManager` so E5 embeds only the turn query and uncached/changed entries instead of re-embedding every lorebook entry every turn.
+    3. **Real `tiktoken` Token Accounting & Token-Aware Context Budgeting (`service/performance/prompt_assembler.rs`, `domain/stage/codex.rs`, `Web/src/Service/theaterApi.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`)**: count outgoing prompt tokens using `tiktoken_rs::bpe_for_model("gpt-4o")` (`count_ordinary`) in `prompt_assembler.rs`, drive history window budgeting by real token count (`context_budget_tokens = context_budget_chars / 3`) to remove the 5x CJK/Latin distortion, and expose `estimatedTokens` / `contextBudgetTokens` in `PromptAssemblyTrace` and the Theater Inspector.
+    4. **Complete SillyTavern World Info Controls (`domain/stage/character.rs`, `domain/stage/lorebook.rs`, `service/performance/chara_card.rs`, `service/performance/preset_importer.rs`, `runtime/theater_bridge.rs`, `Web/src/Service/theaterApi.ts`)**: add serde-defaulted `selective_logic` (`AndAny` | `NotAll` | `NotAny` | `AndAll`), separate `exclude_recursion` vs `prevent_recursion`, `sticky`, `cooldown`, `delay`, `use_probability`, `probability`, `group`, and `group_weight` across domain, card/worldbook import/export, bridge CRUD, and matching engine with comprehensive unit tests.
+  - Verification Commands:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "domain::stage::lorebook"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+    - `npm --prefix elaina-rs/Web run build`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Startup Sync Plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+  - Rollback/Follow-up Risks: All new `LorebookEntry`, `TheaterPreset`, `PromptAssemblyTrace`, and `TheaterStoryNode` fields are `#[serde(default)]` for 100% backward compatibility with existing `catalog.json` files; legacy story nodes without `memory_tables` / `variables` snapshots fall back cleanly to session-level values until new turns are written.
+- Phase 45 Results — Branch-Isolated Memory/Variables, Real Token Budgeting, E5 Lorebook Vector Cache & Full SillyTavern World Info Controls (verified & deployed):
+  - Changed:
+    - `crates/core/src/domain/stage/character.rs`, `codex.rs`, `mod.rs`, `service/performance/chara_card.rs`, `preset_importer.rs`, `runtime/theater_bridge.rs`, `Web/src/Service/theaterApi.ts`: added `LorebookSelectiveLogic` (`AndAny` | `NotAll` | `NotAny` | `AndAll`), separate `exclude_recursion` vs `prevent_recursion`, `sticky`, `cooldown`, `delay`, `use_probability`, `probability`, `group`, and `group_weight` across `LorebookEntry`, card/worldbook import & ST World Info export; added `lorebook_scan_depth` (default `4`) to `TheaterPreset` and `estimated_tokens` / `context_budget_tokens` to `PromptAssemblyTrace`.
+    - `crates/core/src/domain/stage/lorebook.rs`: added `LorebookTemporalState`, `LorebookEntryTemporal`, `LorebookMatchOptions`, `matched_by_sticky`, and `match_lorebook_entries_with_options` implementing all 4 `selective_logic` modes, separate `prevent_recursion` vs `exclude_recursion`, `delay`/`sticky`/`cooldown` lifecycle, `use_probability`, mutual-exclusion `group`/`group_weight`, and global `default_scan_depth`, verified by `supports_selective_logic_variants_and_separate_recursion_guards` and `supports_delay_sticky_cooldown_probability_group_and_default_scan_depth`.
+    - `crates/core/src/service/performance/lorebook_retriever.rs`: added bounded shared `LorebookEmbeddingCache` (`(entry_id, content_hash) -> Vec<f32>`, max 2,048 entries) and `retrieve_with_options`, verified by `embedding_cache_stores_and_invalidates_on_content_change`.
+    - `crates/core/src/service/performance/prompt_assembler.rs` & `Web/src/UI/Theater/TheaterCodexView.tsx`: added cached `tiktoken_rs` (`gpt-4o` `o200k_base`) `estimate_prompt_tokens`, switched history truncation to real BPE token budgeting (`context_budget_tokens = context_budget_chars / 3`), added sticky hit trace labels, and surfaced `estimatedTokens / contextBudgetTokens tok` in the Inspector header, verified by `reports_real_bpe_token_counts_and_budgets_history_by_tokens`.
+    - `crates/core/src/runtime/theater.rs`: snapshotted `memory_tables`, `variables`, and `lorebook_state` on `TheaterStoryNode` with branch-isolated restoration on `rebuild_active_turns`, `send_turn`, `continue_node`, `update_memory_tables`, `preview_prompt`, and `draft_impersonate`; moved hidden/archived turn filtering ahead of lorebook scan windows; persisted `LorebookEmbeddingCache` on `TheaterManager`; verified by `branch_switch_restores_memory_tables_variables_and_lorebook_state_without_leakage`.
+  - Verified:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "domain::stage::lorebook"` — PASS (6/6 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"` — PASS (46/46 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"` — PASS (15/15 passed).
+    - `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) & `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core --lib` 0 warnings, `elaina-tauri` debug `53.0 MB`, SHA-256 `94A751628DEAF9A99575F5114F44ADD4194F5336B674576E582C7A6C26F49F71`) — PASS.
+  - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+  - Remaining risks: Existing worldbooks/cards imported before Phase 45 need re-import only if they relied on `sticky`/`cooldown`/`delay`/`group`/`selectiveLogic`/`excludeRecursion`; live foreground verification of Inspector token readout and branch rollback remains for user confirmation after restarting Debug client.
+- Phase 46 Plan — Zero-Intrusion Sidecar Memory-Table Sync, Branch-Isolated Historical Chat RAG & Auto-Consolidating Long-Form Chronicles:
+  - Scope:
+    1. **Branch-Isolated Historical Chat RAG (`service/performance/history_rag.rs`, `prompt_assembler.rs`, `runtime/theater.rs`)**: build a bounded `HistoryEmbeddingCache` (`(node_id, content_hash) -> Vec<f32>`, max 4,096 entries) on `TheaterManager` and hybrid E5 semantic + CJK/Latin lexical retriever over active-branch archived/out-of-window story nodes only (zero cross-branch leakage); recall up to Top-3 relevant excerpts (capped at 1,200 chars) and inject them transparently into `prompt_assembler.rs` with Inspector trace attribution (`历史精准召回 (RAG · N 段)`).
+    2. **Zero-Intrusion Sidecar Memory-Table Sync (`runtime/theater.rs`, `prompt_assembler.rs`, `Web/src/UI/Theater/TheaterMemoryLedgerPanel.tsx`)**: add `TheaterMemoryTableUpdateMode` (`Sidecar` [default] | `Inline` | `Manual`) on `TheaterSession`; in `Sidecar` mode omit the `@D0` `<MemoryTableUpdate>` instruction block from the main RP prompt so third-party presets/jailbreaks stay 100% unpolluted, and asynchronously run the summary/sidecar LLM after each turn (`send_turn` / `continue_node`) to update the node's branch-isolated `memory_tables` snapshot and push a live `memory_tables_updated` event to the UI.
+    3. **Long-Form Chronicle Auto-Consolidation & Custom Summary Prompt (`runtime/theater.rs`, `Web/src/UI/Theater/TheaterWindow.tsx`, `theaterApi.ts`, `commandBus.ts`)**: add `history_rag_enabled` (default `true`), `auto_consolidate_threshold` (default `4` small chronicles -> auto `grand` consolidation when `auto_archive_enabled` is on), and optional `custom_summary_prompt` on `TheaterCompactionSettings`; emit live `chronicle_consolidated` and `memory_tables_updated` events and wire UI controls in `TheaterMemoryLedgerPanel.tsx` and `TheaterWindow.tsx`.
+  - Verification Commands:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+    - `npm --prefix elaina-rs/Web run build`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Startup Sync Plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+  - Rollback/Follow-up Risks: All new `TheaterSession` and `TheaterCompactionSettings` fields use `#[serde(default)]` for 100% backward compatibility with existing `catalog.json`; users can switch `memoryTableUpdateMode` between `Sidecar`, `Inline`, and `Manual` per session at any time, and toggle `historyRagEnabled` off per session if desired.
+- Phase 46 Results — Zero-Intrusion Sidecar Memory-Table Sync, Branch-Isolated Historical Chat RAG & Auto-Consolidating Long-Form Chronicles (verified & deployed):
+  - Changed:
+    - `crates/core/src/service/performance/history_rag.rs` & `mod.rs`: added bounded `HistoryEmbeddingCache` (`(node_id, content_hash) -> Vec<f32>`, max 4,096 entries) and `HybridHistoryRetriever` combining local E5 semantic similarity with CJK 2/3-gram + Latin IDF-weighted lexical fallback (Top-3 excerpts, max 1,200 chars, chronological output), verified by `lexical_fallback_recalls_specific_past_clue_in_chronological_order` and `history_embedding_cache_stores_and_invalidates_on_content_change`.
+    - `crates/core/src/service/performance/prompt_assembler.rs`: added `recalled_memories: &[RecalledHistoryExcerpt]` to `PromptAssemblyInput`, injecting recalled past scenes into `pre_history` with Inspector trace badge (`历史精准召回 (RAG · N 段)`).
+    - `crates/core/src/runtime/theater.rs`: added `TheaterMemoryTableUpdateMode` (`Sidecar` [default] | `Inline` | `Manual`) on `TheaterSession`, `history_rag_enabled` (default `true`), `auto_consolidate_threshold` (default `4`), and `custom_summary_prompt` on `TheaterCompactionSettings`; added branch-safe `refresh_memory_tables_for_node` and unified `spawn_post_turn_memory_maintenance` (post-turn background Sidecar memory-table sync emitting `memory_tables_updated` + auto-archive batch + automatic `small` -> `grand` chronicle consolidation emitting `chronicle_consolidated`); wired active-branch archived/older-node RAG into `build_turn_assembly` with persistent `HistoryEmbeddingCache`; verified by `sidecar_memory_mode_and_compaction_rag_defaults_work_cleanly`.
+    - `Web/src/Service/theaterApi.ts`, `commandBus.ts`, `Web/src/UI/Theater/TheaterMemoryLedgerPanel.tsx`, `TheaterWindow.tsx`: added 3-way `后台旁路` / `正文内联` / `仅手动` memory-table update selector, `远古剧情精准召回（本分支历史 RAG）` compaction toggle, and live `memory_tables_updated` & `chronicle_consolidated` event handlers.
+  - Verified:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"` — PASS (48/48 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"` — PASS (16/16 passed).
+    - `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) & `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core --lib` 0 warnings, `elaina-tauri` debug `53.3 MB`, SHA-256 `6514875B369BFF13A79503EBBB33468289EF45BFD93217F212B4B0A24CF78C21`) — PASS.
+  - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+  - Remaining risks: Foreground live verification of Sidecar background memory-table refresh and archived-chapter RAG recall in the restarted Debug client remains for user confirmation.
+- Phase 47 Plan — Native Card / Worldbook / Preset Auto-Updater & Rollback Center (`藏书阁更新中心`):
+  - Scope:
+    1. **Card Version & Update-Source Discovery (`domain/stage/character.rs`, `service/performance/chara_card.rs`)**: add serde-defaulted `character_version: String` and `source_update_url: Option<String>` on `CharacterCard`, parsed from SillyTavern `data.character_version` and `data.extensions` (`update_url` / `elaina_update_url` / `tavern_helper.update_url` / `source_url`) during PNG/JSON/CHARX import.
+    2. **Native Asset Updater Engine (`service/performance/asset_updater.rs`)**: support 4 native update sources (`ManifestJson` for combined card+worldbooks+preset+regex bundles, `GithubRelease` with optional mirror prefix & asset filename filter, `DirectUrl` with ETag/Last-Modified/SHA-256 checks, and `LocalPath` for local sync folders/files); enforce SSRF hardening (HTTP/HTTPS only for remote fetches, DNS IP validation rejecting loopback/link-local/private ranges across every redirect hop, bounded download limits & timeout); implement ID-preserving in-place merges (`merge_card_in_place`, `merge_worldbook_in_place`, `merge_preset_in_place` with `PreserveUserToggles` vs `ReplaceAll`), human-readable diff summaries, and automatic timestamped JSON backup & rollback under `Data/Theater/Backups/`.
+    3. **Runtime Subscriptions & Commands (`runtime/theater.rs`, `Web/src/Service/commandBus.ts`, `theaterApi.ts`)**: persist `subscriptions: Vec<TheaterAssetSubscription>` in `TheaterCatalog` (exposed in `snapshot()`), clean up orphaned subscriptions on asset delete, and add `theater_save_subscription`, `theater_delete_subscription`, `theater_check_subscription`, `theater_apply_subscription`, `theater_list_asset_backups`, and `theater_rollback_asset` commands (check can run automatically/silently; apply always requires explicit user action and auto-backs up the prior version).
+    4. **Codex Updates Center UI (`Web/src/UI/Theater/TheaterCodexView.tsx`, `TheaterWindow.tsx`)**: add `updates` (`更新中心`) section in Codex with update badge count, auto-discovered card source 1-click subscribe prompt, new-subscription editor for all 4 source types + preset merge policy, check-all / per-item check with Diff preview, explicit 1-click apply, and expandable backup history with 1-click rollback.
+  - Verification Commands:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+    - `npm --prefix elaina-rs/Web run build`
+    - `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Startup Sync Plan: Deploy verified Debug build to `Startup/elaina-tauri-debug.exe` (`-NoRestart`); keep Release untouched.
+  - Rollback/Follow-up Risks: All new `CharacterCard` and `TheaterCatalog` fields use `#[serde(default)]` for 100% backward compatibility; in-place upgrades never touch `TheaterSession` history/branches/memory tables/MVU snapshots and write a timestamped pre-update backup for 1-click rollback.
+- Phase 47 Results — Native Card / Worldbook / Preset Auto-Updater & Rollback Center (verified & deployed):
+  - Changed:
+    - `crates/core/src/domain/stage/character.rs` & `service/performance/chara_card.rs`: added serde-defaulted `character_version: String` and `source_update_url: Option<String>` on `CharacterCard`, auto-discovering `data.character_version` and HTTP(S) update URLs from `data.extensions` (`elaina_update_url` / `update_url` / `updateUrl` / `tavern_helper.update_url` / `source_url`) during card import.
+    - `crates/core/src/service/performance/asset_updater.rs` & `mod.rs`: implemented `TheaterAssetSubscription`, `AssetBundleManifest`, 4 source adapters (`ManifestJson`, `GithubRelease` with optional mirror prefix & filename filter, `DirectUrl` with ETag/Last-Modified/SHA-256, `LocalPath` file/directory watcher), SSRF-hardened per-redirect DNS IP validation, ID-preserving in-place merges (`merge_card_in_place`, `merge_worldbook_in_place`, `merge_preset_in_place` with `PreserveUserToggles` vs `ReplaceAll`), diff summary reporting, and bounded timestamped backup/rollback under `Data/Theater/Backups/` (5 unit tests passing).
+    - `crates/core/src/runtime/theater_updater.rs`, `runtime/theater.rs`, `runtime/mod.rs`: persisted `subscriptions` in `TheaterCatalog` (exposed in `snapshot()`, cleaned up on card/worldbook/preset delete), added `theater_save_subscription`, `theater_delete_subscription`, `theater_check_subscription`, `theater_apply_subscription`, `theater_list_asset_backups`, and `theater_rollback_asset` commands, verified end-to-end by `local_path_subscription_checks_applies_in_place_and_rolls_back`.
+    - `Web/src/Service/commandBus.ts`, `theaterApi.ts`, `Web/src/UI/Theater/TheaterUpdatesPanel.tsx`, `TheaterCodexView.tsx`: added Codex `updates` (`更新中心`) tab with pending-update count badge, auto-discovered card-source 1-click subscribe prompt, new-subscription editor for all 4 source kinds + preset merge policy, check-all/per-item check with live Diff preview, explicit apply, and expandable backup history with 1-click rollback.
+  - Verified:
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"` — PASS (53/53 passed).
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"` — PASS (17/17 passed, including `runtime::theater_updater` end-to-end test).
+    - `npm --prefix elaina-rs/Web run build` (all 14 frontend gates + `tsc` + `vite build`) & `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+    - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`elaina-core --lib` 0 warnings, `elaina-tauri` debug `54.0 MB`, SHA-256 `2622269F76A0FF764776557CBF640D01E3C031C45095372446263D3BB8AF3205`) — PASS.
+  - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
+  - Remaining risks: Foreground live verification against external GitHub Release / Manifest URLs and visual inspection of the Codex Updates Center UI remain for user confirmation after restarting Debug client.
+- Docs Sync (2026-12-10) — Root `README.md` & `elaina-rs/README.md` Installation/Feature Refresh:
+  - Scope: Update root `README.md` and `elaina-rs/README.md` to reflect the current 4-crate Rust workspace (`core`, `tauri`, `tts-native`, `companion-stage`), zero-Python runtime architecture, Multimodal VN RP Theater (`《妮可冒险谭》`) capabilities (SillyTavern core fidelity, Dual-Pipeline Grimoire & Isolated `elaina-sandbox` runtime, branch-isolated memory/chronicles/RAG/sidecar ledger, native Codex Updates Center), accurate Windows/Linux prerequisites, `deploy-debug.ps1` workflow, and live environment variables; remove retired Stardust/Mobile-server claims.
+  - Verification Command: `npm --prefix elaina-rs/Web run check:docs` (plus `npm --prefix elaina-rs/Web run check:release-gate`).
+  - Verified: `npm --prefix elaina-rs/Web run check:docs` (166 links in 45 files) & `npm --prefix elaina-rs/Web run check:release-gate` (product version 0.2.0) — PASS. Startup sync: not applicable (docs only).
 Commit:
 - `470d7076` (Phases 1–6 pushed)
 - `740c4ecc` (Phases 7–17 + concurrent native ONNX TTS / speech cleanup pushed)
-- Phases 18–26 pending next commit.
+- `1457e0ff` (Phases 18–26 committed locally)
+- Phases 27–47 pending next commit.

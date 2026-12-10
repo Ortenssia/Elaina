@@ -120,6 +120,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         .unwrap_or_default();
 
     let lorebook = extract_character_book(data);
+    let linked_worldbooks = extract_linked_worldbooks(data);
     let regex_scripts = extract_card_regex_scripts(data);
     let slug: String = name
         .to_lowercase()
@@ -136,6 +137,8 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
     Ok(CharacterCard {
         id,
         name,
+        character_version: str_field(data, "character_version"),
+        source_update_url: extract_source_update_url(data),
         description,
         personality,
         scenario,
@@ -153,6 +156,7 @@ fn parse_chara_card_value(root: &Value, avatar_path: Option<String>) -> Result<C
         // Memory Firewall invariant: imported cards always start isolated.
         memory_scope: MemoryScope::Isolated,
         lorebook,
+        linked_worldbooks,
         regex_scripts,
     })
 }
@@ -167,6 +171,59 @@ fn detect_container_extension(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Extract SillyTavern primary (`extensions.world`) and auxiliary (`extensions.extra_worlds`)
+/// external worldbook links declared by a character card.
+fn extract_linked_worldbooks(data: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    };
+    if let Some(ext) = data.get("extensions") {
+        if let Some(primary) = ext.get("world").and_then(Value::as_str) {
+            push_unique(primary);
+        }
+        if let Some(extra) = ext.get("extra_worlds").and_then(Value::as_array) {
+            for item in extra {
+                if let Some(s) = item.as_str() {
+                    push_unique(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Auto-discover a card's declared HTTP(S) update URL from standard SillyTavern/community extensions.
+fn extract_source_update_url(data: &Value) -> Option<String> {
+    let ext = data.get("extensions")?;
+    let candidates = [
+        ext.get("elaina_update_url"),
+        ext.get("update_url"),
+        ext.get("updateUrl"),
+        ext.get("tavern_helper").and_then(|t| t.get("update_url")),
+        ext.get("tavern_helper").and_then(|t| t.get("updateUrl")),
+        ext.get("source_url"),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if let Some(raw) = cand.as_str() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
@@ -241,11 +298,56 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
             let use_regex = item.get("use_regex").and_then(Value::as_bool).unwrap_or(false);
             let prevent_recursion = item
                 .get("preventRecursion")
-                .or_else(|| item.get("excludeRecursion"))
+                .or_else(|| item.get("prevent_recursion"))
                 .or_else(|| item.get("extensions").and_then(|e| e.get("prevent_recursion")))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let exclude_recursion = item
+                .get("excludeRecursion")
+                .or_else(|| item.get("exclude_recursion"))
+                .or_else(|| item.get("extensions").and_then(|e| e.get("exclude_recursion")))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let recursive = !prevent_recursion;
+            let selective_logic = parse_lore_selective_logic(item);
+            let sticky = parse_opt_usize_positive(
+                item.get("sticky")
+                    .or_else(|| item.get("extensions").and_then(|e| e.get("sticky"))),
+            );
+            let cooldown = parse_opt_usize_positive(
+                item.get("cooldown")
+                    .or_else(|| item.get("extensions").and_then(|e| e.get("cooldown"))),
+            );
+            let delay = parse_opt_usize_positive(
+                item.get("delay")
+                    .or_else(|| item.get("extensions").and_then(|e| e.get("delay"))),
+            );
+            let use_probability = item
+                .get("useProbability")
+                .or_else(|| item.get("use_probability"))
+                .or_else(|| item.get("extensions").and_then(|e| e.get("useProbability")))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let probability = item
+                .get("probability")
+                .or_else(|| item.get("extensions").and_then(|e| e.get("probability")))
+                .and_then(Value::as_u64)
+                .map(|v| v.min(100) as u8)
+                .unwrap_or(100);
+            let group = item
+                .get("group")
+                .or_else(|| item.get("extensions").and_then(|e| e.get("group")))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let group_weight = item
+                .get("groupWeight")
+                .or_else(|| item.get("group_weight"))
+                .or_else(|| item.get("extensions").and_then(|e| e.get("group_weight")))
+                .and_then(Value::as_u64)
+                .map(|v| v.min(u32::MAX as u64) as u32)
+                .unwrap_or(100);
             let case_sensitive = item
                 .get("case_sensitive")
                 .or_else(|| item.get("caseSensitive"))
@@ -287,6 +389,15 @@ fn extract_character_book(data: &Value) -> Vec<LorebookEntry> {
                 case_sensitive,
                 match_whole_words,
                 scan_depth,
+                selective_logic,
+                exclude_recursion,
+                sticky,
+                cooldown,
+                delay,
+                use_probability,
+                probability,
+                group,
+                group_weight,
                 extensions,
             })
         })
@@ -329,6 +440,37 @@ pub(crate) fn parse_lore_role(item: &Value) -> PromptRole {
         },
         _ => PromptRole::System,
     }
+}
+
+pub(crate) fn parse_lore_selective_logic(
+    item: &Value,
+) -> crate::domain::stage::LorebookSelectiveLogic {
+    use crate::domain::stage::LorebookSelectiveLogic;
+    let val = item
+        .get("selectiveLogic")
+        .or_else(|| item.get("selective_logic"))
+        .or_else(|| item.get("extensions").and_then(|e| e.get("selectiveLogic")));
+    match val {
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(1) => LorebookSelectiveLogic::NotAll,
+            Some(2) => LorebookSelectiveLogic::NotAny,
+            Some(3) => LorebookSelectiveLogic::AndAll,
+            _ => LorebookSelectiveLogic::AndAny,
+        },
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "not_all" | "notall" | "1" => LorebookSelectiveLogic::NotAll,
+            "not_any" | "notany" | "2" => LorebookSelectiveLogic::NotAny,
+            "and_all" | "andall" | "3" => LorebookSelectiveLogic::AndAll,
+            _ => LorebookSelectiveLogic::AndAny,
+        },
+        _ => LorebookSelectiveLogic::AndAny,
+    }
+}
+
+pub(crate) fn parse_opt_usize_positive(val: Option<&Value>) -> Option<usize> {
+    val.and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v > 0)
 }
 
 pub(crate) fn extract_card_regex_scripts(data: &Value) -> Vec<RegexScript> {
@@ -423,6 +565,20 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
         .or_else(|| item.get("run_on_edit"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let min_depth = item
+        .get("minDepth")
+        .or_else(|| item.get("min_depth"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let max_depth = item
+        .get("maxDepth")
+        .or_else(|| item.get("max_depth"))
+        .and_then(Value::as_u64)
+        .map(|v| v as usize);
+    let trim_strings = string_list(
+        item.get("trimStrings")
+            .or_else(|| item.get("trim_strings")),
+    );
     Some(RegexScript {
         id,
         name,
@@ -433,6 +589,9 @@ pub(crate) fn parse_regex_script_value(item: &Value, idx: usize) -> Option<Regex
         markdown_only,
         prompt_only,
         run_on_edit,
+        min_depth,
+        max_depth,
+        trim_strings,
     })
 }
 
@@ -1137,5 +1296,26 @@ mod tests {
         push_png_chunk(&mut png, b"IEND", &[]);
         let err = parse_chara_card_png(&png, None).unwrap_err();
         assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn extracts_primary_and_extra_linked_worldbooks_from_card_extensions() {
+        let card_json = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "艾莉",
+                "first_mes": "欢迎来到灯塔。",
+                "extensions": {
+                    "world": "HarborLore",
+                    "extra_worlds": ["harborlore", "MagicGuildRules", "  "]
+                }
+            }
+        })
+        .to_string();
+        let parsed = parse_imported_card_bytes(card_json.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.card.linked_worldbooks,
+            vec!["HarborLore".to_string(), "MagicGuildRules".to_string()]
+        );
     }
 }

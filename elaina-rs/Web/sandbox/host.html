@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Elaina Sandbox Host</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 100%;
+        overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      #elaina-sandbox-root {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+        overflow-y: visible;
+      }
+      #elaina-sandbox-root > div,
+      #elaina-sandbox-root > section,
+      #elaina-sandbox-root > main,
+      #elaina-sandbox-root > article,
+      #elaina-sandbox-root > form {
+        max-width: 100% !important;
+        min-width: 0 !important;
+      }
+      #elaina-sandbox-root table,
+      #elaina-sandbox-root pre {
+        max-width: 100%;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="elaina-sandbox-root" class="elaina-sandbox-viewport"></div>
+    <script type="module" src="/src/Sandbox/bridgeEntry.ts"></script>
+  </body>
+</html>

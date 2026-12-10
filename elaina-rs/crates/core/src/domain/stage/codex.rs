@@ -280,6 +280,12 @@ pub struct RegexScript {
     pub prompt_only: bool,
     #[serde(default)]
     pub run_on_edit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_strings: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -347,6 +353,8 @@ pub struct TheaterPreset {
     pub lorebook_semantic_threshold: f32,
     #[serde(default = "default_lore_recursive_depth")]
     pub lorebook_recursive_depth: usize,
+    #[serde(default = "default_lore_scan_depth")]
+    pub lorebook_scan_depth: usize,
     #[serde(default)]
     pub prompts: Vec<PromptBlock>,
     #[serde(default)]
@@ -356,11 +364,11 @@ pub struct TheaterPreset {
 }
 
 fn default_lore_max_entries() -> usize {
-    12
+    32
 }
 
 fn default_lore_max_chars() -> usize {
-    4800
+    24_000
 }
 
 fn default_lore_semantic_threshold() -> f32 {
@@ -369,6 +377,10 @@ fn default_lore_semantic_threshold() -> f32 {
 
 fn default_lore_recursive_depth() -> usize {
     2
+}
+
+fn default_lore_scan_depth() -> usize {
+    4
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,6 +652,10 @@ pub struct PromptAssemblyTrace {
     pub preset_name: String,
     pub output_mode: OutputProtocolMode,
     pub total_chars: usize,
+    #[serde(default)]
+    pub estimated_tokens: usize,
+    #[serde(default)]
+    pub context_budget_tokens: usize,
     pub history_turns_included: usize,
     #[serde(default)]
     pub lorebook_hits: Vec<LorebookHitTrace>,
@@ -690,10 +706,11 @@ pub fn default_direct_narrative_preset() -> TheaterPreset {
         prefill_mode: PrefillMode::Disabled,
         assistant_prefill: String::new(),
         sampling: SamplingParams::default(),
-        lorebook_max_entries: 12,
-        lorebook_max_chars: 4800,
+        lorebook_max_entries: 32,
+        lorebook_max_chars: 24_000,
         lorebook_semantic_threshold: 0.42,
         lorebook_recursive_depth: 2,
+        lorebook_scan_depth: 4,
         prompts: vec![
             PromptBlock {
                 id: "blk_main".into(),

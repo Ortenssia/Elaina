@@ -30,6 +30,22 @@ export interface TheaterCustomModelPrice {
   outputPerM: number;
 }
 
+export interface TheaterQuickPromptItem {
+  id: string;
+  label: string;
+  /** "ooc" arms the single-turn director guide; "send" sends or prefills directly */
+  kind: "ooc" | "send";
+  text: string;
+}
+
+export const DEFAULT_THEATER_QUICK_PROMPTS: TheaterQuickPromptItem[] = [
+  { id: "qp_time", label: "推进时间", kind: "ooc", text: "自然推进至下一时间段，交代环境光影与氛围过渡。" },
+  { id: "qp_detail", label: "细腻描写", kind: "ooc", text: "放慢节奏，侧重神态、微动作、触感与环境细节的细腻刻画。" },
+  { id: "qp_inner", label: "心理活动", kind: "ooc", text: "多着墨于角色的内心权衡、情绪波动与潜台词。" },
+  { id: "qp_scene", label: "切换场景", kind: "ooc", text: "顺势将剧情自然转场到下一个相关地点并引入新互动。" },
+  { id: "qp_observe", label: "沉默观察", kind: "send", text: "（我没有立刻开口，只是安静地注视着她的神情与周围的动静。）" },
+];
+
 export interface TheaterTypographyConfig {
   presetId: string;
   baseFontSize: number;
@@ -44,11 +60,14 @@ export interface TheaterTypographyConfig {
   statusDisplayPlacement: TheaterStatusDisplayPlacement;
   statusExtractMode: TheaterStatusExtractMode;
   showThinkingPanel: boolean;
+  /** Render card-provided markdownOnly HTML/CSS/JS widgets inside a strict sandboxed iframe */
+  enableCardHtmlWidgets: boolean;
   /** Allow bare mouse-wheel edge overscroll to flip pages (Alt+Wheel always works) */
   wheelPageFlip: boolean;
   currencyUnit: "CNY" | "USD";
   cnyRate: number;
   customPricing: Record<string, TheaterCustomModelPrice>;
+  quickPrompts: TheaterQuickPromptItem[];
   roles: Record<TheaterSemanticRole, TheaterRoleStyle>;
 }
 
@@ -174,10 +193,12 @@ export function createDefaultTypographyConfig(): TheaterTypographyConfig {
     statusDisplayPlacement: "smart",
     statusExtractMode: "auto",
     showThinkingPanel: true,
+    enableCardHtmlWidgets: true,
     wheelPageFlip: false,
     currencyUnit: "CNY",
     cnyRate: 7.25,
     customPricing: {},
+    quickPrompts: DEFAULT_THEATER_QUICK_PROMPTS.map((q) => ({ ...q })),
     roles: JSON.parse(JSON.stringify(base.roles)),
   };
 }
@@ -266,6 +287,10 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         typeof parsed.showThinkingPanel === "boolean"
           ? parsed.showThinkingPanel
           : fallback.showThinkingPanel,
+      enableCardHtmlWidgets:
+        typeof parsed.enableCardHtmlWidgets === "boolean"
+          ? parsed.enableCardHtmlWidgets
+          : fallback.enableCardHtmlWidgets,
       wheelPageFlip:
         typeof parsed.wheelPageFlip === "boolean"
           ? parsed.wheelPageFlip
@@ -277,6 +302,19 @@ export function loadTheaterTypographyConfig(): TheaterTypographyConfig {
         parsed.customPricing && typeof parsed.customPricing === "object"
           ? parsed.customPricing
           : {},
+      quickPrompts:
+        Array.isArray(parsed.quickPrompts) && parsed.quickPrompts.length > 0
+          ? parsed.quickPrompts.filter(
+              (item): item is TheaterQuickPromptItem =>
+                Boolean(
+                  item &&
+                    typeof item.id === "string" &&
+                    typeof item.label === "string" &&
+                    typeof item.text === "string" &&
+                    (item.kind === "ooc" || item.kind === "send"),
+                ),
+            )
+          : fallback.quickPrompts,
       roles: mergedRoles,
     };
   } catch {

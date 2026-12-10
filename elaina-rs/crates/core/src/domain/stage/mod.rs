@@ -12,7 +12,8 @@ pub use beat::{
     CameraCue, PresenceLevel, SceneDirective, StageBeat, StageSurface, STAGE_BEAT_SCHEMA_ID,
 };
 pub use character::{
-    CharacterCard, CharacterVisualKind, LorebookEntry, MemoryScope, VoiceBinding,
+    CharacterCard, CharacterVisualKind, LorebookEntry, LorebookSelectiveLogic, MemoryScope,
+    VoiceBinding,
 };
 pub use codex::{
     apply_model_profile_to_preset, build_theater_turn_metrics, default_direct_narrative_preset,
@@ -23,7 +24,9 @@ pub use codex::{
     BUILTIN_PERSONA_TRAVELER_ID, BUILTIN_PRESET_DIRECT_ID, BUILTIN_PRESET_DIRECTOR_ID,
 };
 pub use lorebook::{
-    match_lorebook_entries, match_lorebook_entries_with_turns, LorebookBudget, LorebookMatch,
+    match_lorebook_entries, match_lorebook_entries_with_options, match_lorebook_entries_with_turns,
+    LorebookBudget, LorebookEntryTemporal, LorebookMatch, LorebookMatchOptions,
+    LorebookTemporalState,
 };
 pub use memory_firewall::{
     can_flow_back_to_companion, can_read_companion_memory, resolve_memory_write_target,

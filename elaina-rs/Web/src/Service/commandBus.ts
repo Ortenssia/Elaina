@@ -1587,6 +1587,16 @@ export const commandBus = {
       session_id: sessionId,
     }),
 
+  setTheaterCardRenderMode: <T = unknown>(
+    cardId: string,
+    renderMode: "auto" | "grimoire" | "tavern_compat",
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_set_card_render_mode",
+      card_id: cardId,
+      render_mode: renderMode,
+    }),
+
   updateTheaterSettings: <T = unknown>(
     sessionId: string,
     opts: {
@@ -1597,6 +1607,7 @@ export const commandBus = {
       providerOverride?: string | null;
       modelOverride?: string | null;
       personaId?: string | null;
+      userNameOverride?: string | null;
       authorNote?: string;
       authorNoteDepth?: number;
       authorNoteRole?: "system" | "user" | "assistant";
@@ -1617,6 +1628,7 @@ export const commandBus = {
       ...(opts.providerOverride !== undefined ? { provider_override: opts.providerOverride } : {}),
       ...(opts.modelOverride !== undefined ? { model_override: opts.modelOverride } : {}),
       ...(opts.personaId !== undefined ? { persona_id: opts.personaId } : {}),
+      ...(opts.userNameOverride !== undefined ? { user_name_override: opts.userNameOverride } : {}),
       ...(opts.authorNote !== undefined ? { author_note: opts.authorNote } : {}),
       ...(opts.authorNoteDepth !== undefined ? { author_note_depth: opts.authorNoteDepth } : {}),
       ...(opts.authorNoteRole !== undefined ? { author_note_role: opts.authorNoteRole } : {}),
@@ -1816,18 +1828,103 @@ export const commandBus = {
     sessionId: string,
     text: string,
     parentNodeId?: string | null,
+    guidedInstruction?: string | null,
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_send_turn",
       session_id: sessionId,
       text,
       ...(parentNodeId !== undefined ? { parent_node_id: parentNodeId } : {}),
+      ...(guidedInstruction && guidedInstruction.trim()
+        ? { guided_instruction: guidedInstruction.trim() }
+        : {}),
+    }),
+
+  impersonateTheaterReply: <T = unknown>(sessionId: string, hint?: string | null) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_impersonate",
+      session_id: sessionId,
+      ...(hint && hint.trim() ? { hint: hint.trim() } : {}),
+    }),
+
+  updateTheaterMemoryTables: <T = unknown>(
+    sessionId: string,
+    opts: {
+      tables?: unknown[];
+      enabled?: boolean;
+      autoExtract?: boolean;
+      updateMode?: "sidecar" | "inline" | "manual";
+      initDefault?: boolean;
+    },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_memory_tables",
+      session_id: sessionId,
+      ...(opts.tables !== undefined ? { tables: opts.tables } : {}),
+      ...(opts.enabled !== undefined ? { enabled: opts.enabled } : {}),
+      ...(opts.autoExtract !== undefined ? { auto_extract: opts.autoExtract } : {}),
+      ...(opts.updateMode !== undefined ? { update_mode: opts.updateMode } : {}),
+      ...(opts.initDefault ? { init_default: true } : {}),
+    }),
+
+  refreshTheaterMemoryTables: <T = unknown>(sessionId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_refresh_memory_tables",
+      session_id: sessionId,
+    }),
+
+  saveTheaterSubscription: <T = unknown>(subscription: unknown) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_save_subscription",
+      subscription,
+    }),
+
+  deleteTheaterSubscription: (subscriptionId: string) =>
+    dispatchProtocolPayload<{ deleted: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_delete_subscription",
+      subscription_id: subscriptionId,
+    }),
+
+  checkTheaterSubscriptions: <T = unknown>(subscriptionId?: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_check_subscription",
+      ...(subscriptionId ? { subscription_id: subscriptionId } : {}),
+    }),
+
+  applyTheaterSubscription: <T = unknown>(
+    subscriptionId: string,
+    opts?: { selectedKinds?: string[]; mergePolicy?: string },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_apply_subscription",
+      subscription_id: subscriptionId,
+      ...(opts?.selectedKinds ? { selected_kinds: opts.selectedKinds } : {}),
+      ...(opts?.mergePolicy ? { merge_policy: opts.mergePolicy } : {}),
+    }),
+
+  listTheaterAssetBackups: <T = unknown>(assetKind: string, targetId: string) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_read", {
+      action: "theater_list_asset_backups",
+      asset_kind: assetKind,
+      target_id: targetId,
+    }),
+
+  rollbackTheaterAsset: <T = unknown>(
+    assetKind: string,
+    targetId: string,
+    backupId: string,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_rollback_asset",
+      asset_kind: assetKind,
+      target_id: targetId,
+      backup_id: backupId,
     }),
 
   editTheaterNode: <T = unknown>(
     sessionId: string,
     nodeId: string,
-    opts: { userInput?: string; displayText?: string },
+    opts: { userInput?: string; displayText?: string; greetingIndex?: number },
   ) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_edit_node",
@@ -1835,6 +1932,7 @@ export const commandBus = {
       node_id: nodeId,
       ...(opts.userInput !== undefined ? { user_input: opts.userInput } : {}),
       ...(opts.displayText !== undefined ? { display_text: opts.displayText } : {}),
+      ...(opts.greetingIndex !== undefined ? { greeting_index: opts.greetingIndex } : {}),
     }),
 
   selectTheaterNode: <T = unknown>(
@@ -1870,11 +1968,62 @@ export const commandBus = {
       node_id: nodeId,
     }),
 
+  updateTheaterStatData: <T = unknown>(
+    sessionId: string,
+    statData: Record<string, unknown>,
+    opts?: { nodeId?: string | null; merge?: boolean },
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_update_stat_data",
+      session_id: sessionId,
+      ...(opts?.nodeId ? { node_id: opts.nodeId } : {}),
+      stat_data: statData,
+      merge: opts?.merge ?? false,
+    }),
+
   draftTheaterCgPrompt: <T = unknown>(sessionId: string, turnId: string) =>
     dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
       action: "theater_draft_cg_prompt",
       session_id: sessionId,
       turn_id: turnId,
+    }),
+
+  flushTheaterCatalog: () =>
+    dispatchProtocolPayload<{ flushed: boolean }>("runtime.elaina", "settings_write", {
+      action: "theater_flush_catalog",
+    }),
+
+  theaterBridgeVariablesBatch: <T = unknown>(sessionId: string, ops: unknown[]) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_variables_batch",
+      session_id: sessionId,
+      ops,
+    }),
+
+  theaterBridgeMessagesBatch: <T = unknown>(sessionId: string, ops: unknown[]) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_messages_batch",
+      session_id: sessionId,
+      ops,
+    }),
+
+  theaterBridgeLorebookBatch: <T = unknown>(sessionId: string, ops: unknown[]) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_bridge_lorebook_batch",
+      session_id: sessionId,
+      ops,
+    }),
+
+  executeTheaterSlash: <T = unknown>(
+    sessionId: string,
+    command: string,
+    executeGeneration = false,
+  ) =>
+    dispatchProtocolPayload<T>("runtime.elaina", "settings_write", {
+      action: "theater_slash_execute",
+      session_id: sessionId,
+      command,
+      execute_generation: executeGeneration,
     }),
 
   generateTheaterCg: <T = unknown>(
@@ -1910,4 +2059,7 @@ export const commandBus = {
 
   hideNativeMascotStage: () =>
     invoke<void>("native_mascot_stage_hide").catch(() => {}),
+
+  purgeSandboxProxyCache: () =>
+    invoke<number>("sandbox_purge_proxy_cache").catch(() => 0),
 };

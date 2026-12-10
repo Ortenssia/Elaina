@@ -1,7 +1,8 @@
 //! Pure hybrid keyword + recursive + semantic vector Lorebook matcher with strict budgets.
 
-use super::{LorebookEntry, LorebookPosition, PromptRole};
-use std::collections::{HashMap, HashSet};
+use super::{LorebookEntry, LorebookPosition, LorebookSelectiveLogic, PromptRole};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LorebookBudget {
@@ -14,12 +15,41 @@ pub struct LorebookBudget {
 impl Default for LorebookBudget {
     fn default() -> Self {
         Self {
-            max_entries: 12,
-            max_chars: 4800,
+            max_entries: 32,
+            max_chars: 24_000,
             semantic_threshold: 0.42,
             recursive_depth: 2,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LorebookEntryTemporal {
+    /// Inclusive branch turn index until which this entry remains sticky-active.
+    #[serde(default)]
+    pub sticky_until_turn: usize,
+    /// Inclusive branch turn index until which this entry is on cooldown.
+    #[serde(default)]
+    pub cooldown_until_turn: usize,
+}
+
+/// Branch-isolated sticky & cooldown timers persisted per story node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LorebookTemporalState {
+    #[serde(default)]
+    pub entries: BTreeMap<String, LorebookEntryTemporal>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LorebookMatchOptions {
+    /// 1-based branch turn index for `delay`, `sticky`, and `cooldown` checks (`0` = stateless).
+    pub current_turn: usize,
+    /// Global default scan depth when an entry does not specify `scan_depth`.
+    pub default_scan_depth: Option<usize>,
+    /// Seed for `use_probability` and `group_weight` draws.
+    pub roll_seed: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,9 +66,9 @@ pub struct LorebookMatch {
     pub matched_by_keyword: bool,
     pub matched_by_semantic: bool,
     pub matched_by_recursion: bool,
+    pub matched_by_sticky: bool,
     pub constant: bool,
 }
-
 /// Rank and budget Lorebook entries using constant flags, keyword/regex/selective keys,
 /// bounded recursive triggering, and optional precomputed semantic similarity scores.
 pub fn match_lorebook_entries(
@@ -59,33 +89,105 @@ pub fn match_lorebook_entries_with_turns(
     semantic_scores: &HashMap<String, f32>,
     budget: LorebookBudget,
 ) -> Vec<LorebookMatch> {
+    match_lorebook_entries_with_options(
+        entries,
+        turn_texts,
+        current_user_text,
+        semantic_scores,
+        budget,
+        LorebookMatchOptions::default(),
+        None,
+    )
+}
+
+/// Full SillyTavern-compatible Lorebook matcher honoring global/per-entry `scan_depth`,
+/// `selective_logic` (`AndAny`/`NotAll`/`NotAny`/`AndAll`), separate `prevent_recursion` vs
+/// `exclude_recursion`, `delay`, `sticky`, `cooldown`, `use_probability`, and mutual-exclusion
+/// `group` / `group_weight`.
+pub fn match_lorebook_entries_with_options(
+    entries: &[LorebookEntry],
+    turn_texts: &[String],
+    current_user_text: &str,
+    semantic_scores: &HashMap<String, f32>,
+    budget: LorebookBudget,
+    options: LorebookMatchOptions,
+    mut temporal_state: Option<&mut LorebookTemporalState>,
+) -> Vec<LorebookMatch> {
     if budget.max_entries == 0 || budget.max_chars == 0 || entries.is_empty() {
         return Vec::new();
     }
-    let full_window = compose_scan_window(turn_texts, current_user_text, None);
+    let default_depth = options.default_scan_depth.filter(|&d| d > 0);
+    let default_window = compose_scan_window(turn_texts, current_user_text, default_depth);
     let mut window_cache: HashMap<usize, (String, String)> = HashMap::new();
     let mut candidates: Vec<LorebookMatch> = Vec::new();
     let mut matched_ids: HashSet<String> = HashSet::new();
+    let entry_by_id: HashMap<&str, &LorebookEntry> =
+        entries.iter().map(|e| (e.id.as_str(), e)).collect();
+
+    let is_sticky_active = |entry_id: &str, state: &Option<&mut LorebookTemporalState>| -> bool {
+        if options.current_turn == 0 {
+            return false;
+        }
+        state
+            .as_deref()
+            .and_then(|st| st.entries.get(entry_id))
+            .is_some_and(|t| t.sticky_until_turn >= options.current_turn)
+    };
+    let is_on_cooldown = |entry_id: &str, state: &Option<&mut LorebookTemporalState>| -> bool {
+        if options.current_turn == 0 {
+            return false;
+        }
+        state
+            .as_deref()
+            .and_then(|st| st.entries.get(entry_id))
+            .is_some_and(|t| t.cooldown_until_turn >= options.current_turn)
+    };
+    let is_delayed = |entry: &LorebookEntry| -> bool {
+        options.current_turn > 0
+            && entry
+                .delay
+                .is_some_and(|d| d > 0 && options.current_turn < d)
+    };
+    let passes_probability = |entry: &LorebookEntry| -> bool {
+        if !entry.use_probability || entry.probability >= 100 {
+            return true;
+        }
+        if entry.probability == 0 {
+            return false;
+        }
+        stable_roll_pct(options.roll_seed, &entry.id, options.current_turn) < entry.probability
+    };
 
     for entry in entries {
         if !entry.enabled || entry.content.trim().is_empty() {
             continue;
         }
+        let sticky_hit = is_sticky_active(&entry.id, &temporal_state);
+        if !entry.constant && !sticky_hit {
+            if is_delayed(entry) || is_on_cooldown(&entry.id, &temporal_state) {
+                continue;
+            }
+        }
+
         let (window_raw, window_lower) = match entry.scan_depth.filter(|&d| d > 0) {
             Some(depth) => window_cache
                 .entry(depth)
                 .or_insert_with(|| compose_scan_window(turn_texts, current_user_text, Some(depth))),
-            None => &full_window,
+            None => &default_window,
         };
         let keyword_hit = entry_keys_match(entry, window_raw, window_lower);
         let sem_score = semantic_scores.get(&entry.id).copied().unwrap_or(0.0);
         let semantic_hit = sem_score >= budget.semantic_threshold;
 
-        if !entry.constant && !keyword_hit && !semantic_hit {
+        if !entry.constant && !sticky_hit && !keyword_hit && !semantic_hit {
+            continue;
+        }
+        if !entry.constant && !sticky_hit && !passes_probability(entry) {
             continue;
         }
 
         let score = (if entry.constant { 2.0 } else { 0.0 })
+            + (if sticky_hit { 1.5 } else { 0.0 })
             + (if keyword_hit { 1.0 } else { 0.0 })
             + sem_score.max(0.0);
 
@@ -107,17 +209,19 @@ pub fn match_lorebook_entries_with_turns(
             matched_by_keyword: keyword_hit,
             matched_by_semantic: semantic_hit,
             matched_by_recursion: false,
+            matched_by_sticky: sticky_hit,
             constant: entry.constant,
         });
     }
 
-    // Bounded recursive scan: newly matched entries (unless prevent_recursion) can trigger others.
+    // Bounded recursive scan:
+    // - `prevent_recursion`: this matched entry's content does NOT trigger further entries.
+    // - `exclude_recursion`: this entry CANNOT be triggered by recursion from other entries.
     let mut recursion_frontier: Vec<String> = candidates
         .iter()
         .filter_map(|m| {
-            entries
-                .iter()
-                .find(|e| e.id == m.id)
+            entry_by_id
+                .get(m.id.as_str())
                 .filter(|e| !e.prevent_recursion)
                 .map(|_| m.content.clone())
         })
@@ -134,14 +238,18 @@ pub fn match_lorebook_entries_with_turns(
             if !entry.enabled
                 || entry.content.trim().is_empty()
                 || matched_ids.contains(&entry.id)
-                || entry.prevent_recursion
+                || entry.exclude_recursion
+                || is_delayed(entry)
+                || is_on_cooldown(&entry.id, &temporal_state)
             {
                 continue;
             }
-            if entry_keys_match(entry, &rec_raw, &rec_lower) {
+            if entry_keys_match(entry, &rec_raw, &rec_lower) && passes_probability(entry) {
                 matched_ids.insert(entry.id.clone());
                 let content = entry.content.trim().to_string();
-                next_frontier.push(content.clone());
+                if !entry.prevent_recursion {
+                    next_frontier.push(content.clone());
+                }
                 candidates.push(LorebookMatch {
                     id: entry.id.clone(),
                     name: if entry.name.trim().is_empty() {
@@ -159,6 +267,7 @@ pub fn match_lorebook_entries_with_turns(
                     matched_by_keyword: false,
                     matched_by_semantic: false,
                     matched_by_recursion: true,
+                    matched_by_sticky: false,
                     constant: entry.constant,
                 });
             }
@@ -166,29 +275,171 @@ pub fn match_lorebook_entries_with_turns(
         recursion_frontier = next_frontier;
     }
 
-    // Budget selection sorts by constant -> priority -> score -> id.
+    // Mutual-exclusion inclusion groups (ST `group` + `groupWeight`).
+    let mut grouped_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        if let Some(entry) = entry_by_id.get(cand.id.as_str()) {
+            let g = entry.group.trim().to_ascii_lowercase();
+            if !g.is_empty() {
+                grouped_indices.entry(g).or_default().push(idx);
+            }
+        }
+    }
+    let mut dropped_indices: HashSet<usize> = HashSet::new();
+    for (group_key, idxs) in grouped_indices {
+        if idxs.len() < 2 {
+            continue;
+        }
+        // Constant or sticky-active entries take precedence within a group.
+        let winner = idxs
+            .iter()
+            .copied()
+            .filter(|&i| candidates[i].constant || candidates[i].matched_by_sticky)
+            .max_by(|&a, &b| {
+                candidates[a]
+                    .constant
+                    .cmp(&candidates[b].constant)
+                    .then_with(|| candidates[a].priority.cmp(&candidates[b].priority))
+                    .then_with(|| candidates[b].id.cmp(&candidates[a].id))
+            })
+            .unwrap_or_else(|| {
+                let weights: Vec<(usize, u32)> = idxs
+                    .iter()
+                    .copied()
+                    .map(|i| {
+                        let w = entry_by_id
+                            .get(candidates[i].id.as_str())
+                            .map(|e| e.group_weight)
+                            .unwrap_or(100);
+                        (i, w)
+                    })
+                    .collect();
+                pick_group_winner(&weights, options.roll_seed, &group_key, options.current_turn)
+            });
+        for i in idxs {
+            if i != winner {
+                dropped_indices.insert(i);
+            }
+        }
+    }
+    if !dropped_indices.is_empty() {
+        candidates = candidates
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, c)| (!dropped_indices.contains(&i)).then_some(c))
+            .collect();
+    }
+
+    // Budget selection sorts by constant -> sticky -> priority -> score -> id.
     candidates.sort_by(|a, b| {
         b.constant
             .cmp(&a.constant)
+            .then_with(|| b.matched_by_sticky.cmp(&a.matched_by_sticky))
             .then_with(|| b.priority.cmp(&a.priority))
             .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    // Constant core lore entries are protected up to a generous safety ceiling so
+    // dedicated worldbooks do not drop essential rules when dynamic keyword budgets are small.
+    let const_entry_ceiling = budget.max_entries.saturating_mul(4).max(64);
+    let const_char_ceiling = budget.max_chars.saturating_mul(4).max(32_000);
     let mut selected = Vec::new();
-    let mut used_chars = 0usize;
+    let mut used_const_chars = 0usize;
+    let mut dynamic_entries = 0usize;
+    let mut dynamic_chars = 0usize;
     for candidate in candidates {
-        if selected.len() >= budget.max_entries {
-            break;
-        }
         let len = candidate.content.chars().count();
-        if used_chars + len > budget.max_chars {
+        if candidate.constant {
+            if selected.len() >= const_entry_ceiling || used_const_chars + len > const_char_ceiling {
+                continue;
+            }
+            used_const_chars += len;
+            selected.push(candidate);
+        } else {
+            if dynamic_entries >= budget.max_entries || dynamic_chars + len > budget.max_chars {
+                continue;
+            }
+            dynamic_entries += 1;
+            dynamic_chars += len;
+            selected.push(candidate);
+        }
+    }
+
+    // Update branch-isolated sticky / cooldown timers for newly activated entries.
+    if let Some(state) = temporal_state.as_deref_mut() {
+        if options.current_turn > 0 {
+            for hit in &selected {
+                if hit.constant || hit.matched_by_sticky {
+                    continue;
+                }
+                let Some(entry) = entry_by_id.get(hit.id.as_str()) else {
+                    continue;
+                };
+                let sticky_turns = entry.sticky.unwrap_or(0);
+                let cooldown_turns = entry.cooldown.unwrap_or(0);
+                if sticky_turns == 0 && cooldown_turns == 0 {
+                    continue;
+                }
+                let sticky_end = options.current_turn.saturating_add(sticky_turns);
+                let sticky_until_turn = if sticky_turns > 0 { sticky_end } else { 0 };
+                let cooldown_until_turn = if cooldown_turns > 0 {
+                    sticky_end.saturating_add(cooldown_turns)
+                } else {
+                    0
+                };
+                state.entries.insert(
+                    hit.id.clone(),
+                    LorebookEntryTemporal {
+                        sticky_until_turn,
+                        cooldown_until_turn,
+                    },
+                );
+            }
+            state.entries.retain(|_, t| {
+                t.sticky_until_turn >= options.current_turn
+                    || t.cooldown_until_turn >= options.current_turn
+            });
+        }
+    }
+
+    selected
+}
+
+fn stable_mix_u64(seed: u64, key: &str, turn: usize) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325 ^ seed ^ (turn as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    for b in key.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51afd7ed558ccd);
+    h ^= h >> 33;
+    h
+}
+
+fn stable_roll_pct(seed: u64, entry_id: &str, turn: usize) -> u8 {
+    (stable_mix_u64(seed, entry_id, turn) % 100) as u8
+}
+
+fn pick_group_winner(weights: &[(usize, u32)], seed: u64, group_key: &str, turn: usize) -> usize {
+    let total_pos: u64 = weights.iter().map(|(_, w)| *w as u64).sum();
+    if total_pos == 0 {
+        let pick = (stable_mix_u64(seed, group_key, turn) as usize) % weights.len();
+        return weights[pick].0;
+    }
+    let target = stable_mix_u64(seed, group_key, turn) % total_pos;
+    let mut acc = 0u64;
+    for &(idx, w) in weights {
+        if w == 0 {
             continue;
         }
-        used_chars += len;
-        selected.push(candidate);
+        acc += w as u64;
+        if target < acc {
+            return idx;
+        }
     }
-    selected
+    weights[0].0
 }
 
 fn entry_keys_match(entry: &LorebookEntry, window_raw: &str, window_lower: &str) -> bool {
@@ -207,24 +458,37 @@ fn entry_keys_match(entry: &LorebookEntry, window_raw: &str, window_lower: &str)
                 window_lower,
             )
         });
-    let secondary_ok = !entry.selective
-        || entry.secondary_keys.is_empty()
-        || entry
-            .secondary_keys
-            .iter()
-            .map(|key| key.trim())
-            .filter(|key| !key.is_empty())
-            .any(|key| {
-                key_matches(
-                    key,
-                    entry.use_regex,
-                    entry.case_sensitive,
-                    entry.match_whole_words,
-                    window_raw,
-                    window_lower,
-                )
-            });
-    primary_hit && secondary_ok
+    if !primary_hit {
+        return false;
+    }
+    if !entry.selective {
+        return true;
+    }
+    let sec_keys: Vec<&str> = entry
+        .secondary_keys
+        .iter()
+        .map(|key| key.trim())
+        .filter(|key| !key.is_empty())
+        .collect();
+    if sec_keys.is_empty() {
+        return true;
+    }
+    let sec_matches = |key: &str| {
+        key_matches(
+            key,
+            entry.use_regex,
+            entry.case_sensitive,
+            entry.match_whole_words,
+            window_raw,
+            window_lower,
+        )
+    };
+    match entry.selective_logic {
+        LorebookSelectiveLogic::AndAny => sec_keys.iter().any(|k| sec_matches(k)),
+        LorebookSelectiveLogic::AndAll => sec_keys.iter().all(|k| sec_matches(k)),
+        LorebookSelectiveLogic::NotAny => !sec_keys.iter().any(|k| sec_matches(k)),
+        LorebookSelectiveLogic::NotAll => !sec_keys.iter().all(|k| sec_matches(k)),
+    }
 }
 
 fn compose_scan_window(
@@ -341,6 +605,15 @@ mod tests {
             case_sensitive: false,
             match_whole_words: false,
             scan_depth: None,
+            selective_logic: LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
             extensions: None,
         }
     }
@@ -437,5 +710,197 @@ mod tests {
             LorebookBudget::default(),
         );
         assert!(missed.is_empty());
+    }
+
+    #[test]
+    fn protects_constant_entries_without_starving_dynamic_keyword_budget() {
+        let mut const_a = entry("const_a", &[], &"C".repeat(600), 10);
+        const_a.constant = true;
+        let mut const_b = entry("const_b", &[], &"D".repeat(600), 10);
+        const_b.constant = true;
+        let kw = entry("kw_hit", &["灯塔"], "港湾灯塔在黄昏时点亮。", 20);
+
+        let matched = match_lorebook_entries(
+            &[const_a, const_b, kw],
+            "她望向港湾灯塔。",
+            &HashMap::new(),
+            LorebookBudget {
+                max_entries: 1,
+                max_chars: 500,
+                semantic_threshold: 0.5,
+                recursive_depth: 0,
+            },
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["const_a", "const_b", "kw_hit"]);
+    }
+
+    #[test]
+    fn supports_selective_logic_variants_and_separate_recursion_guards() {
+        let mut and_all = entry("and_all", &["castle"], "Needs both night and key.", 10);
+        and_all.selective = true;
+        and_all.selective_logic = LorebookSelectiveLogic::AndAll;
+        and_all.secondary_keys = vec!["night".into(), "key".into()];
+
+        let mut not_any = entry("not_any", &["castle"], "Only when not sunny.", 10);
+        not_any.selective = true;
+        not_any.selective_logic = LorebookSelectiveLogic::NotAny;
+        not_any.secondary_keys = vec!["sunny".into(), "noon".into()];
+
+        let mut not_all = entry("not_all", &["castle"], "Active unless both rain and fog.", 10);
+        not_all.selective = true;
+        not_all.selective_logic = LorebookSelectiveLogic::NotAll;
+        not_all.secondary_keys = vec!["rain".into(), "fog".into()];
+
+        let matched = match_lorebook_entries(
+            &[and_all.clone(), not_any.clone(), not_all.clone()],
+            "castle at night with rain",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let ids: Vec<&str> = matched.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["not_all", "not_any"]);
+
+        // Separate prevent_recursion vs exclude_recursion:
+        // - `src_prevent` matches directly, but `prevent_recursion` stops it from triggering `child_from_prevent`.
+        // - `src_ok` triggers `child_ok`, but `child_excluded` (`exclude_recursion`) refuses recursive trigger.
+        let mut src_prevent = entry("src_prevent", &["alpha"], "mentions beta_token", 20);
+        src_prevent.prevent_recursion = true;
+        let child_from_prevent = entry("child_from_prevent", &["beta_token"], "should not trigger", 10);
+        let src_ok = entry("src_ok", &["alpha"], "mentions gamma_token", 20);
+        let child_ok = entry("child_ok", &["gamma_token"], "recursively triggered", 10);
+        let mut child_excluded = entry("child_excluded", &["gamma_token"], "excluded from recursion", 10);
+        child_excluded.exclude_recursion = true;
+
+        let rec = match_lorebook_entries(
+            &[src_prevent, child_from_prevent, src_ok, child_ok, child_excluded],
+            "alpha",
+            &HashMap::new(),
+            LorebookBudget::default(),
+        );
+        let rec_ids: Vec<&str> = rec.iter().map(|m| m.id.as_str()).collect();
+        assert!(rec_ids.contains(&"src_prevent"));
+        assert!(rec_ids.contains(&"src_ok"));
+        assert!(rec_ids.contains(&"child_ok"));
+        assert!(!rec_ids.contains(&"child_from_prevent"));
+        assert!(!rec_ids.contains(&"child_excluded"));
+    }
+
+    #[test]
+    fn supports_delay_sticky_cooldown_probability_group_and_default_scan_depth() {
+        let mut delayed = entry("delayed_lore", &["portal"], "Opens from turn 3.", 20);
+        delayed.delay = Some(3);
+
+        let mut sticky_cd = entry("sticky_cd", &["relic"], "Glows for 2 extra turns, cools 2.", 20);
+        sticky_cd.sticky = Some(2);
+        sticky_cd.cooldown = Some(2);
+
+        let mut zero_prob = entry("zero_prob", &["relic"], "Never triggers.", 20);
+        zero_prob.use_probability = true;
+        zero_prob.probability = 0;
+
+        let mut grp_low = entry("grp_low", &["guild"], "Low weight branch", 20);
+        grp_low.group = "faction".into();
+        grp_low.group_weight = 0;
+        let mut grp_high = entry("grp_high", &["guild"], "High weight branch", 15);
+        grp_high.group = "faction".into();
+        grp_high.group_weight = 100;
+
+        let mut temporal = LorebookTemporalState::default();
+        // Turn 1: `delayed` blocked (<3), `sticky_cd` activates (sticky until 3, cooldown until 5),
+        // `zero_prob` skipped, `grp_high` beats `grp_low`.
+        let t1 = match_lorebook_entries_with_options(
+            &[delayed.clone(), sticky_cd.clone(), zero_prob.clone(), grp_low.clone(), grp_high.clone()],
+            &[],
+            "portal relic guild",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                current_turn: 1,
+                default_scan_depth: Some(4),
+                roll_seed: 42,
+            },
+            Some(&mut temporal),
+        );
+        let t1_ids: Vec<&str> = t1.iter().map(|m| m.id.as_str()).collect();
+        assert!(t1_ids.contains(&"sticky_cd"));
+        assert!(t1_ids.contains(&"grp_high"));
+        assert!(!t1_ids.contains(&"grp_low"));
+        assert!(!t1_ids.contains(&"delayed_lore"));
+        assert!(!t1_ids.contains(&"zero_prob"));
+
+        // Turn 3: `delayed_lore` unlocks; `sticky_cd` stays active WITHOUT keyword!
+        let t3 = match_lorebook_entries_with_options(
+            &[delayed.clone(), sticky_cd.clone()],
+            &[],
+            "portal only",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                current_turn: 3,
+                default_scan_depth: Some(4),
+                roll_seed: 42,
+            },
+            Some(&mut temporal),
+        );
+        assert!(t3.iter().any(|m| m.id == "delayed_lore"));
+        assert!(t3.iter().any(|m| m.id == "sticky_cd" && m.matched_by_sticky));
+
+        // Turn 4: `sticky_cd` is on cooldown (until 5), so even with "relic" keyword it must NOT fire.
+        let t4 = match_lorebook_entries_with_options(
+            &[sticky_cd.clone()],
+            &[],
+            "relic again",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                current_turn: 4,
+                default_scan_depth: Some(4),
+                roll_seed: 42,
+            },
+            Some(&mut temporal),
+        );
+        assert!(t4.is_empty());
+
+        // Turn 6: cooldown expired, `sticky_cd` can fire again.
+        let t6 = match_lorebook_entries_with_options(
+            &[sticky_cd],
+            &[],
+            "relic returns",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                current_turn: 6,
+                default_scan_depth: Some(4),
+                roll_seed: 42,
+            },
+            Some(&mut temporal),
+        );
+        assert_eq!(t6.len(), 1);
+        assert!(!t6[0].matched_by_sticky);
+
+        // Default scan depth limits old turn scanning when entry.scan_depth is None.
+        let old_turns: Vec<String> = vec![
+            "ancient_sigil".into(),
+            "turn2".into(),
+            "turn3".into(),
+            "turn4".into(),
+            "turn5".into(),
+        ];
+        let sigil = entry("sigil", &["ancient_sigil"], "Old sigil lore", 10);
+        let capped = match_lorebook_entries_with_options(
+            &[sigil],
+            &old_turns,
+            "nothing new",
+            &HashMap::new(),
+            LorebookBudget::default(),
+            LorebookMatchOptions {
+                current_turn: 5,
+                default_scan_depth: Some(4),
+                roll_seed: 1,
+            },
+            None,
+        );
+        assert!(capped.is_empty(), "default_scan_depth=4 must ignore turn 1 of 5");
     }
 }

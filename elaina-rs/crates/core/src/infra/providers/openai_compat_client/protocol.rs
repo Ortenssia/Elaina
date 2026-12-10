@@ -191,18 +191,27 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
     let streaming = body["stream"] == true;
     let messages = array(&body["messages"]);
     let model = text(&body["model"]);
-    let system = messages
+    let leading_system_count = messages
         .iter()
-        .filter(|m| m["role"] == "system")
+        .take_while(|m| m["role"] == "system")
+        .count();
+    let system = messages[..leading_system_count]
+        .iter()
         .map(|m| text(&m["content"]))
+        .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
+    let conversation_messages = &messages[leading_system_count..];
     let tools = array(&body["tools"]);
     let choice = &body["tool_choice"];
     let thinking = body["thinking"]["type"].as_str();
     match api {
         Api::OpenaiChat | Api::AzureOpenai => {
             let mut body = body.clone();
+            if let Some(obj) = body.as_object_mut() {
+                // OpenAI / DeepSeek Chat Completions reject Gemini-only `top_k`.
+                obj.remove("top_k");
+            }
             for message in body["messages"].as_array_mut().into_iter().flatten() {
                 message.as_object_mut().map(|m| m.remove("_native"));
             }
@@ -210,7 +219,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
         }
         Api::OpenaiResponses => {
             let mut input = vec![];
-            for m in messages.iter().filter(|m| m["role"] != "system") {
+            for m in conversation_messages {
                 if m["role"] == "tool" {
                     input.push(json!({"type":"function_call_output","call_id":m["tool_call_id"],"output":m["content"]}));
                     continue;
@@ -221,7 +230,12 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 }
                 let content = parts(api, &m["content"])?;
                 if !content.is_empty() {
-                    input.push(json!({"role":m["role"],"content":content}));
+                    let role = if m["role"] == "system" {
+                        json!("user")
+                    } else {
+                        m["role"].clone()
+                    };
+                    input.push(json!({"role":role,"content":content}));
                 }
                 for call in array(&m["tool_calls"]) {
                     input.push(json!({"type":"function_call","call_id":call["id"],"name":call["function"]["name"],"arguments":call["function"]["arguments"]}));
@@ -257,7 +271,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
         }
         Api::Anthropic => {
             let mut turns: Vec<Value> = vec![];
-            for m in messages.iter().filter(|m| m["role"] != "system") {
+            for m in conversation_messages {
                 let role = if m["role"] == "assistant" {
                     "assistant"
                 } else {
@@ -286,6 +300,15 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 }
             }
             let mut out = json!({"model":model,"system":system,"messages":turns,"max_tokens":body["max_tokens"],"temperature":body["temperature"].as_f64().unwrap_or(0.7).min(1.0),"stream":streaming});
+            if !body["top_p"].is_null() {
+                out["top_p"] = body["top_p"].clone();
+            }
+            if let Some(top_k) = body["top_k"].as_u64().filter(|&v| v > 0) {
+                out["top_k"] = json!(top_k);
+            }
+            if let Some(stop) = body["stop"].as_array().filter(|s| !s.is_empty()) {
+                out["stop_sequences"] = json!(stop);
+            }
             if !tools.is_empty() {
                 out["tools"] = json!(tools.iter().map(|t| json!({"name":t["function"]["name"],"description":t["function"]["description"],"input_schema":t["function"]["parameters"]})).collect::<Vec<_>>());
             }
@@ -305,7 +328,10 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
                 }
                 out["thinking"] =
                     json!({"type":"enabled","budget_tokens":(max / 2).max(1024).min(max - 1)});
-                out.as_object_mut().unwrap().remove("temperature");
+                if let Some(obj) = out.as_object_mut() {
+                    obj.remove("temperature");
+                    obj.remove("top_p");
+                }
             } else if thinking.is_some() {
                 out["thinking"] = json!({"type":"disabled"});
             }
@@ -313,7 +339,7 @@ pub(super) fn request(api: Api, url: &str, body: &Value) -> Result<(String, Valu
         }
         Api::Gemini | Api::VertexAi => {
             let mut turns: Vec<Value> = vec![];
-            for m in messages.iter().filter(|m| m["role"] != "system") {
+            for m in conversation_messages {
                 let role = if m["role"] == "assistant" {
                     "model"
                 } else {

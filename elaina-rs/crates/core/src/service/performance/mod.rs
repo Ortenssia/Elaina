@@ -4,38 +4,75 @@
 pub mod beat_stream;
 pub mod cbs_macros;
 pub mod chara_card;
+pub mod asset_updater;
+pub mod ejs_template;
+pub mod history_rag;
 pub mod lorebook_retriever;
+pub mod memory_table;
+pub mod mvu_engine;
 pub mod preset_importer;
 pub mod prompt_assembler;
 pub mod regex_engine;
 pub mod scene_compiler;
+pub mod slash_engine;
 pub mod scene_visual;
 pub mod voice_prefetch;
 
+pub use asset_updater::{
+    apply_mirror_prefix, fetch_remote_bytes_ssrf_safe, list_asset_backups, merge_card_in_place,
+    merge_preset_in_place, merge_worldbook_in_place, parse_asset_manifest_json,
+    parse_github_release_assets, read_asset_backup_payload, read_local_source_bytes, sha256_hex,
+    validate_public_http_url, write_asset_backup, AssetBackupEntry, AssetBundleManifest, AssetKind,
+    AssetUpdateCheckResult, BundleUpdatePreviewItem, PresetMergePolicy, TheaterAssetSubscription,
+    UpdateSourceKind, MAX_REMOTE_CARD_BYTES, MAX_REMOTE_JSON_BYTES,
+};
 pub use beat_stream::{stage_beat_from_companion_beat, StageBeatStreamParser, StageStreamOutput};
 pub use cbs_macros::{expand_cbs_macros, expand_cbs_macros_stateful, CbsContext, CbsRuntimeState};
 pub use chara_card::{
     parse_chara_card_bytes, parse_chara_card_json, parse_chara_card_png, parse_imported_card_bytes,
     ParsedImportedCard,
 };
-pub use lorebook_retriever::HybridLorebookRetriever;
+pub use ejs_template::{evaluate_ejs_template, EjsEvalContext, EjsEvalResult};
+pub use history_rag::{
+    HistoryEmbeddingCache, HistoryRagBudget, HistoryRagCandidate, HybridHistoryRetriever,
+    RecalledHistoryExcerpt,
+};
+pub use lorebook_retriever::{HybridLorebookRetriever, LorebookEmbeddingCache};
+pub use memory_table::{
+    apply_memory_table_json_body, build_memory_table_backfill_messages,
+    build_memory_table_update_protocol, default_theater_memory_tables,
+    extract_and_apply_memory_table_updates, format_memory_tables_for_prompt,
+    strip_memory_table_tags, MemoryTableUpdateResult, TheaterMemoryTable,
+};
+pub use mvu_engine::{
+    extract_and_apply_mvu_updates, extract_init_stat_data, format_stat_data_for_prompt,
+    get_stat_data_path, set_stat_data_path, strip_mvu_tags_for_display_and_history,
+    MvuUpdateResult,
+};
 pub use preset_importer::{
     export_sillytavern_worldbook_json, import_sillytavern_preset_json,
-    import_sillytavern_worldbook_json,
+    import_sillytavern_worldbook_json, import_worldbook_or_gvu_bundle_json,
+    ImportedWorldbookBundle,
 };
 pub use prompt_assembler::{
-    assemble_theater_prompt, combine_thinking_texts, extract_thinking_blocks,
-    parse_direct_narrative_output, strip_direct_narrative_tags_for_stream,
-    strip_status_blocks_for_prompt, AssembledPrompt, AttributedLoreHit, HistoryTurnPair,
-    PromptAssemblyInput,
+    assemble_theater_prompt, combine_thinking_texts, estimate_prompt_tokens,
+    extract_thinking_blocks, parse_direct_narrative_output,
+    strip_direct_narrative_tags_for_stream, strip_status_blocks_for_prompt, AssembledPrompt,
+    AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
 };
-pub use regex_engine::{apply_regex_scripts, RegexRunReport};
+pub use regex_engine::{
+    apply_regex_scripts, apply_regex_scripts_with_depth, is_html_ui_regex_script, RegexRunReport,
+};
 pub use scene_compiler::{
     clean_opening_speech_text, compile_empty_stage_backdrop_prompt, infer_weather_from_context,
     resolve_scene_transition, SceneTransitionSpec,
 };
 pub use scene_visual::{
     SceneGenerationParams, SceneVisualResolution, SceneVisualService, SceneVisualStatus,
+};
+pub use slash_engine::{
+    evaluate_slash_pipeline, parse_slash_pipeline, ParsedSlashCommand, QueuedSlashSend,
+    SlashCommandKind, SlashEvalOutcome, SlashExecutionHost,
 };
 pub use voice_prefetch::{
     AudioSurfaceLease, BeatVoicePrefetchQueue, BeatVoiceSlotState, PrefetchSpeechJob,

@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use crate::domain::memory::semantic::stable_text_hash;
 use crate::domain::stage::{
     InjectionPosition, LorebookEntry, LorebookPosition, OutputProtocolMode, PrefillMode,
-    PromptBlock, PromptRole, RoleMergeStrategy, SamplingParams, TheaterPreset, Worldbook,
+    PromptBlock, PromptRole, RegexScript, RoleMergeStrategy, SamplingParams, TheaterPreset,
+    Worldbook,
 };
 use crate::service::performance::chara_card::{
     extract_card_regex_scripts, parse_lore_position, parse_lore_role,
@@ -86,7 +87,7 @@ pub fn import_sillytavern_preset_json(
         .or_else(|| root.get("max_context"))
         .and_then(Value::as_u64)
         .map(|tok| ((tok as usize).saturating_mul(3)).clamp(4_000, 240_000))
-        .unwrap_or(24_000);
+        .unwrap_or(96_000);
 
     let assistant_prefill = root
         .get("assistant_prefill")
@@ -107,7 +108,7 @@ pub fn import_sillytavern_preset_json(
     {
         RoleMergeStrategy::StrictAlternating
     } else {
-        RoleMergeStrategy::MergeConsecutive
+        RoleMergeStrategy::Native
     };
 
     // Parse SillyTavern `prompts` + `prompt_order` (character_id 100001 is ST global default order)
@@ -125,7 +126,9 @@ pub fn import_sillytavern_preset_json(
 
     let mut ordered_prompts: Vec<PromptBlock> = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
-    if let Some(order_entries) = select_st_prompt_order(&root) {
+    let order_entries_opt = select_st_prompt_order(&root);
+    let has_prompt_order = order_entries_opt.is_some();
+    if let Some(order_entries) = order_entries_opt {
         for entry in order_entries {
             let Some(ident) = entry.get("identifier").and_then(Value::as_str) else {
                 continue;
@@ -145,12 +148,17 @@ pub fn import_sillytavern_preset_json(
             }
         }
     }
-    for blk in raw_list {
+    for mut blk in raw_list {
         if seen_ids.insert(blk.identifier.clone()) {
+            // SillyTavern `prompt_order` is authoritative for enabled status: any orphaned
+            // prompt absent from `prompt_order` MUST stay disabled so it never leaks after
+            // a tail assistant prefill or corrupts the preset structure.
+            if has_prompt_order {
+                blk.enabled = false;
+            }
             ordered_prompts.push(blk);
         }
     }
-
     // Fallback: if preset JSON had flat `system_prompt` / `jailbreak_prompt` fields instead of `prompts[]`
     if ordered_prompts.is_empty() {
         let mut fallback = crate::domain::stage::default_direct_narrative_preset();
@@ -225,10 +233,11 @@ pub fn import_sillytavern_preset_json(
             thinking_mode: None,
             include_stream_usage: None,
         },
-        lorebook_max_entries: 12,
-        lorebook_max_chars: 4800,
+        lorebook_max_entries: 32,
+        lorebook_max_chars: 24_000,
         lorebook_semantic_threshold: 0.42,
         lorebook_recursive_depth: 2,
+        lorebook_scan_depth: 4,
         prompts: ordered_prompts,
         regex_scripts,
         updated_at: chrono::Utc::now().to_rfc3339(),
@@ -332,7 +341,8 @@ fn normalize_st_identifier(raw: &str) -> String {
         "scenario" => "scenario".to_string(),
         "dialogueExamples" | "mesExamples" | "mes_example" => "dialogueExamples".to_string(),
         "chatHistory" | "chat_history" => "chatHistory".to_string(),
-        "jailbreak" | "postHistory" | "post_history_instructions" => "postHistory".to_string(),
+        "jailbreak" => "jailbreak".to_string(),
+        "postHistory" | "post_history_instructions" => "postHistory".to_string(),
         "personaDescription" | "persona_description" => "personaDescription".to_string(),
         other => other.to_string(),
     }
@@ -352,18 +362,122 @@ fn is_builtin_marker(ident: &str) -> bool {
     )
 }
 
-/// Import a SillyTavern World Info JSON (object-map `entries: {"0": {...}}` or array `entries: [...]`)
-/// or native Elaina `Worldbook` JSON.
-pub fn import_sillytavern_worldbook_json(
+#[derive(Debug, Clone)]
+pub struct ImportedWorldbookBundle {
+    pub worldbooks: Vec<Worldbook>,
+    pub regex_scripts: Vec<RegexScript>,
+}
+
+/// Import either a standard SillyTavern World Info JSON or a Chinese community GVU composite bundle
+/// (`{ "gvu包", "名称", "世界书": [...], "正则": [...] }`).
+pub fn import_worldbook_or_gvu_bundle_json(
     raw_json: &str,
     fallback_name: Option<&str>,
-) -> Result<Worldbook> {
+) -> Result<ImportedWorldbookBundle> {
     if raw_json.len() > MAX_IMPORT_JSON_BYTES {
         return Err(AppError::Parse("世界书 JSON 超过 16 MiB 大小限制".into()));
     }
     let root: Value = serde_json::from_str(raw_json)
         .map_err(|e| AppError::Parse(format!("世界书 JSON 解析失败: {e}")))?;
 
+    // Detect GVU composite bundle: `{ "gvu包": ..., "世界书": [...], "正则": [...] }`
+    if root.get("gvu包").is_some()
+        || (root.get("entries").is_none()
+            && root.get("世界书").and_then(Value::as_array).is_some())
+    {
+        let bundle_name = root
+            .get("名称")
+            .or_else(|| root.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fallback_name.map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("GVU 世界书包");
+
+        let mut worldbooks = Vec::new();
+        let mut raw_regex_items: Vec<Value> = Vec::new();
+
+        if let Some(wb_arr) = root.get("世界书").and_then(Value::as_array) {
+            for (idx, item) in wb_arr.iter().enumerate() {
+                let item_name = item
+                    .get("名称")
+                    .or_else(|| item.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        if wb_arr.len() == 1 {
+                            bundle_name.to_string()
+                        } else {
+                            format!("{bundle_name} #{}", idx + 1)
+                        }
+                    });
+                let content_val = item.get("内容").unwrap_or(item);
+                if let Ok(mut wb) = parse_sillytavern_worldbook_value(content_val, Some(&item_name))
+                {
+                    wb.enabled_globally = false;
+                    worldbooks.push(wb);
+                }
+                if let Some(rx_arr) = item.get("正则").and_then(Value::as_array) {
+                    raw_regex_items.extend(rx_arr.iter().cloned());
+                }
+            }
+        }
+        if let Some(rx_arr) = root.get("正则").and_then(Value::as_array) {
+            raw_regex_items.extend(rx_arr.iter().cloned());
+        }
+
+        if worldbooks.is_empty() {
+            return Err(AppError::Parse("GVU 复合包内未找到有效的世界书 entries 数据".into()));
+        }
+
+        let synthetic = json!({ "extensions": { "regex_scripts": raw_regex_items } });
+        let mut seen_rx = std::collections::HashSet::new();
+        let mut regex_scripts = Vec::new();
+        for mut rx in extract_card_regex_scripts(&synthetic) {
+            if !seen_rx.insert(rx.id.clone()) {
+                continue;
+            }
+            // Keep bundled regex scripts opt-in by default so they do not interfere with unrelated chapters.
+            rx.enabled = false;
+            if !rx.name.starts_with("[GVU] ") {
+                rx.name = format!("[GVU] {}", rx.name);
+            }
+            regex_scripts.push(rx);
+        }
+
+        return Ok(ImportedWorldbookBundle {
+            worldbooks,
+            regex_scripts,
+        });
+    }
+
+    let wb = parse_sillytavern_worldbook_value(&root, fallback_name)?;
+    Ok(ImportedWorldbookBundle {
+        worldbooks: vec![wb],
+        regex_scripts: Vec::new(),
+    })
+}
+
+/// Import a SillyTavern World Info JSON (object-map `entries: {"0": {...}}` or array `entries: [...]`),
+/// native Elaina `Worldbook` JSON, or GVU composite bundle.
+pub fn import_sillytavern_worldbook_json(
+    raw_json: &str,
+    fallback_name: Option<&str>,
+) -> Result<Worldbook> {
+    let bundle = import_worldbook_or_gvu_bundle_json(raw_json, fallback_name)?;
+    bundle
+        .worldbooks
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::Parse("世界书 JSON 缺少 entries 字段".into()))
+}
+
+fn parse_sillytavern_worldbook_value(
+    root: &Value,
+    fallback_name: Option<&str>,
+) -> Result<Worldbook> {
     if root.get("enabledGlobally").is_some() && root.get("entries").and_then(Value::as_array).is_some() {
         if let Ok(mut native) = serde_json::from_value::<Worldbook>(root.clone()) {
             if native.id.trim().is_empty() {
@@ -473,9 +587,45 @@ pub fn import_sillytavern_worldbook_json(
                 .unwrap_or(false);
             let prevent_recursion = item
                 .get("preventRecursion")
-                .or_else(|| item.get("excludeRecursion"))
+                .or_else(|| item.get("prevent_recursion"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let exclude_recursion = item
+                .get("excludeRecursion")
+                .or_else(|| item.get("exclude_recursion"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let selective_logic =
+                crate::service::performance::chara_card::parse_lore_selective_logic(item);
+            let sticky =
+                crate::service::performance::chara_card::parse_opt_usize_positive(item.get("sticky"));
+            let cooldown = crate::service::performance::chara_card::parse_opt_usize_positive(
+                item.get("cooldown"),
+            );
+            let delay =
+                crate::service::performance::chara_card::parse_opt_usize_positive(item.get("delay"));
+            let use_probability = item
+                .get("useProbability")
+                .or_else(|| item.get("use_probability"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let probability = item
+                .get("probability")
+                .and_then(Value::as_u64)
+                .map(|v| v.min(100) as u8)
+                .unwrap_or(100);
+            let group = item
+                .get("group")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let group_weight = item
+                .get("groupWeight")
+                .or_else(|| item.get("group_weight"))
+                .and_then(Value::as_u64)
+                .map(|v| v.min(u32::MAX as u64) as u32)
+                .unwrap_or(100);
             let case_sensitive = item
                 .get("caseSensitive")
                 .or_else(|| item.get("case_sensitive"))
@@ -517,6 +667,15 @@ pub fn import_sillytavern_worldbook_json(
                 case_sensitive,
                 match_whole_words,
                 scan_depth,
+                selective_logic,
+                exclude_recursion,
+                sticky,
+                cooldown,
+                delay,
+                use_probability,
+                probability,
+                group,
+                group_weight,
                 extensions: item.get("extensions").cloned(),
             })
         })
@@ -533,8 +692,8 @@ pub fn import_sillytavern_worldbook_json(
         enabled_globally: false,
         use_semantic: true,
         scan_depth: 8,
-        max_entries: 12,
-        max_chars: 4800,
+        max_entries: 32,
+        max_chars: 24_000,
         entries,
         updated_at: chrono::Utc::now().to_rfc3339(),
     })
@@ -554,6 +713,12 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
             PromptRole::User => 1,
             PromptRole::Assistant => 2,
         };
+        let selective_logic_num = match entry.selective_logic {
+            crate::domain::stage::LorebookSelectiveLogic::AndAny => 0,
+            crate::domain::stage::LorebookSelectiveLogic::NotAll => 1,
+            crate::domain::stage::LorebookSelectiveLogic::NotAny => 2,
+            crate::domain::stage::LorebookSelectiveLogic::AndAll => 3,
+        };
         map.insert(
             idx.to_string(),
             json!({
@@ -564,6 +729,7 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
                 "content": entry.content,
                 "constant": entry.constant,
                 "selective": entry.selective,
+                "selectiveLogic": selective_logic_num,
                 "order": entry.order,
                 "priority": entry.priority,
                 "position": pos_num,
@@ -571,9 +737,17 @@ pub fn export_sillytavern_worldbook_json(wb: &Worldbook) -> String {
                 "role": role_num,
                 "disable": !entry.enabled,
                 "preventRecursion": entry.prevent_recursion,
+                "excludeRecursion": entry.exclude_recursion,
                 "caseSensitive": entry.case_sensitive,
                 "matchWholeWords": entry.match_whole_words,
                 "scanDepth": entry.scan_depth,
+                "sticky": entry.sticky,
+                "cooldown": entry.cooldown,
+                "delay": entry.delay,
+                "useProbability": entry.use_probability,
+                "probability": entry.probability,
+                "group": entry.group,
+                "groupWeight": entry.group_weight,
             }),
         );
     }
@@ -679,5 +853,103 @@ mod tests {
         let exported = export_sillytavern_worldbook_json(&wb);
         let reimported = import_sillytavern_worldbook_json(&exported, None).expect("roundtrip");
         assert_eq!(reimported.entries[0].content, "位于旧教学楼三层东侧。");
+    }
+
+    #[test]
+    fn unlisted_prompts_stay_disabled_and_default_role_merge_is_native() {
+        let preset_json = r#"{
+            "name": "Jailbreak Fidelity Test",
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "System main."},
+                {"identifier": "chatHistory", "name": "History", "marker": true},
+                {"identifier": "tail_jb", "name": "Tail Assistant JB", "role": "assistant", "content": "Acknowledged."},
+                {"identifier": "orphan_node", "name": "Orphan Backup Node", "role": "system", "content": "Should stay disabled"}
+            ],
+            "prompt_order": [{
+                "character_id": 100001,
+                "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true},
+                    {"identifier": "tail_jb", "enabled": true}
+                ]
+            }]
+        }"#;
+        let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
+        assert_eq!(preset.role_merge, RoleMergeStrategy::Native);
+        let tail_jb = preset.prompts.iter().find(|p| p.identifier == "tail_jb").unwrap();
+        assert!(tail_jb.enabled);
+        let orphan = preset.prompts.iter().find(|p| p.identifier == "orphan_node").unwrap();
+        assert!(!orphan.enabled, "Unlisted prompt_order orphan must remain disabled");
+    }
+
+    #[test]
+    fn keeps_jailbreak_and_post_history_instructions_as_distinct_slots() {
+        let preset_json = r#"{
+            "name": "Dual Tail Slot Preset",
+            "prompts": [
+                {"identifier": "main", "name": "Main", "role": "system", "content": "Main prompt"},
+                {"identifier": "chatHistory", "name": "History", "marker": true},
+                {"identifier": "post_history_instructions", "name": "Card UPHI", "marker": true},
+                {"identifier": "jailbreak", "name": "Preset Jailbreak", "role": "system", "content": "JB_PAYLOAD"}
+            ],
+            "prompt_order": [{
+                "character_id": 100001,
+                "order": [
+                    {"identifier": "main", "enabled": true},
+                    {"identifier": "chatHistory", "enabled": true},
+                    {"identifier": "post_history_instructions", "enabled": true},
+                    {"identifier": "jailbreak", "enabled": true}
+                ]
+            }]
+        }"#;
+        let preset = import_sillytavern_preset_json(preset_json, None).expect("preset import");
+        assert_eq!(preset.sampling.context_budget_chars, 96_000);
+        assert!(preset.prompts.iter().any(|p| p.identifier == "postHistory" && p.enabled));
+        assert!(preset
+            .prompts
+            .iter()
+            .any(|p| p.identifier == "jailbreak" && p.enabled && p.content == "JB_PAYLOAD"));
+    }
+
+    #[test]
+    fn imports_gvu_composite_worldbook_and_regex_bundle() {
+        let gvu_json = r#"{
+            "gvu包": 1,
+            "名称": "星辉学院设定包",
+            "版本": "v1",
+            "世界书": [{
+                "名称": "星辉学院扩展词典",
+                "内容": {
+                    "entries": {
+                        "0": {
+                            "uid": 0,
+                            "key": ["天文台", "星象仪"],
+                            "comment": "旧钟楼天文台",
+                            "content": "位于学院西塔顶层，深夜常有微光。",
+                            "constant": true,
+                            "disable": false
+                        }
+                    }
+                }
+            }],
+            "正则": [{
+                "id": "gvu_rx_1",
+                "scriptName": "清理星尘标记",
+                "findRegex": "/\\[STAR\\]/g",
+                "replaceString": "✦",
+                "placement": [2],
+                "disabled": false,
+                "markdownOnly": true,
+                "promptOnly": false
+            }]
+        }"#;
+        let bundle = import_worldbook_or_gvu_bundle_json(gvu_json, None).expect("gvu bundle import");
+        assert_eq!(bundle.worldbooks.len(), 1);
+        assert_eq!(bundle.worldbooks[0].name, "星辉学院扩展词典");
+        assert_eq!(bundle.worldbooks[0].entries.len(), 1);
+        assert!(!bundle.worldbooks[0].enabled_globally);
+        assert_eq!(bundle.regex_scripts.len(), 1);
+        assert!(!bundle.regex_scripts[0].enabled);
+        assert!(bundle.regex_scripts[0].name.starts_with("[GVU] "));
     }
 }

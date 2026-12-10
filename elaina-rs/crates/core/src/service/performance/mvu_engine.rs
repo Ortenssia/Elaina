@@ -1,0 +1,821 @@
+//! MVU (MagVarUpdate) Structured Variable Engine for SillyTavern CCv2/v3 cards.
+//!
+//! Handles:
+//! - Extracting initial `stat_data` JSON/YAML trees from `[initvar]` / `[InitVar]`
+//!   lorebook entries (including disabled entries).
+//! - Parsing and applying LLM `<UpdateVariable>` / `<updatevariable>` / `<JSONPatch>`
+//!   mutations supporting both RFC 6902 JSON Patch arrays and `_.set`/`_.add`/`_.assign`/
+//!   `_.insert`/`_.remove` MVU helper statements.
+//! - Formatting `stat_data` for `{{format_message_variable::stat_data}}` prompts and
+//!   resolving dot/slash paths for `{{get_message_variable::...}}` and EJS `getvar(...)`.
+//! - Stripping raw MVU update tags & placeholder markers from narrative display prose.
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::{Map, Value};
+
+use crate::domain::stage::LorebookEntry;
+
+#[derive(Debug, Clone, Default)]
+pub struct MvuUpdateResult {
+    pub updated_stat_data: Value,
+    pub changed_paths: Vec<String>,
+    pub applied_ops: usize,
+    pub cleaned_prose: String,
+}
+
+/// Extract initial `stat_data` tree from card lorebook `[initvar]` / `[InitVar]` entries
+/// (scanning both enabled and disabled entries, as SillyTavern cards normally disable `[initvar]`).
+pub fn extract_init_stat_data(lorebook: &[LorebookEntry]) -> Option<Value> {
+    for entry in lorebook {
+        let name_lower = entry.name.to_ascii_lowercase();
+        if !name_lower.contains("[initvar]") && !name_lower.contains("initvar") {
+            continue;
+        }
+        if let Some(val) = parse_initvar_content(&entry.content) {
+            return Some(unwrap_stat_data_root(val));
+        }
+    }
+    None
+}
+
+fn unwrap_stat_data_root(val: Value) -> Value {
+    if let Value::Object(mut map) = val {
+        if map.len() == 1 {
+            if let Some(inner) = map.remove("stat_data") {
+                if inner.is_object() {
+                    return inner;
+                }
+                map.insert("stat_data".to_string(), inner);
+            }
+        }
+        Value::Object(map)
+    } else {
+        val
+    }
+}
+
+pub fn parse_initvar_content(raw: &str) -> Option<Value> {
+    let mut text = raw.trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+
+    // Strip optional <initvar>...</initvar> wrapper
+    static INITVAR_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = INITVAR_TAG_RE.get_or_init(|| {
+        Regex::new(r"(?is)<initvar(?:\s[^>]*)?>([\s\S]*?)</initvar>").expect("valid initvar regex")
+    });
+    if let Some(caps) = tag_re.captures(&text) {
+        if let Some(inner) = caps.get(1) {
+            text = inner.as_str().trim().to_string();
+        }
+    }
+
+    // Strip optional markdown code fences (```json / ```yaml / ```)
+    static FENCE_RE: OnceLock<Regex> = OnceLock::new();
+    let fence_re = FENCE_RE.get_or_init(|| {
+        Regex::new(r"(?is)```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*?)```").expect("valid fence regex")
+    });
+    if let Some(caps) = fence_re.captures(&text) {
+        if let Some(inner) = caps.get(1) {
+            text = inner.as_str().trim().to_string();
+        }
+    }
+
+    // 1. Try direct JSON first
+    if text.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(&text) {
+            if val.is_object() {
+                return Some(val);
+            }
+        }
+    }
+
+    // 2. Try YAML directly
+    if let Ok(val) = serde_yaml::from_str::<Value>(&text) {
+        if val.is_object() {
+            return Some(val);
+        }
+    }
+
+    // 3. Normalize full-width Chinese colons `：` in YAML key positions and retry
+    let normalized = normalize_chinese_yaml_colons(&text);
+    if let Ok(val) = serde_yaml::from_str::<Value>(&normalized) {
+        if val.is_object() {
+            return Some(val);
+        }
+    }
+
+    None
+}
+
+fn normalize_chinese_yaml_colons(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let indent_len = line.len() - trimmed.len();
+        let indent = &line[..indent_len];
+        if let Some(cn_pos) = trimmed.find('：') {
+            let before = &trimmed[..cn_pos];
+            if !before.contains(':') && !before.contains('"') && !before.contains('\'') {
+                let after = trimmed[cn_pos + '：'.len_utf8()..].trim_start();
+                out.push_str(indent);
+                out.push_str(before.trim_end());
+                out.push(':');
+                if !after.is_empty() {
+                    out.push(' ');
+                    out.push_str(after);
+                }
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Remove internal MVU `$meta`/`$schema` keys recursively before formatting for prompt or UI.
+pub fn sanitize_stat_data_for_view(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut clean = Map::new();
+            for (k, v) in map {
+                if k == "$meta" || k == "$schema" || k == "__meta" || k.starts_with("$__") {
+                    continue;
+                }
+                clean.insert(k.clone(), sanitize_stat_data_for_view(v));
+            }
+            Value::Object(clean)
+        }
+        Value::Array(arr) => {
+            // MVU often stores `[value, "description comment"]` 2-element tuples where index 0
+            // is the real value and index 1 is a documentation string. Preserve arrays verbatim
+            // in raw `stat_data`, and keep them readable in YAML view.
+            Value::Array(arr.iter().map(sanitize_stat_data_for_view).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Format `stat_data` cleanly as YAML for `{{format_message_variable::stat_data}}`.
+pub fn format_stat_data_for_prompt(stat_data: &Value) -> String {
+    let clean = sanitize_stat_data_for_view(stat_data);
+    if clean.as_object().is_some_and(|m| m.is_empty()) || clean.is_null() {
+        return String::new();
+    }
+    serde_yaml::to_string(&clean)
+        .unwrap_or_else(|_| serde_json::to_string_pretty(&clean).unwrap_or_default())
+        .trim()
+        .to_string()
+}
+
+/// Look up a nested value in `stat_data` using dot (`a.b.c`), slash (`/a/b/c`), or bracket
+/// (`a["b"][0]`) paths. Automatically strips optional leading `stat_data.` prefix.
+pub fn get_stat_data_path<'a>(stat_data: &'a Value, raw_path: &str) -> Option<&'a Value> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed == "stat_data" {
+        return Some(stat_data);
+    }
+    let normalized = trimmed
+        .strip_prefix("stat_data.")
+        .or_else(|| trimmed.strip_prefix("stat_data/"))
+        .or_else(|| trimmed.strip_prefix('/'))
+        .unwrap_or(trimmed);
+    if normalized.is_empty() {
+        return Some(stat_data);
+    }
+
+    let segments = split_variable_path(normalized);
+    let mut cur = stat_data;
+    for seg in segments {
+        match cur {
+            Value::Object(map) => {
+                cur = map.get(&seg)?;
+            }
+            Value::Array(arr) => {
+                let idx: usize = seg.parse().ok()?;
+                cur = arr.get(idx)?;
+            }
+            _ => return None,
+        }
+    }
+    Some(cur)
+}
+
+/// Mutate a nested value in `stat_data` via dot/slash path, auto-creating missing objects.
+pub fn set_stat_data_path(stat_data: &mut Value, raw_path: &str, new_val: Value) -> bool {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed == "stat_data" {
+        if new_val.is_object() {
+            *stat_data = new_val;
+            return true;
+        }
+        return false;
+    }
+    let normalized = trimmed
+        .strip_prefix("stat_data.")
+        .or_else(|| trimmed.strip_prefix("stat_data/"))
+        .or_else(|| trimmed.strip_prefix('/'))
+        .unwrap_or(trimmed);
+    let segments = split_variable_path(normalized);
+    if segments.is_empty() {
+        return false;
+    }
+    if !stat_data.is_object() {
+        *stat_data = Value::Object(Map::new());
+    }
+    let mut cur = stat_data;
+    for seg in &segments[..segments.len() - 1] {
+        match cur {
+            Value::Object(map) => {
+                cur = map
+                    .entry(seg.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !cur.is_object() && !cur.is_array() {
+                    *cur = Value::Object(Map::new());
+                }
+            }
+            Value::Array(arr) => {
+                let Ok(idx) = seg.parse::<usize>() else {
+                    return false;
+                };
+                if idx >= arr.len() {
+                    return false;
+                }
+                cur = &mut arr[idx];
+            }
+            _ => return false,
+        }
+    }
+    let last = &segments[segments.len() - 1];
+    match cur {
+        Value::Object(map) => {
+            // Preserve MVU `[value, "comment"]` tuple convention when updating a tuple leaf
+            if let Some(Value::Array(existing_arr)) = map.get_mut(last) {
+                if existing_arr.len() == 2
+                    && existing_arr[1].is_string()
+                    && !new_val.is_array()
+                    && !existing_arr[0].is_object()
+                {
+                    existing_arr[0] = new_val;
+                    return true;
+                }
+            }
+            map.insert(last.clone(), new_val);
+            true
+        }
+        Value::Array(arr) => {
+            if last == "-" {
+                arr.push(new_val);
+                true
+            } else if let Ok(idx) = last.parse::<usize>() {
+                if idx < arr.len() {
+                    arr[idx] = new_val;
+                    true
+                } else if idx == arr.len() {
+                    arr.push(new_val);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn split_variable_path(path: &str) -> Vec<String> {
+    if path.contains('/') && !path.contains('.') {
+        return path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.replace("~1", "/").replace("~0", "~"))
+            .collect();
+    }
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut chars = path.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '.' | '/' => {
+                if !current.is_empty() {
+                    segments.push(current.replace("~1", "/").replace("~0", "~"));
+                    current.clear();
+                }
+            }
+            '[' => {
+                if !current.is_empty() {
+                    segments.push(std::mem::take(&mut current));
+                }
+                let mut bracket = String::new();
+                for inner in chars.by_ref() {
+                    if inner == ']' {
+                        break;
+                    }
+                    bracket.push(inner);
+                }
+                let cleaned = bracket
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .to_string();
+                if !cleaned.is_empty() {
+                    segments.push(cleaned);
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        segments.push(current.replace("~1", "/").replace("~0", "~"));
+    }
+    segments
+}
+
+/// Parse `<UpdateVariable>` / `<updatevariable>` / `<JSONPatch>` blocks from raw LLM output,
+/// apply all JSON Patch & `_.set`/`_.add`/`_.assign`/`_.insert`/`_.remove` operations onto
+/// `base_stat_data`, and return the updated tree plus prose stripped of MVU control tags.
+pub fn extract_and_apply_mvu_updates(raw_output: &str, base_stat_data: &Value) -> MvuUpdateResult {
+    let mut updated = if base_stat_data.is_object() {
+        base_stat_data.clone()
+    } else {
+        Value::Object(Map::new())
+    };
+    let mut changed_paths = Vec::new();
+    let mut applied_ops = 0usize;
+
+    static UPDATE_BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+    let block_re = UPDATE_BLOCK_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)(?:<UpdateVariable(?:\s[^>]*)?>([\s\S]*?)</UpdateVariable>|<update_variable(?:\s[^>]*)?>([\s\S]*?)</update_variable>|<JSONPatch(?:\s[^>]*)?>([\s\S]*?)</JSONPatch>)",
+        )
+        .expect("valid mvu block regex")
+    });
+
+    for caps in block_re.captures_iter(raw_output) {
+        let body = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .or_else(|| caps.get(3))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        apply_mvu_block_body(body, &mut updated, &mut changed_paths, &mut applied_ops);
+    }
+
+    let cleaned_prose = strip_mvu_tags_for_display_and_history(raw_output);
+    MvuUpdateResult {
+        updated_stat_data: updated,
+        changed_paths,
+        applied_ops,
+        cleaned_prose,
+    }
+}
+
+fn apply_mvu_block_body(
+    body: &str,
+    stat_data: &mut Value,
+    changed_paths: &mut Vec<String>,
+    applied_ops: &mut usize,
+) {
+    // 1. Extract any JSON Patch arrays (`[{ "op": ..., "path": ... }]`) inside `<JSONPatch>` or ```json or raw body
+    let mut json_candidates: Vec<String> = Vec::new();
+
+    static JP_TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let jp_tag_re = JP_TAG_RE.get_or_init(|| {
+        Regex::new(r"(?is)<JSONPatch(?:\s[^>]*)?>([\s\S]*?)</JSONPatch>").expect("valid jp regex")
+    });
+    for caps in jp_tag_re.captures_iter(body) {
+        if let Some(m) = caps.get(1) {
+            json_candidates.push(m.as_str().trim().to_string());
+        }
+    }
+
+    static FENCE_JSON_RE: OnceLock<Regex> = OnceLock::new();
+    let fence_re = FENCE_JSON_RE.get_or_init(|| {
+        Regex::new(r"(?is)```(?:json|jsonpatch)?[ \t]*\r?\n([\s\S]*?)```")
+            .expect("valid fence json regex")
+    });
+    for caps in fence_re.captures_iter(body) {
+        if let Some(m) = caps.get(1) {
+            json_candidates.push(m.as_str().trim().to_string());
+        }
+    }
+
+    if json_candidates.is_empty() {
+        if let (Some(start), Some(end)) = (body.find('['), body.rfind(']')) {
+            if end > start {
+                json_candidates.push(body[start..=end].to_string());
+            }
+        }
+    }
+
+    for candidate in &json_candidates {
+        let trimmed = candidate.trim();
+        let slice = if let (Some(s), Some(e)) = (trimmed.find('['), trimmed.rfind(']')) {
+            if e > s {
+                &trimmed[s..=e]
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        };
+        if let Ok(Value::Array(ops)) = serde_json::from_str::<Value>(slice) {
+            for op_val in ops {
+                if let Some(path) = apply_single_json_patch_op(stat_data, &op_val) {
+                    changed_paths.push(path);
+                    *applied_ops += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Also parse JS-style MVU commands: `_.set('a.b', val)`, `_.add('a.b', 5)`, `_.assign(...)`, `_.insert(...)`, `_.remove(...)`
+    static MVU_CALL_RE: OnceLock<Regex> = OnceLock::new();
+    let call_re = MVU_CALL_RE.get_or_init(|| {
+        Regex::new(r"_\.(set|add|assign|insert|remove)\s*\(([^;\n]+)\)")
+            .expect("valid mvu helper regex")
+    });
+    for caps in call_re.captures_iter(body) {
+        let method = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let args_raw = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        if let Some(path) = apply_mvu_helper_call(stat_data, method, args_raw) {
+            changed_paths.push(path);
+            *applied_ops += 1;
+        }
+    }
+}
+
+fn apply_single_json_patch_op(stat_data: &mut Value, op_val: &Value) -> Option<String> {
+    let op = op_val.get("op")?.as_str()?.trim().to_ascii_lowercase();
+    let raw_path = op_val.get("path")?.as_str()?.trim();
+    if raw_path.is_empty() {
+        return None;
+    }
+    match op.as_str() {
+        "replace" | "add" => {
+            let val = op_val.get("value")?.clone();
+            if set_stat_data_path(stat_data, raw_path, val) {
+                Some(raw_path.to_string())
+            } else {
+                None
+            }
+        }
+        "remove" => {
+            if remove_stat_data_path(stat_data, raw_path) {
+                Some(raw_path.to_string())
+            } else {
+                None
+            }
+        }
+        "copy" | "move" => {
+            let from = op_val.get("from")?.as_str()?.trim();
+            let copied = get_stat_data_path(stat_data, from)?.clone();
+            if op == "move" {
+                let _ = remove_stat_data_path(stat_data, from);
+            }
+            if set_stat_data_path(stat_data, raw_path, copied) {
+                Some(raw_path.to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn remove_stat_data_path(stat_data: &mut Value, raw_path: &str) -> bool {
+    let normalized = raw_path
+        .trim()
+        .strip_prefix("stat_data.")
+        .or_else(|| raw_path.trim().strip_prefix("stat_data/"))
+        .or_else(|| raw_path.trim().strip_prefix('/'))
+        .unwrap_or(raw_path.trim());
+    let segments = split_variable_path(normalized);
+    if segments.is_empty() {
+        return false;
+    }
+    let mut cur = stat_data;
+    for seg in &segments[..segments.len() - 1] {
+        match cur {
+            Value::Object(map) => {
+                let Some(next) = map.get_mut(seg) else {
+                    return false;
+                };
+                cur = next;
+            }
+            Value::Array(arr) => {
+                let Ok(idx) = seg.parse::<usize>() else {
+                    return false;
+                };
+                let Some(next) = arr.get_mut(idx) else {
+                    return false;
+                };
+                cur = next;
+            }
+            _ => return false,
+        }
+    }
+    let last = &segments[segments.len() - 1];
+    match cur {
+        Value::Object(map) => map.remove(last).is_some(),
+        Value::Array(arr) => {
+            if let Ok(idx) = last.parse::<usize>() {
+                if idx < arr.len() {
+                    arr.remove(idx);
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn apply_mvu_helper_call(stat_data: &mut Value, method: &str, args_raw: &str) -> Option<String> {
+    let args = split_top_level_args(args_raw);
+    if args.is_empty() {
+        return None;
+    }
+    let path = parse_js_literal(&args[0])
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))?;
+
+    match method {
+        "set" => {
+            // Supports both `_.set('path', newVal)` and `_.set('path', oldVal, newVal)`
+            let val_arg = if args.len() >= 3 { &args[2] } else { args.get(1)? };
+            let val = parse_js_literal(val_arg)?;
+            set_stat_data_path(stat_data, &path, val).then_some(path)
+        }
+        "add" => {
+            let delta = parse_js_literal(args.get(1)?)?.as_f64()?;
+            let current = get_stat_data_path(stat_data, &path)
+                .and_then(|v| match v {
+                    Value::Number(n) => n.as_f64(),
+                    Value::Array(arr) => arr.first().and_then(Value::as_f64),
+                    Value::String(s) => s.trim().parse::<f64>().ok(),
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            let next = current + delta;
+            let next_val = if (next.fract()).abs() < 1e-9 {
+                Value::from(next.round() as i64)
+            } else {
+                Value::from(next)
+            };
+            set_stat_data_path(stat_data, &path, next_val).then_some(path)
+        }
+        "assign" => {
+            let patch = parse_js_literal(args.get(1)?)?;
+            if let Value::Object(patch_map) = patch {
+                for (k, v) in patch_map {
+                    let full = format!("{path}.{k}");
+                    set_stat_data_path(stat_data, &full, v);
+                }
+                Some(path)
+            } else {
+                None
+            }
+        }
+        "insert" => {
+            let item = parse_js_literal(args.get(1)?)?;
+            let push_path = format!("{path}/-");
+            if get_stat_data_path(stat_data, &path).is_none() {
+                set_stat_data_path(stat_data, &path, Value::Array(Vec::new()));
+            }
+            set_stat_data_path(stat_data, &push_path, item).then_some(path)
+        }
+        "remove" => {
+            if let Some(target_raw) = args.get(1) {
+                if let Some(target_key) = parse_js_literal(target_raw).and_then(|v| v.as_str().map(ToOwned::to_owned)) {
+                    let full = format!("{path}.{target_key}");
+                    if remove_stat_data_path(stat_data, &full) {
+                        return Some(full);
+                    }
+                }
+            }
+            remove_stat_data_path(stat_data, &path).then_some(path)
+        }
+        _ => None,
+    }
+}
+
+fn split_top_level_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                args.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let tail = cur.trim();
+    if !tail.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
+}
+
+fn parse_js_literal(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip trailing inline JS comment if present outside quotes
+    let cleaned = if let Some(idx) = trimmed.find("//") {
+        if !trimmed[..idx].contains("http") && trimmed[..idx].matches('\'').count() % 2 == 0 && trimmed[..idx].matches('"').count() % 2 == 0 {
+            trimmed[..idx].trim()
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    if let Ok(val) = serde_json::from_str::<Value>(cleaned) {
+        return Some(val);
+    }
+    // Single-quoted JS string
+    if cleaned.starts_with('\'') && cleaned.ends_with('\'') && cleaned.len() >= 2 {
+        let inner = &cleaned[1..cleaned.len() - 1];
+        return Some(Value::String(
+            inner.replace("\\'", "'").replace("\\n", "\n"),
+        ));
+    }
+    // YAML fallback handles unquoted keys in JS object literals `{ a: 1, b: 'x' }`
+    serde_yaml::from_str::<Value>(cleaned).ok()
+}
+
+/// Strip MVU mutation tags and frontend placeholder tags from narrative prose & old history.
+pub fn strip_mvu_tags_for_display_and_history(text: &str) -> String {
+    static MVU_STRIP_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+    let patterns = MVU_STRIP_PATTERNS.get_or_init(|| {
+        [
+            r"(?is)<UpdateVariable(?:\s[^>]*)?>[\s\S]*?</UpdateVariable>",
+            r"(?is)<update_variable(?:\s[^>]*)?>[\s\S]*?</update_variable>",
+            r"(?is)<JSONPatch(?:\s[^>]*)?>[\s\S]*?</JSONPatch>",
+            r"(?is)<StatusPlaceHolderImpl\s*/?>",
+            r"(?is)<CreateCardPlaceHolder\s*/?>",
+            r"(?is)<UpdateVariable(?:\s[^>]*)?>[\s\S]*$",
+            r"(?is)<update_variable(?:\s[^>]*)?>[\s\S]*$",
+        ]
+        .iter()
+        .filter_map(|p| Regex::new(p).ok())
+        .collect()
+    });
+    let mut out = text.to_string();
+    for re in patterns {
+        if re.is_match(&out) {
+            out = re.replace_all(&out, "").into_owned();
+        }
+    }
+    static MULTI_NL: OnceLock<Regex> = OnceLock::new();
+    let nl = MULTI_NL.get_or_init(|| Regex::new(r"\n{3,}").expect("valid nl regex"));
+    nl.replace_all(&out, "\n\n").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::stage::{LorebookPosition, PromptRole};
+
+    fn sample_lore(name: &str, content: &str, enabled: bool) -> LorebookEntry {
+        LorebookEntry {
+            id: "lore_0".into(),
+            name: name.into(),
+            keys: vec![],
+            secondary_keys: vec![],
+            content: content.into(),
+            priority: 10,
+            order: 0,
+            position: LorebookPosition::BeforeChar,
+            depth: 4,
+            role: PromptRole::System,
+            enabled,
+            constant: false,
+            selective: false,
+            use_regex: false,
+            recursive: false,
+            prevent_recursion: false,
+            case_sensitive: false,
+            match_whole_words: false,
+            scan_depth: None,
+            selective_logic: crate::domain::stage::LorebookSelectiveLogic::AndAny,
+            exclude_recursion: false,
+            sticky: None,
+            cooldown: None,
+            delay: None,
+            use_probability: false,
+            probability: 100,
+            group: String::new(),
+            group_weight: 100,
+            extensions: None,
+        }
+    }
+
+    #[test]
+    fn extracts_initvar_from_disabled_yaml_json_and_chinese_colon_entries() {
+        let yaml_lore = vec![sample_lore(
+            "[InitVar]请勿打开",
+            "世界:\n  日期: 新历7月1日\n旅伴:\n  好感度: 20\n",
+            false,
+        )];
+        let init = extract_init_stat_data(&yaml_lore).expect("should parse yaml initvar");
+        assert_eq!(get_stat_data_path(&init, "stat_data.旅伴.好感度"), Some(&Value::from(20)));
+
+        let cn_lore = vec![sample_lore(
+            "[initvar]初始化",
+            "<initvar>\n世界栏：\n  时间：清晨\n</initvar>",
+            false,
+        )];
+        let cn_init = extract_init_stat_data(&cn_lore).expect("should parse chinese colon yaml");
+        assert_eq!(
+            get_stat_data_path(&cn_init, "世界栏.时间"),
+            Some(&Value::String("清晨".into()))
+        );
+    }
+
+    #[test]
+    fn applies_json_patch_and_mvu_helper_updates_and_strips_tags() {
+        let base = serde_json::json!({
+            "世界": { "时间": "清晨" },
+            "旅伴": { "好感度": [20, "0-100"], "物品": ["法杖"] }
+        });
+        let llm_output = r#"她微微一笑，收下了旅途徽章。
+
+<UpdateVariable>
+<JSONPatch>
+[
+  { "op": "replace", "path": "/世界/时间", "value": "黄昏" },
+  { "op": "add", "path": "/旅伴/物品/-", "value": "旅途徽章" }
+]
+</JSONPatch>
+_.add('旅伴.好感度', 15);
+_.set('旅伴.心情', '欣喜');
+</UpdateVariable>
+<StatusPlaceHolderImpl/>"#;
+
+        let res = extract_and_apply_mvu_updates(llm_output, &base);
+        assert_eq!(res.applied_ops, 4);
+        assert_eq!(res.cleaned_prose, "她微微一笑，收下了旅途徽章。");
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "世界.时间"),
+            Some(&Value::String("黄昏".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.好感度.0"),
+            Some(&Value::from(35))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.心情"),
+            Some(&Value::String("欣喜".into()))
+        );
+        assert_eq!(
+            get_stat_data_path(&res.updated_stat_data, "旅伴.物品.1"),
+            Some(&Value::String("旅途徽章".into()))
+        );
+    }
+}
