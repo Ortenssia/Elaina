@@ -183,9 +183,13 @@ impl CompanionBeatStreamParser {
             ));
         }
         if !self.terminal_seen {
-            return Err(AppError::Parse(
-                "Companion response ended without finalBeat=true".into(),
-            ));
+            tracing::warn!(
+                beat_count = self.output.beats.len(),
+                "Companion response omitted finalBeat=true on last beat; promoting last beat as final"
+            );
+            if let Some(last) = self.output.beats.last_mut() {
+                last.final_beat = true;
+            }
         }
         self.output.raw = self.raw;
         Ok(self.output)
@@ -236,15 +240,37 @@ impl CompanionBeatStreamParser {
                     "Companion NDJSON type must be companion_beat".into(),
                 ));
             }
-            // `motion` is presentation metadata, not spoken content or an
-            // authority-bearing field. A provider occasionally omits it even
-            // when every semantic field is valid; normalize that one omission
-            // to the canonical no-op instead of discarding the whole turn.
+            // Normalize omitted non-authoritative presentation fields so minor
+            // LLM slips do not discard an otherwise valid conversational turn.
+            if !object.contains_key("schemaId") {
+                object.insert(
+                    "schemaId".into(),
+                    Value::String(COMPANION_BEAT_SCHEMA_ID.into()),
+                );
+            }
+            if !object.contains_key("sequence") {
+                object.insert("sequence".into(), Value::from(self.next_sequence));
+            }
+            if !object.contains_key("speechLanguage") {
+                object.insert(
+                    "speechLanguage".into(),
+                    Value::String(self.voice_language.clone()),
+                );
+            }
+            if !object.contains_key("emotion") {
+                object.insert("emotion".into(), Value::String("Normal".into()));
+            }
             if !object.contains_key("motion") {
                 tracing::warn!(
                     "Companion beat omitted motion; applying canonical no-op motion=none"
                 );
                 object.insert("motion".into(), Value::String("none".into()));
+            }
+            if !object.contains_key("pauseAfterMs") {
+                object.insert("pauseAfterMs".into(), Value::from(0u32));
+            }
+            if !object.contains_key("finalBeat") {
+                object.insert("finalBeat".into(), Value::Bool(false));
             }
             reject_unknown_fields(object.keys().map(String::as_str), &allowed)?;
             require_fields(object, &required)?;
@@ -276,11 +302,19 @@ impl CompanionBeatStreamParser {
                 beat.schema_id
             )));
         }
-        if beat.sequence != self.next_sequence || beat.sequence as usize > self.max_beats {
+        if self.output.beats.len() >= self.max_beats {
             return Err(AppError::Parse(format!(
-                "Companion beat sequence must be {} within max {}, got {}",
-                self.next_sequence, self.max_beats, beat.sequence
+                "Companion beat count exceeded max {}",
+                self.max_beats
             )));
+        }
+        if beat.sequence != self.next_sequence {
+            tracing::warn!(
+                expected = self.next_sequence,
+                got = beat.sequence,
+                "Companion beat sequence drifted; normalizing to next sequence"
+            );
+            beat.sequence = self.next_sequence;
         }
         if beat.spoken_zh.trim().is_empty()
             || beat.spoken_zh.chars().count() > MAX_TEXT_CHARS
@@ -297,9 +331,12 @@ impl CompanionBeatStreamParser {
             ));
         }
         if normalize_voice_language(&beat.speech_language).is_none() {
-            return Err(AppError::Parse(
-                "Companion speechLanguage is not supported".into(),
-            ));
+            tracing::warn!(
+                speech_language = %beat.speech_language,
+                fallback = %self.voice_language,
+                "Companion speechLanguage unsupported; falling back to configured voice language"
+            );
+            beat.speech_language = self.voice_language.clone();
         }
         // Keep the Chinese beat visible. The stream emitter repairs a missing or
         // wrong-language speech candidate before it can reach TTS.
@@ -310,45 +347,41 @@ impl CompanionBeatStreamParser {
                 beat.speech = cleaned;
             }
         }
-        if !matches!(
-            beat.emotion.as_str(),
-            "Normal"
-                | "Happy"
-                | "Teasing"
-                | "Sulking"
-                | "Angry"
-                | "Proud"
-                | "Smug"
-                | "Deadpan"
-                | "Annoyed"
-                | "Sad"
-                | "Embarrassed"
-                | "Curious"
-                | "Gentle"
-                | "Surprised"
-                | "Sigh"
-                | "Excited"
-        ) || !valid_motion(&beat.motion)
-            || beat.pause_after_ms > 1500
-        {
-            return Err(AppError::Parse(
-                "Companion beat contains an unsupported performance field".into(),
-            ));
+        let normalized_emotion = normalize_companion_emotion(&beat.emotion);
+        if normalized_emotion != beat.emotion {
+            tracing::warn!(
+                raw_emotion = %beat.emotion,
+                normalized = normalized_emotion,
+                "Companion beat emotion normalized to supported set"
+            );
+            beat.emotion = normalized_emotion.into();
+        }
+        if !valid_motion(&beat.motion) {
+            tracing::warn!(
+                raw_motion = %beat.motion,
+                "Companion beat motion unsupported; falling back to none"
+            );
+            beat.motion = "none".into();
+        }
+        if beat.pause_after_ms > 1500 {
+            tracing::warn!(
+                raw_pause_ms = beat.pause_after_ms,
+                "Companion beat pauseAfterMs exceeded 1500ms; clamping"
+            );
+            beat.pause_after_ms = 1500;
         }
         if let Some(assist) = beat.assist_text.as_mut() {
             let trimmed = assist.trim().to_string();
             if trimmed.is_empty() {
                 beat.assist_text = None;
             } else if trimmed.chars().count() > 120 {
-                return Err(AppError::Parse(
-                    "Companion assistText exceeded 120 characters".into(),
-                ));
+                *assist = trimmed.chars().take(120).collect();
             } else {
                 *assist = trimmed;
             }
         }
         if let Some(anchor) = beat.prosody_anchor.as_mut() {
-            let trimmed = anchor.trim().to_string();
+            let trimmed = anchor.trim().to_ascii_lowercase();
             if trimmed.is_empty() {
                 beat.prosody_anchor = None;
             } else if trimmed.len() > 48
@@ -356,9 +389,11 @@ impl CompanionBeatStreamParser {
                     .chars()
                     .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' || ch == '-')
             {
-                return Err(AppError::Parse(
-                    "Companion prosodyAnchor must be safe ASCII identifier".into(),
-                ));
+                tracing::warn!(
+                    raw_anchor = %anchor,
+                    "Companion prosodyAnchor invalid; ignoring optional anchor"
+                );
+                beat.prosody_anchor = None;
             } else {
                 *anchor = trimmed;
             }
@@ -371,16 +406,18 @@ impl CompanionBeatStreamParser {
             }
         }
         if let Some(camera) = beat.camera.as_mut() {
-            let trimmed = camera.trim().to_string();
+            let trimmed = camera.trim().to_ascii_lowercase();
             if trimmed.is_empty() {
                 beat.camera = None;
             } else if !matches!(
                 trimmed.as_str(),
                 "center" | "focus_speaker" | "close_up" | "wide" | "shake"
             ) {
-                return Err(AppError::Parse(
-                    "Companion camera cue is not supported".into(),
-                ));
+                tracing::warn!(
+                    raw_camera = %camera,
+                    "Companion camera cue unsupported; ignoring optional camera"
+                );
+                beat.camera = None;
             } else {
                 *camera = trimmed;
             }
@@ -574,6 +611,28 @@ fn extract_completed_json_number(json_prefix: &str, key: &str) -> Option<f32> {
     let rest = &json_prefix[start..];
     let end = rest.find(|ch: char| matches!(ch, ',' | '}' | ' ' | '\t' | '\r' | '\n'))?;
     rest[..end].parse::<f32>().ok()
+}
+
+fn normalize_companion_emotion(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" | "neutral" | "calm" | "relaxed" | "peaceful" | "default" => "Normal",
+        "happy" | "smile" | "cheerful" | "glad" | "joy" | "joyful" | "delighted" | "amused" => "Happy",
+        "teasing" | "playful" | "mischievous" | "tease" | "wry" | "sarcastic" => "Teasing",
+        "sulking" | "pout" | "pouting" | "grumpy" | "petulant" => "Sulking",
+        "angry" | "mad" | "furious" | "upset" => "Angry",
+        "proud" | "confident" | "boastful" => "Proud",
+        "smug" | "cheeky" | "triumphant" => "Smug",
+        "deadpan" | "flat" | "unimpressed" | "blank" | "stoic" | "dry" => "Deadpan",
+        "annoyed" | "irritated" | "exasperated" | "frustrated" => "Annoyed",
+        "sad" | "melancholy" | "sorry" | "down" | "lonely" => "Sad",
+        "embarrassed" | "shy" | "blush" | "flustered" | "bashful" => "Embarrassed",
+        "curious" | "interested" | "wondering" | "inquisitive" | "thoughtful" | "thinking" => "Curious",
+        "gentle" | "warm" | "soft" | "kind" | "affectionate" | "tender" | "caring" => "Gentle",
+        "surprised" | "shocked" | "startled" | "amazed" | "astonished" => "Surprised",
+        "sigh" | "tired" | "weary" | "helpless" | "resigned" | "sleepy" => "Sigh",
+        "excited" | "enthusiastic" | "eager" | "thrilled" => "Excited",
+        _ => "Normal",
+    }
 }
 
 #[cfg(test)]
@@ -822,4 +881,28 @@ mod tests {
         assert!(bad_unknown.push(&raw_unknown).is_err());
     }
 
+    #[test]
+    fn benign_presentation_drift_normalizes_instead_of_aborting_turn() {
+        let mut parser = CompanionBeatStreamParser::new(3, "ja");
+        let drifted = serde_json::json!({
+            "type": "companion_beat",
+            "spokenZh": "这有什么难的，交给我吧。",
+            "speech": "そんなの簡単ですよ、私に任せてください。",
+            "emotion": "Playful",
+            "motion": "INVALID MOTION NAME",
+            "pauseAfterMs": 2800,
+            "prosodyAnchor": "Not Valid Anchor!",
+            "camera": "zoom_in_dramatic"
+        })
+        .to_string();
+        let beats = parser.push(&drifted).expect("benign drift should recover");
+        assert_eq!(beats.len(), 1);
+        assert_eq!(beats[0].emotion, "Teasing");
+        assert_eq!(beats[0].motion, "none");
+        assert_eq!(beats[0].pause_after_ms, 1500);
+        assert_eq!(beats[0].prosody_anchor, None);
+        assert_eq!(beats[0].camera, None);
+        let output = parser.finish().expect("omitted finalBeat should auto-promote");
+        assert!(output.beats[0].final_beat);
+    }
 }

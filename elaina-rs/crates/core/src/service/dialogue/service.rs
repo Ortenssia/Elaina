@@ -797,6 +797,12 @@ impl LumosDialogueService {
                         None
                     }
                     Err(error) => {
+                        tracing::warn!(
+                            turn_id = %turn_id,
+                            streamed_any_content,
+                            error = %error,
+                            "Fused streaming dialogue turn failed"
+                        );
                         stream_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
                             text: error.to_string(),

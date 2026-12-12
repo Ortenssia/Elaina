@@ -636,6 +636,13 @@ impl DialogueEngine {
                 ),
                 Err(error) => {
                     let cancelled = token.flag.load(Ordering::SeqCst);
+                    tracing::warn!(
+                        turn_id = ?id,
+                        subsystem = %subsystem,
+                        cancelled,
+                        error = %error,
+                        "Dialogue turn terminated with error"
+                    );
                     if subsystem != "activity" {
                         op_bus.emit(AppEvent::Dialogue(DialogueEvent::Error {
                             text: if cancelled {

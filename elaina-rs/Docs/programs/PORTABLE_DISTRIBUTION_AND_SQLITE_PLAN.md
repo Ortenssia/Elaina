@@ -132,3 +132,17 @@ Eliminate developer-only installation prerequisites so end users can download, i
   - **CI Follow-up (2026-12-12)**:
     - GitHub Actions `Release Windows Installer` (`48984067129`) failed at `npm ci` because `elaina-rs/Web/package-lock.json` was out of sync with `package.json` (`Missing: @emnapi/core@1.11.3, @emnapi/runtime@1.11.3`).
     - Re-sync `elaina-rs/Web/package-lock.json` via `npm install --package-lock-only`, verify `npm run check:release-gate` + `npm run build`, re-tag `v1.0.0`, and re-trigger CI.
+  - **1.0.0 Polish — Dialogue Resilience, De-Templating & CI `ripgrep` Fix (2026-12-12)**:
+    1. **Resilient Beat Parsing & Failure Logging (`crates/core/src/service/dialogue/{companion_stream.rs,service.rs}`, `crates/core/src/engine/dialogue_engine.rs`)**:
+       - Add explicit `tracing::warn!` error logging when fused streaming or `DialogueEngine` turns fail (eliminating silent `魔力乱流` without console error cause).
+       - Soft-normalize benign presentation drift in `CompanionBeatStreamParser` (emotion case/synonym mapping with `Normal` fallback, invalid `motion` -> `"none"`, `pauseAfterMs` clamp `0..=1500`, `assistText` truncate, invalid `camera`/`prosodyAnchor` drop to `None`, omitted non-authoritative fields defaulted, missing `finalBeat=true` on trailing valid beats recovered cleanly) while keeping security/unknown-field/styleWeight contract tests passing.
+    2. **De-Template Dialogue Prompts (`crates/core/src/service/dialogue/{prompt_builder.rs,prompt_contract.rs}`, `Config/prompts/dialogue.yaml`)**:
+       - Trim duplicated `(CRITICAL)` / negative prohibition boilerplate across `UNTRUSTED_CONTEXT_POLICY`, `COMPANION_CONTINUITY_POLICY`, `LumosPromptContract`, and `Config/prompts/dialogue.yaml` (removing hardcoded repetitive emoji examples) so persona replies read more naturally and spend fewer prompt tokens on rigid rules.
+    3. **CI `ripgrep` Fix (`.github/workflows/release.yml`)**:
+       - Install `ripgrep` (`choco install ripgrep --no-progress -y`) on `windows-latest` so `check:core-boundaries` runs cleanly in GitHub Actions.
+    4. **Verification (Completed 2026-12-12)**:
+       - `cargo test -p elaina-core --lib "service::dialogue" -- --skip "direct_reply_"` — PASS (`63/63`, incl. `benign_presentation_drift_normalizes_instead_of_aborting_turn`).
+       - `npm run build` in `E:\Elaina\elaina-rs\Web` (all 14 release gates + `tsc` + `vite build`) — PASS.
+       - `deploy-debug.ps1 -NoRestart -SkipWeb` (`56.4 MB`, SHA-256 `B45DAAC9A14D0E5EB5B52E675969FC645A8D872ADAEDA3F1174805CBBACA7214`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+       - Startup sync: `deployed`.
+       - Commit / Tag: `fix(dialogue,ci): soften beat validation, de-template prompts, log failures, install ripgrep` (`v1.0.0`).
