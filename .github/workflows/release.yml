@@ -40,17 +40,25 @@ jobs:
           workspaces: elaina-rs -> target
 
       - name: Install frontend dependencies & run all 14 gates + bundle
+        working-directory: elaina-rs/Web
         run: |
-          npm --prefix elaina-rs/Web ci
-          npm --prefix elaina-rs/Web run build
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run core loader, renderer, SQLite, TTS & stage unit tests
         run: |
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::database::sqlite_memory"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "renderer::"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Tauri Release & Windows NSIS Installer
         working-directory: elaina-rs

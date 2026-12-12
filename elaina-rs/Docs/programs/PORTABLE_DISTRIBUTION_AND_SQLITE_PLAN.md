@@ -129,3 +129,6 @@ Eliminate developer-only installation prerequisites so end users can download, i
     - Secret/PII scan across 149 modified/untracked text files passed with 0 hits.
     - Startup sync: release NSIS artifact verified; `Startup/elaina-tauri.exe` release copy optional.
     - Commit / Tag: `chore(release): 1.0.0` (`v1.0.0`).
+  - **CI Follow-up (2026-12-12)**:
+    - GitHub Actions `Release Windows Installer` (`48984067129`) failed at `npm ci` because `elaina-rs/Web/package-lock.json` was out of sync with `package.json` (`Missing: @emnapi/core@1.11.3, @emnapi/runtime@1.11.3`).
+    - Re-sync `elaina-rs/Web/package-lock.json` via `npm install --package-lock-only`, verify `npm run check:release-gate` + `npm run build`, re-tag `v1.0.0`, and re-trigger CI.
