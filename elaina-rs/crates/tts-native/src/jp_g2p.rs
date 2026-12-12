@@ -550,38 +550,130 @@ pub fn normalize_jp_for_sbv2(text: &str) -> String {
     }
 }
 
+fn strip_leading_laugh_fillers(text: &str) -> &str {
+    let mut s = text.trim_start();
+    const PREFIXES: &[&str] = &[
+        "ふふふっ",
+        "ふふふ",
+        "ふふっ",
+        "ふふ",
+        "くすくす",
+        "くすっ",
+        "くす",
+        "へへっ",
+        "へへ",
+        "うふふっ",
+        "うふふ",
+        "呵呵",
+    ];
+    loop {
+        let mut stripped = false;
+        for prefix in PREFIXES {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let after = rest.trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, '、' | ',' | '。' | '.' | '…' | '！' | '!' | '〜' | '～' | '~' | 'ー')
+                });
+                // Only strip if substantive speech follows; never erase the entire utterance.
+                if !after.is_empty() {
+                    s = after;
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    s
+}
+
+fn push_collapsed_punct(out: &mut String, punct: char) {
+    let last = out.chars().last();
+    if last.is_none() {
+        return;
+    }
+    match last {
+        Some(prev) if prev == punct => {}
+        Some(prev) if matches!(prev, ',' | '.' | '!' | '?' | '…') => {
+            // Keep the stronger punctuation when Chinese-style combos like `！？`, `……、` appear.
+            let replace = matches!((prev, punct), (',' | '.', '!' | '?' | '…') | ('!', '?'));
+            if replace {
+                out.pop();
+                out.push(punct);
+            }
+        }
+        _ => out.push(punct),
+    }
+}
+
 fn normalize_jp_for_sbv2_preserve_empty(text: &str) -> String {
-    let converted_nums = convert_numbers_and_currency_to_jp(text);
+    let cleaned_lead = strip_leading_laugh_fillers(text);
+    let converted_nums = convert_numbers_and_currency_to_jp(cleaned_lead);
     let mut out = String::with_capacity(converted_nums.len() + 8);
     let chars: Vec<char> = converted_nums.chars().collect();
     let mut i = 0usize;
     while i < chars.len() {
         let ch = chars[i];
-        // Collapse repeated dot/ellipsis runs (`…`, `……`, `···`, `・・・`, `...`) into `...`
+        // Collapse repeated dot/ellipsis runs (`…`, `……`, `···`, `・・・`, `...`) into native single `…`
+        // so acoustic models never stutter over three consecutive period stops.
         if matches!(ch, '…' | '⋯' | '‥')
-            || (matches!(ch, '·' | '・')
+            || (matches!(ch, '.' | '·' | '・')
                 && chars.get(i + 1) == Some(&ch)
                 && chars.get(i + 2) == Some(&ch))
         {
-            while i < chars.len() && matches!(chars[i], '…' | '⋯' | '‥' | '·' | '・') {
+            while i < chars.len() && matches!(chars[i], '…' | '⋯' | '‥' | '.' | '·' | '・') {
                 i += 1;
             }
-            out.push_str("...");
+            push_collapsed_punct(&mut out, '…');
+            continue;
+        }
+        // Collapse Chinese/Japanese dash runs (`——`, `――`, `--`) into a single gentle pause `,`
+        // instead of emitting `--` which produces unnatural glottal artifacts in SBV2.
+        if matches!(
+            ch,
+            '\u{02d7}' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
+            | '\u{2015}' | '\u{2043}' | '\u{2212}' | '\u{23af}' | '\u{23e4}' | '\u{2500}'
+            | '\u{2501}' | '\u{2e3a}' | '\u{2e3b}' | '-'
+        ) {
+            let start = i;
+            while i < chars.len()
+                && matches!(
+                    chars[i],
+                    '\u{02d7}' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
+                    | '\u{2015}' | '\u{2043}' | '\u{2212}' | '\u{23af}' | '\u{23e4}' | '\u{2500}'
+                    | '\u{2501}' | '\u{2e3a}' | '\u{2e3b}' | '-'
+                )
+            {
+                i += 1;
+            }
+            if i - start >= 2 || ch != '-' {
+                push_collapsed_punct(&mut out, ',');
+            } else {
+                out.push('-');
+            }
             continue;
         }
         match ch {
-            // Wave dashes / tilde -> Japanese chōonpu `ー` (official SBV2 normalizer.py:115-117)
-            '~' | '～' | '〜' => out.push('ー'),
-            // Punctuation map matching normalizer.py:__REPLACE_MAP
-            '：' | ':' | '；' | ';' | '，' | '、' | '·' | '・' => out.push(','),
-            '。' | '．' | '\n' | '\r' | '$' => out.push('.'),
-            '！' => out.push('!'),
-            '？' => out.push('?'),
+            // Wave dashes / tilde -> Japanese chōonpu `ー` (collapse repeated runs)
+            '~' | '～' | '〜' => {
+                if out.chars().last() != Some('ー') {
+                    out.push('ー');
+                }
+            }
+            // Punctuation map (collapse duplicates & skip leading stray marks)
+            '：' | ':' | '；' | ';' | '，' | '、' | ',' | '·' | '・' => {
+                push_collapsed_punct(&mut out, ',');
+            }
+            '。' | '．' | '.' | '\n' | '\r' | '$' => {
+                push_collapsed_punct(&mut out, '.');
+            }
+            '！' | '!' => push_collapsed_punct(&mut out, '!'),
+            '？' | '?' => push_collapsed_punct(&mut out, '?'),
+            // Strip quotation/book-title/bracket pairs cleanly instead of mapping to `'`
+            // (which injects abrupt pitch/pause glitches in Style-Bert-VITS2).
             '「' | '」' | '『' | '』' | '（' | '）' | '(' | ')' | '“' | '”' | '"' | '‘' | '’'
-            | '《' | '》' | '【' | '】' | '[' | ']' => out.push('\''),
-            '\u{02d7}' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
-            | '\u{2015}' | '\u{2043}' | '\u{2212}' | '\u{23af}' | '\u{23e4}' | '\u{2500}'
-            | '\u{2501}' | '\u{2e3a}' | '\u{2e3b}' => out.push('-'),
+            | '《' | '》' | '【' | '】' | '[' | ']' | '\'' => {}
             // Fullwidth ASCII letters -> halfwidth ASCII
             '\u{FF21}'..='\u{FF3A}' => {
                 if let Some(hw) = char::from_u32(ch as u32 - 0xFEE0) {
@@ -1067,9 +1159,16 @@ mod tests {
     fn normalizer_matches_official_sbv2_rules() {
         assert_eq!(
             normalize_jp_for_sbv2("えー〜、¥120です……♪「本当？」"),
-            "えーー,百二十円です...'本当?'"
+            "えー,百二十円です…本当?"
         );
-        assert_eq!(normalize_jp_for_sbv2("52.3秒——待って！♡"), "五十二点三秒--待って!");
+        assert_eq!(
+            normalize_jp_for_sbv2("52.3秒——待って！？♡"),
+            "五十二点三秒,待って?"
+        );
+        assert_eq!(
+            normalize_jp_for_sbv2("ふふっ、そんなことありませんよ。"),
+            "そんなことありませんよ."
+        );
     }
 
     #[test]

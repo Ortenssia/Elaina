@@ -45,16 +45,16 @@ export default function CapabilityBubble({ bubble, x, y, onMeasure }: Capability
   let statusStyles = "";
 
   if (status === "finished") {
-    statusBadge = <span className="text-[9px] text-green-400 font-bold ml-1 px-1 bg-green-500/20 rounded whitespace-nowrap shrink-0">✓ 已完成</span>;
-    statusStyles = "bg-[rgba(34,197,94,0.15)] !border-green-500/40 shadow-[0_0_15px_rgba(34,197,94,0.3)] text-green-200";
+    statusBadge = <span className="text-[9.5px] text-[#DFC086] font-semibold ml-1 px-1.5 py-0.5 bg-[#DFC086]/14 border border-[#DFC086]/32 rounded-full whitespace-nowrap shrink-0">✦ 完成</span>;
+    statusStyles = "bg-[linear-gradient(112deg,rgba(24,20,33,0.94)_0%,rgba(37,31,49,0.92)_100%)] border-[#C4A265]/55 shadow-[inset_0_1px_0_rgba(223,192,134,0.22),0_8px_22px_rgba(8,6,14,0.42)] text-[#F6F1E7]";
   } else if (status === "failed") {
-    statusBadge = <span className="text-[9px] text-red-400 font-bold ml-1 px-1 bg-red-500/20 rounded whitespace-nowrap shrink-0">✗ 失败</span>;
-    statusStyles = "bg-[rgba(239,68,68,0.15)] !border-red-500/40 shadow-[0_0_15px_rgba(239,68,68,0.3)] text-red-200";
+    statusBadge = <span className="text-[9.5px] text-[#F3B6BE] font-semibold ml-1 px-1.5 py-0.5 bg-[#A13E4C]/28 border border-[#D47A86]/40 rounded-full whitespace-nowrap shrink-0">✕ 失败</span>;
+    statusStyles = "bg-[linear-gradient(112deg,rgba(36,19,27,0.95)_0%,rgba(49,24,35,0.92)_100%)] border-[#C76673]/55 shadow-[inset_0_1px_0_rgba(243,182,190,0.16),0_8px_22px_rgba(14,6,10,0.45)] text-[#FCE8EB]";
   } else if (status === "cancelled") {
-    statusBadge = <span className="text-[9px] text-gray-400 font-bold ml-1 px-1 bg-gray-500/20 rounded whitespace-nowrap shrink-0">已取消</span>;
-    statusStyles = "bg-[rgba(156,163,175,0.15)] !border-gray-500/40 shadow-[0_0_15px_rgba(156,163,175,0.15)] text-gray-400";
+    statusBadge = <span className="text-[9.5px] text-[#B8AFBF] font-medium ml-1 px-1.5 py-0.5 bg-white/8 rounded-full whitespace-nowrap shrink-0">已取消</span>;
+    statusStyles = "bg-[rgba(24,20,33,0.84)] border-[#C4A265]/25 shadow-[0_6px_18px_rgba(8,6,14,0.32)] text-[#C8C0CE]";
   } else {
-    statusStyles = `bg-[var(--elaina-bg-glass)] ${borderClass} text-[var(--elaina-text-main)]`;
+    statusStyles = `bg-[linear-gradient(112deg,rgba(24,20,33,0.93)_0%,rgba(38,32,54,0.91)_100%)] ${borderClass} shadow-[inset_0_1px_0_rgba(124,194,240,0.20),0_8px_22px_rgba(8,6,14,0.42)] text-[#F6F1E7]`;
   }
 
   return (

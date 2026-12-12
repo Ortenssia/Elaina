@@ -1,13 +1,37 @@
 import React from "react";
 import { Select } from "../ui/select";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { AvatarImportReport, CharacterSummary, SkinInfo } from "../../Service/commandBus";
+import {
+  commandBus,
+  type AvatarImportReport,
+  type CharacterSummary,
+  type SkinInfo,
+} from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
-import { NATIVE_TTS_PROVIDER, normalizeTtsProvider } from "../../Service/tts";
+import {
+  NATIVE_TTS_PROVIDER,
+  normalizeTtsProvider,
+  ttsServiceIdForProvider,
+  type CompanionConfig,
+  type RuntimeConfig,
+  type TtsServiceStatus,
+} from "../../Service/tts";
 
 export type WardrobeStatus = "committed" | "previewing" | "saving" | "conflict" | "error";
 
 const SUPPORTED_MOODS = ["Neutral", "Happy", "Sad", "Angry", "Scared", "Surprised", "Gentle", "Proud"];
+
+const VOICE_LANGUAGE_OPTIONS = [
+  { value: "ja", label: "日语（原声推荐）" },
+  { value: "zh", label: "中文" },
+  { value: "en", label: "英语" },
+];
+
+const AUDITION_SAMPLE_TEXT: Record<string, string> = {
+  ja: "旅人さん、準備はいいですか？今日も良い旅にしましょう。",
+  zh: "旅人，准备好了吗？今天也一起出发吧。",
+  en: "Ready for our journey today, traveler?",
+};
 
 interface SettingsTabAppearanceProps {
   skins: SkinInfo[];
@@ -31,6 +55,12 @@ interface SettingsTabAppearanceProps {
   onUpdateProfileVoiceDraft?: (patch: Partial<NonNullable<OutfitProfileData["voice"]>>) => void;
   onSaveOutfitProfile?: () => void;
   onDiscardProfileDraft?: () => void;
+  // Unified voice audition props
+  runtimeConfig?: RuntimeConfig | null;
+  ttsServices?: TtsServiceStatus[];
+  onRefreshTtsServices?: () => void;
+  onUpdateCompanion?: (patch: Partial<CompanionConfig>) => void;
+  onGoToModels?: () => void;
 }
 
 export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
@@ -54,6 +84,11 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   onUpdateProfileVoiceDraft,
   onSaveOutfitProfile,
   onDiscardProfileDraft,
+  runtimeConfig,
+  ttsServices = [],
+  onRefreshTtsServices,
+  onUpdateCompanion,
+  onGoToModels,
 }) => {
   const [previewError, setPreviewError] = React.useState(false);
   const [previewRevision, setPreviewRevision] = React.useState(0);
@@ -64,9 +99,66 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const [packageImportNotice, setPackageImportNotice] = React.useState("");
   const packageInputRef = React.useRef<HTMLInputElement | null>(null);
   const [basePath, setBasePath] = React.useState("");
+  const [auditionState, setAuditionState] = React.useState<"idle" | "synthesizing" | "playing" | "error">("idle");
+  const [auditionMessage, setAuditionMessage] = React.useState("");
+  const auditionAudioRef = React.useRef<HTMLAudioElement | null>(null);
+
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
-  const isGptProvider = false;
-  const usesStyleBert = normalizeTtsProvider(currentProvider ?? "") === NATIVE_TTS_PROVIDER;
+  const activeTtsProvider = (runtimeConfig?.tts_primary?.provider ?? currentProvider ?? "").trim();
+  const normalizedTtsProvider = normalizeTtsProvider(activeTtsProvider);
+  const usesStyleBert = normalizedTtsProvider === NATIVE_TTS_PROVIDER;
+  const activeVoiceLanguage = runtimeConfig?.companion?.tts_speech_language || "ja";
+  const matchedService = ttsServices.find(
+    (service) => service.service === ttsServiceIdForProvider(activeTtsProvider),
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (auditionAudioRef.current) {
+        auditionAudioRef.current.pause();
+        auditionAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleAuditionVoice = async () => {
+    if (!activeTtsProvider) {
+      setAuditionState("error");
+      setAuditionMessage("当前为纯文字模式，请先在「魔力回路」中选择本地 ONNX 或远程语音引擎。");
+      return;
+    }
+    if (auditionAudioRef.current) {
+      auditionAudioRef.current.pause();
+      auditionAudioRef.current = null;
+    }
+    setAuditionState("synthesizing");
+    setAuditionMessage("正在合成试听音频…");
+    try {
+      const lang = activeVoiceLanguage in AUDITION_SAMPLE_TEXT ? activeVoiceLanguage : "ja";
+      const sampleText = AUDITION_SAMPLE_TEXT[lang];
+      const mood = profileDraft?.voice?.default_mood || "Neutral";
+      const result = await commandBus.prepareCachedSpeech(sampleText, mood, lang);
+      if (!result?.wav_path) {
+        throw new Error("未返回可播放的音频路径");
+      }
+      const audio = new Audio(convertFileSrc(result.wav_path));
+      auditionAudioRef.current = audio;
+      audio.onended = () => {
+        setAuditionState("idle");
+        setAuditionMessage("试听完成");
+      };
+      audio.onerror = () => {
+        setAuditionState("error");
+        setAuditionMessage("音频解码或播放失败");
+      };
+      setAuditionState("playing");
+      setAuditionMessage("正在播放试听…");
+      await audio.play();
+    } catch (err) {
+      setAuditionState("error");
+      setAuditionMessage(`试听失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const renderVoiceSlider = (
     field: Exclude<keyof NonNullable<OutfitProfileData["voice"]>, "default_mood">,
@@ -76,13 +168,10 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
     hint?: string,
   ) => {
     const value = profileDraft?.voice?.[field] ?? fallback;
-    const unsupported = field === "style_weight" && isGptProvider;
-    const description = unsupported ? "当前 GPT-SoVITS 提供者不支持此参数" : hint;
     return (
       <div className="flex flex-col gap-1">
         <label className="text-[10px] text-[var(--elaina-text-muted)]">
           {label}：{value.toFixed(2)}
-          {unsupported && <span className="ml-1 opacity-60">（仅 Style-Bert）</span>}
         </label>
         <input
           type="range"
@@ -92,29 +181,27 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           disabled={profileEditorDisabled}
           className="w-full accent-[var(--elaina-gold)]"
         />
-        {description && (
-          <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-60">{description}</span>
+        {hint && (
+          <span className="text-[9px] text-[var(--elaina-text-muted)] opacity-65">{hint}</span>
         )}
       </div>
     );
   };
 
   React.useEffect(() => {
-    import("../../Service/commandBus").then(({ commandBus }) => {
-      commandBus.getAvatarPath().then((path) => {
-        if (path) {
-          const cleanPath = path.replace(/\\/g, "/");
-          const dataIdx = cleanPath.lastIndexOf('/Data/');
-          if (dataIdx !== -1) {
-            const projectRoot = cleanPath.substring(0, dataIdx);
-            const characterFolder = activeCharacterId || "Elaina";
-            setBasePath(`${projectRoot}/Characters/${characterFolder}`);
-          } else {
-            setBasePath(cleanPath.substring(0, cleanPath.lastIndexOf('/')));
-          }
+    commandBus.getAvatarPath().then((path) => {
+      if (path) {
+        const cleanPath = path.replace(/\\/g, "/");
+        const dataIdx = cleanPath.lastIndexOf("/Data/");
+        if (dataIdx !== -1) {
+          const projectRoot = cleanPath.substring(0, dataIdx);
+          const characterFolder = activeCharacterId || "Elaina";
+          setBasePath(`${projectRoot}/Characters/${characterFolder}`);
+        } else {
+          setBasePath(cleanPath.substring(0, cleanPath.lastIndexOf("/")));
         }
-      }).catch(console.error);
-    });
+      }
+    }).catch(console.error);
   }, [activeCharacterId]);
 
   const previewImgPath = React.useMemo(() => {
@@ -133,7 +220,6 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
   const handleSkinSelect = (path: string) => {
     onSetSelectedSkinPath(path);
-    // Apply and persist immediately on selection.
     if (path !== currentSkinPath) {
       onSetSkin(path);
     }
@@ -187,10 +273,6 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
           className: "bg-[#C5A265]/16 text-[#7A5926] border-[#B08A4E]/44",
         };
       case "conflict":
-        return {
-          text: wardrobeStatusText || "状态冲突",
-          className: "bg-[#A13E4C]/12 text-[#8E2F3D] border-[#A13E4C]/38",
-        };
       case "error":
         return {
           text: wardrobeStatusText || "切换失败",
@@ -209,173 +291,245 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const statusBadge = getStatusBadge();
 
   return (
-    <div className="flex flex-col gap-3.5 text-xs text-[var(--elaina-text-main)]">
+    <div className="flex flex-col gap-4 text-xs text-[var(--elaina-text-main)]">
       {characters.length > 1 && (
         <div className="flex flex-col gap-2">
-          <span className="text-[var(--elaina-text-muted)] font-bold px-0.5">选择角色:</span>
+          <span className="text-[var(--elaina-text-muted)] font-bold px-0.5">选择角色</span>
           <div className="grid grid-cols-2 gap-3">
             {characters.map((char) => (
               <button
                 key={char.id}
                 onClick={() => onSwitchCharacter(char.id)}
                 disabled={char.id === activeCharacterId}
-                className={`p-3 rounded-xl border transition-all text-left ${
+                className={`p-3 rounded-xl border transition-all text-left cursor-pointer ${
                   char.id === activeCharacterId
-                    ? "border-[var(--elaina-primary-light)] bg-[var(--elaina-primary)]/20 shadow-[0_0_12px_rgba(124,92,191,0.25)]"
-                    : "border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/45 hover:border-[var(--elaina-primary)]/50 hover:bg-[var(--elaina-bg-surface)]/50"
+                    ? "border-[#38487E]/65 bg-[#38487E]/08"
+                    : "border-[#C5A265]/36 bg-[#FDFBF6]/80 hover:border-[#B08A4E]/62"
                 }`}
               >
-                <div className="font-bold text-[var(--elaina-text-main)]">{char.display_name}</div>
-                <div className="text-[10px] text-[var(--elaina-text-muted)] mt-1.5">
+                <div className="font-bold text-[#2F2722]">{char.display_name}</div>
+                <div className="text-[10px] text-[#6F6256] mt-1">
                   {char.outfit_count} 套服装 · {char.languages.join(", ")}
                 </div>
-                {char.id === activeCharacterId && (
-                  <div className="text-[10px] text-[var(--elaina-gold)] font-bold mt-1.5 drop-shadow-[0_0_4px_var(--elaina-gold-glow)]">当前角色</div>
-                )}
               </button>
             ))}
           </div>
         </div>
       )}
 
-      <div className="flex flex-col gap-2">
-        <span className="text-[var(--elaina-text-muted)] font-bold px-0.5">选择皮肤装扮:</span>
+      {/* Outfit switcher + preview */}
+      <section className="parchment-card rounded-2xl p-4 flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-bold text-[#7A5E38]">当前装扮</h3>
+          <span className="text-[10.5px] text-[#7D6E5F]">选择后立即换装并保存</span>
+        </div>
+
         {skins.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-8 text-center">
             <span className="text-xl opacity-30">◇</span>
             <p className="text-xs text-[var(--elaina-text-muted)]">衣柜里还没有可用的服装</p>
-            <p className="text-[11px] text-[var(--elaina-text-muted)] opacity-70">
-              请确认角色资源已还原：python Tool/backup/restore_hf_assets.py --group characters
-            </p>
           </div>
         ) : (
           <Select
             value={selectedSkinPath}
             onChange={(path) => handleSkinSelect(path)}
-            className="w-full px-3 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-[var(--elaina-text-main)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+            className="w-full px-3 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-[#2F2722] text-xs focus:outline-none focus:ring-1 focus:ring-[#38487E]/28"
             options={skins.map((skin) => ({
               value: skin.path,
-              label: `${skin.name}${skin.path === currentSkinPath && wardrobeStatus === "committed" ? " (当前装扮)" : ""}`,
+              label: `${skin.name}${skin.path === currentSkinPath && wardrobeStatus === "committed" ? " (当前穿戴)" : ""}`,
             }))}
           />
         )}
-      </div>
 
-      {skins.length > 0 && selectedSkinPath && (
-        <div className="w-full h-80 mt-1 rounded-2xl bg-[#F2EADD] border border-[#C5A265]/42 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] group">
-          {!previewImgPath ? (
-            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
-              <span className="text-2xl animate-spin">🔍</span>
-              <span className="text-xs">正在读取装扮信息...</span>
-            </div>
-          ) : previewError ? (
-            <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2 opacity-50 animate-pulse">
-              <span className="text-2xl">🪄</span>
-              <span className="text-xs">该装扮暂无立绘预览</span>
-            </div>
-          ) : (
-            <img
-              key={`${selectedSkinPath}:${previewRevision}`}
-              src={`${convertFileSrc(previewImgPath)}?revision=${previewRevision}`}
-              alt="Skin Preview"
-              className="h-[90%] object-contain object-bottom animate-fadeInUp drop-shadow-[0_0_12px_rgba(124,92,191,0.3)] transition-transform duration-500 group-hover:scale-105"
-              onError={() => setPreviewError(true)}
-            />
-          )}
+        {skins.length > 0 && selectedSkinPath && (
+          <div className="w-full h-72 rounded-2xl bg-[#F2EADD] border border-[#C5A265]/42 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] group">
+            {!previewImgPath ? (
+              <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
+                <span className="text-xs">正在读取装扮信息...</span>
+              </div>
+            ) : previewError ? (
+              <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2 opacity-60">
+                <span className="text-xs">该装扮暂无立绘预览</span>
+              </div>
+            ) : (
+              <img
+                key={`${selectedSkinPath}:${previewRevision}`}
+                src={`${convertFileSrc(previewImgPath)}?revision=${previewRevision}`}
+                alt="Skin Preview"
+                className="h-[92%] object-contain object-bottom animate-fadeInUp drop-shadow-[0_0_12px_rgba(44,57,102,0.18)] transition-transform duration-500 group-hover:scale-105"
+                onError={() => setPreviewError(true)}
+              />
+            )}
 
-          <div className="absolute inset-0 pointer-events-none rounded-2xl ring-1 ring-inset ring-white/5 group-hover:ring-[var(--elaina-primary)]/30 transition-all duration-300"></div>
-
-          {statusBadge && (
-            <div className={`absolute top-3 right-3 px-2.5 py-0.5 border rounded-full text-[10px] font-semibold ${statusBadge.className}`}>
-              {statusBadge.text}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="flex gap-2">
-        {onImportAvatarPackage && (
-          <>
-            <input
-              ref={packageInputRef}
-              type="file"
-              accept=".zip"
-              onChange={(event) => void handleImportPackageFile(event)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => packageInputRef.current?.click()}
-              disabled={packageImporting}
-              className="flex-1 rounded-xl border border-[var(--elaina-gold)]/45 bg-[var(--elaina-gold)]/12 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/70 hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {packageImporting ? "正在校验并导入..." : "导入装扮包 (.zip)"}
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          onClick={() => void handleRefreshCache()}
-          disabled={!selectedSkinPath || cacheRefreshing}
-          className="flex-1 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/45 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/50 hover:bg-[var(--elaina-bg-surface)]/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {cacheRefreshing ? "正在更新缓存..." : "重新加载所选装扮"}
-        </button>
-      </div>
-      {packageImportNotice && (
-        <div className="text-[10px] text-[#4C6B3C]">{packageImportNotice}</div>
-      )}
-      {packageImportError && (
-        <div className="text-[10px] text-[#9A3342]">装扮包导入失败：{packageImportError}</div>
-      )}
-      {cacheRefreshError && (
-        <div className="text-[10px] text-[#9A3342]">缓存更新失败：{cacheRefreshError}</div>
-      )}
-
-      {/* ── Outfit Persona & Voice Profile Editor ───────────────────── */}
-      {selectedSkinPath && profileDraft && (
-        <div className="flex flex-col gap-3 bg-[var(--elaina-bg-deep)]/40 border border-[var(--elaina-border-glass)] rounded-xl p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[var(--elaina-text-muted)] font-bold text-xs">服装设定</span>
-            <span className="text-[10px] text-[var(--elaina-text-muted)]">
-              {profileStatus === "loading" && "加载中..."}
-              {profileStatus === "dirty" && "🖊 已修改"}
-              {profileStatus === "saving" && "保存中..."}
-              {profileStatus === "saved" && "✅ 已保存"}
-              {profileStatus === "error" && "❌ 保存失败"}
-            </span>
+            {statusBadge && (
+              <div className={`absolute top-3 right-3 px-2.5 py-0.5 border rounded-full text-[10px] font-semibold ${statusBadge.className}`}>
+                {statusBadge.text}
+              </div>
+            )}
           </div>
+        )}
 
-          <textarea
-            value={profileDraft.skin_prompt}
-            onChange={(e) => onUpdateProfileDraft?.({ skin_prompt: e.target.value })}
-            disabled={profileEditorDisabled}
-            placeholder="角色场景与说话风格（Prompt）"
-            rows={4}
-            className="w-full px-2.5 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] placeholder:text-[var(--elaina-text-muted)]/50 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50 resize-y"
+        <div className="flex gap-2">
+          {onImportAvatarPackage && (
+            <>
+              <input
+                ref={packageInputRef}
+                type="file"
+                accept=".zip"
+                onChange={(event) => void handleImportPackageFile(event)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => packageInputRef.current?.click()}
+                disabled={packageImporting}
+                className="flex-1 rounded-xl border border-[#2C3966] bg-[#38487E] px-3 py-2 text-xs font-semibold text-[#FBF7EE] transition-all hover:bg-[#2F3D6E] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+              >
+                {packageImporting ? "正在校验并导入..." : "导入工坊装扮包 (.zip)"}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleRefreshCache()}
+            disabled={!selectedSkinPath || cacheRefreshing}
+            className="rounded-xl border border-[#C5A265]/46 bg-[#FDFBF6] px-3.5 py-2 text-xs font-semibold text-[#463B32] transition-all hover:bg-[#EFE7D6] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+          >
+            {cacheRefreshing ? "刷新中..." : "刷新立绘"}
+          </button>
+        </div>
+
+        {packageImportNotice && <div className="text-[10.5px] text-[#2E5E46]">{packageImportNotice}</div>}
+        {packageImportError && <div className="text-[10.5px] text-[#9A3342]">导入失败：{packageImportError}</div>}
+        {cacheRefreshError && <div className="text-[10.5px] text-[#9A3342]">刷新失败：{cacheRefreshError}</div>}
+      </section>
+
+      {/* Unified Voice Status & Live Audition Card */}
+      <section className="parchment-card rounded-2xl p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-[#7A5E38]">声线与实时试听</h3>
+            <p className="mt-0.5 text-[11px] text-[#6F6256]">
+              {!activeTtsProvider
+                ? "当前为纯文字模式（不发声）。如需语音，可放入本地 ONNX 语音包或配置远程 TTS。"
+                : usesStyleBert
+                  ? "本地 Rust ONNX 引擎（Style-Bert-VITS2）。语音包目录：%APPDATA%\\com.elaina.rust\\Voice\\Engines\\ElainaNative\\"
+                  : `当前使用远程语音接口：${activeTtsProvider}`}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${
+              !activeTtsProvider
+                ? "border-[#C5A265]/42 bg-[#EFE7D6] text-[#6F6256]"
+                : matchedService?.online || !usesStyleBert
+                  ? "border-[#4A8064]/38 bg-[#4A8064]/10 text-[#2E5E46]"
+                  : "border-[#B08A4E]/44 bg-[#C5A265]/15 text-[#7A5926]"
+            }`}
+          >
+            {!activeTtsProvider
+              ? "纯文字模式"
+              : usesStyleBert
+                ? matchedService?.model_status === "ready"
+                  ? "本地语音就绪"
+                  : matchedService?.online
+                    ? "本地引擎在线"
+                    : "待加载语音包"
+                : activeTtsProvider}
+          </span>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_auto] items-center">
+          <Select
+            value={activeVoiceLanguage}
+            onChange={(tts_speech_language) => onUpdateCompanion?.({ tts_speech_language })}
+            className="w-full px-3 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-[#2F2722] text-xs"
+            options={VOICE_LANGUAGE_OPTIONS}
           />
+          <button
+            type="button"
+            onClick={() => void handleAuditionVoice()}
+            disabled={auditionState === "synthesizing"}
+            className="rounded-lg border border-[#2C3966] bg-[#38487E] px-4 py-2 text-xs font-semibold text-[#FBF7EE] hover:bg-[#2F3D6E] disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            {auditionState === "synthesizing"
+              ? "合成中…"
+              : auditionState === "playing"
+                ? "正在播放…"
+                : "试听一句"}
+          </button>
+          <div className="flex gap-1.5">
+            {onRefreshTtsServices && usesStyleBert && (
+              <button
+                type="button"
+                onClick={onRefreshTtsServices}
+                className="rounded-lg border border-[#C5A265]/46 bg-[#FDFBF6] px-3 py-2 text-xs font-medium text-[#463B32] hover:bg-[#EFE7D6] cursor-pointer"
+              >
+                检测状态
+              </button>
+            )}
+            {onGoToModels && (
+              <button
+                type="button"
+                onClick={onGoToModels}
+                className="rounded-lg border border-[#C5A265]/46 bg-[#FDFBF6] px-3 py-2 text-xs font-medium text-[#38487E] hover:bg-[#EFE7D6] cursor-pointer"
+              >
+                配置引擎
+              </button>
+            )}
+          </div>
+        </div>
 
-          <input
-            value={profileDraft.description}
-            onChange={(e) => onUpdateProfileDraft?.({ description: e.target.value })}
-            disabled={profileEditorDisabled}
-            placeholder="简短描述"
-            className="w-full px-2.5 py-2 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] placeholder:text-[var(--elaina-text-muted)]/50 focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
-          />
+        {auditionMessage && (
+          <div
+            className={`text-[11px] leading-relaxed ${
+              auditionState === "error" ? "text-[#9A3342]" : "text-[#5C4E42]"
+            }`}
+          >
+            {auditionMessage}
+          </div>
+        )}
+      </section>
 
-          {/* Voice profile section */}
-          <details className="group">
-            <summary className="text-[11px] text-[var(--elaina-text-muted)] cursor-pointer hover:text-[var(--elaina-text-main)] transition-colors">
-              语音参数 {profileDraft.voice ? "" : "（默认）"}
-            </summary>
-            <div className="flex flex-col gap-2.5 mt-2.5 pl-1">
+      {/* Collapsible Outfit Persona & Per-Outfit Voice Tuning */}
+      {selectedSkinPath && profileDraft && (
+        <details className="parchment-card rounded-2xl p-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-bold text-[#7A5E38]">
+            <span>这套服装的专属人设与语调微调</span>
+            <span className="text-[10.5px] font-normal text-[#7D6E5F]">
+              {profileStatus === "loading" && "加载中..."}
+              {profileStatus === "dirty" && "有未保存修改"}
+              {profileStatus === "saving" && "保存中..."}
+              {profileStatus === "saved" && "已保存"}
+              {profileStatus === "error" && "保存失败"}
+              {profileStatus === "idle" && "点击展开"}
+            </span>
+          </summary>
+
+          <div className="mt-3 flex flex-col gap-3">
+            <textarea
+              value={profileDraft.skin_prompt}
+              onChange={(e) => onUpdateProfileDraft?.({ skin_prompt: e.target.value })}
+              disabled={profileEditorDisabled}
+              placeholder="穿这套衣服时的外观描写与说话氛围（Prompt）"
+              rows={3}
+              className="w-full px-2.5 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-xs text-[#2F2722] focus:outline-none focus:ring-1 focus:ring-[#38487E]/28 resize-y"
+            />
+            <input
+              value={profileDraft.description}
+              onChange={(e) => onUpdateProfileDraft?.({ description: e.target.value })}
+              disabled={profileEditorDisabled}
+              placeholder="简短描述"
+              className="w-full px-2.5 py-2 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-xs text-[#2F2722] focus:outline-none focus:ring-1 focus:ring-[#38487E]/28"
+            />
+
+            <div className="flex flex-col gap-2.5 rounded-xl border border-[#C5A265]/32 bg-[#F4ECE0]/60 p-3">
               <div className="flex flex-col gap-1">
-                <label className="text-[10px] text-[var(--elaina-text-muted)]">默认语音情绪</label>
+                <label className="text-[10px] text-[#6F6256]">默认语音情绪</label>
                 <Select
                   value={profileDraft.voice?.default_mood ?? "Neutral"}
                   onChange={(default_mood) => onUpdateProfileVoiceDraft?.({ default_mood })}
                   disabled={profileEditorDisabled}
-                  className="w-full px-2 py-1.5 rounded-lg bg-[var(--elaina-bg-deep)]/60 border border-[var(--elaina-border-glass)] text-xs text-[var(--elaina-text-main)] focus:outline-none focus:ring-1 focus:ring-[var(--elaina-gold)]/50"
+                  className="w-full px-2 py-1.5 rounded-lg bg-[#FDFBF6] border border-[#C5A265]/46 text-xs text-[#2F2722]"
                   options={SUPPORTED_MOODS.map((mood) => ({ value: mood, label: mood }))}
                 />
               </div>
@@ -384,62 +538,37 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
               {renderVoiceSlider("style_weight", "情绪风格强度", 1.2, { min: "0.0", max: "2.0", step: "0.05" })}
 
               {usesStyleBert && (
-                <div className="flex flex-col gap-3 rounded-lg border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/35 p-2.5">
-                  <div>
-                    <div className="text-[10px] font-bold text-[var(--elaina-text-main)]">声音细节</div>
-                    <div className="mt-0.5 text-[9px] leading-relaxed text-[var(--elaina-text-muted)] opacity-75">
-                      每套衣装独立保存。数值越高，变化越明显，但声音稳定性也会降低。
-                    </div>
-                  </div>
-
-                  {renderVoiceSlider(
-                    "rhythm_variation", "节奏灵动度", 0.2,
-                    { min: "0.0", max: "1.0", step: "0.05" },
-                    "调整句子节奏的起伏；较低更稳定，较高更活泼。",
-                  )}
-                  {renderVoiceSlider(
-                    "voice_variation", "声线变化度", 0.6,
-                    { min: "0.1", max: "2.0", step: "0.05" },
-                    "调整每次生成时声音细节的变化程度。",
-                  )}
-                  {renderVoiceSlider(
-                    "pause_variation", "停顿变化度", 0.8,
-                    { min: "0.1", max: "2.0", step: "0.05" },
-                    "调整字词间隔和停顿的变化程度。",
-                  )}
+                <div className="grid gap-2.5 border-t border-[#C5A265]/26 pt-2.5 sm:grid-cols-3">
+                  {renderVoiceSlider("rhythm_variation", "节奏灵动", 0.4, { min: "0.0", max: "1.0", step: "0.05" })}
+                  {renderVoiceSlider("voice_variation", "声线变化", 0.6, { min: "0.1", max: "2.0", step: "0.05" })}
+                  {renderVoiceSlider("pause_variation", "停顿变化", 0.8, { min: "0.1", max: "2.0", step: "0.05" })}
                 </div>
               )}
             </div>
-          </details>
 
-          {profileErrorText && (
-            <div className="text-[10px] text-red-300">{profileErrorText}</div>
-          )}
+            {profileErrorText && <div className="text-[10.5px] text-[#9A3342]">{profileErrorText}</div>}
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => onSaveOutfitProfile?.()}
-              disabled={profileStatus !== "dirty" && profileStatus !== "error"}
-              className="flex-1 rounded-xl border border-[var(--elaina-gold)]/40 bg-[var(--elaina-gold)]/10 px-3 py-2 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:bg-[var(--elaina-gold)]/20 hover:border-[var(--elaina-gold)]/60 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              保存服装设定
-            </button>
-            <button
-              type="button"
-              onClick={() => onDiscardProfileDraft?.()}
-              disabled={profileStatus !== "dirty"}
-              className="rounded-xl border border-[var(--elaina-border-glass)] px-3 py-2 text-xs text-[var(--elaina-text-muted)] transition-all hover:bg-[var(--elaina-bg-surface)]/50 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              放弃修改
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => onSaveOutfitProfile?.()}
+                disabled={profileStatus !== "dirty" && profileStatus !== "error"}
+                className="flex-1 rounded-xl border border-[#2C3966] bg-[#38487E] px-3 py-2 text-xs font-semibold text-[#FBF7EE] hover:bg-[#2F3D6E] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                保存服装设定
+              </button>
+              <button
+                type="button"
+                onClick={() => onDiscardProfileDraft?.()}
+                disabled={profileStatus !== "dirty"}
+                className="rounded-xl border border-[#C5A265]/46 bg-[#FDFBF6] px-3 py-2 text-xs text-[#5C4E42] hover:bg-[#EFE7D6] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                放弃修改
+              </button>
+            </div>
           </div>
-        </div>
+        </details>
       )}
-
-      <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
-        💡 选择装扮后自动保存并应用。可直接导入由独立工坊导出的 .elaina-avatar.zip 装扮包，系统会自动校验结构与解剖位置并安装到当前角色衣柜。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
-      </div>
     </div>
   );
 };

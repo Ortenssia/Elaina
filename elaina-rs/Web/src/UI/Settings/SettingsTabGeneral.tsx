@@ -857,19 +857,40 @@ export const SettingsTabGeneral: React.FC<SettingsTabGeneralProps> = ({
                         {group.id === "lumos" ? (
                           <>
                             {primaryLumos.map(renderRouteCard)}
-                            <div className="flex items-center gap-2 pt-0.5">
-                              <span className="text-[10.5px] font-semibold tracking-[0.06em] text-[#8E6F42]">可选职能分流</span>
-                              <span className="h-px flex-1 bg-[#C5A265]/30" />
-                              <span className="text-[10.5px] text-[#8A7B6D]">未指定时自动跟随主推理核心</span>
-                            </div>
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                              {secondaryLumos.map(renderRouteCard)}
-                            </div>
+                            <details
+                              open={secondaryLumos.some(([key]) => isModelRouteEnabled(runtimeConfig[key]))}
+                              className="rounded-xl border border-[#C5A265]/30 bg-[#F4ECE0]/55 px-3 py-2.5"
+                            >
+                              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] font-semibold text-[#7A5E38]">
+                                <span>可选职能分流（备用 / 工具 / 记忆 / 叙事）</span>
+                                <span className="text-[10.5px] font-normal text-[#8A7B6D]">
+                                  未指定时自动跟随主推理核心
+                                </span>
+                              </summary>
+                              <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                                {secondaryLumos.map(renderRouteCard)}
+                              </div>
+                            </details>
                           </>
-                        ) : group.id === "perception" ? (
-                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                            {group.routes.map(renderRouteCard)}
-                          </div>
+                        ) : group.id === "perception" || group.id === "image" ? (
+                          <details
+                            open={group.routes.some(([key]) => isModelRouteEnabled(runtimeConfig[key]))}
+                            className="rounded-xl border border-[#C5A265]/26 bg-[#F4ECE0]/45 px-3 py-2"
+                          >
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[11px] font-semibold text-[#6F6256] hover:text-[#38487E]">
+                              <span>
+                                {group.routes.some(([key]) => isModelRouteEnabled(runtimeConfig[key]))
+                                  ? "已配置可选扩展模型（点击收起）"
+                                  : "默认不启用，点击展开按需配置"}
+                              </span>
+                              <span className="text-[10px] font-normal opacity-80">
+                                {group.routes.length} 项
+                              </span>
+                            </summary>
+                            <div className={`mt-3 ${group.id === "perception" ? "grid grid-cols-1 lg:grid-cols-2 gap-2.5" : "flex flex-col gap-2.5"}`}>
+                              {group.routes.map(renderRouteCard)}
+                            </div>
+                          </details>
                         ) : (
                           group.routes.map(renderRouteCard)
                         )}

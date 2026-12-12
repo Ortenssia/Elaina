@@ -182,16 +182,16 @@ mod tests {
 
     #[test]
     fn resolves_avatar_dir_for_canonical_and_legacy_paths() {
-        let dir = avatar_dir_for_character("Elaina", "Avatars/classic").unwrap();
-        assert!(dir.ends_with(Path::new("Elaina").join("Avatars").join("classic")));
+        let dir = avatar_dir_for_character("Elaina", "Avatars/casual").unwrap();
+        assert!(dir.ends_with(Path::new("Elaina").join("Avatars").join("casual")));
 
-        let legacy_dir = avatar_dir_for_character("Elaina", "Clothing/经典/经典.psd").unwrap();
+        let legacy_dir = avatar_dir_for_character("Elaina", "Clothing/私服/私服.psd").unwrap();
         assert_eq!(legacy_dir, dir);
     }
 
     #[test]
     fn ensure_avatar_manifest_succeeds_for_avatar_package() {
-        ensure_psd_cache_for_character("Elaina", "Avatars/classic")
+        ensure_psd_cache_for_character("Elaina", "Avatars/casual")
             .expect("avatar manifest should validate cleanly");
     }
 }

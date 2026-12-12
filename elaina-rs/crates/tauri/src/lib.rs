@@ -335,7 +335,7 @@ fn start_scheduler_loop(context: Arc<AppContext>, app_handle: tauri::AppHandle) 
                 elaina_core::service::agent::continuity::IdleDecision::silent()
             };
             let current_idle_minutes = runtime.lumos_idle_minutes();
-            let decision = if current_idle_minutes >= 30 {
+            let decision = if current_idle_minutes >= 8 {
                 decision
             } else {
                 elaina_core::service::agent::continuity::IdleDecision::silent()

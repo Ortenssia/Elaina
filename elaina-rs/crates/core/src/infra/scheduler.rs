@@ -235,7 +235,7 @@ fn default_scheduler_jobs() -> Vec<SchedulerJob> {
             status: SchedulerJobStatus::Enabled,
             priority: 45,
             interval_minutes: None,
-            idle_after_minutes: Some(30),
+            idle_after_minutes: Some(10),
             auto_execute: true,
             required_capabilities: vec!["capability.dialogue".into()],
             memory_context: serde_json::json!({
@@ -263,6 +263,11 @@ fn merge_scheduler_jobs(
         if let Some(mut persisted_job) = persisted_by_id.remove(&default_job.id) {
             if persisted_job.required_capabilities.is_empty() {
                 persisted_job.required_capabilities = default_job.required_capabilities;
+            }
+            if persisted_job.id == "idle_proactive_greeting"
+                && persisted_job.idle_after_minutes == Some(30)
+            {
+                persisted_job.idle_after_minutes = default_job.idle_after_minutes;
             }
             merged.push(persisted_job);
         } else {

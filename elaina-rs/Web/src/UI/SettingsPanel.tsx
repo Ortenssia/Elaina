@@ -1,5 +1,5 @@
 import type { SettingsSaveState } from "../Service/settings/settingsAutosave";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { TtsProviderMatrixEntry } from "../Service/tts";
 import type { RuntimeSnapshot } from "../Service/runtimeSnapshot";
 import type { SettingsTab } from "../Service/settingsTypes";
@@ -87,11 +87,11 @@ interface SettingsPanelProps {
 }
 
 const TAB_FOLIO_META: Record<SettingsTab, { numeral: string; latin: string }> = {
-  life: { numeral: "I", latin: "Chapter I · Lumos Psyche" },
-  wardrobe: { numeral: "II", latin: "Chapter II · Witch Wardrobe" },
-  memory: { numeral: "III", latin: "Chapter III · World Book" },
-  preferences: { numeral: "IV", latin: "Chapter IV · Astrolabe Tuning" },
-  models: { numeral: "V", latin: "Chapter V · Arcana Circuits" },
+  life: { numeral: "I", latin: "Chapter I · Lumos Companion" },
+  wardrobe: { numeral: "II", latin: "Chapter II · Wardrobe & Voice" },
+  memory: { numeral: "III", latin: "Chapter III · Memory & World Book" },
+  models: { numeral: "IV", latin: "Chapter IV · Arcana Circuits" },
+  preferences: { numeral: "V", latin: "Chapter V · Astrolabe Tuning" },
   system: { numeral: "VI", latin: "Chapter VI · Grimoire Diagnostics" },
 };
 
@@ -280,13 +280,21 @@ function renderTabContent(
           onUpdateProfileVoiceDraft={appearance.updateProfileVoiceDraft}
           onSaveOutfitProfile={appearance.saveOutfitProfile}
           onDiscardProfileDraft={appearance.discardProfileDraft}
+          runtimeConfig={runtimeConfig}
+          ttsServices={ttsServices}
+          onRefreshTtsServices={tts.refreshTtsServiceStatus}
+          onUpdateCompanion={lumos.updateCompanion}
+          onGoToModels={() => controllerActions.onSetSettingsTab("models")}
         />
       );
 
     case "memory":
       return (
         <SettingsTabMemory
+          developerMode={developerMode}
           memoryCounts={memoryCounts}
+          memoryProfile={memory.memoryProfile}
+          lifeState={lumos.lifeState}
           clearScopes={memory.clearScopes}
           loreEntries={loreEntries}
           newLore={memory.newLore}
@@ -314,6 +322,12 @@ export default function SettingsPanel(props: SettingsPanelProps) {
   } = props;
   const { runtimeConfig } = runtime;
   const navigationProps = useNavigationConfig(developerMode);
+
+  useEffect(() => {
+    if (!developerMode && (settingsTab === "preferences" || settingsTab === "system")) {
+      actions.onSetSettingsTab("life");
+    }
+  }, [developerMode, settingsTab, actions]);
 
   if (!runtimeConfig) return null;
 

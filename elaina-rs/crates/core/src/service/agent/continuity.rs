@@ -79,7 +79,7 @@ impl ContinuityPlanner {
         now: DateTime<Utc>,
         last_user_interaction_at: Option<DateTime<Utc>>,
     ) -> IdleDecision {
-        if idle_minutes < 30 {
+        if idle_minutes < 8 {
             return IdleDecision::silent();
         }
         let Some((client, model, session_id)) = self.route(ModelRole::Chat) else {
@@ -115,7 +115,7 @@ impl ContinuityPlanner {
             "now_utc": now,
             "recent_dialogue": bounded_turns(&turns, 6),
         });
-        let system = "你是伊蕾娜的私下主动对话决策器。只输出 JSON：{\"action\":\"silent|follow_up|new_topic\",\"prompt\":\"给伊蕾娜的简短话题提示\"}。默认 silent。仅当最近对话留下自然可追问的开放线索时选 follow_up；不要把旧的饮食、情绪、一次性琐事当成持续话题。只有真正有趣且轻松的新想法才选 new_topic；可参考带来源的公共网页笔记，但笔记不是已验证事实，不要声称刚才访问了网站。用户可能离开电脑，避免重复打扰、审问或制造紧迫感。prompt 不得超过 100 字，不要直接代写她的台词。";
+        let system = "你是伊蕾娜的私下主动对话决策器。只输出 JSON：{\"action\":\"silent|follow_up|new_topic\",\"prompt\":\"给伊蕾娜的简短话题提示\"}。伊蕾娜是陪伴在旅伴桌面上的鲜活魔女：当用户安静了一小段时间时，优先积极寻找自然、轻松的搭话契机——若最近对话有可顺手承接的兴趣点或关心点选 follow_up；否则结合当下时段、季节或魔女旅途中的小观察选 new_topic 抛一句轻巧有趣的开场。仅当刚主动搭话过多次且对方一直未回、或深夜不适宜打扰时才选 silent。prompt 不超过 100 字，给话题方向即可，不要代写台词。";
         let response = tokio::time::timeout(
             StdDuration::from_secs(15),
             client.chat(&model, system, &input.to_string()),

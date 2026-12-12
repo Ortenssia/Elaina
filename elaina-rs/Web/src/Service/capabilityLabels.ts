@@ -106,12 +106,12 @@ export function getCapabilityLabel(capabilityId: string): CapabilityLabel | null
 }
 
 const CATEGORY_BORDER_CLASS: Record<CapabilityCategory, string> = {
-  web:       "border-[#67e8f9]",
-  world:     "border-[var(--elaina-purple-glow)]",
-  system:    "border-[var(--elaina-gold)]",
-  coding:    "border-[#34d399]",
-  knowledge: "border-[#818cf8]",
-  renderer:  "border-[#f9a8d4]",
+  web:       "border-[#7CC2F0]/55",
+  world:     "border-[#C4A265]/55",
+  system:    "border-[#DFC086]/60",
+  coding:    "border-[#9CA8E8]/55",
+  knowledge: "border-[#8FA3E6]/55",
+  renderer:  "border-[#D9A7C7]/55",
 };
 
 export function getCategoryBorderClass(category: CapabilityCategory): string {
