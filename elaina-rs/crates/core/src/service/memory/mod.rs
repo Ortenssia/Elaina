@@ -66,6 +66,7 @@ pub struct MemoryService {
     /// [`LORE_CACHE_TTL`]. Avoids a full lore table scan on every turn.
     lore_cache: Arc<lore_snapshot::LoreCache>,
     consolidation_worker_started: Arc<std::sync::atomic::AtomicBool>,
+    consolidation_notify: Arc<tokio::sync::Notify>,
     handbook: Option<Arc<HandbookStore>>,
     event_bus: Option<EventBus>,
 }
@@ -120,6 +121,7 @@ impl MemoryService {
             local_e5,
             lore_cache: Arc::new(lore_snapshot::LoreCache::default()),
             consolidation_worker_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            consolidation_notify: Arc::new(tokio::sync::Notify::new()),
             handbook: None,
             event_bus: None,
         }
@@ -325,7 +327,7 @@ impl MemoryService {
     ) -> Result<()> {
         let config = self.current_config();
         let repo = self.repo.clone();
-        blocking::run(move || {
+        let res = blocking::run(move || {
             repo.record_memory_exchange(
                 &user_input,
                 &ja_text,
@@ -334,7 +336,11 @@ impl MemoryService {
                 true,
             )
         })
-        .await?;
+        .await;
+        if res.is_ok() {
+            self.consolidation_notify.notify_one();
+        }
+        res?;
         self.start_consolidation_worker();
         Ok(())
     }

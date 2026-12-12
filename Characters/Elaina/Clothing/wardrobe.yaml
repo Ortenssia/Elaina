@@ -1,42 +1,25 @@
-- id: school_uniform
-  name: SchoolUniform
-  display_name: 学院制服
+- id: classic
+  name: Classic
+  display_name: 经典
   skin_lore: |
-    深色金边的魔法学院制服，配有学院徽章与魔杖。
+    宽檐黑色尖顶魔女帽、黑色长袍、白色衬衫、星形胸针与长靴组成的经典灰之魔女旅行装。
   render_config:
-    model_path: Characters/Elaina/Clothing/学院私服/学院私服.psd
+    model_path: Characters/Elaina/Clothing/经典/经典.psd
   hit_zones:
     - id: head
       name: 头部
       rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
       reaction_type: voice
-    - id: body
-      name: 身体
-      reaction_type: dialogue
-      dialogue_keys: ["touch_body_school"]
+    - id: badge
+      name: 魔女胸针
+      rect: { x: 0.52, y: 0.30, width: 0.14, height: 0.10 }
+      reaction_type: voice
   voice_groups:
     headpat: ["headpat_normal_1", "headpat_normal_2"]
+    badge: ["badge_friendly_1"]
     click: ["click_normal_1"]
     idle: ["idle_normal_1", "idle_normal_2"]
-  lore_scope: ["school", "study"]
-  expression_overrides: {}
-
-- id: spring_outing
-  name: SpringOuting
-  display_name: 春游
-  skin_lore: |
-    蓝灰上衣与花纹白色长裙组成的轻便春日装。
-  render_config:
-    model_path: Characters/Elaina/Clothing/春游/春游.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_friendly_1", "headpat_friendly_2"]
-    idle: ["idle_friendly_1", "idle_friendly_2"]
-  lore_scope: ["spring", "nature"]
+  lore_scope: ["travel", "witch", "classic"]
   expression_overrides: {}
 
 - id: sea_breeze
@@ -57,29 +40,6 @@
   lore_scope: ["sea", "beach"]
   expression_overrides: {}
 
-- id: cafe
-  name: Cafe
-  display_name: 咖啡店
-  skin_lore: |
-    浅色学院风便装，搭配长袜、乐福鞋与手提包。
-  render_config:
-    model_path: Characters/Elaina/Clothing/咖啡店/咖啡店.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-    - id: badge
-      name: 裙侧装饰
-      rect: { x: 0.3, y: 0.4, width: 0.4, height: 0.15 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_normal_1"]
-    badge: ["badge_friendly_1"]
-    idle: ["idle_normal_1"]
-  lore_scope: ["daily", "gentle"]
-  expression_overrides: {}
-
 - id: off_shoulder
   name: OffShoulder
   display_name: 露肩
@@ -98,42 +58,6 @@
   lore_scope: []
   expression_overrides: {}
 
-- id: autumn_outing
-  name: AutumnOuting
-  display_name: 秋游
-  skin_lore: |
-    棕色长外套、格纹短裙与长靴组成的旅行装。
-  render_config:
-    model_path: Characters/Elaina/Clothing/秋游/秋游.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_friendly_1"]
-    idle: ["idle_friendly_1"]
-  lore_scope: ["autumn", "travel"]
-  expression_overrides: {}
-
-- id: bookstore
-  name: Bookstore
-  display_name: 书店
-  skin_lore: |
-    淡紫针织衫、深色短裙与手持书本的日常私服。
-  render_config:
-    model_path: Characters/Elaina/Clothing/书店/书店.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_normal_1"]
-    idle: ["idle_normal_1"]
-  lore_scope: ["books", "reading"]
-  expression_overrides: {}
-
 - id: casual
   name: Casual
   display_name: 私服
@@ -150,76 +74,4 @@
     headpat: ["headpat_normal_1", "headpat_normal_2"]
     idle: ["idle_normal_1", "idle_normal_2"]
   lore_scope: ["daily", "casual"]
-  expression_overrides: {}
-
-- id: evening
-  name: Evening
-  display_name: 晚间
-  skin_lore: |
-    白紫色露肩上衣、层叠短裙与高跟鞋组成的晚间外出装。
-  render_config:
-    model_path: Characters/Elaina/Clothing/晚间/晚间.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_sweet_1"]
-    idle: ["idle_sweet_1", "idle_sweet_2"]
-  lore_scope: ["night", "social"]
-  expression_overrides: {}
-
-- id: modern_city
-  name: ModernCity
-  display_name: 现代都市立绘
-  skin_lore: |
-    细框眼镜、黑色高领上衣与浅紫裙装组成的现代都市装。
-  render_config:
-    model_path: Characters/Elaina/Clothing/现代都市立绘/现代都市立绘.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_normal_1"]
-    idle: ["idle_normal_1"]
-  lore_scope: ["city", "modern"]
-  expression_overrides: {}
-
-- id: lavender
-  name: Lavender
-  display_name: 薰衣草少女
-  skin_lore: |
-    配有草帽与系带凉鞋的薰衣草紫长裙。
-  render_config:
-    model_path: Characters/Elaina/Clothing/薰衣草少女/薰衣草少女.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_sweet_1", "headpat_sweet_2"]
-    idle: ["idle_sweet_1"]
-  lore_scope: ["romantic", "summer"]
-  expression_overrides: {}
-
-- id: swimsuit
-  name: Swimsuit
-  display_name: 泳装
-  skin_lore: |
-    白紫蕾丝泳装搭配透明薄纱披衣、花饰与凉鞋。
-  render_config:
-    model_path: Characters/Elaina/Clothing/泳装/泳装.psd
-  hit_zones:
-    - id: head
-      name: 头部
-      rect: { x: 0.3, y: 0.0, width: 0.4, height: 0.25 }
-      reaction_type: voice
-  voice_groups:
-    headpat: ["headpat_sweet_1"]
-    idle: ["idle_sweet_1"]
-  lore_scope: ["beach", "swimming"]
   expression_overrides: {}

@@ -124,6 +124,7 @@ export function moodHoldDurationSec(mood: string): number {
     case "Annoyed":
       return 30;
     case "Smug":
+      return 7.5;
     case "Proud":
     case "Teasing":
       return 25;
@@ -221,10 +222,14 @@ export function stepMoodInertia(
   let holdUntilSec = state.holdUntilSec;
 
   const normalizedIncoming = incomingMood || "Normal";
-  if (normalizedIncoming !== "Normal") {
-    activeMood = normalizedIncoming;
-    holdUntilSec = nowSec + moodHoldDurationSec(normalizedIncoming);
-  } else if (nowSec >= holdUntilSec) {
+  if (normalizedIncoming !== state.lastIncomingMood) {
+    if (normalizedIncoming !== "Normal") {
+      activeMood = normalizedIncoming;
+      holdUntilSec = nowSec + moodHoldDurationSec(normalizedIncoming);
+    } else if (nowSec >= holdUntilSec) {
+      activeMood = "Normal";
+    }
+  } else if (activeMood !== "Normal" && nowSec >= holdUntilSec) {
     activeMood = "Normal";
   }
 
@@ -486,6 +491,8 @@ export function useMascotMotion(
   const objectAngleRef = useRef(0);
   const hairSpringRef = useRef({ x: 0, v: 0 });
   const skirtSpringRef = useRef({ x: 0, v: 0 });
+  const cloakSpringRef = useRef({ x: 0, v: 0 });
+  const ribbonSpringRef = useRef({ x: 0, v: 0 });
   const eyeCloseBlendRef = useRef(ambientPosture === "eyes_closed" ? 1 : 0);
   const happyArcBlendRef = useRef(HAPPY_MOODS.has(mood) ? 0.65 : 0);
 
@@ -541,10 +548,13 @@ export function useMascotMotion(
     } else if (base === "touch_chest") {
       motionDurationRef.current = 1.18;
       hairSpringRef.current.v += 0.74;
+      ribbonSpringRef.current.v += 0.68;
       skirtSpringRef.current.v -= 0.38;
+      cloakSpringRef.current.v -= 0.48;
     } else if (base === "touch_skirt") {
       motionDurationRef.current = 1.12;
       skirtSpringRef.current.v += 0.86;
+      cloakSpringRef.current.v += 0.96;
       hairSpringRef.current.v -= 0.42;
     } else if (base === "touch_hand") {
       motionDurationRef.current = 1.00;
@@ -552,6 +562,7 @@ export function useMascotMotion(
     } else if (base === "touch_thigh" || base === "touch_foot") {
       motionDurationRef.current = 0.96;
       skirtSpringRef.current.v -= 0.62;
+      cloakSpringRef.current.v -= 0.78;
       hairSpringRef.current.v += 0.50;
     } else if (base.startsWith("action_")) {
       motionDurationRef.current = 1.25;
@@ -578,12 +589,14 @@ export function useMascotMotion(
 
     // Smooth mouth amplitude, spectral vowel form & silent text-pace fallback
     const rawShape = mouthSignal.readShape?.();
+    const playbackActive = mouthSignal.readPlaybackState?.()?.active === true;
     const audioMouth = rawShape ? rawShape.open : mouthSignal.read();
     const audioForm = rawShape ? rawShape.form : 0;
+    const audioAuthoritative = playbackActive || audioMouth > 0.02;
 
     let textMouth = 0;
     let textForm = 0;
-    if (audioMouth > 0.02) {
+    if (audioAuthoritative) {
       // Real audio lip-sync always takes 100% priority over silent text cadence.
       textLipSyncRef.current = { syllables: [], cursor: 0, elapsedInSyllable: 0 };
     } else {
@@ -612,11 +625,11 @@ export function useMascotMotion(
       }
     }
 
-    const audioMouthDainty = audioMouth > 0.02
-      ? clamp(Math.pow(audioMouth, 0.92) * 0.82, 0, 0.85)
+    const audioMouthDainty = audioMouth > 0.015
+      ? clamp(Math.pow(audioMouth, 0.86) * 0.90, 0, 0.92)
       : 0;
-    const activeSpeechMouth = Math.max(audioMouthDainty, textMouth);
-    const activeSpeechForm = audioMouth > 0.02 ? audioForm : textForm;
+    const activeSpeechMouth = audioAuthoritative ? audioMouthDainty : textMouth;
+    const activeSpeechForm = audioAuthoritative ? audioForm : textForm;
 
     const targetSpeechEnergy = activeSpeechMouth > 0.04 ? clamp(0.35 + activeSpeechMouth * 0.95, 0, 1) : 0;
     const speechTau = targetSpeechEnergy > speechEnergyRef.current ? 0.14 : 0.55;
@@ -1055,26 +1068,45 @@ export function useMascotMotion(
     hairSpringRef.current.v += hairAcc * delta;
     hairSpringRef.current.x += hairSpringRef.current.v * delta;
 
-    // Second-order spring-damper physics for skirt & held props
+    // Second-order spring-damper physics for skirt, heavy cloak, light ribbons & held props
     const bodyAngVel = (bodyAngleRef.current - prevBodyAngleRef.current) / delta;
     const skirtTarget = -bodyAngleRef.current * 0.55 - bodyAngVel * 0.06 + breeze * 0.85;
     const skirtAcc = (skirtTarget - skirtSpringRef.current.x) * 26 - skirtSpringRef.current.v * 6.2;
     skirtSpringRef.current.v += skirtAcc * delta;
     skirtSpringRef.current.x += skirtSpringRef.current.v * delta;
 
+    const cloakBreeze =
+      0.016 * Math.sin(now * 0.78 - 0.4)
+      + 0.0085 * Math.sin(now * 1.54 + 0.6)
+      + 0.004 * Math.sin(now * 0.36 + 1.8);
+    const cloakTarget = -bodyAngleRef.current * 0.72 - bodyAngVel * 0.085 + cloakBreeze;
+    const cloakAcc = (cloakTarget - cloakSpringRef.current.x) * 16.5 - cloakSpringRef.current.v * 4.4;
+    cloakSpringRef.current.v += cloakAcc * delta;
+    cloakSpringRef.current.x += cloakSpringRef.current.v * delta;
+
+    const fastBreeze = 0.013 * Math.sin(now * 1.75 + 0.5) + 0.0065 * Math.sin(now * 3.1 + 1.2);
+    const ribbonTarget = -headAngleRef.current * 0.58 - headAngVel * 0.065 + fastBreeze;
+    const ribbonAcc = (ribbonTarget - ribbonSpringRef.current.x) * 44 - ribbonSpringRef.current.v * 6.4;
+    ribbonSpringRef.current.v += ribbonAcc * delta;
+    ribbonSpringRef.current.x += ribbonSpringRef.current.v * delta;
+
     const targetObjAngle = clamp(skirtSpringRef.current.x * 0.95 + bodyAngleRef.current * 0.35, -0.045, 0.045);
     objectAngleRef.current += (targetObjAngle - objectAngleRef.current) * (1 - Math.exp(-delta / 0.24));
 
-    // Final blended mouth pose: stays strictly in authored closed PSD slice unless actively speaking
-    const targetMouthOpen = clamp(activeSpeechMouth, 0, 0.85);
-    const mouthBlend = 1 - Math.exp(-delta / (targetMouthOpen > mouthVisualRef.current ? 0.036 : 0.068));
+    // Final blended mouth pose: snappy when driven by live audio; smooth pulse for muted text fallback
+    const targetMouthOpen = clamp(activeSpeechMouth, 0, 0.92);
+    const mouthTau = audioAuthoritative
+      ? (targetMouthOpen > mouthVisualRef.current ? 0.014 : 0.030)
+      : (targetMouthOpen > mouthVisualRef.current ? 0.034 : 0.064);
+    const mouthBlend = 1 - Math.exp(-delta / mouthTau);
     mouthVisualRef.current += (targetMouthOpen - mouthVisualRef.current) * mouthBlend;
 
     const moodFormBias = MOUTH_FORM_BIAS_BY_MOOD[currentMood] ?? 0;
     const targetMouthForm = activeSpeechMouth > 0.03
-      ? clamp(activeSpeechForm * 0.85 + moodFormBias * 0.25, -1, 1)
+      ? clamp(activeSpeechForm * 0.88 + moodFormBias * 0.20, -1, 1)
       : clamp(moodFormBias, -1, 1);
-    mouthFormRef.current += (targetMouthForm - mouthFormRef.current) * (1 - Math.exp(-delta / 0.075));
+    const formTau = audioAuthoritative ? 0.032 : 0.070;
+    mouthFormRef.current += (targetMouthForm - mouthFormRef.current) * (1 - Math.exp(-delta / formTau));
 
     const targetMouthSmile = clamp(
       (MOUTH_SMILE_BY_MOOD[currentMood] ?? 0.18) + (gestureHappySquint > 0.1 ? 0.45 : 0) + (beatHappyArc > 0.3 ? 0.22 : 0),
@@ -1114,6 +1146,8 @@ export function useMascotMotion(
       armLeftAngle: armLeftRef.current,
       armRightAngle: armRightRef.current,
       skirtSway: clamp(skirtSpringRef.current.x, -0.032, 0.032),
+      cloakSway: clamp(cloakSpringRef.current.x, -0.064, 0.064),
+      ribbonSway: clamp(ribbonSpringRef.current.x, -0.078, 0.078),
       objectAngle: objectAngleRef.current,
       hairSwayFront: clamp(hairSpringRef.current.x * 0.78, -0.048, 0.048),
       hairSwayBack: clamp(hairSpringRef.current.x * 1.32, -0.072, 0.072),

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::Value;
 
@@ -46,7 +47,7 @@ pub(crate) fn tool_planning_system_prompt(system_prompt: &str) -> String {
     format!("{selection}\n\n{TOOL_PLANNING_INSTRUCTION}")
 }
 
-fn selected_reason_route<'a>(
+pub(crate) fn selected_reason_route<'a>(
     config: &'a RuntimeConfig,
     model_route: Option<&str>,
 ) -> &'a crate::infra::loader::config::ModelRoute {
@@ -56,24 +57,100 @@ fn selected_reason_route<'a>(
     }
 }
 
-/// The fused path is deliberately explicit and fail-closed. A route must
-/// opt in after a live compatibility probe, tools must actually be present,
-/// and required-first turns keep the established planner/degraded semantics.
+fn streaming_tools_quarantine() -> &'static Mutex<HashSet<(String, String)>> {
+    static QUARANTINE: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+    QUARANTINE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn quarantine_key(provider: &str, model: &str) -> (String, String) {
+    (provider.trim().to_string(), model.trim().to_string())
+}
+
+pub fn is_streaming_tools_quarantined(provider: &str, model: &str) -> bool {
+    streaming_tools_quarantine()
+        .lock()
+        .map(|set| set.contains(&quarantine_key(provider, model)))
+        .unwrap_or(false)
+}
+
+pub fn quarantine_streaming_tools(provider: &str, model: &str) {
+    if let Ok(mut set) = streaming_tools_quarantine().lock() {
+        set.insert(quarantine_key(provider, model));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_streaming_tools_quarantine(provider: &str, model: &str) {
+    if let Ok(mut set) = streaming_tools_quarantine().lock() {
+        set.remove(&quarantine_key(provider, model));
+    }
+}
+
+/// Decide whether a pre-output error from `run_agent_streaming_loop` indicates
+/// streaming-tool protocol incompatibility (eligible for seamless two-pass
+/// fallback) rather than an auth/quota/rate-limit/network failure.
+pub fn is_streaming_tools_fallback_eligible(error: &crate::AppError) -> bool {
+    match error {
+        crate::AppError::Unsupported(_) | crate::AppError::Parse(_) => true,
+        crate::AppError::Api(message) => {
+            let lower = message.to_ascii_lowercase();
+            if [
+                "401",
+                "402",
+                "403",
+                "429",
+                "unauthorized",
+                "forbidden",
+                "insufficient",
+                "balance",
+                "quota",
+                "rate limit",
+                "timeout",
+                "timed out",
+                "cancelled",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+            {
+                return false;
+            }
+            [
+                "400",
+                "422",
+                "tool",
+                "function",
+                "stream",
+                "unsupported",
+                "finish reason",
+                "invalid_request",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle))
+        }
+        _ => false,
+    }
+}
+
+/// Fused single-request streaming tool loop for OpenAI-compatible routes.
+/// Enabled by default unless the route explicitly opted out (`streaming_tools: false`),
+/// an explicit Agent planner model is assigned, a required first tool enforces
+/// two-pass degradation semantics, the API type requires non-streaming native
+/// signatures, or this `(provider, model)` was quarantined after a protocol error.
 pub fn should_use_streaming_tool_loop(
     config: &RuntimeConfig,
     model_route: Option<&str>,
     tools: Option<&[Value]>,
     required_first_tool: Option<&str>,
 ) -> bool {
-    // An assigned Agent model plans tools itself; the fused stream would
-    // have the chat model plan and speak in one request instead.
+    let route = selected_reason_route(config, model_route);
     required_first_tool.is_none()
         && !config.role_is_assigned(crate::infra::loader::config::ModelRole::Agent)
         && tools.is_some_and(|schemas| !schemas.is_empty())
-        && selected_reason_route(config, model_route).supports_streaming_tools()
+        && route.supports_streaming_tools()
+        && !is_streaming_tools_quarantined(&route.provider, &route.model)
         && config
             .providers
-            .get(&selected_reason_route(config, model_route).provider)
+            .get(&route.provider)
             .is_none_or(|provider| provider.api_type.supports_streaming_tools())
 }
 
@@ -257,7 +334,7 @@ mod tests {
             provider: provider.into(),
             model: model.into(),
             thinking_mode: None,
-            streaming_tools: false,
+            streaming_tools: None,
         }
     }
 
@@ -343,7 +420,7 @@ mod tests {
         use crate::infra::loader::config::{ProviderConfig, RuntimeConfig};
         let mut config = RuntimeConfig::default();
         config.reason_primary.provider = "fixture".into();
-        config.reason_primary.streaming_tools = true;
+        config.reason_primary.streaming_tools = Some(true);
         let tools = [serde_json::json!({"type":"function"})];
         for api in [
             Api::OpenaiChat,
@@ -368,7 +445,7 @@ mod tests {
     fn role_config(agent_assigned: bool) -> RuntimeConfig {
         let mut config = RuntimeConfig::default();
         config.reason_primary = make_route("chat-provider", "chat-model");
-        config.reason_primary.streaming_tools = true;
+        config.reason_primary.streaming_tools = Some(true);
         if agent_assigned {
             config.agent_primary = make_route("agent-provider", "agent-model");
         }
@@ -406,5 +483,53 @@ mod tests {
                 "planner must ask for {provider}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn streaming_tools_auto_enables_for_openai_chat_and_respects_explicit_opt_out_and_quarantine() {
+        use crate::infra::loader::config::{ProviderApiType, ProviderConfig};
+        let mut config = RuntimeConfig::default();
+        config.reason_primary = make_route("auto-provider", "auto-model");
+        config.providers.insert(
+            "auto-provider".into(),
+            serde_json::from_value::<ProviderConfig>(
+                serde_json::json!({"api_type": ProviderApiType::OpenaiChat}),
+            )
+            .unwrap(),
+        );
+        let tools = [serde_json::json!({"type":"function"})];
+        clear_streaming_tools_quarantine("auto-provider", "auto-model");
+
+        assert!(should_use_streaming_tool_loop(&config, None, Some(&tools), None));
+
+        config.reason_primary.streaming_tools = Some(false);
+        assert!(!should_use_streaming_tool_loop(&config, None, Some(&tools), None));
+
+        config.reason_primary.streaming_tools = None;
+        quarantine_streaming_tools("auto-provider", "auto-model");
+        assert!(!should_use_streaming_tool_loop(&config, None, Some(&tools), None));
+        clear_streaming_tools_quarantine("auto-provider", "auto-model");
+    }
+
+    #[test]
+    fn streaming_tools_fallback_eligibility_distinguishes_protocol_errors_from_billing_and_auth() {
+        assert!(is_streaming_tools_fallback_eligible(&crate::AppError::Parse(
+            "missing finish reason".into()
+        )));
+        assert!(is_streaming_tools_fallback_eligible(&crate::AppError::Unsupported(
+            "streaming tools unsupported".into()
+        )));
+        assert!(is_streaming_tools_fallback_eligible(&crate::AppError::Api(
+            "HTTP 400 invalid tool_calls in stream".into()
+        )));
+        assert!(!is_streaming_tools_fallback_eligible(&crate::AppError::Api(
+            "HTTP 402 Insufficient Balance".into()
+        )));
+        assert!(!is_streaming_tools_fallback_eligible(&crate::AppError::Api(
+            "HTTP 401 Unauthorized".into()
+        )));
+        assert!(!is_streaming_tools_fallback_eligible(&crate::AppError::Api(
+            "[timeout] Stream read timed out".into()
+        )));
     }
 }

@@ -261,10 +261,23 @@ impl TtsService {
 
     pub async fn release_idle_managed_services(&self) -> TtsResourceRelease {
         prune_tts_cache(&self.cache_dir, MAX_CACHE_FILES, MAX_CACHE_BYTES);
+        let mut services_stopped = 0usize;
+        let mut errors = Vec::new();
+        let actor = crate::infra::providers::tts_elaina_native::shared_native_tts_actor();
+        let was_loaded = actor
+            .status()
+            .map(|s| s.power_state != elaina_tts_native::PowerState::L2DeepSleep)
+            .unwrap_or(false);
+        if was_loaded {
+            match actor.unload_l2() {
+                Ok(()) => services_stopped = 1,
+                Err(err) => errors.push(err.to_string()),
+            }
+        }
         TtsResourceRelease {
-            services_stopped: 0,
+            services_stopped,
             active_speech_skipped: false,
-            errors: Vec::new(),
+            errors,
         }
     }
 
@@ -317,6 +330,9 @@ impl TtsService {
         }
 
         let provider_raw = config.tts_primary.provider.trim().to_string();
+        if provider_raw.is_empty() {
+            return Ok(String::new());
+        }
         if is_retired_local_python_tts(&provider_raw) {
             return Err(crate::AppError::Config(format!(
                 "Local Python TTS provider '{provider_raw}' has been removed. Select a configured remote TTS API provider or '{NATIVE_TTS_PROVIDER_ID}' (native ONNX) in Settings."
@@ -516,7 +532,16 @@ impl TtsService {
                 .as_ref()
                 .is_some_and(|flag| flag.load(Ordering::Relaxed))
         })?;
-        prune_tts_cache(&self.cache_dir, MAX_CACHE_FILES, MAX_CACHE_BYTES);
+        // Prune TTS cache asynchronously every 16 cache writes so TTFA never blocks on
+        // scanning up to 256 files on disk.
+        static TTS_CACHE_WRITE_COUNTER: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        if TTS_CACHE_WRITE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 16 == 0 {
+            let prune_dir = self.cache_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                prune_tts_cache(&prune_dir, MAX_CACHE_FILES, MAX_CACHE_BYTES);
+            });
+        }
         Ok(cache_path.to_string_lossy().to_string())
     }
 
@@ -598,15 +623,7 @@ impl TtsService {
         let profile = if skin.is_empty() {
             None
         } else {
-            let result = if active_character.is_empty() {
-                crate::infra::loader::outfit_profile::load_outfit_profile(&skin)
-            } else {
-                crate::infra::loader::outfit_profile::load_outfit_profile_for_character(
-                    &active_character,
-                    &skin,
-                )
-            };
-            result.ok()
+            cached_outfit_profile(&active_character, &skin)
         };
         let (speed, style_weight, style_bert_tuning, effective_mood) =
             resolve_outfit_delivery(profile.as_ref(), mood);
@@ -709,6 +726,48 @@ impl TtsService {
             log_path: None,
         }]
     }
+}
+
+fn cached_outfit_profile(
+    active_character: &str,
+    skin: &str,
+) -> Option<crate::infra::loader::outfit_profile::OutfitProfile> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const OUTFIT_PROFILE_TTL: Duration = Duration::from_secs(10);
+    type CacheMap = HashMap<
+        (String, String),
+        (Instant, Option<crate::infra::loader::outfit_profile::OutfitProfile>),
+    >;
+    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (active_character.to_string(), skin.to_string());
+    if let Ok(guard) = cache.lock() {
+        if let Some((fetched_at, profile)) = guard.get(&key) {
+            if fetched_at.elapsed() < OUTFIT_PROFILE_TTL {
+                return profile.clone();
+            }
+        }
+    }
+    let loaded = if active_character.is_empty() {
+        crate::infra::loader::outfit_profile::load_outfit_profile(skin).ok()
+    } else {
+        crate::infra::loader::outfit_profile::load_outfit_profile_for_character(
+            active_character,
+            skin,
+        )
+        .ok()
+    };
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 32 {
+            guard.clear();
+        }
+        guard.insert(key, (Instant::now(), loaded.clone()));
+    }
+    loaded
 }
 
 fn append_synthesis_log(

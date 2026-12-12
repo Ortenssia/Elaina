@@ -1,0 +1,1131 @@
+{
+  "id": "casual",
+  "name": "Casual",
+  "display_name": "私服",
+  "order": 0,
+  "backend": "layered_2d",
+  "lore": {
+    "summary": "白色衬衫、深色短开衫与格纹短裙组成的日常私服。",
+    "prompt": "伊蕾娜穿着白色立领衬衫、深色短开衫、格纹短裙、丝袜与乐福鞋，整体整洁、克制，适合日常活动。不要据此赋予“学姐”等身份，也不要改变她对用户的熟悉程度或互动边界。",
+    "description": "克制整洁的日常私服",
+    "scope": [
+      "daily",
+      "casual"
+    ]
+  },
+  "voice": {
+    "default_mood": "Neutral",
+    "speed": 0.95,
+    "style_weight": 1,
+    "groups": {
+      "headpat": [
+        "headpat_normal_1",
+        "headpat_normal_2"
+      ],
+      "idle": [
+        "idle_normal_1",
+        "idle_normal_2"
+      ]
+    },
+    "rhythm_variation": 0.4,
+    "voice_variation": 0.6,
+    "pause_variation": 0.9
+  },
+  "hit_zones": [
+    {
+      "id": "head",
+      "name": "头部",
+      "rect": {
+        "x": 0.3,
+        "y": 0,
+        "width": 0.4,
+        "height": 0.25
+      },
+      "reaction_type": "voice"
+    }
+  ],
+  "expression_overrides": {},
+  "canvas": {
+    "width": 1024,
+    "height": 1536
+  },
+  "preview": "assets/preview.png",
+  "rig": {
+    "bones": [
+      {
+        "id": "feet",
+        "parent": null,
+        "pivot": [
+          512,
+          1486
+        ],
+        "kind": "root"
+      },
+      {
+        "id": "torso",
+        "parent": "feet",
+        "pivot": [
+          494,
+          445
+        ],
+        "kind": "torso"
+      },
+      {
+        "id": "waist",
+        "parent": "torso",
+        "pivot": [
+          494,
+          561
+        ],
+        "kind": "waist"
+      },
+      {
+        "id": "neck",
+        "parent": "torso",
+        "pivot": [
+          511,
+          339
+        ],
+        "kind": "neck"
+      },
+      {
+        "id": "head",
+        "parent": "neck",
+        "pivot": [
+          496,
+          281
+        ],
+        "kind": "head"
+      },
+      {
+        "id": "shoulder_l",
+        "parent": "torso",
+        "pivot": [
+          613,
+          385
+        ],
+        "kind": "arm_left"
+      },
+      {
+        "id": "shoulder_r",
+        "parent": "torso",
+        "pivot": [
+          375,
+          385
+        ],
+        "kind": "arm_right"
+      }
+    ],
+    "layers": [
+      {
+        "id": "hair_back_l",
+        "filename": "assets/layers/00_hair_back_l.png",
+        "rect": [
+          313,
+          66,
+          445,
+          563
+        ],
+        "z_index": 0,
+        "depth": 0.62,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "back_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "none",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_back",
+          "pin_top_v": 0.28,
+          "sway_gain": 1.05,
+          "flutter_gain": 0.7
+        }
+      },
+      {
+        "id": "hair_back_r",
+        "filename": "assets/layers/01_hair_back_r.png",
+        "rect": [
+          251,
+          66,
+          274,
+          563
+        ],
+        "z_index": 1,
+        "depth": 0.62,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "back_hair",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "none",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_back",
+          "pin_top_v": 0.28,
+          "sway_gain": 1.05,
+          "flutter_gain": 0.7
+        }
+      },
+      {
+        "id": "hair_back_braid_l",
+        "filename": "assets/layers/02_hair_back_braid_l.png",
+        "rect": [
+          508,
+          207,
+          209,
+          404
+        ],
+        "z_index": 2,
+        "depth": 0.62,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "back_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "none",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_back",
+          "pin_top_v": 0.22,
+          "sway_gain": 1.05,
+          "flutter_gain": 0.7
+        }
+      },
+      {
+        "id": "acc_back_ribbon_l",
+        "filename": "assets/layers/03_acc_back_ribbon_l.png",
+        "rect": [
+          636,
+          473,
+          67,
+          74
+        ],
+        "z_index": 3,
+        "depth": 0.62,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "back_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "none",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_back",
+          "pin_top_v": 0.22,
+          "sway_gain": 1.05,
+          "flutter_gain": 0.7
+        }
+      },
+      {
+        "id": "leg_r",
+        "filename": "assets/layers/04_leg_r.png",
+        "rect": [
+          337,
+          532,
+          192,
+          886
+        ],
+        "z_index": 4,
+        "depth": 0.62,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "leg",
+        "side": "right",
+        "bone": "feet",
+        "hit_zone": "thigh",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "shoe_r",
+        "filename": "assets/layers/05_shoe_r.png",
+        "rect": [
+          438,
+          1272,
+          95,
+          159
+        ],
+        "z_index": 5,
+        "depth": 0.6,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "footwear",
+        "side": "right",
+        "bone": "feet",
+        "hit_zone": "foot",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "leg_l",
+        "filename": "assets/layers/06_leg_l.png",
+        "rect": [
+          401,
+          534,
+          193,
+          941
+        ],
+        "z_index": 6,
+        "depth": 0.66,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "leg",
+        "side": "left",
+        "bone": "feet",
+        "hit_zone": "thigh",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "shoe_l",
+        "filename": "assets/layers/07_shoe_l.png",
+        "rect": [
+          396,
+          1304,
+          103,
+          182
+        ],
+        "z_index": 7,
+        "depth": 0.64,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "footwear",
+        "side": "right",
+        "bone": "feet",
+        "hit_zone": "foot",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "body_hand_l",
+        "filename": "assets/layers/08_body_hand_l.png",
+        "rect": [
+          614,
+          695,
+          74,
+          138
+        ],
+        "z_index": 8,
+        "depth": 0.56,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "arm",
+        "side": "left",
+        "bone": "shoulder_l",
+        "hit_zone": "hand",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "body_hand_r",
+        "filename": "assets/layers/09_body_hand_r.png",
+        "rect": [
+          304,
+          278,
+          111,
+          109
+        ],
+        "z_index": 9,
+        "depth": 0.55,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "arm",
+        "side": "right",
+        "bone": "shoulder_r",
+        "hit_zone": "hand",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "body_neck",
+        "filename": "assets/layers/10_body_neck.png",
+        "rect": [
+          456,
+          254,
+          110,
+          106
+        ],
+        "z_index": 10,
+        "depth": 0.5,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "neck",
+        "side": "center",
+        "bone": "neck",
+        "hit_zone": "cheek",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "outfit_skirt_body",
+        "filename": "assets/layers/11_outfit_skirt_body.png",
+        "rect": [
+          293,
+          527,
+          337,
+          287
+        ],
+        "z_index": 11,
+        "depth": 0.56,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "skirt",
+        "side": "center",
+        "bone": "waist",
+        "hit_zone": "skirt",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "skirt",
+          "pin_top_v": 0.14,
+          "sway_gain": 0.85,
+          "flutter_gain": 0.65
+        }
+      },
+      {
+        "id": "acc_skirt_strap",
+        "filename": "assets/layers/12_acc_skirt_strap.png",
+        "rect": [
+          497,
+          529,
+          90,
+          273
+        ],
+        "z_index": 12,
+        "depth": 0.56,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "accessory",
+        "side": "left",
+        "bone": "waist",
+        "hit_zone": "skirt",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "skirt",
+          "pin_top_v": 0.14,
+          "sway_gain": 0.85,
+          "flutter_gain": 0.65
+        }
+      },
+      {
+        "id": "outfit_blouse_body",
+        "filename": "assets/layers/13_outfit_blouse_body.png",
+        "rect": [
+          371,
+          305,
+          246,
+          255
+        ],
+        "z_index": 13,
+        "depth": 0.49,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "topwear",
+        "side": "center",
+        "bone": "torso",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "outfit_blouse_collar",
+        "filename": "assets/layers/14_outfit_blouse_collar.png",
+        "rect": [
+          465,
+          283,
+          92,
+          70
+        ],
+        "z_index": 14,
+        "depth": 0.47,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "topwear",
+        "side": "center",
+        "bone": "neck",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "outfit_cardigan_torso",
+        "filename": "assets/layers/15_outfit_cardigan_torso.png",
+        "rect": [
+          351,
+          309,
+          285,
+          305
+        ],
+        "z_index": 15,
+        "depth": 0.5,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "cloak",
+        "side": "center",
+        "bone": "torso",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "cloak",
+          "pin_top_v": 0.3,
+          "sway_gain": 0.45,
+          "flutter_gain": 0.35
+        }
+      },
+      {
+        "id": "outfit_sleeve_l",
+        "filename": "assets/layers/16_outfit_sleeve_l.png",
+        "rect": [
+          540,
+          319,
+          158,
+          446
+        ],
+        "z_index": 16,
+        "depth": 0.48,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "sleeve",
+        "side": "left",
+        "bone": "shoulder_l",
+        "hit_zone": "hand",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "sleeve",
+          "pin_top_v": 0.25,
+          "sway_gain": 0.7,
+          "flutter_gain": 0.5
+        }
+      },
+      {
+        "id": "outfit_sleeve_r",
+        "filename": "assets/layers/17_outfit_sleeve_r.png",
+        "rect": [
+          272,
+          321,
+          167,
+          252
+        ],
+        "z_index": 17,
+        "depth": 0.48,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "sleeve",
+        "side": "right",
+        "bone": "shoulder_r",
+        "hit_zone": "hand",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "sleeve",
+          "pin_top_v": 0.25,
+          "sway_gain": 0.7,
+          "flutter_gain": 0.5
+        }
+      },
+      {
+        "id": "acc_necklace",
+        "filename": "assets/layers/18_acc_necklace.png",
+        "rect": [
+          463,
+          308,
+          94,
+          92
+        ],
+        "z_index": 18,
+        "depth": 0.46,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "accessory",
+        "side": "center",
+        "bone": "torso",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "ribbon",
+          "pin_top_v": 0.2,
+          "sway_gain": 0.55,
+          "flutter_gain": 0.4
+        }
+      },
+      {
+        "id": "face_ears",
+        "filename": "assets/layers/19_face_ears.png",
+        "rect": [
+          415,
+          195,
+          176,
+          83
+        ],
+        "z_index": 19,
+        "depth": 0.46,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "ear",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "face_head_skin",
+        "filename": "assets/layers/20_face_head_skin.png",
+        "rect": [
+          404,
+          93,
+          183,
+          221
+        ],
+        "z_index": 20,
+        "depth": 0.44,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "face",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "cheek",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "face_blush",
+        "filename": "assets/layers/21_face_blush.png",
+        "rect": [
+          427,
+          216,
+          140,
+          67
+        ],
+        "z_index": 21,
+        "depth": 0.34,
+        "visible": true,
+        "opacity": 0.18,
+        "blend_mode": "normal",
+        "role": "blush",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "cheek",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "face_mouth",
+        "filename": "assets/layers/22_face_mouth.png",
+        "rect": [
+          478,
+          260,
+          39,
+          28
+        ],
+        "z_index": 22,
+        "depth": 0.33,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "mouth",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "cheek",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "face_nose",
+        "filename": "assets/layers/23_face_nose.png",
+        "rect": [
+          477,
+          229,
+          36,
+          41
+        ],
+        "z_index": 23,
+        "depth": 0.32,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "nose",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "cheek",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "sclera_r",
+        "filename": "assets/layers/24_sclera_r.png",
+        "rect": [
+          428,
+          213,
+          57,
+          45
+        ],
+        "z_index": 24,
+        "depth": 0.31,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyewhite",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "sclera_l",
+        "filename": "assets/layers/25_sclera_l.png",
+        "rect": [
+          499,
+          199,
+          60,
+          46
+        ],
+        "z_index": 25,
+        "depth": 0.31,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyewhite",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "iris_r",
+        "filename": "assets/layers/26_iris_r.png",
+        "rect": [
+          437,
+          212,
+          47,
+          45
+        ],
+        "z_index": 26,
+        "depth": 0.3,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "iris",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "iris_l",
+        "filename": "assets/layers/27_iris_l.png",
+        "rect": [
+          505,
+          198,
+          47,
+          48
+        ],
+        "z_index": 27,
+        "depth": 0.3,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "iris",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eyelash_r",
+        "filename": "assets/layers/28_eyelash_r.png",
+        "rect": [
+          417,
+          204,
+          69,
+          54
+        ],
+        "z_index": 28,
+        "depth": 0.29,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyelash",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eyelash_l",
+        "filename": "assets/layers/29_eyelash_l.png",
+        "rect": [
+          494,
+          192,
+          75,
+          53
+        ],
+        "z_index": 29,
+        "depth": 0.29,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyelash",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eye_highlight_r",
+        "filename": "assets/layers/30_eye_highlight_r.png",
+        "rect": [
+          447,
+          214,
+          28,
+          28
+        ],
+        "z_index": 30,
+        "depth": 0.28,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "iris_highlight",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eye_highlight_l",
+        "filename": "assets/layers/31_eye_highlight_l.png",
+        "rect": [
+          515,
+          202,
+          27,
+          27
+        ],
+        "z_index": 31,
+        "depth": 0.28,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "iris_highlight",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eyebrow_r",
+        "filename": "assets/layers/32_eyebrow_r.png",
+        "rect": [
+          415,
+          187,
+          61,
+          38
+        ],
+        "z_index": 32,
+        "depth": 0.27,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyebrow",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "eyebrow_l",
+        "filename": "assets/layers/33_eyebrow_l.png",
+        "rect": [
+          486,
+          176,
+          72,
+          31
+        ],
+        "z_index": 33,
+        "depth": 0.27,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "eyebrow",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "hair_braid_front_l_clean",
+        "filename": "assets/layers/34_hair_braid_front_l_clean.png",
+        "rect": [
+          519,
+          214,
+          78,
+          269
+        ],
+        "z_index": 34,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.2,
+          "sway_gain": 0.9,
+          "flutter_gain": 0.6
+        }
+      },
+      {
+        "id": "hair_side_r",
+        "filename": "assets/layers/35_hair_side_r.png",
+        "rect": [
+          372,
+          82,
+          117,
+          364
+        ],
+        "z_index": 35,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "right",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.24,
+          "sway_gain": 0.88,
+          "flutter_gain": 0.58
+        }
+      },
+      {
+        "id": "hair_side_l",
+        "filename": "assets/layers/36_hair_side_l.png",
+        "rect": [
+          457,
+          74,
+          145,
+          299
+        ],
+        "z_index": 36,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.24,
+          "sway_gain": 0.88,
+          "flutter_gain": 0.58
+        }
+      },
+      {
+        "id": "hair_bangs_center",
+        "filename": "assets/layers/37_hair_bangs_center.png",
+        "rect": [
+          372,
+          74,
+          230,
+          221
+        ],
+        "z_index": 37,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.34,
+          "sway_gain": 0.65,
+          "flutter_gain": 0.45
+        }
+      },
+      {
+        "id": "acc_braid_bow_l",
+        "filename": "assets/layers/38_acc_braid_bow_l.png",
+        "rect": [
+          528,
+          358,
+          46,
+          47
+        ],
+        "z_index": 38,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "chest",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.2,
+          "sway_gain": 0.9,
+          "flutter_gain": 0.6
+        }
+      },
+      {
+        "id": "acc_hairpin_l",
+        "filename": "assets/layers/39_acc_hairpin_l.png",
+        "rect": [
+          573,
+          179,
+          34,
+          40
+        ],
+        "z_index": 39,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "left",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "none"
+        }
+      },
+      {
+        "id": "hair_ahoge",
+        "filename": "assets/layers/40_hair_ahoge.png",
+        "rect": [
+          346,
+          45,
+          138,
+          108
+        ],
+        "z_index": 40,
+        "depth": 0.4,
+        "visible": true,
+        "opacity": 1,
+        "blend_mode": "normal",
+        "role": "front_hair",
+        "side": "center",
+        "bone": "head",
+        "hit_zone": "head",
+        "deformer": {
+          "type": "soft_strip",
+          "channel": "hair_front",
+          "pin_top_v": 0.25,
+          "sway_gain": 0.85,
+          "flutter_gain": 0.65
+        }
+      }
+    ]
+  },
+  "variants": {
+    "mouth": {
+      "closed": "assets/mouth/closed.png",
+      "pout": "assets/mouth/pout.png",
+      "smile": "assets/mouth/smile.png",
+      "o": "assets/mouth/o.png",
+      "e": "assets/mouth/e.png",
+      "u": "assets/mouth/u.png",
+      "i": "assets/mouth/i.png",
+      "a": "assets/mouth/a.png"
+    },
+    "eye": {
+      "mode": "composite",
+      "presets": {
+        "closed_smug": {
+          "left": "assets/eye/closed_smug_left.png",
+          "right": "assets/eye/closed_smug_right.png"
+        },
+        "avert": {
+          "left": "assets/eye/avert_left.png",
+          "right": "assets/eye/avert_right.png"
+        },
+        "starry": {
+          "left": "assets/eye/starry_left.png",
+          "right": "assets/eye/starry_right.png"
+        },
+        "jitome": {
+          "left": "assets/eye/jitome_left.png",
+          "right": "assets/eye/jitome_right.png"
+        }
+      }
+    },
+    "blush": {
+      "layer_id": "face_blush",
+      "max_opacity": 0.9
+    },
+    "pose_groups": null
+  },
+  "legacy_aliases": [
+    "Clothing/私服/私服.psd",
+    "Characters/Elaina/Clothing/私服/私服.psd",
+    "私服"
+  ]
+}

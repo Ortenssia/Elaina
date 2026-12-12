@@ -83,6 +83,17 @@ export interface SkinCatalog {
   current_skin: string;
 }
 
+export interface AvatarImportReport {
+  success: boolean;
+  character_id: string;
+  avatar_id: string;
+  display_name: string;
+  skin_path: string;
+  layer_count: number;
+  variant_count: number;
+  overwritten: boolean;
+}
+
 export interface NativeMascotStageSyncPayload {
   visible: boolean;
   css_left: number;
@@ -96,6 +107,10 @@ export interface NativeMascotStageSyncPayload {
   ambient_posture?: string;
   speech_text?: string;
   mouth_open?: number;
+  mouth_form?: number;
+  audio_active?: boolean;
+  audio_wav_path?: string;
+  audio_playback_nonce?: number;
   client_known_revision?: number;
 }
 
@@ -1029,6 +1044,17 @@ export const commandBus = {
       action: "wardrobe_refresh_cache",
       skin_path: skinPath,
     }),
+
+  wardrobeImportPackage: (archiveBase64: string, overwrite = true) =>
+    dispatchProtocolPayload<AvatarImportReport>(
+      "runtime.elaina",
+      "settings_write",
+      {
+        action: "wardrobe_import_package",
+        archive_base64: archiveBase64,
+        overwrite,
+      },
+    ),
 
   wardrobeCommitPreview: (previewToken: string, baselineRevision: number) =>
     dispatchProtocolCommand("runtime.elaina", "settings_write", {

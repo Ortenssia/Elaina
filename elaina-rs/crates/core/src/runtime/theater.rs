@@ -44,7 +44,8 @@ use crate::service::performance::{
     clean_opening_speech_text, combine_thinking_texts, compile_empty_stage_backdrop_prompt,
     default_theater_memory_tables, expand_cbs_macros, export_sillytavern_worldbook_json,
     extract_and_apply_memory_table_updates, extract_and_apply_mvu_updates, extract_init_stat_data,
-    extract_thinking_blocks, import_sillytavern_preset_json, import_worldbook_or_gvu_bundle_json,
+    extract_stream_preview_and_thinking, extract_thinking_blocks, import_sillytavern_preset_json,
+    import_worldbook_or_gvu_bundle_json,
     infer_weather_from_context, parse_direct_narrative_output, parse_imported_card_bytes,
     resolve_scene_transition, strip_direct_narrative_tags_for_stream, strip_memory_table_tags,
     strip_mvu_tags_for_display_and_history, strip_status_blocks_for_prompt, AttributedLoreHit,
@@ -612,10 +613,170 @@ pub(crate) struct TheaterCatalog {
 }
 
 const CATALOG_DEBOUNCE_IDLE_MS: u64 = 400;
+const CATALOG_META_FILE: &str = "catalog_meta.json";
+const CATALOG_CARDS_DIR: &str = "cards";
+const CATALOG_SESSIONS_DIR: &str = "sessions";
+
+struct Fnv1aWriter(u64);
+
+impl Fnv1aWriter {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::io::Write for Fnv1aWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for &b in buf {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_json_streaming<T: Serialize>(value: &T) -> u64 {
+    let mut w = Fnv1aWriter::new();
+    let _ = serde_json::to_writer(&mut w, value);
+    w.0
+}
+
+fn safe_entity_filename(id: &str) -> String {
+    let mut slug = String::with_capacity(id.len().min(64));
+    let mut exact_safe = !id.is_empty() && id.len() <= 64;
+    for ch in id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+            if slug.len() < 48 {
+                slug.push(ch);
+            }
+        } else {
+            exact_safe = false;
+            if slug.len() < 48 {
+                slug.push('_');
+            }
+        }
+    }
+    if slug.is_empty() || slug == "." || slug == ".." || slug.ends_with('.') {
+        exact_safe = false;
+        slug = "item".to_string();
+    }
+    if exact_safe {
+        format!("{slug}.json")
+    } else {
+        let mut h = Fnv1aWriter::new();
+        let _ = std::io::Write::write_all(&mut h, id.as_bytes());
+        format!("{slug}_{:016x}.json", h.0)
+    }
+}
+
+fn write_atomic_compact_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct SplitStorageTracker {
+    migrated: bool,
+    meta_hash: Option<u64>,
+    card_hashes: std::collections::HashMap<String, (String, u64)>,
+    session_hashes: std::collections::HashMap<String, (String, u64)>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TheaterCatalogMetaRef<'a> {
+    version: u32,
+    card_order: Vec<&'a str>,
+    session_order: Vec<&'a str>,
+    presets: &'a [TheaterPreset],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_preset_id: &'a Option<String>,
+    worldbooks: &'a [Worldbook],
+    regex_scripts: &'a [RegexScript],
+    model_profiles: &'a [TheaterModelProfile],
+    personas: &'a [UserPersona],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_persona_id: &'a Option<String>,
+    card_persona_prefs: &'a BTreeMap<String, TheaterCardPersonaPref>,
+    card_worldbook_prefs: &'a BTreeMap<String, Vec<String>>,
+    card_render_mode_prefs: &'a BTreeMap<String, TheaterRenderMode>,
+    card_vars: &'a BTreeMap<String, BTreeMap<String, String>>,
+    global_vars: &'a BTreeMap<String, String>,
+    subscriptions: &'a [TheaterAssetSubscription],
+}
+
+impl<'a> TheaterCatalogMetaRef<'a> {
+    fn from_catalog(catalog: &'a TheaterCatalog) -> Self {
+        Self {
+            version: catalog.version,
+            card_order: catalog.cards.iter().map(|c| c.id.as_str()).collect(),
+            session_order: catalog.sessions.iter().map(|s| s.id.as_str()).collect(),
+            presets: &catalog.presets,
+            active_preset_id: &catalog.active_preset_id,
+            worldbooks: &catalog.worldbooks,
+            regex_scripts: &catalog.regex_scripts,
+            model_profiles: &catalog.model_profiles,
+            personas: &catalog.personas,
+            default_persona_id: &catalog.default_persona_id,
+            card_persona_prefs: &catalog.card_persona_prefs,
+            card_worldbook_prefs: &catalog.card_worldbook_prefs,
+            card_render_mode_prefs: &catalog.card_render_mode_prefs,
+            card_vars: &catalog.card_vars,
+            global_vars: &catalog.global_vars,
+            subscriptions: &catalog.subscriptions,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TheaterCatalogMetaOwned {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    card_order: Vec<String>,
+    #[serde(default)]
+    session_order: Vec<String>,
+    #[serde(default)]
+    presets: Vec<TheaterPreset>,
+    #[serde(default)]
+    active_preset_id: Option<String>,
+    #[serde(default)]
+    worldbooks: Vec<Worldbook>,
+    #[serde(default)]
+    regex_scripts: Vec<RegexScript>,
+    #[serde(default)]
+    model_profiles: Vec<TheaterModelProfile>,
+    #[serde(default)]
+    personas: Vec<UserPersona>,
+    #[serde(default)]
+    default_persona_id: Option<String>,
+    #[serde(default)]
+    card_persona_prefs: BTreeMap<String, TheaterCardPersonaPref>,
+    #[serde(default)]
+    card_worldbook_prefs: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    card_render_mode_prefs: BTreeMap<String, TheaterRenderMode>,
+    #[serde(default)]
+    card_vars: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default)]
+    global_vars: BTreeMap<String, String>,
+    #[serde(default)]
+    subscriptions: Vec<TheaterAssetSubscription>,
+}
 
 pub struct TheaterManager {
     pub(crate) theater_dir: PathBuf,
     catalog: Arc<Mutex<TheaterCatalog>>,
+    catalog_loaded: Arc<AtomicBool>,
+    storage_tracker: Arc<Mutex<SplitStorageTracker>>,
     catalog_dirty_version: Arc<AtomicU64>,
     catalog_flushed_version: Arc<AtomicU64>,
     catalog_disk_writes: Arc<AtomicU64>,
@@ -653,13 +814,13 @@ impl Drop for TheaterManager {
 impl TheaterManager {
     pub fn new(project_root: &Path) -> Self {
         let theater_dir = project_root.join("Data").join("Theater");
-        let mut catalog = Self::load_catalog(&theater_dir);
-        Self::ensure_builtin_companion_card(&mut catalog);
-        Self::ensure_builtin_presets(&mut catalog);
-        Self::ensure_builtin_personas(&mut catalog);
+        // Lazy catalog hydration: avoid parsing multi-MB Theater catalogs on desktop companion boot
+        // when Theater is never opened. `lock_catalog()` hydrates on first access.
         Self {
             theater_dir,
-            catalog: Arc::new(Mutex::new(catalog)),
+            catalog: Arc::new(Mutex::new(TheaterCatalog::default())),
+            catalog_loaded: Arc::new(AtomicBool::new(false)),
+            storage_tracker: Arc::new(Mutex::new(SplitStorageTracker::default())),
             catalog_dirty_version: Arc::new(AtomicU64::new(0)),
             catalog_flushed_version: Arc::new(AtomicU64::new(0)),
             catalog_disk_writes: Arc::new(AtomicU64::new(0)),
@@ -674,11 +835,121 @@ impl TheaterManager {
         }
     }
 
-    fn load_catalog(theater_dir: &Path) -> TheaterCatalog {
+    fn load_catalog(theater_dir: &Path) -> (TheaterCatalog, SplitStorageTracker) {
+        let meta_path = theater_dir.join(CATALOG_META_FILE);
+        if meta_path.is_file() {
+            if let Ok(raw_meta) = std::fs::read(&meta_path) {
+                if let Ok(meta) = serde_json::from_slice::<TheaterCatalogMetaOwned>(&raw_meta) {
+                    let mut tracker = SplitStorageTracker {
+                        migrated: true,
+                        meta_hash: None,
+                        card_hashes: std::collections::HashMap::new(),
+                        session_hashes: std::collections::HashMap::new(),
+                    };
+
+                    let mut cards_by_id: std::collections::HashMap<String, CharacterCard> =
+                        std::collections::HashMap::new();
+                    let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
+                    if let Ok(entries) = std::fs::read_dir(&cards_dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                                continue;
+                            }
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                if let Ok(card) = serde_json::from_slice::<CharacterCard>(&bytes) {
+                                    let file_name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .map(ToOwned::to_owned)
+                                        .unwrap_or_else(|| safe_entity_filename(&card.id));
+                                    let h = hash_json_streaming(&card);
+                                    tracker.card_hashes.insert(card.id.clone(), (file_name, h));
+                                    cards_by_id.insert(card.id.clone(), card);
+                                }
+                            }
+                        }
+                    }
+
+                    let mut cards = Vec::with_capacity(cards_by_id.len());
+                    for id in &meta.card_order {
+                        if let Some(card) = cards_by_id.remove(id) {
+                            cards.push(card);
+                        }
+                    }
+                    let mut extra_cards: Vec<CharacterCard> = cards_by_id.into_values().collect();
+                    extra_cards.sort_by(|a, b| a.id.cmp(&b.id));
+                    cards.extend(extra_cards);
+
+                    let mut sessions_by_id: std::collections::HashMap<String, TheaterSession> =
+                        std::collections::HashMap::new();
+                    let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
+                    if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                                continue;
+                            }
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                if let Ok(mut session) =
+                                    serde_json::from_slice::<TheaterSession>(&bytes)
+                                {
+                                    session.ensure_story_tree();
+                                    let file_name = path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .map(ToOwned::to_owned)
+                                        .unwrap_or_else(|| safe_entity_filename(&session.id));
+                                    let h = hash_json_streaming(&session);
+                                    tracker
+                                        .session_hashes
+                                        .insert(session.id.clone(), (file_name, h));
+                                    sessions_by_id.insert(session.id.clone(), session);
+                                }
+                            }
+                        }
+                    }
+
+                    let mut sessions = Vec::with_capacity(sessions_by_id.len());
+                    for id in &meta.session_order {
+                        if let Some(session) = sessions_by_id.remove(id) {
+                            sessions.push(session);
+                        }
+                    }
+                    let mut extra_sessions: Vec<TheaterSession> =
+                        sessions_by_id.into_values().collect();
+                    extra_sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                    sessions.extend(extra_sessions);
+
+                    let catalog = TheaterCatalog {
+                        version: meta.version.max(2),
+                        cards,
+                        sessions,
+                        presets: meta.presets,
+                        active_preset_id: meta.active_preset_id,
+                        worldbooks: meta.worldbooks,
+                        regex_scripts: meta.regex_scripts,
+                        model_profiles: meta.model_profiles,
+                        personas: meta.personas,
+                        default_persona_id: meta.default_persona_id,
+                        card_persona_prefs: meta.card_persona_prefs,
+                        card_worldbook_prefs: meta.card_worldbook_prefs,
+                        card_render_mode_prefs: meta.card_render_mode_prefs,
+                        card_vars: meta.card_vars,
+                        global_vars: meta.global_vars,
+                        subscriptions: meta.subscriptions,
+                    };
+                    tracker.meta_hash =
+                        Some(hash_json_streaming(&TheaterCatalogMetaRef::from_catalog(&catalog)));
+                    return (catalog, tracker);
+                }
+            }
+        }
+
         let path = theater_dir.join("catalog.json");
-        let mut catalog = std::fs::read_to_string(&path)
+        let mut catalog = std::fs::read(&path)
             .ok()
-            .and_then(|raw| serde_json::from_str::<TheaterCatalog>(&raw).ok())
+            .and_then(|raw| serde_json::from_slice::<TheaterCatalog>(&raw).ok())
             .unwrap_or(TheaterCatalog {
                 version: 2,
                 cards: Vec::new(),
@@ -700,7 +971,7 @@ impl TheaterManager {
         for session in &mut catalog.sessions {
             session.ensure_story_tree();
         }
-        catalog
+        (catalog, SplitStorageTracker::default())
     }
 
     fn ensure_builtin_personas(catalog: &mut TheaterCatalog) {
@@ -742,25 +1013,154 @@ impl TheaterManager {
         }
     }
 
-    fn write_catalog_file(theater_dir: &Path, catalog: &TheaterCatalog) -> Result<()> {
-        std::fs::create_dir_all(theater_dir)?;
-        let path = theater_dir.join("catalog.json");
-        let tmp = theater_dir.join("catalog.json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(catalog)?)?;
-        std::fs::rename(&tmp, &path)?;
+    fn write_catalog_split(
+        theater_dir: &Path,
+        catalog: &TheaterCatalog,
+        tracker: &mut SplitStorageTracker,
+    ) -> Result<()> {
+        let cards_dir = theater_dir.join(CATALOG_CARDS_DIR);
+        let sessions_dir = theater_dir.join(CATALOG_SESSIONS_DIR);
+        std::fs::create_dir_all(&cards_dir)?;
+        std::fs::create_dir_all(&sessions_dir)?;
+
+        let live_card_ids: std::collections::HashSet<&str> =
+            catalog.cards.iter().map(|c| c.id.as_str()).collect();
+        let removed_cards: Vec<(String, String)> = tracker
+            .card_hashes
+            .iter()
+            .filter(|(id, _)| !live_card_ids.contains(id.as_str()))
+            .map(|(id, (file, _))| (id.clone(), file.clone()))
+            .collect();
+        for (id, file) in removed_cards {
+            let _ = std::fs::remove_file(cards_dir.join(file));
+            tracker.card_hashes.remove(&id);
+        }
+
+        for card in &catalog.cards {
+            let h = hash_json_streaming(card);
+            let unchanged = tracker
+                .card_hashes
+                .get(&card.id)
+                .is_some_and(|(_, prev)| *prev == h);
+            if !unchanged || !tracker.migrated {
+                let file_name = tracker
+                    .card_hashes
+                    .get(&card.id)
+                    .map(|(f, _)| f.clone())
+                    .unwrap_or_else(|| safe_entity_filename(&card.id));
+                write_atomic_compact_json(&cards_dir.join(&file_name), card)?;
+                tracker.card_hashes.insert(card.id.clone(), (file_name, h));
+            }
+        }
+
+        let live_session_ids: std::collections::HashSet<&str> =
+            catalog.sessions.iter().map(|s| s.id.as_str()).collect();
+        let removed_sessions: Vec<(String, String)> = tracker
+            .session_hashes
+            .iter()
+            .filter(|(id, _)| !live_session_ids.contains(id.as_str()))
+            .map(|(id, (file, _))| (id.clone(), file.clone()))
+            .collect();
+        for (id, file) in removed_sessions {
+            let _ = std::fs::remove_file(sessions_dir.join(file));
+            tracker.session_hashes.remove(&id);
+        }
+
+        for session in &catalog.sessions {
+            let h = hash_json_streaming(session);
+            let unchanged = tracker
+                .session_hashes
+                .get(&session.id)
+                .is_some_and(|(_, prev)| *prev == h);
+            if !unchanged || !tracker.migrated {
+                let file_name = tracker
+                    .session_hashes
+                    .get(&session.id)
+                    .map(|(f, _)| f.clone())
+                    .unwrap_or_else(|| safe_entity_filename(&session.id));
+                write_atomic_compact_json(&sessions_dir.join(&file_name), session)?;
+                tracker
+                    .session_hashes
+                    .insert(session.id.clone(), (file_name, h));
+            }
+        }
+
+        let meta_ref = TheaterCatalogMetaRef::from_catalog(catalog);
+        let meta_hash = hash_json_streaming(&meta_ref);
+        if tracker.meta_hash != Some(meta_hash) || !tracker.migrated {
+            write_atomic_compact_json(&theater_dir.join(CATALOG_META_FILE), &meta_ref)?;
+            tracker.meta_hash = Some(meta_hash);
+        }
+
+        if !tracker.migrated {
+            tracker.migrated = true;
+            let legacy_path = theater_dir.join("catalog.json");
+            if legacy_path.is_file() {
+                let backup_path = theater_dir.join("catalog.json.legacy.bak");
+                if !backup_path.exists() {
+                    let _ = std::fs::rename(&legacy_path, &backup_path);
+                } else {
+                    let _ = std::fs::remove_file(&legacy_path);
+                }
+            }
+        }
         Ok(())
     }
 
     pub(crate) fn save_catalog(&self, catalog: &TheaterCatalog) -> Result<()> {
-        Self::write_catalog_file(&self.theater_dir, catalog)?;
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
         let ver = self.catalog_dirty_version.load(Ordering::SeqCst);
         self.catalog_flushed_version.store(ver, Ordering::SeqCst);
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
+    /// Fast O(1) persistence path for single-session turn updates: writes ONLY the mutated
+    /// `sessions/<id>.json` file without touching unchanged cards or `catalog_meta.json`.
+    pub(crate) fn save_single_session(&self, catalog: &TheaterCatalog, session_id: &str) -> Result<()> {
+        let has_pending_dirty = self.catalog_dirty_version.load(Ordering::SeqCst)
+            > self.catalog_flushed_version.load(Ordering::SeqCst);
+        if has_pending_dirty {
+            return self.save_catalog(catalog);
+        }
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !tracker.migrated || !tracker.session_hashes.contains_key(session_id) {
+            Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
+            let ver = self.catalog_dirty_version.load(Ordering::SeqCst);
+            self.catalog_flushed_version.store(ver, Ordering::SeqCst);
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        if let Some(session) = catalog.sessions.iter().find(|s| s.id == session_id) {
+            let sessions_dir = self.theater_dir.join(CATALOG_SESSIONS_DIR);
+            std::fs::create_dir_all(&sessions_dir)?;
+            let file_name = tracker
+                .session_hashes
+                .get(session_id)
+                .map(|(f, _)| f.clone())
+                .unwrap_or_else(|| safe_entity_filename(session_id));
+            let h = hash_json_streaming(session);
+            write_atomic_compact_json(&sessions_dir.join(&file_name), session)?;
+            tracker
+                .session_hashes
+                .insert(session.id.clone(), (file_name, h));
+            self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        Self::write_catalog_split(&self.theater_dir, catalog, &mut tracker)?;
+        self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     /// Marks the in-memory catalog dirty and schedules a single `400ms` idle debounced flush
-    /// (at most 1 physical `catalog.json` write per burst window) without blocking bridge mutations.
+    /// (at most 1 physical write per burst window) without blocking bridge mutations or Tokio workers.
     pub(crate) fn mark_catalog_dirty(&self) {
         self.catalog_dirty_version.fetch_add(1, Ordering::SeqCst);
         if self
@@ -776,6 +1176,7 @@ impl TheaterManager {
         };
         let theater_dir = self.theater_dir.clone();
         let catalog = Arc::clone(&self.catalog);
+        let tracker = Arc::clone(&self.storage_tracker);
         let dirty = Arc::clone(&self.catalog_dirty_version);
         let flushed = Arc::clone(&self.catalog_flushed_version);
         let writes = Arc::clone(&self.catalog_disk_writes);
@@ -794,11 +1195,24 @@ impl TheaterManager {
                         let guard = catalog.lock().unwrap_or_else(|p| p.into_inner());
                         guard.clone()
                     };
-                    if let Err(err) = Self::write_catalog_file(&theater_dir, &snapshot) {
-                        tracing::warn!("Debounced Theater catalog flush failed: {err}");
-                    } else {
-                        flushed.store(latest, Ordering::SeqCst);
-                        writes.fetch_add(1, Ordering::SeqCst);
+                    let dir_clone = theater_dir.clone();
+                    let tracker_clone = Arc::clone(&tracker);
+                    let write_res = tokio::task::spawn_blocking(move || {
+                        let mut guard = tracker_clone.lock().unwrap_or_else(|p| p.into_inner());
+                        Self::write_catalog_split(&dir_clone, &snapshot, &mut guard)
+                    })
+                    .await;
+                    match write_res {
+                        Ok(Ok(())) => {
+                            flushed.store(latest, Ordering::SeqCst);
+                            writes.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(Err(err)) => {
+                            tracing::warn!("Debounced Theater catalog flush failed: {err}");
+                        }
+                        Err(err) => {
+                            tracing::warn!("Debounced Theater catalog flush join error: {err}");
+                        }
                     }
                 }
                 scheduled.store(false, Ordering::SeqCst);
@@ -818,6 +1232,9 @@ impl TheaterManager {
     /// Immediately flushes any pending debounced catalog mutations to disk
     /// (invoked before `send_turn`/`continue_node`/`regenerate_node`, on background pause, and on shutdown).
     pub fn flush_catalog_now(&self) -> Result<bool> {
+        if !self.catalog_loaded.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         let dirty = self.catalog_dirty_version.load(Ordering::SeqCst);
         if dirty <= self.catalog_flushed_version.load(Ordering::SeqCst) {
             return Ok(false);
@@ -827,7 +1244,11 @@ impl TheaterManager {
         if latest <= self.catalog_flushed_version.load(Ordering::SeqCst) {
             return Ok(false);
         }
-        Self::write_catalog_file(&self.theater_dir, &guard)?;
+        let mut tracker = self
+            .storage_tracker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        Self::write_catalog_split(&self.theater_dir, &guard, &mut tracker)?;
         self.catalog_flushed_version.store(latest, Ordering::SeqCst);
         self.catalog_disk_writes.fetch_add(1, Ordering::SeqCst);
         Ok(true)
@@ -838,11 +1259,30 @@ impl TheaterManager {
         self.catalog_disk_writes.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub fn is_catalog_loaded(&self) -> bool {
+        self.catalog_loaded.load(Ordering::Acquire)
+    }
+
     pub(crate) fn lock_catalog(&self) -> std::sync::MutexGuard<'_, TheaterCatalog> {
-        self.catalog.lock().unwrap_or_else(|poisoned| {
+        let mut guard = self.catalog.lock().unwrap_or_else(|poisoned| {
             tracing::warn!("Recovering poisoned Theater catalog mutex");
             poisoned.into_inner()
-        })
+        });
+        if !self.catalog_loaded.load(Ordering::Acquire) {
+            let (mut loaded, loaded_tracker) = Self::load_catalog(&self.theater_dir);
+            Self::ensure_builtin_companion_card(&mut loaded);
+            Self::ensure_builtin_presets(&mut loaded);
+            Self::ensure_builtin_personas(&mut loaded);
+            *guard = loaded;
+            let mut tracker_guard = self
+                .storage_tracker
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *tracker_guard = loaded_tracker;
+            self.catalog_loaded.store(true, Ordering::Release);
+        }
+        guard
     }
     fn ensure_builtin_companion_card(catalog: &mut TheaterCatalog) {
         if catalog.cards.iter().any(|c| c.id == BUILTIN_ELAINA_CARD_ID) {
@@ -2587,7 +3027,7 @@ impl TheaterManager {
             target.rebuild_active_turns();
             target.updated_at = now;
             let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
             cloned
         };
 
@@ -2819,6 +3259,8 @@ impl TheaterManager {
             let mut last_prose_emit = std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(200))
                 .unwrap_or_else(std::time::Instant::now);
+            let mut last_emitted_preview = String::new();
+            let mut last_emitted_thinking: Option<String> = None;
             while let Some(ev_res) = stream.next().await {
                 let mut is_reasoning_chunk = false;
                 let chunk = match ev_res {
@@ -2852,30 +3294,34 @@ impl TheaterManager {
                     full_raw.push_str(&chunk);
                 }
                 if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
-                    if last_prose_emit.elapsed() >= std::time::Duration::from_millis(16) {
+                    if last_prose_emit.elapsed() >= std::time::Duration::from_millis(32) {
                         last_prose_emit = std::time::Instant::now();
-                        let (_, inline_think) = extract_thinking_blocks(&full_raw);
+                        let include_preview =
+                            preset.output_mode == OutputProtocolMode::DirectNarrative;
+                        let (preview, inline_think) =
+                            extract_stream_preview_and_thinking(&full_raw, include_preview);
                         let combined_thinking =
                             combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
-                        let preview = if preset.output_mode == OutputProtocolMode::DirectNarrative {
-                            strip_direct_narrative_tags_for_stream(&full_raw)
-                        } else {
-                            String::new()
-                        };
-                        emit_theater_event(
-                            event_bus,
-                            EventKind::OutputDelta,
-                            OperationStatus::Delta,
-                            json!({
-                                "domain": "theater",
-                                "event": "prose_delta",
-                                "sessionId": &session.id,
-                                "turnId": &turn_id,
-                                "speakerId": &card.name,
-                                "displayText": preview,
-                                "thinkingText": combined_thinking,
-                            }),
-                        );
+                        if preview != last_emitted_preview
+                            || combined_thinking != last_emitted_thinking
+                        {
+                            last_emitted_preview = preview.clone();
+                            last_emitted_thinking = combined_thinking.clone();
+                            emit_theater_event(
+                                event_bus,
+                                EventKind::OutputDelta,
+                                OperationStatus::Delta,
+                                json!({
+                                    "domain": "theater",
+                                    "event": "prose_delta",
+                                    "sessionId": &session.id,
+                                    "turnId": &turn_id,
+                                    "speakerId": &card.name,
+                                    "displayText": preview,
+                                    "thinkingText": combined_thinking,
+                                }),
+                            );
+                        }
                     }
                     if preset.output_mode == OutputProtocolMode::DirectNarrative || is_reasoning_chunk {
                         continue;
@@ -3228,7 +3674,7 @@ impl TheaterManager {
             }
             target.updated_at = now;
             let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
             cloned
         };
 
@@ -3566,6 +4012,8 @@ impl TheaterManager {
         let mut last_prose_emit = std::time::Instant::now()
             .checked_sub(std::time::Duration::from_millis(200))
             .unwrap_or_else(std::time::Instant::now);
+        let mut last_emitted_preview = String::new();
+        let mut last_emitted_thinking: Option<String> = None;
 
         if let Some(mut stream) = continue_stream {
             while let Some(ev_res) = stream.next().await {
@@ -3599,17 +4047,22 @@ impl TheaterManager {
             if !chunk.is_empty() {
                 new_raw.push_str(&chunk);
             }
-            if last_prose_emit.elapsed() >= std::time::Duration::from_millis(16) || is_reasoning_chunk
-            {
+            let _ = is_reasoning_chunk;
+            if last_prose_emit.elapsed() >= std::time::Duration::from_millis(32) {
                 last_prose_emit = std::time::Instant::now();
-                let (_, inline_think) = extract_thinking_blocks(&new_raw);
+                let (delta_preview, inline_think) =
+                    extract_stream_preview_and_thinking(&new_raw, true);
                 let new_thinking = combine_thinking_texts(&reasoning_raw, inline_think.as_deref());
                 let combined_thinking = combine_thinking_texts(
                     existing_thinking.as_deref().unwrap_or(""),
                     new_thinking.as_deref(),
                 );
-                let delta_preview = strip_direct_narrative_tags_for_stream(&new_raw);
                 let merged_preview = merge_continued_prose(&existing_prose, &delta_preview);
+                if merged_preview != last_emitted_preview
+                    || combined_thinking != last_emitted_thinking
+                {
+                    last_emitted_preview = merged_preview.clone();
+                    last_emitted_thinking = combined_thinking.clone();
                     emit_theater_event(
                         event_bus,
                         EventKind::OutputDelta,
@@ -3625,6 +4078,7 @@ impl TheaterManager {
                         }),
                     );
                 }
+            }
             }
         }
 
@@ -3770,7 +4224,7 @@ impl TheaterManager {
             target.rebuild_active_turns();
             target.updated_at = now;
             let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
             cloned
         };
 
@@ -4618,7 +5072,7 @@ impl TheaterManager {
             target.chronicles.push(entry.clone());
             target.updated_at = now;
             let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
             cloned
         };
 
@@ -4742,7 +5196,7 @@ impl TheaterManager {
             target.chronicles.push(grand_entry.clone());
             target.updated_at = now;
             let cloned = target.clone();
-            self.save_catalog(&catalog)?;
+            self.save_single_session(&catalog, session_id)?;
             cloned
         };
 
@@ -4894,7 +5348,8 @@ impl TheaterManager {
                         return;
                     };
                     let path_str = path.to_string_lossy().to_string();
-                    if let Ok(mut catalog) = mgr.catalog.lock() {
+                    {
+                        let mut catalog = mgr.lock_catalog();
                         if let Some(target) = catalog.sessions.iter_mut().find(|s| s.id == sid) {
                             target.current_background_path = Some(path_str.clone());
                             if let Some(turn) = target.turns.iter_mut().find(|t| t.id == tid) {
@@ -4902,7 +5357,7 @@ impl TheaterManager {
                             }
                             target.updated_at = Utc::now().to_rfc3339();
                         }
-                        let _ = mgr.save_catalog(&catalog);
+                        let _ = mgr.save_single_session(&catalog, &sid);
                     }
                     emit_theater_event(
                         &bus,
@@ -7794,7 +8249,7 @@ mod tests {
 
         // Append two sibling branches under root directly to verify tree switching & pruning.
         {
-            let mut catalog = mgr.catalog.lock().unwrap();
+            let mut catalog = mgr.lock_catalog();
             let s = catalog.sessions.iter_mut().find(|s| s.id == session.id).unwrap();
             let mk_node = |id: &str, prompt: &str, reply: &str| TheaterStoryNode {
                 id: id.into(),
@@ -8432,7 +8887,7 @@ mod tests {
         );
 
         {
-            let mut catalog = mgr.catalog.lock().unwrap();
+            let mut catalog = mgr.lock_catalog();
             let s = catalog.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
             let mk_branch = |id: &str,
                              tables: Vec<TheaterMemoryTable>,
@@ -8536,6 +8991,85 @@ mod tests {
             updated.compaction.custom_summary_prompt.as_deref(),
             Some("Write concise English arc notes.")
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn theater_lazy_load_and_split_storage_migration_preserves_data() {
+        let root = std::env::temp_dir().join(format!(
+            "elaina_theater_split_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let theater_dir = root.join("Data").join("Theater");
+        std::fs::create_dir_all(&theater_dir).unwrap();
+
+        // Seed a legacy monolithic catalog.json
+        let legacy = TheaterCatalog {
+            version: 2,
+            cards: vec![CharacterCard {
+                id: "card.legacy.1".into(),
+                name: "Legacy Witch".into(),
+                character_version: "1.0".into(),
+                source_update_url: None,
+                description: "Migrated from legacy catalog.json".into(),
+                personality: String::new(),
+                scenario: String::new(),
+                first_mes: "Hello legacy!".into(),
+                mes_example: String::new(),
+                system_prompt: String::new(),
+                creator_notes: String::new(),
+                post_history_instructions: String::new(),
+                alternate_greetings: Vec::new(),
+                tags: vec!["legacy".into()],
+                visual_kind: CharacterVisualKind::CardAvatar,
+                avatar_path: None,
+                expression_sprites: BTreeMap::new(),
+                voice_binding: None,
+                memory_scope: MemoryScope::Isolated,
+                lorebook: Vec::new(),
+                linked_worldbooks: Vec::new(),
+                regex_scripts: Vec::new(),
+            }],
+            ..TheaterCatalog::default()
+        };
+        std::fs::write(
+            theater_dir.join("catalog.json"),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        // 1. Lazy load: constructing TheaterManager does not hydrate catalog immediately.
+        let mgr = TheaterManager::new(&root);
+        assert!(!mgr.is_catalog_loaded());
+
+        // 2. First mutation hydrates from legacy catalog.json and migrates to split files.
+        let sess = mgr
+            .create_session("card.legacy.1", None, None)
+            .unwrap();
+        assert!(mgr.is_catalog_loaded());
+        assert!(theater_dir.join(CATALOG_META_FILE).is_file());
+        assert!(theater_dir.join("catalog.json.legacy.bak").is_file());
+        assert!(!theater_dir.join("catalog.json").exists());
+
+        // 3. Single-session fast save works and survives clean reload from split files.
+        {
+            let mut cat = mgr.lock_catalog();
+            let target = cat.sessions.iter_mut().find(|s| s.id == sess.id).unwrap();
+            target.title = "Split Persisted Session".into();
+            mgr.save_single_session(&cat, &sess.id).unwrap();
+        }
+
+        let mgr2 = TheaterManager::new(&root);
+        assert!(!mgr2.is_catalog_loaded());
+        let cat2 = mgr2.lock_catalog();
+        assert!(cat2.cards.iter().any(|c| c.id == "card.legacy.1"));
+        let reloaded = cat2.sessions.iter().find(|s| s.id == sess.id).unwrap();
+        assert_eq!(reloaded.title, "Split Persisted Session");
+        drop(cat2);
 
         let _ = std::fs::remove_dir_all(&root);
     }

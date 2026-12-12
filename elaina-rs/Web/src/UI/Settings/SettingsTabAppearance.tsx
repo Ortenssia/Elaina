@@ -1,7 +1,7 @@
 import React from "react";
 import { Select } from "../ui/select";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { CharacterSummary, SkinInfo } from "../../Service/commandBus";
+import type { AvatarImportReport, CharacterSummary, SkinInfo } from "../../Service/commandBus";
 import type { OutfitProfileData, ProfileEditorStatus } from "../../Service/settings/appearanceSettings";
 import { NATIVE_TTS_PROVIDER, normalizeTtsProvider } from "../../Service/tts";
 
@@ -16,6 +16,7 @@ interface SettingsTabAppearanceProps {
   onSetSelectedSkinPath: (path: string) => void;
   onSetSkin: (path: string) => void;
   onRefreshSkinCache: (path: string) => Promise<void>;
+  onImportAvatarPackage?: (file: File) => Promise<AvatarImportReport>;
   characters: CharacterSummary[];
   activeCharacterId: string;
   onSwitchCharacter: (characterId: string) => void;
@@ -39,6 +40,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   onSetSelectedSkinPath,
   onSetSkin,
   onRefreshSkinCache,
+  onImportAvatarPackage,
   characters,
   activeCharacterId,
   onSwitchCharacter,
@@ -57,6 +59,10 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
   const [previewRevision, setPreviewRevision] = React.useState(0);
   const [cacheRefreshing, setCacheRefreshing] = React.useState(false);
   const [cacheRefreshError, setCacheRefreshError] = React.useState("");
+  const [packageImporting, setPackageImporting] = React.useState(false);
+  const [packageImportError, setPackageImportError] = React.useState("");
+  const [packageImportNotice, setPackageImportNotice] = React.useState("");
+  const packageInputRef = React.useRef<HTMLInputElement | null>(null);
   const [basePath, setBasePath] = React.useState("");
   const profileEditorDisabled = profileStatus === "loading" || profileStatus === "saving";
   const isGptProvider = false;
@@ -113,12 +119,12 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
 
   const previewImgPath = React.useMemo(() => {
     if (!basePath || !selectedSkinPath) return "";
-    const cleanSkinPath = selectedSkinPath.replace(/\\/g, "/");
-    const match = cleanSkinPath.match(/(.*)\/([^/]+)\.psd$/i);
-    if (!match) return "";
-    const parentFolder = match[1];
-    const baseName = match[2];
-    return `${basePath}/${parentFolder}/${baseName}_cache_v3/src_img.png`;
+    const cleanSkinPath = selectedSkinPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const avatarMatch = cleanSkinPath.match(/^Avatars\/([^/]+)(?:\/manifest\.json)?$/i);
+    if (avatarMatch) {
+      return `${basePath}/Avatars/${avatarMatch[1]}/assets/preview.png`;
+    }
+    return "";
   }, [basePath, selectedSkinPath]);
 
   React.useEffect(() => {
@@ -144,6 +150,27 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       setCacheRefreshError(String(err));
     } finally {
       setCacheRefreshing(false);
+    }
+  };
+
+  const handleImportPackageFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !onImportAvatarPackage) return;
+    setPackageImporting(true);
+    setPackageImportError("");
+    setPackageImportNotice("");
+    try {
+      const report = await onImportAvatarPackage(file);
+      setPreviewError(false);
+      setPreviewRevision((revision) => revision + 1);
+      setPackageImportNotice(
+        `已${report.overwritten ? "更新" : "导入"}「${report.display_name}」(${report.layer_count} 图层)`,
+      );
+    } catch (err) {
+      setPackageImportError(String(err));
+    } finally {
+      setPackageImporting(false);
     }
   };
 
@@ -235,7 +262,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       </div>
 
       {skins.length > 0 && selectedSkinPath && (
-        <div className="w-full h-64 mt-1 rounded-2xl bg-[#F2EADD] border border-[#C5A265]/42 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] group">
+        <div className="w-full h-80 mt-1 rounded-2xl bg-[#F2EADD] border border-[#C5A265]/42 overflow-hidden relative flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,253,246,0.75)] group">
           {!previewImgPath ? (
             <div className="flex flex-col items-center justify-center text-[var(--elaina-text-muted)] gap-2">
               <span className="text-2xl animate-spin">🔍</span>
@@ -266,14 +293,41 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => void handleRefreshCache()}
-        disabled={!selectedSkinPath || cacheRefreshing}
-        className="w-full rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/45 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/50 hover:bg-[var(--elaina-bg-surface)]/60 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {cacheRefreshing ? "正在更新缓存..." : "更新所选装扮缓存"}
-      </button>
+      <div className="flex gap-2">
+        {onImportAvatarPackage && (
+          <>
+            <input
+              ref={packageInputRef}
+              type="file"
+              accept=".zip"
+              onChange={(event) => void handleImportPackageFile(event)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => packageInputRef.current?.click()}
+              disabled={packageImporting}
+              className="flex-1 rounded-xl border border-[var(--elaina-gold)]/45 bg-[var(--elaina-gold)]/12 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/70 hover:bg-[var(--elaina-gold)]/20 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {packageImporting ? "正在校验并导入..." : "导入装扮包 (.zip)"}
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleRefreshCache()}
+          disabled={!selectedSkinPath || cacheRefreshing}
+          className="flex-1 rounded-xl border border-[var(--elaina-border-glass)] bg-[var(--elaina-bg-deep)]/45 px-3 py-2.5 text-xs font-bold text-[var(--elaina-text-main)] transition-all hover:border-[var(--elaina-gold)]/50 hover:bg-[var(--elaina-bg-surface)]/60 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {cacheRefreshing ? "正在更新缓存..." : "重新加载所选装扮"}
+        </button>
+      </div>
+      {packageImportNotice && (
+        <div className="text-[10px] text-[#4C6B3C]">{packageImportNotice}</div>
+      )}
+      {packageImportError && (
+        <div className="text-[10px] text-[#9A3342]">装扮包导入失败：{packageImportError}</div>
+      )}
       {cacheRefreshError && (
         <div className="text-[10px] text-[#9A3342]">缓存更新失败：{cacheRefreshError}</div>
       )}
@@ -384,7 +438,7 @@ export const SettingsTabAppearance: React.FC<SettingsTabAppearanceProps> = ({
       )}
 
       <div className="text-[10px] text-[var(--elaina-text-muted)] bg-[var(--elaina-bg-deep)]/30 border border-[var(--elaina-border-glass)] p-3 rounded-xl leading-relaxed">
-        💡 选择装扮后自动保存并应用。PSD 更新后可手动更新所选装扮缓存。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
+        💡 选择装扮后自动保存并应用。可直接导入由独立工坊导出的 .elaina-avatar.zip 装扮包，系统会自动校验结构与解剖位置并安装到当前角色衣柜。服装设定中的角色场景与语音参数独立于装扮选择，保存后即时生效。
       </div>
     </div>
   );

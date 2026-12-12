@@ -27,7 +27,7 @@ companion:
     length: medium
     style: sarcastic
   session_id: default
-  skin: ""
+  skin: Avatars/casual
   tts_cross_engine_fallback: true     # Fallback to backup TTS engine on failure
   tts_speech_language: ja
   tts_provider_language_preferences: {}
@@ -41,18 +41,17 @@ companion:
     speechLookahead: 2
   prewarm_tts: false
   tts_idle_unload_minutes: 10  # Stop an idle voice engine after N minutes; 0 keeps it resident
+  tts_native_device: auto      # Native ONNX GPU backend: auto (DirectML on Windows when ort-dml exists) | directml | cuda | cpu
 
 stardust:
   modelPrimary:
     provider: MainmodelAPI
     model: deepseek-v4-flash
     thinking_mode: disabled
-    streaming_tools: false
   modelBackup:
     provider: MainmodelAPI
     model: deepseek-v4-pro
     thinking_mode: disabled
-    streaming_tools: false
   persona: ""
   promptPresets:
     enabled: false
@@ -99,13 +98,10 @@ runtime:
       provider: MainmodelAPI
       model: deepseek-v4-flash
       thinking_mode: disabled
-      # Enable only after this provider's streamed tool deltas pass acceptance.
-      streaming_tools: false
     reason_backup:
       provider: MainmodelAPI
       model: deepseek-v4-pro
       thinking_mode: disabled
-      streaming_tools: false
     # MultimodelAPI is any user-supplied OpenAI-compatible endpoint, so no
     # vendor-specific model is pre-bound. Pick one from the refreshed model list.
     vision_primary:
@@ -114,14 +110,12 @@ runtime:
     asr_primary:
       provider: MultimodelAPI
       model: ""
+    # TTS is text-only by default. Configure a remote OpenAI-compatible
+    # /audio/speech provider or drop a Style-Bert-VITS2 ONNX voice pack into
+    # Voice/Engines/ElainaNative/ and select `elaina-native-tts` in Settings.
     tts_primary:
-      provider: Style-Bert-VITS2-JPEXTRA
-      model: Elaina/Elaina_e100_s41000
-    # tts_backup (optional): model used when cross-engine fallback engages.
-    # Leave unset or model empty to use engine defaults.
-    # tts_backup:
-    #   provider: GPT-SoVITS-V5Dev
-    #   model: Elaina_GPT.ckpt | Elaina_SoVITS.pth
+      provider: ""
+      model: ""
 
   providers:
     MainmodelAPI:

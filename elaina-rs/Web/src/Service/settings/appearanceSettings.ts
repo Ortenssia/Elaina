@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commandBus,
+  type AvatarImportReport,
   type CharacterSummary,
 } from "../commandBus";
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
 import type { SettingsRuntimeController, NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import type { RuntimeConfig, TravelerConfig } from "../tts";
 import type { WardrobeStatus } from "../../UI/Settings/SettingsTabAppearance";
@@ -325,6 +336,26 @@ export function useAppearanceSettings({
     }
   };
 
+  const importAvatarPackage = async (file: File): Promise<AvatarImportReport> => {
+    try {
+      const buffer = await file.arrayBuffer();
+      const base64 = arrayBufferToBase64(buffer);
+      const report = await commandBus.wardrobeImportPackage(base64, true);
+      const skinsData = await commandBus.getSkins();
+      setSkins(skinsData.skins);
+      setSelectedSkinPath(report.skin_path);
+      await previewSkin(report.skin_path);
+      showSystemNotice(
+        `已${report.overwritten ? "更新" : "导入"}装扮「${report.display_name}」（${report.layer_count} 图层）`,
+        4000,
+      );
+      return report;
+    } catch (err) {
+      showSystemNotice("导入装扮包失败: " + err, 5000);
+      throw err;
+    }
+  };
+
   const switchCharacter = async (characterId: string) => {
     try {
       await commandBus.switchCharacter(characterId);
@@ -369,6 +400,7 @@ export function useAppearanceSettings({
     commitWardrobePreview,
     cancelWardrobePreview,
     refreshSkinCache,
+    importAvatarPackage,
     switchCharacter,
     updateTraveler,
     setWardrobeStatus,

@@ -2,7 +2,8 @@ cbuffer LayerUniforms : register(b0) {
     float4 mat_row0; // [a, b, tx, viewport_w]
     float4 mat_row1; // [c, d, ty, viewport_h]
     float4 rect;     // [dx, dy, dw, dh]
-    float4 params;   // [alpha, soft_bend, wind_phase, 0]
+    float4 params;   // [alpha, soft_bend, wind_phase, pin_top_v]
+    float4 deform;   // [flutter_gain, 0, 0, 0]
 };
 
 Texture2D layer_tex : register(t0);
@@ -26,12 +27,24 @@ VSOutput vs_main(VSInput input) {
 
     float soft_bend = params.y;
     float wind_phase = params.z;
-    float bend_curve = uv.y * uv.y;
-    float bend_dx = soft_bend * bend_curve * dh * 0.52
-        + sin(wind_phase + uv.y * 2.3 + uv.x * 0.9) * abs(soft_bend) * uv.y * dh * 0.10;
+    float pin_top_v = saturate(params.w);
+    float flutter_gain = deform.x;
 
-    float lx = dx + uv.x * dw + bend_dx;
-    float ly = dy + uv.y * dh;
+    // Partitioned soft_strip: vertices at/above pin_top_v remain 100% locked (e.g. cloak shoulders).
+    float free_t = saturate((uv.y - pin_top_v) / max(1.0 - pin_top_v, 0.001));
+    float bend_curve = free_t * free_t;
+    float free_h = dh * max(1.0 - pin_top_v, 0.15);
+
+    float edge_factor = 0.65 + 0.70 * abs(uv.x - 0.5) * 2.0;
+    float sway_dx = soft_bend * bend_curve * free_h * 0.62;
+    float flutter_wave = sin(wind_phase + free_t * 2.6 + uv.x * 2.4) * 0.65
+        + sin(wind_phase * 1.63 - free_t * 1.8 + uv.x * 4.1) * 0.35;
+    float flutter_amp = (0.0045 + abs(soft_bend) * 0.16) * flutter_gain;
+    float flutter_dx = flutter_wave * flutter_amp * bend_curve * edge_factor * free_h;
+    float flutter_dy = cos(wind_phase * 0.92 + uv.x * 3.14159265) * flutter_amp * 0.32 * bend_curve * free_h;
+
+    float lx = dx + uv.x * dw + sway_dx + flutter_dx;
+    float ly = dy + uv.y * dh + flutter_dy;
 
     float px = mat_row0.x * lx + mat_row1.x * ly + mat_row0.z;
     float py = mat_row0.y * lx + mat_row1.y * ly + mat_row1.z;

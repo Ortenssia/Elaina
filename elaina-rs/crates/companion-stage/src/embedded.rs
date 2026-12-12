@@ -13,11 +13,11 @@ use crate::mask::AlphaMask;
 use crate::motion::{AmbientPosture, MouthShapeFrame, StageMotion};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
@@ -28,11 +28,11 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindow,
-    GetWindowLongW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
-    RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, GW_HWNDNEXT, HWND_NOTOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongW, IsIconic, IsWindow, IsWindowVisible, PeekMessageW, RegisterClassExW,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, GW_HWNDNEXT,
+    HWND_NOTOPMOST, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone)]
@@ -50,6 +50,10 @@ pub struct EmbeddedStageUpdate {
     pub ambient_posture: Option<String>,
     pub speech_text: Option<String>,
     pub mouth_open: Option<f32>,
+    pub mouth_form: Option<f32>,
+    pub audio_active: Option<bool>,
+    pub audio_wav_path: Option<PathBuf>,
+    pub audio_playback_nonce: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +68,7 @@ pub struct EmbeddedStageReply {
 }
 
 struct SharedControl {
+    control_version: u64,
     owner_hwnd: isize,
     visible: bool,
     css_left: f32,
@@ -77,6 +82,10 @@ struct SharedControl {
     ambient_posture: String,
     pending_speech_text: Option<String>,
     mouth_open: f32,
+    mouth_form: f32,
+    audio_active: bool,
+    audio_wav_path: Option<PathBuf>,
+    audio_playback_nonce: u64,
     // Read-back state populated by the D3D11 stage thread
     loaded_layout_path: Option<PathBuf>,
     outfit_revision: u64,
@@ -84,12 +93,14 @@ struct SharedControl {
     mask_aspect: f32,
     hit_rects: Vec<[f32; 4]>,
     hit_part_rects: Vec<[f32; 5]>,
+    stage_screen_rect: Option<(i32, i32, u32, u32)>,
     last_error: Option<String>,
 }
 
 impl Default for SharedControl {
     fn default() -> Self {
         Self {
+            control_version: 0,
             owner_hwnd: 0,
             visible: false,
             css_left: 0.0,
@@ -103,12 +114,17 @@ impl Default for SharedControl {
             ambient_posture: "idle_calm".to_string(),
             pending_speech_text: None,
             mouth_open: 0.0,
+            mouth_form: 0.0,
+            audio_active: false,
+            audio_wav_path: None,
+            audio_playback_nonce: 0,
             loaded_layout_path: None,
             outfit_revision: 0,
             adapter_name: String::new(),
             mask_aspect: 0.66,
             hit_rects: Vec::new(),
             hit_part_rects: Vec::new(),
+            stage_screen_rect: None,
             last_error: None,
         }
     }
@@ -116,26 +132,30 @@ impl Default for SharedControl {
 
 pub struct EmbeddedNativeStage {
     shared: Arc<Mutex<SharedControl>>,
+    outfit_ready_cv: Arc<Condvar>,
     stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl EmbeddedNativeStage {
     pub fn start() -> Self {
         let shared = Arc::new(Mutex::new(SharedControl::default()));
+        let outfit_ready_cv = Arc::new(Condvar::new());
         let stop = Arc::new(AtomicBool::new(false));
         let shared_bg = Arc::clone(&shared);
+        let cv_bg = Arc::clone(&outfit_ready_cv);
         let stop_bg = Arc::clone(&stop);
 
         let worker = thread::Builder::new()
             .name("elaina-d3d11-stage".into())
-            .spawn(move || run_embedded_stage_thread(shared_bg, stop_bg))
+            .spawn(move || run_embedded_stage_thread(shared_bg, cv_bg, stop_bg))
             .ok();
 
         Self {
             shared,
+            outfit_ready_cv,
             stop,
-            worker,
+            worker: Mutex::new(worker),
         }
     }
 
@@ -184,25 +204,51 @@ impl EmbeddedNativeStage {
             if let Some(mouth) = update.mouth_open {
                 guard.mouth_open = mouth.clamp(0.0, 1.0);
             }
+            if let Some(form) = update.mouth_form {
+                guard.mouth_form = form.clamp(-1.0, 1.0);
+            }
+            if let Some(active) = update.audio_active {
+                guard.audio_active = active;
+                if !active {
+                    guard.mouth_open = 0.0;
+                    guard.mouth_form = 0.0;
+                    guard.audio_wav_path = None;
+                }
+            }
+            if let Some(nonce) = update.audio_playback_nonce {
+                guard.audio_playback_nonce = nonce;
+                if nonce == 0 {
+                    guard.audio_wav_path = None;
+                } else if let Some(path) = update.audio_wav_path {
+                    guard.audio_wav_path = Some(path);
+                }
+            } else if let Some(path) = update.audio_wav_path {
+                guard.audio_wav_path = Some(path);
+            }
+            guard.control_version = guard.control_version.wrapping_add(1);
         }
 
-        // Wait briefly (bounded) when loading/switching outfits so the caller receives
-        // fresh silhouette hit_rects in the same IPC response without polling.
+        // Wait on Condvar (zero 8ms polling) when loading/switching outfits so the caller receives
+        // fresh silhouette hit_rects in the same IPC response immediately upon GPU upload.
         if need_wait_for_outfit {
             let deadline = Instant::now() + Duration::from_millis(3500);
-            while Instant::now() < deadline {
-                let ready = self
-                    .shared
-                    .lock()
-                    .map(|g| {
-                        g.loaded_layout_path.as_ref() == requested_path.as_ref()
-                            || g.last_error.is_some()
-                    })
-                    .unwrap_or(true);
-                if ready {
-                    break;
+            if let Ok(mut guard) = self.shared.lock() {
+                while guard.loaded_layout_path.as_ref() != requested_path.as_ref()
+                    && guard.last_error.is_none()
+                    && !self.stop.load(Ordering::Relaxed)
+                {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    let Ok((g, timeout_res)) = self.outfit_ready_cv.wait_timeout(guard, remaining)
+                    else {
+                        break;
+                    };
+                    guard = g;
+                    if timeout_res.timed_out() {
+                        break;
+                    }
                 }
-                thread::sleep(Duration::from_millis(8));
             }
         }
 
@@ -249,13 +295,38 @@ impl EmbeddedNativeStage {
         if let Ok(mut guard) = self.shared.lock() {
             guard.visible = false;
             guard.mouth_open = 0.0;
+            guard.mouth_form = 0.0;
+            guard.audio_active = false;
+            guard.audio_wav_path = None;
+            guard.audio_playback_nonce = 0;
+            guard.stage_screen_rect = None;
+            guard.control_version = guard.control_version.wrapping_add(1);
         }
     }
 
-    pub fn shutdown(&mut self) {
+    /// Authoritative screen-space hit-test directly against the live D3D11 stage's
+    /// positioned Win32 screen rect and exact AlphaMask `hit_rects`. Self-heals
+    /// click-through even if WebView2 misses a visibility/resize sync.
+    pub fn hit_test_screen_point(&self, screen_x: i32, screen_y: i32) -> bool {
+        let Ok(guard) = self.shared.lock() else {
+            return false;
+        };
+        if !guard.visible || guard.hit_rects.is_empty() {
+            return false;
+        }
+        let Some(rect) = guard.stage_screen_rect else {
+            return false;
+        };
+        hit_test_normalized_letterbox(rect, guard.mask_aspect, &guard.hit_rects, screen_x, screen_y)
+    }
+
+    pub fn shutdown(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+        self.outfit_ready_cv.notify_all();
+        if let Ok(mut w) = self.worker.lock() {
+            if let Some(handle) = w.take() {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -324,15 +395,20 @@ fn create_overlay_stage_window() -> Result<HWND, String> {
     }
 }
 
-fn run_embedded_stage_thread(shared: Arc<Mutex<SharedControl>>, stop: Arc<AtomicBool>) {
+fn run_embedded_stage_thread(
+    shared: Arc<Mutex<SharedControl>>,
+    outfit_ready_cv: Arc<Condvar>,
+    stop: Arc<AtomicBool>,
+) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    if let Err(err) = run_embedded_stage_loop(&shared, &stop) {
+    if let Err(err) = run_embedded_stage_loop(&shared, &outfit_ready_cv, &stop) {
         if let Ok(mut g) = shared.lock() {
             g.last_error = Some(err);
         }
+        outfit_ready_cv.notify_all();
     }
 
     unsafe {
@@ -342,6 +418,7 @@ fn run_embedded_stage_thread(shared: Arc<Mutex<SharedControl>>, stop: Arc<Atomic
 
 fn run_embedded_stage_loop(
     shared: &Arc<Mutex<SharedControl>>,
+    outfit_ready_cv: &Arc<Condvar>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let stage_hwnd = create_overlay_stage_window()?;
@@ -374,6 +451,29 @@ fn run_embedded_stage_loop(
     let mut motion = StageMotion::default();
     let mut last_mood = String::from("Normal");
     let mut last_posture = String::from("idle_calm");
+    let mut active_timeline: Option<(u64, crate::audio::LipSyncTimeline, Instant)> = None;
+    let pending_timeline: Arc<Mutex<Option<(u64, crate::audio::LipSyncTimeline, Instant)>>> =
+        Arc::new(Mutex::new(None));
+    let mut last_timeline_nonce: u64 = 0;
+
+    // Cached local copies of SharedControl fields: only refreshed when `control_version` changes
+    // (zero per-frame heap String/PathBuf clones during steady-state rendering).
+    let mut seen_control_version: u64 = u64::MAX;
+    let mut owner_raw: isize = 0;
+    let mut want_visible = false;
+    let mut css_left = 0.0f32;
+    let mut css_top = 0.0f32;
+    let mut css_width = 330.0f32;
+    let mut css_height = 500.0f32;
+    let mut css_ratio = 1.0f32;
+    let mut desired_path: Option<PathBuf> = None;
+    let mut mood = String::from("Normal");
+    let mut posture = String::from("idle_calm");
+    let mut mouth_open = 0.0f32;
+    let mut mouth_form = 0.0f32;
+    let mut audio_active = false;
+    let mut audio_wav_path: Option<PathBuf> = None;
+    let mut audio_playback_nonce: u64 = 0;
 
     let mut stage_visible = false;
     let mut last_pos: Option<(i32, i32, u32, u32)> = None;
@@ -390,38 +490,41 @@ fn run_embedded_stage_loop(
             }
         }
 
-        let (
-            owner_raw,
-            want_visible,
-            css_left,
-            css_top,
-            css_width,
-            css_height,
-            css_ratio,
-            desired_path,
-            mood,
-            pending_motion,
-            posture,
-            pending_speech,
-            mouth_open,
-        ) = match shared.lock() {
-            Ok(mut g) => (
-                g.owner_hwnd,
-                g.visible,
-                g.css_left,
-                g.css_top,
-                g.css_width,
-                g.css_height,
-                g.css_pixel_ratio,
-                g.desired_layout_path.clone(),
-                g.mood.clone(),
-                g.pending_motion_group.take(),
-                g.ambient_posture.clone(),
-                g.pending_speech_text.take(),
-                g.mouth_open,
-            ),
+        let mut pending_motion: Option<String> = None;
+        let mut pending_speech: Option<String> = None;
+        match shared.lock() {
+            Ok(mut g) => {
+                if g.control_version != seen_control_version {
+                    seen_control_version = g.control_version;
+                    owner_raw = g.owner_hwnd;
+                    want_visible = g.visible;
+                    css_left = g.css_left;
+                    css_top = g.css_top;
+                    css_width = g.css_width;
+                    css_height = g.css_height;
+                    css_ratio = g.css_pixel_ratio;
+                    if desired_path != g.desired_layout_path {
+                        desired_path = g.desired_layout_path.clone();
+                    }
+                    if mood != g.mood {
+                        mood.clone_from(&g.mood);
+                    }
+                    pending_motion = g.pending_motion_group.take();
+                    if posture != g.ambient_posture {
+                        posture.clone_from(&g.ambient_posture);
+                    }
+                    pending_speech = g.pending_speech_text.take();
+                    mouth_open = g.mouth_open;
+                    mouth_form = g.mouth_form;
+                    audio_active = g.audio_active;
+                    if audio_wav_path != g.audio_wav_path {
+                        audio_wav_path = g.audio_wav_path.clone();
+                    }
+                    audio_playback_nonce = g.audio_playback_nonce;
+                }
+            }
             Err(_) => break,
-        };
+        }
 
         // Load or hot-swap outfit whenever desired_path changes.
         if let Some(ref path) = desired_path {
@@ -473,11 +576,13 @@ fn run_embedded_stage_loop(
                                     g.hit_part_rects = hit_part_rects;
                                     g.last_error = None;
                                 }
+                                outfit_ready_cv.notify_all();
                             }
                             Err(err) => {
                                 if let Ok(mut g) = shared.lock() {
                                     g.last_error = Some(err);
                                 }
+                                outfit_ready_cv.notify_all();
                             }
                         }
                     }
@@ -485,6 +590,43 @@ fn run_embedded_stage_loop(
                         if let Ok(mut g) = shared.lock() {
                             g.last_error = Some(err);
                         }
+                        outfit_ready_cv.notify_all();
+                    }
+                }
+            }
+        }
+
+        // Synchronize pre-extracted 60 Hz PCM WAV lip-sync timeline on playback start/stop
+        // without blocking the D3D11 render thread on disk I/O.
+        if !audio_active || audio_playback_nonce == 0 {
+            if active_timeline.is_some() {
+                active_timeline = None;
+            }
+            last_timeline_nonce = 0;
+        } else {
+            if audio_playback_nonce != last_timeline_nonce {
+                last_timeline_nonce = audio_playback_nonce;
+                active_timeline = None;
+                if let Some(wav_path) = audio_wav_path.clone() {
+                    let nonce = audio_playback_nonce;
+                    let slot = Arc::clone(&pending_timeline);
+                    let started_at = Instant::now();
+                    let _ = thread::Builder::new()
+                        .name("elaina-lipsync-wav".into())
+                        .spawn(move || {
+                            if let Ok(timeline) = crate::audio::extract_lip_sync_timeline(&wav_path, 16)
+                            {
+                                if let Ok(mut g) = slot.lock() {
+                                    *g = Some((nonce, timeline, started_at));
+                                }
+                            }
+                        });
+                }
+            }
+            if let Ok(mut g) = pending_timeline.try_lock() {
+                if let Some((nonce, timeline, started_at)) = g.take() {
+                    if nonce == last_timeline_nonce {
+                        active_timeline = Some((nonce, timeline, started_at));
                     }
                 }
             }
@@ -493,17 +635,19 @@ fn run_embedded_stage_loop(
         // Apply motion state deltas.
         if mood != last_mood {
             motion.set_mood(&mood);
-            last_mood = mood;
+            last_mood.clone_from(&mood);
         }
         if posture != last_posture {
             motion.set_posture(parse_ambient_posture(&posture));
-            last_posture = posture;
+            last_posture.clone_from(&posture);
         }
         if let Some(group) = pending_motion {
             motion.trigger_motion(&group);
         }
-        if let Some(speech) = pending_speech {
-            motion.push_speech_text(&speech);
+        if !audio_active && active_timeline.is_none() {
+            if let Some(speech) = pending_speech {
+                motion.push_speech_text(&speech);
+            }
         }
 
         // Check owner Tauri window visibility & minimize state.
@@ -522,6 +666,9 @@ fn run_embedded_stage_loop(
                     let _ = ShowWindow(stage_hwnd, SW_HIDE);
                 }
                 stage_visible = false;
+                if let Ok(mut g) = shared.lock() {
+                    g.stage_screen_rect = None;
+                }
             }
             last_frame = Instant::now();
             thread::sleep(Duration::from_millis(60));
@@ -551,7 +698,21 @@ fn run_embedded_stage_loop(
         unsafe {
             let owner_topmost = (GetWindowLongW(owner_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
             let stage_topmost = (GetWindowLongW(stage_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-            if !owner_topmost && stage_topmost {
+            let topmost_changed = owner_topmost != stage_topmost;
+            if owner_topmost && !stage_topmost {
+                // Win32 SetWindowPos(non_topmost, topmost_owner) never promotes into the topmost
+                // Z-band; promote first so the subsequent glue call places stage_hwnd right under
+                // owner_hwnd in the topmost band and normal windows cannot cover Elaina.
+                let _ = SetWindowPos(
+                    stage_hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            } else if !owner_topmost && stage_topmost {
                 let _ = SetWindowPos(
                     stage_hwnd,
                     Some(HWND_NOTOPMOST),
@@ -567,7 +728,8 @@ fn run_embedded_stage_loop(
             let z_drifted = next_after_owner != Some(stage_hwnd);
             let geom_changed = last_pos != Some((target_x, target_y, target_w, target_h));
 
-            if !stage_visible || geom_changed || z_drifted {
+            if !stage_visible || geom_changed || z_drifted || topmost_changed {
+                let was_hidden = !stage_visible;
                 let _ = SetWindowPos(
                     stage_hwnd,
                     Some(owner_hwnd),
@@ -577,14 +739,45 @@ fn run_embedded_stage_loop(
                     target_h as i32,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+                // Re-verify topmost parity after SWP_SHOWWINDOW: Windows occasionally drops
+                // WS_EX_TOPMOST when showing a previously hidden popup relative to another thread's HWND.
+                if owner_topmost {
+                    let after_topmost =
+                        (GetWindowLongW(stage_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
+                    if !after_topmost {
+                        let _ = SetWindowPos(
+                            stage_hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                        let _ = SetWindowPos(
+                            stage_hwnd,
+                            Some(owner_hwnd),
+                            target_x,
+                            target_y,
+                            target_w as i32,
+                            target_h as i32,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
+                }
                 if let Some(ref mut ren) = renderer {
                     if last_pos.map(|p| (p.2, p.3)) != Some((target_w, target_h)) {
                         ren.resize(target_w, target_h);
+                        let _ = dcomp_device.Commit();
+                    } else if was_hidden {
                         let _ = dcomp_device.Commit();
                     }
                 }
                 stage_visible = true;
                 last_pos = Some((target_x, target_y, target_w, target_h));
+                if let Ok(mut g) = shared.lock() {
+                    g.stage_screen_rect = Some((target_x, target_y, target_w, target_h));
+                }
             }
         }
 
@@ -600,24 +793,28 @@ fn run_embedded_stage_loop(
         }
         prev_stage_origin = Some((target_x, target_y));
 
-        // Update cursor gaze and hair/skirt hover micro-breeze directly via Win32 (zero JS IPC!).
+        // Update cursor gaze and hair/skirt hover micro-breeze directly via Win32 (zero JS IPC,
+        // reusing known `(target_x, target_y, target_w, target_h)` without redundant GetWindowRect).
         unsafe {
             let mut cursor = POINT::default();
-            let mut srect = RECT::default();
-            if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(stage_hwnd, &mut srect).is_ok() {
-                let hovering = cursor.x >= srect.left
-                    && cursor.x <= srect.right
-                    && cursor.y >= srect.top
-                    && cursor.y <= srect.bottom;
-                let cx = (srect.left + srect.right) as f32 * 0.5;
-                let cy = srect.top as f32 + (srect.bottom - srect.top) as f32 * 0.28;
+            if GetCursorPos(&mut cursor).is_ok() {
+                let srect_left = target_x;
+                let srect_top = target_y;
+                let srect_right = target_x + target_w as i32;
+                let srect_bottom = target_y + target_h as i32;
+                let hovering = cursor.x >= srect_left
+                    && cursor.x <= srect_right
+                    && cursor.y >= srect_top
+                    && cursor.y <= srect_bottom;
+                let cx = (srect_left + srect_right) as f32 * 0.5;
+                let cy = srect_top as f32 + target_h as f32 * 0.28;
                 let nx = ((cursor.x as f32 - cx) / 520.0).clamp(-1.0, 1.0);
                 let ny = ((cursor.y as f32 - cy) / 420.0).clamp(-1.0, 1.0);
                 motion.set_cursor_normalized(nx, ny, hovering);
                 if hovering {
                     if let Some((pcx, pcy)) = prev_cursor_pos {
-                        let sh = (srect.bottom - srect.top).max(1) as f32;
-                        let norm_v = ((cursor.y - srect.top) as f32 / sh).clamp(0.0, 1.0);
+                        let sh = target_h.max(1) as f32;
+                        let norm_v = ((cursor.y - srect_top) as f32 / sh).clamp(0.0, 1.0);
                         let cvx = (cursor.x - pcx) as f32 / dt / 900.0;
                         let cvy = (cursor.y - pcy) as f32 / dt / 900.0;
                         motion.apply_cursor_brush(cvx, cvy, norm_v);
@@ -629,13 +826,22 @@ fn run_embedded_stage_loop(
             }
         }
 
-        let frame = motion.step_with_audio(
-            dt,
-            MouthShapeFrame {
-                open: mouth_open,
-                form: 0.0,
-            },
-        );
+        let timeline_sample = if let Some((_, ref timeline, started)) = active_timeline {
+            let sampled = timeline.sample(started.elapsed().as_secs_f32());
+            if sampled.is_none() {
+                active_timeline = None;
+            }
+            sampled
+        } else {
+            None
+        };
+        let effective_audio_active = audio_active || timeline_sample.is_some();
+        let frame_mouth = timeline_sample.unwrap_or(MouthShapeFrame {
+            open: mouth_open,
+            form: mouth_form,
+        });
+
+        let frame = motion.step_with_audio_state(dt, frame_mouth, effective_audio_active);
 
         if let (Some(ref mut ren), Some(ref outfit)) = (&mut renderer, &active_outfit) {
             let _ = ren.render_frame(outfit, &frame, None);
@@ -646,7 +852,12 @@ fn run_embedded_stage_loop(
         //   run at full monitor hardware VSync (60/120/144/165Hz) with zero extra sleep.
         // - Quiet breathing standby: pace to ~30 FPS (33ms frame budget) to cut idle GPU/CPU
         //   wakeups by 60–80%, snapping back to full VSync on the very first active frame.
-        if motion.needs_high_refresh(mouth_open) {
+        let high_refresh_audio = if effective_audio_active {
+            frame_mouth.open.max(0.05)
+        } else {
+            frame_mouth.open
+        };
+        if motion.needs_high_refresh(high_refresh_audio) {
             if now.elapsed() < Duration::from_millis(2) {
                 thread::sleep(Duration::from_millis(4));
             }
@@ -667,4 +878,58 @@ fn run_embedded_stage_loop(
         let _ = DestroyWindow(stage_hwnd);
     }
     Ok(())
+}
+
+pub(crate) fn hit_test_normalized_letterbox(
+    rect: (i32, i32, u32, u32),
+    mask_aspect: f32,
+    hit_rects: &[[f32; 4]],
+    screen_x: i32,
+    screen_y: i32,
+) -> bool {
+    let (rx, ry, rw, rh) = rect;
+    if rw == 0 || rh == 0 || hit_rects.is_empty() {
+        return false;
+    }
+    let safe_aspect = if mask_aspect > 0.1 && mask_aspect.is_finite() {
+        mask_aspect
+    } else {
+        0.66
+    };
+    let rw_f = rw as f32;
+    let rh_f = rh as f32;
+    let win_aspect = rw_f / rh_f.max(1.0);
+    let (fx, fy, fw, fh) = if win_aspect > safe_aspect {
+        let fw = rh_f * safe_aspect;
+        (rx as f32 + (rw_f - fw) * 0.5, ry as f32, fw, rh_f)
+    } else {
+        let fh = rw_f / safe_aspect;
+        (rx as f32, ry as f32 + (rh_f - fh) * 0.5, rw_f, fh)
+    };
+    let px = screen_x as f32;
+    let py = screen_y as f32;
+    if px < fx || px > fx + fw || py < fy || py > fy + fh {
+        return false;
+    }
+    let u = (px - fx) / fw.max(1.0);
+    let v = (py - fy) / fh.max(1.0);
+    hit_rects
+        .iter()
+        .any(|[u0, v0, u1, v1]| u >= *u0 && u <= *u1 && v >= *v0 && v <= *v1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hit_test_normalized_letterbox;
+
+    #[test]
+    fn screen_hit_test_matches_letterboxed_silhouette_and_rejects_transparent_margins() {
+        let rects = [[0.25_f32, 0.10, 0.75, 0.90]];
+        // Stage rect 660x1000 (aspect 0.66 matches mask_aspect 0.66 exactly) at (1452, 340).
+        assert!(hit_test_normalized_letterbox((1452, 340, 660, 1000), 0.66, &rects, 1782, 840));
+        // Left margin outside u=0.25 (1452 + 0.10 * 660 = 1518) must miss.
+        assert!(!hit_test_normalized_letterbox((1452, 340, 660, 1000), 0.66, &rects, 1518, 840));
+        // Outside stage rect must miss.
+        assert!(!hit_test_normalized_letterbox((1452, 340, 660, 1000), 0.66, &rects, 100, 100));
+    }
 }

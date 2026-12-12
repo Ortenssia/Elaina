@@ -3,10 +3,13 @@ use crate::infra::loader::config::{
     load_runtime_config, runtime_config_write_lock, save_runtime_config_vfs,
     update_skin_in_settings_vfs, RuntimeConfig,
 };
-use crate::infra::loader::paths::{get_config_dir, get_project_root, list_available_skins};
+use crate::infra::loader::paths::{
+    get_config_dir, get_project_root, list_available_skins_for_character,
+};
 use crate::infra::vfs::{VfsMount, VfsNode, VfsPath};
 use crate::interface::command::AppCommand;
 use crate::interface::event_types::{AppEvent, UiEvent};
+use crate::renderer::avatar_import::import_avatar_package_for_character;
 use crate::renderer::resource::{
     ensure_psd_cache_for_character, regenerate_psd_cache_for_character,
 };
@@ -88,21 +91,52 @@ fn validate_character_id(character_id: &str) -> Result<&str> {
     Ok(trimmed)
 }
 
+fn avatar_manifest_vfs_path(character_id: &str, canonical_avatar_path: &str) -> Option<VfsPath> {
+    let id = canonical_avatar_path
+        .strip_prefix("Avatars/")
+        .map(|s| s.trim_end_matches("/manifest.json"))?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    Some(VfsPath::new(format!(
+        "/characters/{character_id}/Avatars/{id}/manifest.json"
+    )))
+}
+
 async fn validate_skin_asset(
     vfs: &VfsMount,
     character_id: &str,
     skin_path: &str,
 ) -> Result<(String, String)> {
     let character_id = validate_character_id(character_id)?.to_string();
-    let skin_path = normalize_skin_path(skin_path)?;
-    let asset_path = VfsPath::new(format!("/characters/{character_id}/{skin_path}"));
-    if !vfs.exists(&asset_path).await.unwrap_or(false) {
+    let normalized = normalize_skin_path(skin_path)?;
+
+    // Resolve legacy Clothing/*.psd aliases to canonical Avatars/<id> when present on disk.
+    let canonical = if normalized.starts_with("Avatars/") {
+        normalized
+    } else {
+        let char_dir = crate::infra::loader::paths::get_characters_dir().join(&character_id);
+        match crate::infra::loader::character::resolve_avatar_dir_in(&char_dir, &normalized) {
+            Ok((avatar_id, _)) => format!("Avatars/{avatar_id}"),
+            Err(_) => {
+                return Err(AppError::NotFound(format!(
+                    "Avatar asset does not exist: {character_id}/{normalized}"
+                )));
+            }
+        }
+    };
+
+    let manifest_exists = match avatar_manifest_vfs_path(&character_id, &canonical) {
+        Some(manifest_path) => vfs.exists(&manifest_path).await.unwrap_or(false),
+        None => false,
+    };
+    if !manifest_exists {
         return Err(AppError::NotFound(format!(
-            "Skin asset does not exist: {character_id}/{skin_path}"
+            "Avatar asset does not exist: {character_id}/{canonical}"
         )));
     }
 
-    Ok((character_id, skin_path))
+    Ok((character_id, canonical))
 }
 
 async fn prepare_skin_change(
@@ -266,7 +300,8 @@ impl super::super::AppRuntime {
             ),
             "skins" => {
                 let config = self.current_runtime_config();
-                let skins: Vec<_> = list_available_skins()
+                let active_character = self.get_active_character_id();
+                let skins: Vec<_> = list_available_skins_for_character(&active_character)
                     .into_iter()
                     .map(|(name, path)| serde_json::json!({ "name": name, "path": path }))
                     .collect();
@@ -511,6 +546,66 @@ impl super::super::AppRuntime {
                     "success": true,
                     "skin_path": normalized,
                     "character_id": character_id,
+                })))
+            }
+            "wardrobe_import_package" => {
+                let _operation = self.wardrobe_operation.lock().await;
+                let archive_b64 = match payload_str(command, "archive_base64") {
+                    Ok(value) => value,
+                    Err(error) => return Some(Err(error)),
+                };
+                let overwrite = command
+                    .payload
+                    .get("overwrite")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let archive_bytes = match base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    archive_b64.trim(),
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        return Some(Err(AppError::Parse(format!(
+                            "Invalid base64 avatar package payload: {error}"
+                        ))));
+                    }
+                };
+                let active_character = self.get_active_character_id();
+                let import_char = active_character.clone();
+                let report = match tokio::task::spawn_blocking(move || {
+                    import_avatar_package_for_character(&import_char, &archive_bytes, overwrite)
+                })
+                .await
+                .map_err(|error| AppError::Other(format!("Avatar import task failed: {error}")))
+                .and_then(|result| result)
+                {
+                    Ok(report) => report,
+                    Err(error) => return Some(Err(error)),
+                };
+
+                if report.overwritten {
+                    let is_active = self
+                        .wardrobe_state
+                        .read()
+                        .map(|s| s.effective_skin == report.skin_path)
+                        .unwrap_or(false);
+                    if is_active {
+                        self.event_bus
+                            .emit(AppEvent::Ui(UiEvent::SkinCacheRefreshed {
+                                path: report.skin_path.clone(),
+                            }));
+                    }
+                }
+
+                Some(Ok(serde_json::json!({
+                    "success": true,
+                    "character_id": active_character,
+                    "avatar_id": report.avatar_id,
+                    "display_name": report.display_name,
+                    "skin_path": report.skin_path,
+                    "layer_count": report.layer_count,
+                    "variant_count": report.variant_count,
+                    "overwritten": report.overwritten,
                 })))
             }
             "wardrobe_commit_preview" => {
@@ -781,5 +876,42 @@ mod tests {
         );
         assert_eq!(state.effective_skin, state.committed_skin);
         assert!(state.preview_session.is_none());
+    }
+
+    #[tokio::test]
+    async fn validate_skin_asset_accepts_v4_avatar_manifest() {
+        use super::{avatar_manifest_vfs_path, validate_skin_asset};
+        use crate::infra::vfs::{LocalFsBackend, VfsMount};
+
+        let root = std::env::temp_dir().join(format!(
+            "elaina_skin_validate_v4_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let avatar_dir = root.join("Elaina").join("Avatars").join("classic");
+        std::fs::create_dir_all(&avatar_dir).unwrap();
+        std::fs::write(avatar_dir.join("manifest.json"), "{}").unwrap();
+
+        let vfs = VfsMount::new();
+        vfs.mount("/characters", std::sync::Arc::new(LocalFsBackend::new(&root)));
+
+        assert_eq!(
+            avatar_manifest_vfs_path("Elaina", "Avatars/classic").map(|p| p.as_str().to_string()),
+            Some("/characters/Elaina/Avatars/classic/manifest.json".to_string())
+        );
+
+        let validated = validate_skin_asset(&vfs, "Elaina", "Avatars/classic")
+            .await
+            .expect("v4 avatar should pass validate_skin_asset");
+        assert_eq!(validated, ("Elaina".to_string(), "Avatars/classic".to_string()));
+
+        assert!(
+            validate_skin_asset(&vfs, "Elaina", "Avatars/nonexistent")
+                .await
+                .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

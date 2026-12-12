@@ -30,6 +30,7 @@ const files = {
   managedWindows: src("Service", "managedWindows.ts"),
   settingsGeneral: src("UI", "Settings", "SettingsTabGeneral.tsx"),
   settingsPanel: src("UI", "SettingsPanel.tsx"),
+  settingsWindowHost: src("UI", "Settings", "SettingsWindowHost.tsx"),
   settingsPanelBinding: src("Service", "useSettingsPanelBinding.ts"),
   stageBinding: src("Service", "useCompanionStageBinding.ts"),
   presentation: src("Service", "useCompanionPresentation.ts"),
@@ -249,7 +250,9 @@ if (
   violations.push("Settings window must keep chapter navigation and active page in two columns");
 }
 
-if (!/noticeText=\{settingsNotice\}/.test(files.app) || /showSystemNotice:\s*\(\)\s*=>\s*\{\}/.test(files.app)) {
+const settingsHostSpace = `${files.app}\n${files.settingsWindowHost}`;
+
+if (!/noticeText=\{settingsNotice\}/.test(settingsHostSpace) || /showSystemNotice:\s*\(\)\s*=>\s*\{\}/.test(settingsHostSpace)) {
   violations.push("Settings window must expose operation success and failure notices instead of using a no-op notice channel");
 }
 
@@ -257,7 +260,7 @@ if (!/noticeText=\{settingsNotice\}/.test(files.app) || /showSystemNotice:\s*\(\
 
 // 1. The onCloseRequested handler must not use close() (which emits another
 //    close request), but destroy() (which terminally closes the window).
-if (/onCloseRequested[\s\S]{0,500}\.finally\([\s\S]{0,100}\.close\(\)/.test(files.app)) {
+if (/onCloseRequested[\s\S]{0,500}\.finally\([\s\S]{0,100}\.close\(\)/.test(settingsHostSpace)) {
   violations.push("Settings onCloseRequested must call destroy(), not close(), to avoid recursive close cycles");
 }
 
@@ -265,7 +268,7 @@ if (!defaultCapability.permissions?.includes("core:window:allow-destroy")) {
   violations.push("Settings terminal close uses destroy(), so the default Tauri capability must grant core:window:allow-destroy");
 }
 
-if (!/await\s+getCurrentWebviewWindow\(\)\.destroy\(\)/.test(files.app)) {
+if (!/await\s+getCurrentWebviewWindow\(\)\.destroy\(\)/.test(settingsHostSpace)) {
   violations.push("Settings close coordinator must await terminal window destruction and expose failures");
 }
 
@@ -275,9 +278,10 @@ if (!/await\s+getCurrentWebviewWindow\(\)\.destroy\(\)/.test(files.app)) {
 //    onCloseRequested handler — causing duplicate cancellation for
 //    button-initiated closes.
 const cancelInApp = (files.app.match(/cancelWardrobePreview/g) || []).length;
+const cancelInSettingsHost = (files.settingsWindowHost.match(/cancelWardrobePreview/g) || []).length;
 const cancelInBinding = (files.settingsPanelBinding.match(/cancelWardrobePreview/g) || []).length;
 const cancelInPanel = (files.settingsPanel.match(/cancelWardrobePreview/g) || []).length;
-if (cancelInApp + cancelInBinding + cancelInPanel > 1) {
+if (cancelInApp + cancelInSettingsHost + cancelInBinding + cancelInPanel > 1) {
   violations.push("cancelWardrobePreview must be called exactly once in the unified close lifecycle, not duplicated across close entry points");
 }
 
@@ -287,11 +291,11 @@ if (cancelInApp + cancelInBinding + cancelInPanel > 1) {
 //    The current effect omits this guard, creating a race where the then()
 //    callback writes to unlisten after the component has unmounted.
 //    Search for the actual method call, not a comment reference.
-const onCloseReqMethodIdx = files.app.indexOf("getCurrentWebviewWindow().onCloseRequested");
+const onCloseReqMethodIdx = settingsHostSpace.indexOf("getCurrentWebviewWindow().onCloseRequested");
 if (onCloseReqMethodIdx >= 0) {
   // Walk backward from the method call to find the enclosing useEffect's
   // 'disposed' declaration in the effect preamble.
-  const contextAround = files.app.substring(Math.max(0, onCloseReqMethodIdx - 300), onCloseReqMethodIdx + 500);
+  const contextAround = settingsHostSpace.substring(Math.max(0, onCloseReqMethodIdx - 300), onCloseReqMethodIdx + 500);
   if (!contextAround.includes("disposed")) {
     violations.push("Settings onCloseRequested listener must use a disposal-safe async registration pattern with a disposed flag");
   }
@@ -303,7 +307,7 @@ if (onCloseReqMethodIdx >= 0) {
 //    when the companion window has always-on-top enabled.
 const layerCoordinatorPattern =
   /demoteCompanionOnSettings|coordinateWindowLayers|settingsLayerPolicy|useWindowLayerCoordinator|temporarilyDemoteCompanion/;
-const layerSearchSpace = files.windowShell + files.app + files.presentation + files.controller;
+const layerSearchSpace = files.windowShell + files.app + files.settingsWindowHost + files.presentation + files.controller;
 if (!layerCoordinatorPattern.test(layerSearchSpace)) {
   violations.push("A window layer coordination mechanism must prevent the companion main window from obscuring Settings while Settings is open (current always_on_top: false check is insufficient)");
 }

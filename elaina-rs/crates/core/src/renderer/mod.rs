@@ -1,3 +1,4 @@
+pub mod avatar_import;
 mod hit_index;
 pub mod live2d_state;
 pub mod load_layout;

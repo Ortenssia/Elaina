@@ -3,11 +3,28 @@ import type { LoreEntry, MemoryCounts, SkinInfo } from "./commandBus";
 import {
   createRuntimeSnapshot,
   runtimeSnapshotReducer,
+  type RuntimeSnapshot,
   type RuntimeSnapshotUpdate,
 } from "./runtimeSnapshot";
 import type { RuntimeConfig, TtsServiceStatus } from "./tts";
 
-export const useRuntimeSnapshot = () => {
+export interface RuntimeSnapshotHandle {
+  snapshot: RuntimeSnapshot;
+  setCharacterState: (intimacy?: number | null, mood?: string | null) => void;
+  setIntimacy: (intimacy: number) => void;
+  setLevelDesc: (levelDesc: string) => void;
+  setCurrentMood: (mood: string) => void;
+  setRuntimeConfig: (update: RuntimeSnapshotUpdate<RuntimeConfig | null>) => void;
+  setSkins: (skins: SkinInfo[]) => void;
+  setCurrentSkinPath: (currentSkinPath: string) => void;
+  setSelectedSkinPath: (selectedSkinPath: string) => void;
+  setMemoryCounts: (memoryCounts: MemoryCounts) => void;
+  setLoreEntries: (loreEntries: LoreEntry[]) => void;
+  setTtsServices: (ttsServices: TtsServiceStatus[]) => void;
+  setTtsServiceBusy: (ttsServiceBusy: string | null) => void;
+}
+
+export const useRuntimeSnapshot = (): RuntimeSnapshotHandle => {
   const [snapshot, dispatch] = useReducer(
     runtimeSnapshotReducer,
     undefined,

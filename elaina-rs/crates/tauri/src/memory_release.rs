@@ -335,6 +335,14 @@ pub(crate) fn process_group_memory() -> ProcessGroupMemorySnapshot {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn trim_current_process_working_set_best_effort() {
+    let _ = trim_current_process_working_set();
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn trim_current_process_working_set_best_effort() {}
+
+#[cfg(target_os = "windows")]
 fn trim_current_process_working_set() -> TrimOutcome {
     use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;

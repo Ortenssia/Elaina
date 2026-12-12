@@ -1,7 +1,0 @@
-skin_prompt: |
-  伊蕾娜穿着蓝灰色长袖上衣与带细碎花纹的白色长裙，搭配白袜和浅色鞋，整体清新、轻盈而端庄。姿态舒展，表达节奏可以稍显轻快；不要据此预设心情、关系、郊外环境或画面外事物。
-description: 清新温柔的春日长裙
-voice:
-  default_mood: Gentle
-  speed: 1.0
-  style_weight: 1.05

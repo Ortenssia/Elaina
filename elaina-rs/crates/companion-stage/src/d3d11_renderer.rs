@@ -1,7 +1,7 @@
 use crate::d2d_hud::D2DHudRenderer;
 use crate::hud::{HudLayout, HudState};
 use crate::layout::{BlendMode, LoadedOutfit, MipLevel, PreparedLayer};
-use crate::motion::{compute_layer_draw, Mat2D, MotionFrame};
+use crate::motion::{Mat2D, MotionFrame};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use std::path::Path;
@@ -49,7 +49,8 @@ struct LayerUniforms {
     mat_row0: [f32; 4],
     mat_row1: [f32; 4],
     rect: [f32; 4],
-    params: [f32; 4],
+    params: [f32; 4], // [alpha, soft_bend, wind_phase, pin_top_v]
+    deform: [f32; 4], // [flutter_gain, 0, 0, 0]
 }
 
 struct D3D11Mesh {
@@ -92,6 +93,7 @@ pub struct D3D11StageRenderer {
     layers: Vec<D3D11Layer>,
     mouth_sprites: HashMap<String, D3D11Sprite>,
     eye_sprites: Vec<(String, bool, D3D11Sprite)>,
+    bone_scratch: Vec<Mat2D>,
     adapter_name: String,
     d2d_hud: Option<D2DHudRenderer>,
 }
@@ -278,7 +280,7 @@ impl D3D11StageRenderer {
                 AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
                 AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
                 AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-                MaxAnisotropy: 16,
+                MaxAnisotropy: 4,
                 ComparisonFunc: D3D11_COMPARISON_NEVER,
                 MinLOD: 0.0,
                 MaxLOD: f32::MAX,
@@ -329,7 +331,7 @@ impl D3D11StageRenderer {
         };
 
         let quad_mesh = build_d3d11_grid(&device, 1, 1)?;
-        let soft_mesh = build_d3d11_grid(&device, 4, 8)?;
+        let soft_mesh = build_d3d11_grid(&device, 6, 12)?;
 
         let (layers, mouth_sprites, eye_sprites) = upload_outfit_resources(&device, outfit)?;
         let d2d_hud = if enable_d2d_hud {
@@ -365,12 +367,21 @@ impl D3D11StageRenderer {
             layers,
             mouth_sprites,
             eye_sprites,
+            bone_scratch: Vec::with_capacity(outfit.bones.len()),
             adapter_name,
             d2d_hud,
         })
     }
 
     pub fn reload_outfit(&mut self, outfit: &LoadedOutfit) -> Result<(), String> {
+        // Release previous outfit GPU textures BEFORE uploading new ones to avoid 2x VRAM peaks.
+        self.layers.clear();
+        self.mouth_sprites.clear();
+        self.eye_sprites.clear();
+        unsafe {
+            self.context.PSSetShaderResources(0, Some(&[None]));
+            self.context.Flush();
+        }
         let (layers, mouth_sprites, eye_sprites) = upload_outfit_resources(&self.device, outfit)?;
         self.layers = layers;
         self.mouth_sprites = mouth_sprites;
@@ -457,9 +468,29 @@ impl D3D11StageRenderer {
             let stride = std::mem::size_of::<Vertex>() as u32;
             let offset = 0u32;
 
+            let (stage_scale, stage_offset_x, stage_offset_y) =
+                crate::motion::compute_stage_viewport_layout(outfit, char_vp);
+            crate::motion::evaluate_bone_world_matrices_into(
+                outfit,
+                motion,
+                stage_offset_x,
+                stage_offset_y,
+                stage_scale,
+                char_vp[3],
+                &mut self.bone_scratch,
+            );
+
             for gpu_layer in &self.layers {
                 let layer = &outfit.layers[gpu_layer.prepared_index];
-                let draw = compute_layer_draw(outfit, layer, motion, char_vp);
+                let draw = crate::motion::compute_layer_draw_with_bones(
+                    outfit,
+                    layer,
+                    motion,
+                    &self.bone_scratch,
+                    stage_scale,
+                    stage_offset_x,
+                    stage_offset_y,
+                );
 
                 if draw.alpha > 0.004 {
                     if active_blend != Some(gpu_layer.blend_mode) {
@@ -508,6 +539,8 @@ impl D3D11StageRenderer {
                         draw.alpha,
                         draw.soft_bend,
                         draw.wind_phase,
+                        draw.pin_top_v,
+                        draw.flutter_gain,
                         vw,
                         vh,
                     )?;
@@ -550,6 +583,8 @@ impl D3D11StageRenderer {
                                 overlay.matrix,
                                 overlay.rect,
                                 overlay.alpha,
+                                0.0,
+                                0.0,
                                 0.0,
                                 0.0,
                                 vw,
@@ -667,6 +702,8 @@ unsafe fn write_cbuffer(
     alpha: f32,
     soft_bend: f32,
     wind_phase: f32,
+    pin_top_v: f32,
+    flutter_gain: f32,
     vw: f32,
     vh: f32,
 ) -> Result<(), String> {
@@ -674,7 +711,8 @@ unsafe fn write_cbuffer(
         mat_row0: [mat.a, mat.b, mat.tx, vw],
         mat_row1: [mat.c, mat.d, mat.ty, vh],
         rect,
-        params: [alpha, soft_bend, wind_phase, 0.0],
+        params: [alpha, soft_bend, wind_phase, pin_top_v],
+        deform: [flutter_gain, 0.0, 0.0, 0.0],
     };
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     context

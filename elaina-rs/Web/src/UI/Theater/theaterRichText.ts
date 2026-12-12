@@ -634,9 +634,18 @@ function htmlFragmentToCleanText(html: string, preserveNewlines: boolean): strin
     .trim();
 }
 
+const DISPLAY_REGEX_CACHE = new Map<string, RegExp | null>();
+const DISPLAY_REGEX_CACHE_MAX = 512;
+
 function parseDisplayJsRegex(raw: string): RegExp | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (DISPLAY_REGEX_CACHE.has(trimmed)) {
+    const cached = DISPLAY_REGEX_CACHE.get(trimmed) ?? null;
+    if (cached) cached.lastIndex = 0;
+    return cached;
+  }
+  let compiled: RegExp | null = null;
   try {
     if (trimmed.startsWith("/")) {
       const lastSlash = trimmed.lastIndexOf("/");
@@ -644,13 +653,20 @@ function parseDisplayJsRegex(raw: string): RegExp | null {
         const pattern = trimmed.slice(1, lastSlash);
         const rawFlags = trimmed.slice(lastSlash + 1);
         const validFlags = rawFlags.replace(/[^gimsuyd]/g, "");
-        return new RegExp(pattern, validFlags || "g");
+        compiled = new RegExp(pattern, validFlags || "g");
       }
     }
-    return new RegExp(trimmed, "g");
+    if (!compiled) {
+      compiled = new RegExp(trimmed, "g");
+    }
   } catch {
-    return null;
+    compiled = null;
   }
+  if (DISPLAY_REGEX_CACHE.size >= DISPLAY_REGEX_CACHE_MAX) {
+    DISPLAY_REGEX_CACHE.clear();
+  }
+  DISPLAY_REGEX_CACHE.set(trimmed, compiled);
+  return compiled;
 }
 
 function isFullHtmlDisplayWidget(replaceString: string): boolean {

@@ -1,7 +1,0 @@
-skin_prompt: |
-  伊蕾娜穿着淡紫色露肩针织衫、黑色百褶短裙与丝袜，手里拿着一本书，肩边配有小包。只依据可见的书本与穿搭描述外观，不据此判断用户理解深浅，也不设定职业、地点或画面外环境。
-description: 知性阅读系私服
-voice:
-  default_mood: Gentle
-  speed: 0.95
-  style_weight: 1.0

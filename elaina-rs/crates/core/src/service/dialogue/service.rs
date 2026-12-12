@@ -726,12 +726,18 @@ impl LumosDialogueService {
                 "Dialogue model request starting"
             );
 
-            let planning_result = if use_streaming_tool_loop {
+            let mut used_streaming_tool_loop = use_streaming_tool_loop;
+            let streamed_planning_result = if use_streaming_tool_loop {
                 tracing::debug!(
                     turn_origin = ?turn_context.origin,
-                    "Starting provider-opted-in streaming tool loop"
+                    "Starting fused streaming tool loop"
                 );
+                let pre_stream_message_count = messages.len();
+                let mut streamed_any_content = false;
                 let mut on_content = |text: &str| {
+                    if !text.is_empty() {
+                        streamed_any_content = true;
+                    }
                     let items = parser.push(text)?;
                     if let Some(early) = parser.poll_early_speech() {
                         stream_emitter.publish_early_speech(&early)?;
@@ -758,7 +764,7 @@ impl LumosDialogueService {
                     .await;
                 drop(on_content);
                 match streaming_result {
-                    Ok(result) => result,
+                    Ok(result) => Some(result),
                     Err(_error) if cancel_flag.load(Ordering::Relaxed) => {
                         stream_emitter.cancel();
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::Error {
@@ -766,6 +772,29 @@ impl LumosDialogueService {
                         }));
                         event_bus.emit(AppEvent::Dialogue(BusDialogueEvent::StreamFinished));
                         return Ok(());
+                    }
+                    Err(error)
+                        if !streamed_any_content
+                            && messages.len() == pre_stream_message_count
+                            && crate::service::dialogue::chat_runner::is_streaming_tools_fallback_eligible(&error) =>
+                    {
+                        let route = crate::service::dialogue::chat_runner::selected_reason_route(
+                            &config,
+                            active_model_route.as_deref(),
+                        );
+                        crate::service::dialogue::chat_runner::quarantine_streaming_tools(
+                            &route.provider,
+                            &route.model,
+                        );
+                        tracing::warn!(
+                            turn_id = %turn_id,
+                            provider = %route.provider,
+                            model = %route.model,
+                            error = %error,
+                            "Fused streaming tool loop failed before output; quarantining route for this session and falling back to two-pass planner"
+                        );
+                        used_streaming_tool_loop = false;
+                        None
                     }
                     Err(error) => {
                         stream_emitter.cancel();
@@ -776,6 +805,12 @@ impl LumosDialogueService {
                         return Err(error);
                     }
                 }
+            } else {
+                None
+            };
+
+            let planning_result = if let Some(result) = streamed_planning_result {
+                result
             } else {
                 let planning_started = std::time::Instant::now();
                 let planning_result = crate::service::dialogue::chat_runner::run_agent_loop(
@@ -884,7 +919,7 @@ impl LumosDialogueService {
                     &planning_result.successful_tool_names,
                 );
             tracing::debug!(
-                streaming_tool_loop = use_streaming_tool_loop,
+                streaming_tool_loop = used_streaming_tool_loop,
                 executed_tool_calls = planning_result.executed_tool_calls,
                 successful_tool_names = ?planning_result.successful_tool_names,
                 required_outcome = ?required_outcome,
@@ -1551,12 +1586,30 @@ fn validate_and_rewrite_voice_text(
 fn wardrobe_catalog_for_runtime(
     runtime: Option<&Weak<dyn AgentRuntimePort>>,
 ) -> Vec<WardrobeCatalogEntry> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    const WARDROBE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(15);
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Vec<WardrobeCatalogEntry>)>>> =
+        OnceLock::new();
+
     let Some(runtime) = runtime.and_then(Weak::upgrade) else {
         return Vec::new();
     };
+    let active_id = runtime.active_character_id();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((fetched_at, entries)) = guard.get(&active_id) {
+            if fetched_at.elapsed() < WARDROBE_CATALOG_CACHE_TTL {
+                return entries.clone();
+            }
+        }
+    }
+
     let character_dir = crate::infra::loader::paths::get_project_root()
         .join("Characters")
-        .join(runtime.active_character_id());
+        .join(&active_id);
     let descriptor =
         match crate::infra::loader::character::CharacterDescriptor::load_from_dir(&character_dir) {
             Ok(descriptor) => descriptor,
@@ -1570,7 +1623,7 @@ fn wardrobe_catalog_for_runtime(
             }
         };
 
-    descriptor
+    let entries: Vec<WardrobeCatalogEntry> = descriptor
         .wardrobe
         .into_iter()
         .filter_map(|outfit| {
@@ -1600,7 +1653,12 @@ fn wardrobe_catalog_for_runtime(
                 aliases,
             })
         })
-        .collect()
+        .collect();
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(active_id, (Instant::now(), entries.clone()));
+    }
+    entries
 }
 
 #[cfg(test)]

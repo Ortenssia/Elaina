@@ -25,11 +25,11 @@ pub use backend::{
     BackendCapability, CapabilityStatus, MockTestBackend, NativeTtsBackend, UnavailableBackend,
 };
 pub use bundle::{
-    discover_bundle, discover_ort_dylib_dir, engine_cache_filename, probe_runtime_capability,
-    BundleStatus, ExportManifestMeta, NativeBundlePaths, RuntimeProbe,
+    discover_bundle, discover_ort_dml_dylib_dir, discover_ort_dylib_dir, engine_cache_filename,
+    probe_runtime_capability, BundleStatus, ExportManifestMeta, NativeBundlePaths, RuntimeProbe,
 };
 #[cfg(feature = "ort-runtime")]
-pub use ort_backend::OrtStockSbv2Backend;
+pub use ort_backend::{ExecutionProviderPreference, OrtStockSbv2Backend};
 pub use chunk_ola::{
     encode_pcm_f32_to_wav, extract_lip_sync_frames, plan_sliding_chunks, stitch_chunk_waveforms,
     stitch_clauses_crossfade, ChunkWindow, LipSyncFrame,
@@ -45,7 +45,7 @@ pub const DEFAULT_CORE_FRAMES: usize = 64;
 pub const DEFAULT_CONTEXT_FRAMES: usize = 16;
 pub const DEFAULT_HOP_LENGTH: usize = 512;
 pub const DEFAULT_FADE_SAMPLES: usize = 256;
-
+pub const DEFAULT_IDLE_UNLOAD_SECS: u64 = 180;
 #[derive(Debug, Error)]
 pub enum NativeTtsError {
     #[error("Native TTS bundle unavailable: {0}")]
@@ -73,6 +73,14 @@ pub struct NativeTtsConfig {
     pub hop_length: usize,
     pub fade_samples: usize,
     pub sample_rate: u32,
+    /// Seconds of synthesis inactivity before automatically unloading ONNX/CUDA
+    /// sessions and G2P dictionaries to `L2DeepSleep` (`0` = stay resident).
+    #[serde(default = "default_idle_unload_secs")]
+    pub idle_unload_secs: u64,
+}
+
+fn default_idle_unload_secs() -> u64 {
+    DEFAULT_IDLE_UNLOAD_SECS
 }
 
 impl Default for NativeTtsConfig {
@@ -85,6 +93,7 @@ impl Default for NativeTtsConfig {
             hop_length: DEFAULT_HOP_LENGTH,
             fade_samples: DEFAULT_FADE_SAMPLES,
             sample_rate: DEFAULT_SAMPLE_RATE,
+            idle_unload_secs: DEFAULT_IDLE_UNLOAD_SECS,
         }
     }
 }

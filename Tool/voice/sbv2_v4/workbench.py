@@ -34,16 +34,11 @@ VALID_STYLES = ("Neutral", "Happy", "Angry", "Smug", "Sad", "Whisper")
 VALID_STATUSES = ("unreviewed", "kept", "rejected")
 DEFAULT_MIN_TRIMMED_SEC = 0.45
 DEFAULT_REF_TAGS: tuple[str, ...] = (
-    "自恋自问自答",
     "得意轻笑",
     "冷冽怒斥",
     "气急反问",
-    "慌张吐槽",
     "疑惑反问",
     "认真严肃",
-    "温柔安慰",
-    "轻声耳语",
-    "慵懒毒舌",
     "平静独白",
 )
 BGM_NOTE_MARKERS: tuple[str, ...] = (
@@ -1402,7 +1397,7 @@ WORKBENCH_HTML = r"""<!doctype html>
 
 <script>
 const STYLES = ["Neutral", "Happy", "Angry", "Smug", "Sad", "Whisper"];
-const DEFAULT_REF_TAGS = ["自恋自问自答", "得意轻笑", "冷冽怒斥", "气急反问", "慌张吐槽", "疑惑反问", "认真严肃", "温柔安慰", "轻声耳语", "慵懒毒舌", "平静独白"];
+const DEFAULT_REF_TAGS = ["得意轻笑", "冷冽怒斥", "气急反问", "疑惑反问", "认真严肃", "平静独白"];
 const NOTE_PRESETS = [
   { text: "待去背景声（后续去噪）", bgm: true },
   { text: "含残余BGM", bgm: true },

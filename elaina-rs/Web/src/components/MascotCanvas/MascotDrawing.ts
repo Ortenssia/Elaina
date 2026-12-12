@@ -1,6 +1,70 @@
 import type { MouthVowel } from "../../Service/mouthSignal";
 
-interface Layer {
+export type RigBoneKind =
+  | "root"
+  | "torso"
+  | "waist"
+  | "neck"
+  | "head"
+  | "arm_left"
+  | "arm_right"
+  | "forearm_left"
+  | "forearm_right"
+  | "prop"
+  | "accessory"
+  | "custom";
+
+export interface RigBone {
+  id: string;
+  parent: string | null;
+  pivot: [number, number];
+  kind: RigBoneKind;
+}
+
+export type LayerRole =
+  | "face"
+  | "eyebrow"
+  | "eyelash"
+  | "eyewhite"
+  | "iris"
+  | "iris_highlight"
+  | "nose"
+  | "mouth"
+  | "blush"
+  | "ear"
+  | "front_hair"
+  | "back_hair"
+  | "headwear"
+  | "neck"
+  | "torso"
+  | "topwear"
+  | "cloak"
+  | "sleeve"
+  | "arm"
+  | "skirt"
+  | "leg"
+  | "footwear"
+  | "prop"
+  | "accessory";
+
+export type LayerDeformer =
+  | { type: "none" }
+  | {
+      type: "soft_strip";
+      channel: "hair_front" | "hair_back" | "skirt" | "cloak" | "sleeve" | "ribbon" | "headwear";
+      pin_top_v: number;
+      sway_gain: number;
+      flutter_gain: number;
+    }
+  | {
+      type: "cage_mesh";
+      grid_cols: number;
+      grid_rows: number;
+      control_weights: number[];
+    };
+
+export interface Layer {
+  id?: string;
   name: string;
   filename: string;
   width: number;
@@ -13,6 +77,11 @@ interface Layer {
   visible?: boolean;
   opacity?: number;
   blend_mode?: string;
+  role: LayerRole;
+  side: "left" | "right" | "center";
+  bone: string;
+  hit_zone: string;
+  deformer?: LayerDeformer;
 }
 
 export interface MouthVariantMap {
@@ -34,15 +103,25 @@ export type ManpuKind = "none" | "sparkle" | "sweat_drop" | "dark_lines" | "ange
 
 export type StageCameraCue = "center" | "focus_speaker" | "close_up" | "wide" | "shake";
 
+export interface BlushLayerConfig {
+  layer_id: string;
+  max_opacity?: number;
+}
+
 export interface MascotLayout {
+  avatar_id?: string;
   model_name: string;
   canvas_width: number;
   canvas_height: number;
+  preview?: string;
+  bones?: RigBone[];
   layers: Layer[];
   cache_dir: string;
   effects?: MascotEffects | null;
   mouth_variants?: MouthVariantMap | null;
+  eye_variant_mode?: "composite" | "iris_only";
   eye_variants?: EyeVariantMap | null;
+  blush_layer?: BlushLayerConfig | null;
   pose_groups?: Record<string, string[]> | null;
 }
 

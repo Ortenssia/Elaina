@@ -261,7 +261,9 @@ export const useCompanionInputMedia = ({
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("无法创建摄像头画布");
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const path = await commandBus.saveCameraFrame({ data_url: canvas.toDataURL("image/png") });
+      const path = await commandBus.saveCameraFrame({
+        data_url: canvas.toDataURL("image/jpeg", 0.85),
+      });
       if (!enabledRef.current.vision || generation !== visionGeneration.current) {
         setMediaBusy(false);
         return;

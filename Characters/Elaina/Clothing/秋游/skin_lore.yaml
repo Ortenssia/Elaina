@@ -1,7 +1,0 @@
-skin_prompt: |
-  伊蕾娜穿着奶油色衬衫、格纹短裙、宽松棕色长外套与系带长靴，搭配斜挎小包和胸前饰章，是便于行走的秋日旅行装。表达节奏可以稍显轻快；不要据此预设心情、行动计划或具体自然景点。
-description: 活泼温暖的秋日旅行装
-voice:
-  default_mood: Happy
-  speed: 1.05
-  style_weight: 1.15

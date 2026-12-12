@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bubbleDurationForText } from "./dialogue";
-
+import { safeListen } from "./eventBus";
 export const useCompanionSpeechBubbles = () => {
   const [bubbleText, setBubbleText] = useState("");
   const [bubbleSubtitleText, setBubbleSubtitleText] = useState("");
@@ -127,6 +127,33 @@ export const useCompanionSpeechBubbles = () => {
     [armBubbleHideTimer],
   );
 
+  // Clear stuck bubble hover when the transparent overlay transitions back to click-through
+  // or loses focus, where WebView2 may skip firing DOM mouseleave.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const clearBubbleHover = () => {
+      if (bubbleHoveredRef.current) {
+        setBubbleHovered(false);
+      }
+    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("blur", clearBubbleHover);
+    }
+    void safeListen("companion-pointer-left", clearBubbleHover)
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("blur", clearBubbleHover);
+      }
+      unlisten?.();
+    };
+  }, [setBubbleHovered]);
   const hideBubble = useCallback(() => {
     clearBubbleTimer();
     setBubbleVisible(false);
@@ -148,26 +175,46 @@ export const useCompanionSpeechBubbles = () => {
 
   useEffect(() => cleanup, [cleanup]);
 
-  return {
-    bubbleText,
-    bubbleSubtitleText,
-    bubbleActionText,
-    bubbleVisible,
-    userBubbleText,
-    userBubbleVisible,
-    clearBubbleTimer,
-    clearUserBubbleTimer,
-    cleanup,
-    ensureBubbleAutoHide,
-    hideBubble,
-    resetBubble,
-    scheduleBubbleHide,
-    setBubbleActionText,
-    setBubbleHovered,
-    setBubbleText,
-    setBubbleSubtitleText,
-    setBubbleVisible,
-    showBubble,
-    showUserBubble,
-  };
+  return useMemo(
+    () => ({
+      bubbleText,
+      bubbleSubtitleText,
+      bubbleActionText,
+      bubbleVisible,
+      userBubbleText,
+      userBubbleVisible,
+      clearBubbleTimer,
+      clearUserBubbleTimer,
+      cleanup,
+      ensureBubbleAutoHide,
+      hideBubble,
+      resetBubble,
+      scheduleBubbleHide,
+      setBubbleActionText,
+      setBubbleHovered,
+      setBubbleText,
+      setBubbleSubtitleText,
+      setBubbleVisible,
+      showBubble,
+      showUserBubble,
+    }),
+    [
+      bubbleText,
+      bubbleSubtitleText,
+      bubbleActionText,
+      bubbleVisible,
+      userBubbleText,
+      userBubbleVisible,
+      clearBubbleTimer,
+      clearUserBubbleTimer,
+      cleanup,
+      ensureBubbleAutoHide,
+      hideBubble,
+      resetBubble,
+      scheduleBubbleHide,
+      setBubbleHovered,
+      showBubble,
+      showUserBubble,
+    ],
+  );
 };

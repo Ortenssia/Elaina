@@ -14,6 +14,7 @@ use elaina_core::runtime::AppRuntime;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Emitter;
+use tauri::Listener;
 use tauri::Manager;
 use tokio::sync::broadcast;
 
@@ -228,10 +229,12 @@ fn enter_low_memory_sleep(app_handle: &tauri::AppHandle) {
     if let Some(context) = app_context {
         let release = context.memory_service.release_transient_caches();
         tracing::info!(local_e5 = release.local_e5_release, "Released transient memory for low-memory sleep");
+        let _ = elaina_core::infra::providers::tts_elaina_native::shared_native_tts_actor().unload_l2();
         if let Err(err) = context.runtime.flush_theater_catalog() {
             tracing::warn!("Theater catalog sleep flush failed: {err}");
         }
     }
+    memory_release::trim_current_process_working_set_best_effort();
     let freed_proxy_bytes = app_handle.state::<sandbox_protocol::SandboxProxyCache>().purge();
     if freed_proxy_bytes > 0 {
         tracing::info!(
@@ -703,41 +706,48 @@ fn collect_system_stats_windows() -> String {
     }
     let app_mem_mb = (total_ws_bytes as f64) / (1024.0 * 1024.0);
 
-    // 4. Optional NVIDIA telemetry via direct executable (no PowerShell spawn).
+    // 4. Optional NVIDIA telemetry (opt-in via ELAINA_ENABLE_NVIDIA_SMI=1).
+    // Spawning `nvidia-smi.exe` every 5s wakes sleeping NVIDIA dGPUs out of D3cold on hybrid
+    // laptops and adds ~40-150ms CPU overhead per poll; keep disabled by default.
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let mut gpu_util: u32 = 0;
     let mut gpu_temp: u32 = 0;
     let mut gpu_adapters: Vec<serde_json::Value> = Vec::new();
-    if let Ok(output) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,utilization.gpu,temperature.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-    {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-                if parts.len() >= 3 {
-                    let name = if parts[0].is_empty() {
-                        "NVIDIA GPU"
-                    } else {
-                        parts[0]
-                    };
-                    let util = parts[1].parse::<u32>().unwrap_or(0);
-                    let temp = parts[2].parse::<u32>().unwrap_or(0);
-                    if gpu_adapters.is_empty() {
-                        gpu_util = util;
-                        gpu_temp = temp;
+    let nvidia_smi_enabled = std::env::var("ELAINA_ENABLE_NVIDIA_SMI")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if nvidia_smi_enabled {
+        if let Ok(output) = Command::new("nvidia-smi")
+            .args([
+                "--query-gpu=name,utilization.gpu,temperature.gpu",
+                "--format=csv,noheader,nounits",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+                    if parts.len() >= 3 {
+                        let name = if parts[0].is_empty() {
+                            "NVIDIA GPU"
+                        } else {
+                            parts[0]
+                        };
+                        let util = parts[1].parse::<u32>().unwrap_or(0);
+                        let temp = parts[2].parse::<u32>().unwrap_or(0);
+                        if gpu_adapters.is_empty() {
+                            gpu_util = util;
+                            gpu_temp = temp;
+                        }
+                        gpu_adapters.push(serde_json::json!({
+                            "name": name,
+                            "kind": "dedicated",
+                            "utilization": util,
+                            "temperature": temp,
+                        }));
                     }
-                    gpu_adapters.push(serde_json::json!({
-                        "name": name,
-                        "kind": "dedicated",
-                        "utilization": util,
-                        "temperature": temp,
-                    }));
                 }
             }
         }
@@ -925,6 +935,24 @@ pub fn run() {
                     app_handle.clone(),
                 )));
             }
+            let wardrobe_preview_app = app_handle.clone();
+            app_handle.listen("settings-wardrobe-preview", move |event| {
+                let active = serde_json::from_str::<serde_json::Value>(event.payload())
+                    .ok()
+                    .and_then(|v| v.get("active").and_then(|b| b.as_bool()))
+                    .unwrap_or(false);
+                let wm = wardrobe_preview_app
+                    .state::<ManagedAppState>()
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.window_manager.clone());
+                if let Some(wm) = wm {
+                    let preview_app = wardrobe_preview_app.clone();
+                    let _ = preview_app.run_on_main_thread(move || {
+                        wm.set_wardrobe_preview_active(active);
+                    });
+                }
+            });
 
             if let Err(error) = setup_tray(app) {
                 tracing::warn!("Failed to setup system tray: {error}. Proceeding without tray.");
@@ -1083,6 +1111,9 @@ pub fn run() {
                                     Vec<Arc<dyn elaina_core::interface::renderer::HitTestSource>>,
                                 > = None;
                                 let mut cached_scale_factor: Option<f64> = None;
+                                let mut cached_wm: Option<std::sync::Arc<crate::window_manager::WindowManager>> =
+                                    None;
+                                let mut was_in_place_modal = false;
 
                                 loop {
                                     let Some(window) =
@@ -1098,7 +1129,48 @@ pub fn run() {
                                             .await;
                                         continue;
                                     };
-                                    // Stay at 125Hz (8ms) while moving/clicking; back off to ~30Hz
+                                    if cached_wm.is_none() {
+                                        cached_wm = app_handle_for_loop
+                                            .state::<ManagedAppState>()
+                                            .lock()
+                                            .ok()
+                                            .and_then(|s| s.window_manager.clone());
+                                    }
+                                    let in_place_modal_open = cached_wm
+                                        .as_ref()
+                                        .is_some_and(|wm| wm.is_in_place_modal_open());
+                                    if in_place_modal_open {
+                                        was_in_place_modal = true;
+                                        if last_ignore != Some(false) {
+                                            let _ = window.set_ignore_cursor_events(false);
+                                            last_ignore = Some(false);
+                                        }
+                                        last_cursor_pos = None;
+                                        last_rel_point = None;
+                                        capture = pointer_capture::PointerCaptureLatch::default();
+                                        still_ticks = 0;
+                                        tokio::time::sleep(std::time::Duration::from_millis(100))
+                                            .await;
+                                        continue;
+                                    }
+                                    if was_in_place_modal {
+                                        was_in_place_modal = false;
+                                        last_ignore = None;
+                                        last_cursor_pos = None;
+                                        last_rel_point = None;
+                                        capture = pointer_capture::PointerCaptureLatch::default();
+                                        still_ticks = 0;
+                                    }
+                                    if !window.is_visible().unwrap_or(true) {
+                                        last_cursor_pos = None;
+                                        last_rel_point = None;
+                                        last_ignore = None;
+                                        capture = pointer_capture::PointerCaptureLatch::default();
+                                        still_ticks = 0;
+                                        tokio::time::sleep(std::time::Duration::from_millis(120))
+                                            .await;
+                                        continue;
+                                    }
                                     // (32ms) after ~300ms of pointer stillness to cut idle wakeups.
                                     let poll_ms = if still_ticks >= 38 {
                                         32
@@ -1160,8 +1232,25 @@ pub fn run() {
                                         && cx <= client_x + client_w as i32
                                         && cy >= client_y
                                         && cy <= client_y + client_h as i32;
+                                    // Settings and Theater now morph in-place inside `main`, so only
+                                    // auxiliary separate modal `provider_setup` needs overlap checking.
+                                    let cursor_over_modal = cached_wm
+                                        .as_ref()
+                                        .is_none_or(|wm| !wm.is_cloaked("provider_setup"))
+                                        && app_handle_for_loop
+                                            .get_webview_window("provider_setup")
+                                            .filter(|w| w.is_visible().unwrap_or(false))
+                                            .and_then(|w| read_window_client_rect(&w))
+                                            .is_some_and(|((mx, my), (mw, mh))| {
+                                                mw > 0
+                                                    && mh > 0
+                                                    && cx >= mx
+                                                    && cx <= mx + mw as i32
+                                                    && cy >= my
+                                                    && cy <= my + mh as i32
+                                            });
                                     let mut hit = false;
-                                    if inside {
+                                    if inside && !cursor_over_modal {
                                         let point = pointer_capture::css_pointer(
                                             (cx, cy),
                                             (client_x, client_y),
@@ -1195,6 +1284,13 @@ pub fn run() {
                                                     break;
                                                 }
                                             }
+                                        }
+                                        if !hit
+                                            && app_handle_for_loop
+                                                .state::<native_stage::NativeStageBridge>()
+                                                .hit_test_screen_point(cx, cy)
+                                        {
+                                            hit = true;
                                         }
                                     } else {
                                         last_rel_point = None;

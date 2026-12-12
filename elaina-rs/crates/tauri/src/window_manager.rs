@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder, 
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const APP_WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required";
+const APP_WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=192";
 
 fn default_true() -> bool {
     true
@@ -50,8 +50,37 @@ pub fn is_cloak_reusable(_id: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone)]
+struct SavedMainGeometry {
+    position: tauri::PhysicalPosition<i32>,
+    size: tauri::PhysicalSize<u32>,
+    was_maximized: bool,
+}
+
+#[derive(Debug, Clone)]
+struct InPlaceModalState {
+    active_id: String,
+    saved: SavedMainGeometry,
+}
+
+pub(crate) fn is_in_place_modal_window(id: &str) -> bool {
+    matches!(id, "settings" | "theater")
+}
 fn should_hide_main_taskbar_for_window(id: &str, visible: bool) -> bool {
     id == "theater" && visible
+}
+
+/// Decide whether the companion `main` window (and its embedded D3D11 mascot
+/// stage) should be hidden while managed modal windows are open.
+/// - Theater always hides the companion.
+/// - Settings hides the companion except when the user is actively previewing
+///   outfits in the Wardrobe tab.
+pub(crate) fn should_hide_companion_for_state(
+    settings_open: bool,
+    theater_open: bool,
+    wardrobe_preview_active: bool,
+) -> bool {
+    theater_open || (settings_open && !wardrobe_preview_active)
 }
 
 fn sync_main_taskbar_visibility(app_handle: &AppHandle, skip_taskbar: bool) {
@@ -60,6 +89,25 @@ fn sync_main_taskbar_visibility(app_handle: &AppHandle, skip_taskbar: bool) {
     }
 }
 
+fn configured_companion_always_on_top(app_handle: &AppHandle) -> bool {
+    let state = app_handle.state::<crate::ManagedAppState>();
+    let Ok(guard) = state.lock() else {
+        return true;
+    };
+    guard
+        .app_context
+        .as_ref()
+        .map(|ctx| ctx.runtime.current_runtime_config().companion.always_on_top)
+        .unwrap_or(true)
+}
+
+fn is_low_memory_sleeping(app_handle: &AppHandle) -> bool {
+    app_handle
+        .state::<crate::ManagedAppState>()
+        .lock()
+        .map(|state| state.low_memory_sleeping)
+        .unwrap_or(false)
+}
 #[cfg(target_os = "windows")]
 fn set_window_cloaked(window: &tauri::WebviewWindow, cloaked: bool) -> bool {
     use windows::Win32::Foundation::HWND;
@@ -88,6 +136,9 @@ pub struct WindowManager {
     app_handle: AppHandle,
     managed_windows: Mutex<HashMap<String, bool>>,
     cloaked_windows: Mutex<HashSet<String>>,
+    companion_hidden_for_modal: Mutex<bool>,
+    wardrobe_preview_active: Mutex<bool>,
+    in_place_modal: Mutex<Option<InPlaceModalState>>,
 }
 
 impl WindowManager {
@@ -96,9 +147,129 @@ impl WindowManager {
             app_handle,
             managed_windows: Mutex::new(HashMap::new()),
             cloaked_windows: Mutex::new(HashSet::new()),
+            companion_hidden_for_modal: Mutex::new(false),
+            wardrobe_preview_active: Mutex::new(false),
+            in_place_modal: Mutex::new(None),
         }
     }
 
+    pub fn is_cloaked(&self, id: &str) -> bool {
+        self.cloaked_windows
+            .lock()
+            .map(|set| set.contains(id))
+            .unwrap_or(false)
+    }
+
+    pub fn is_in_place_modal_open(&self) -> bool {
+        self.in_place_modal
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn is_in_place_settings_open(&self) -> bool {
+        self.in_place_modal
+            .lock()
+            .map(|guard| guard.as_ref().is_some_and(|m| m.active_id == "settings"))
+            .unwrap_or(false)
+    }
+    pub fn set_wardrobe_preview_active(&self, active: bool) {
+        if let Ok(mut preview) = self.wardrobe_preview_active.lock() {
+            if *preview == active {
+                return;
+            }
+            *preview = active;
+        }
+        self.sync_companion_visibility_with(None, None);
+    }
+
+    pub(crate) fn sync_companion_visibility_with(
+        &self,
+        opening_id: Option<&str>,
+        closing_id: Option<&str>,
+    ) {
+        let is_open = |id: &str| -> bool {
+            if closing_id == Some(id) {
+                return false;
+            }
+            if opening_id == Some(id) {
+                return true;
+            }
+            let cloaked = self
+                .cloaked_windows
+                .lock()
+                .map(|set| set.contains(id))
+                .unwrap_or(false);
+            !cloaked && self.app_handle.get_webview_window(id).is_some()
+        };
+
+        let settings_open = is_open("settings");
+        let theater_open = is_open("theater");
+        let wardrobe_preview = if settings_open {
+            self.wardrobe_preview_active
+                .lock()
+                .map(|flag| *flag)
+                .unwrap_or(false)
+        } else {
+            if let Ok(mut flag) = self.wardrobe_preview_active.lock() {
+                *flag = false;
+            }
+            false
+        };
+
+        let Some(main) = self.app_handle.get_webview_window("main") else {
+            return;
+        };
+
+        if should_hide_companion_for_state(settings_open, theater_open, wardrobe_preview) {
+            let currently_visible = main.is_visible().unwrap_or(false);
+            if currently_visible {
+                if let Ok(mut hidden) = self.companion_hidden_for_modal.lock() {
+                    *hidden = true;
+                }
+                let _ = main.hide();
+            }
+            return;
+        }
+
+        if settings_open && wardrobe_preview {
+            let was_hidden_by_us = self
+                .companion_hidden_for_modal
+                .lock()
+                .map(|flag| *flag)
+                .unwrap_or(false);
+            if was_hidden_by_us {
+                // Demote before showing so Settings stays firmly above the companion
+                // while the user previews outfits in the Wardrobe tab.
+                let _ = main.set_always_on_top(false);
+                let _ = main.show();
+                let _ = self.app_handle.emit_to("main", "companion-restored", ());
+                if let Some(settings) = self.app_handle.get_webview_window("settings") {
+                    let _ = settings.set_focus();
+                }
+            }
+            return;
+        }
+
+        if is_low_memory_sleeping(&self.app_handle) {
+            return;
+        }
+        let should_restore = self
+            .companion_hidden_for_modal
+            .lock()
+            .map(|mut hidden| {
+                let prev = *hidden;
+                *hidden = false;
+                prev
+            })
+            .unwrap_or(false);
+        if should_restore {
+            let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
+            let _ = main.set_always_on_top(preferred_topmost);
+            let _ = main.show();
+            let _ = self.app_handle.emit_to("main", "companion-restored", ());
+        }
+    }
     pub fn open_window(&self, descriptor: WindowDescriptor) -> Result<()> {
         self.open_window_visible(descriptor, true)
     }
@@ -108,8 +279,97 @@ impl WindowManager {
         descriptor: WindowDescriptor,
         visible: bool,
     ) -> Result<()> {
+        // Single-WebView In-Place Morph: both Settings ("星象仪") and Theater ("妮可冒险谭")
+        // morph the existing main WebView in-place (0 extra WebView2 processes, <30ms switch).
+        if is_in_place_modal_window(&descriptor.id) && visible {
+            if let Some(main) = self.app_handle.get_webview_window("main") {
+                let mut previous_active: Option<String> = None;
+                let needs_morph = {
+                    let mut slot = self.in_place_modal.lock().unwrap();
+                    match slot.as_mut() {
+                        Some(state) if state.active_id == descriptor.id => false,
+                        Some(state) => {
+                            previous_active = Some(state.active_id.clone());
+                            state.active_id = descriptor.id.clone();
+                            true
+                        }
+                        None => {
+                            let was_maximized = main.is_maximized().unwrap_or(false);
+                            let position = main
+                                .outer_position()
+                                .unwrap_or(tauri::PhysicalPosition::new(100, 100));
+                            let size = main
+                                .outer_size()
+                                .unwrap_or(tauri::PhysicalSize::new(850, 650));
+                            *slot = Some(InPlaceModalState {
+                                active_id: descriptor.id.clone(),
+                                saved: SavedMainGeometry {
+                                    position,
+                                    size,
+                                    was_maximized,
+                                },
+                            });
+                            true
+                        }
+                    }
+                };
+
+                if let Some(prev_id) = previous_active {
+                    if prev_id == "settings" {
+                        if let Some(child) = self.app_handle.get_webview_window("provider_setup") {
+                            let _ = child.destroy();
+                        }
+                    } else if prev_id == "theater" {
+                        let _ = self
+                            .app_handle
+                            .state::<crate::sandbox_protocol::SandboxProxyCache>()
+                            .purge();
+                    }
+                    let _ = self.app_handle.emit_to(
+                        "main",
+                        "in-place-modal-changed",
+                        serde_json::json!({ "id": prev_id, "open": false }),
+                    );
+                    let _ = self.app_handle.emit_to(
+                        "main",
+                        "managed-window-closed",
+                        serde_json::json!({ "id": prev_id }),
+                    );
+                }
+
+                if needs_morph {
+                    self.app_handle
+                        .state::<crate::native_stage::NativeStageBridge>()
+                        .hide();
+                    if main.is_maximized().unwrap_or(false) {
+                        let _ = main.unmaximize();
+                    }
+                    let _ = main.set_always_on_top(false);
+                    let _ = main.set_ignore_cursor_events(false);
+                    let _ = main.set_shadow(true);
+                    let min_w = descriptor.min_width.unwrap_or(960.0);
+                    let min_h = descriptor.min_height.unwrap_or(620.0);
+                    let _ = main.set_min_size(Some(tauri::LogicalSize::new(min_w, min_h)));
+                    let _ = main.set_size(tauri::LogicalSize::new(descriptor.width, descriptor.height));
+                    let _ = main.center();
+                }
+                let _ = main.show();
+                let _ = main.unminimize();
+                let _ = main.set_focus();
+                let _ = self.app_handle.emit_to(
+                    "main",
+                    "in-place-modal-changed",
+                    serde_json::json!({ "id": descriptor.id, "open": true }),
+                );
+                return Ok(());
+            }
+        }
+
         let is_browser = descriptor.is_elaina_browser_window();
 
+        if visible && matches!(descriptor.id.as_str(), "settings" | "theater") {
+            self.sync_companion_visibility_with(Some(&descriptor.id), None);
+        }
         // If already open, focus app windows (uncloaking recyclable ones in <2ms).
         // The dedicated browser is reopened so a new requested URL replaces the
         // current page while preserving the isolated profile directory.
@@ -122,7 +382,17 @@ impl WindowManager {
                     cloaked.remove(&descriptor.id);
                 }
                 let _ = set_window_cloaked(&window, false);
+                if visible {
+                    let _ = window.set_skip_taskbar(false);
+                }
                 present_existing(&window, visible)?;
+                if visible {
+                    let _ = self.app_handle.emit_to(
+                        &descriptor.id,
+                        "managed-window-shown",
+                        serde_json::json!({ "id": descriptor.id }),
+                    );
+                }
                 if should_hide_main_taskbar_for_window(&descriptor.id, visible) {
                     sync_main_taskbar_visibility(&self.app_handle, true);
                 }
@@ -169,6 +439,11 @@ impl WindowManager {
             let parent = self
                 .app_handle
                 .get_webview_window("settings")
+                .or_else(|| {
+                    self.is_in_place_settings_open()
+                        .then(|| self.app_handle.get_webview_window("main"))
+                        .flatten()
+                })
                 .ok_or("Open Settings before configuring a provider")?;
             builder = builder.parent(&parent).map_err(|e| e.to_string())?;
         }
@@ -208,6 +483,16 @@ impl WindowManager {
                 } else if window_id == "theater" {
                     sync_main_taskbar_visibility(&app_handle, false);
                 }
+                if matches!(window_id.as_str(), "settings" | "theater") {
+                    let wm = app_handle
+                        .state::<crate::ManagedAppState>()
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.window_manager.clone());
+                    if let Some(wm) = wm {
+                        wm.sync_companion_visibility_with(None, Some(&window_id));
+                    }
+                }
                 let _ = app_handle.emit_to(
                     "main",
                     "managed-window-closed",
@@ -226,6 +511,53 @@ impl WindowManager {
     }
 
     pub fn close_window(&self, id: &str) -> Result<()> {
+        if is_in_place_modal_window(id) {
+            let closed_state = {
+                let mut slot = self.in_place_modal.lock().unwrap();
+                if slot.as_ref().is_some_and(|s| s.active_id == id) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(state) = closed_state {
+                if id == "settings" {
+                    if let Some(child) = self.app_handle.get_webview_window("provider_setup") {
+                        let _ = child.destroy();
+                    }
+                } else if id == "theater" {
+                    let _ = self
+                        .app_handle
+                        .state::<crate::sandbox_protocol::SandboxProxyCache>()
+                        .purge();
+                    crate::memory_release::trim_current_process_working_set_best_effort();
+                }
+                if let Some(main) = self.app_handle.get_webview_window("main") {
+                    let _ = main.set_shadow(false);
+                    let _ = main.set_min_size(Some(tauri::LogicalSize::new(480.0, 360.0)));
+                    if state.saved.was_maximized {
+                        let _ = main.maximize();
+                    } else {
+                        let _ = main.set_size(state.saved.size);
+                        let _ = main.set_position(state.saved.position);
+                    }
+                    let preferred_topmost = configured_companion_always_on_top(&self.app_handle);
+                    let _ = main.set_always_on_top(preferred_topmost);
+                }
+                let _ = self.app_handle.emit_to(
+                    "main",
+                    "in-place-modal-changed",
+                    serde_json::json!({ "id": id, "open": false }),
+                );
+                let _ = self.app_handle.emit_to(
+                    "main",
+                    "managed-window-closed",
+                    serde_json::json!({ "id": id }),
+                );
+                let _ = self.app_handle.emit_to("main", "companion-restored", ());
+                return Ok(());
+            }
+        }
         if is_cloak_reusable(id) {
             if let Some(window) = self.app_handle.get_webview_window(id) {
                 if set_window_cloaked(&window, true) {
@@ -253,10 +585,17 @@ impl WindowManager {
         }
         let mut managed = self.managed_windows.lock().unwrap();
         managed.remove(id);
+        drop(managed);
+        if matches!(id, "settings" | "theater") {
+            self.sync_companion_visibility_with(None, Some(id));
+        }
         Ok(())
     }
 
     pub fn close_all_windows(&self) {
+        if let Ok(mut slot) = self.in_place_modal.lock() {
+            *slot = None;
+        }
         let mut ids: HashSet<String> = self
             .managed_windows
             .lock()
@@ -347,6 +686,23 @@ mod tests {
         assert!(!is_cloak_reusable("settings"));
         assert!(!is_cloak_reusable("provider_setup"));
         assert!(!is_cloak_reusable("browser.elaina"));
+    }
+
+    #[test]
+    fn in_place_modal_windows_cover_settings_and_theater_only() {
+        assert!(is_in_place_modal_window("settings"));
+        assert!(is_in_place_modal_window("theater"));
+        assert!(!is_in_place_modal_window("provider_setup"));
+        assert!(!is_in_place_modal_window("browser.elaina"));
+    }
+
+    #[test]
+    fn companion_hides_for_settings_and_theater_except_during_wardrobe_preview() {
+        assert!(!should_hide_companion_for_state(false, false, false));
+        assert!(should_hide_companion_for_state(true, false, false));
+        assert!(!should_hide_companion_for_state(true, false, true));
+        assert!(should_hide_companion_for_state(false, true, false));
+        assert!(should_hide_companion_for_state(true, true, true));
     }
 
     #[test]

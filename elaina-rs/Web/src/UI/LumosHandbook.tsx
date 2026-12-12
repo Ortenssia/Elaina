@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import InteractiveSurface from "../Renderer/InteractiveSurface";
 import { listenObjectEvents } from "../Service/eventBus";
-import { newClientProtocolId } from "../Service/commandBus";
+import { newClientProtocolId, commandBus } from "../Service/commandBus";
 import { lifeActivityLabel, lifeMoodLabel, lifeEnergyLabel } from "../Service/lifeState";
 import {
   illustrateHandbook,
@@ -244,6 +244,29 @@ const Glyph = ({ name }: { name: Chapter | "seal" }) => {
   return <svg className="lh-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[name]}</svg>;
 };
 
+let handbookFontLoaded = false;
+function ensureHandbookCalligraphyFontLoaded() {
+  if (handbookFontLoaded || typeof FontFace === "undefined") return;
+  handbookFontLoaded = true;
+  void commandBus
+    .getFontPath()
+    .then(async (basePath) => {
+      if (!basePath) return;
+      const fontDir = basePath.replace(/\\/g, "/").replace(/\/[^/]+$/, "");
+      const url = convertFileSrc(`${fontDir}/MaShanZheng-Regular.ttf`);
+      const face = new FontFace("Ma Shan Zheng", `url("${url}") format("truetype")`, {
+        style: "normal",
+        weight: "100 900",
+        display: "swap",
+      });
+      const loaded = await face.load();
+      document.fonts.add(loaded);
+    })
+    .catch(() => {
+      handbookFontLoaded = false;
+    });
+}
+
 export default function LumosHandbook({
   open,
   onClose,
@@ -284,6 +307,10 @@ export default function LumosHandbook({
   const region = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+
+  useEffect(() => {
+    if (open) ensureHandbookCalligraphyFontLoaded();
+  }, [open]);
 
   const refresh = useCallback(async () => {
     const sequence = ++requestSequence.current;

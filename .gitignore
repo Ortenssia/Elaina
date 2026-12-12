@@ -24,6 +24,9 @@ htmlcov/
 # ── Local configuration & secrets ────────────────────────────────
 .env
 .env.local
+Workshop/.atelier-settings.json
+Workshop/.atelier-library/
+Workshop/.atelier-workspace/
 Config/setting.yaml
 Config/agent_profiles.json
 Startup/
@@ -51,6 +54,7 @@ new_clothing_layers.json
 Data/Logs/
 Data/Runtime/
 Data/Theater/
+Data/tts_cache/
 # Managed coding worker installations (pinned npm packages, about 1.3 GB).
 Plugins/HubWorkers/
 Data/Models/
@@ -88,6 +92,12 @@ Characters/Elaina/Clothing/*
 !Characters/Elaina/Clothing/*/
 Characters/Elaina/Clothing/*/*
 !Characters/Elaina/Clothing/*/skin_lore.yaml
+!Characters/Elaina/Avatars/
+Characters/Elaina/Avatars/*
+!Characters/Elaina/Avatars/expressions.json
+!Characters/Elaina/Avatars/casual/
+!Characters/Elaina/Avatars/casual/**
+Characters/Elaina/Avatars/**/.elaina_stage_cache*.bin
 !Characters/Elaina/Voice/
 Characters/Elaina/Voice/*
 !Characters/Elaina/Voice/voice.yaml

@@ -71,16 +71,30 @@ pub async fn dispatch_app_command(
         ));
     }
 
-    if let Some(result) =
-        crate::commands::window::dispatch_window_command(&app, command.clone()).await
-    {
-        return Ok(result);
+    if command.target.starts_with("window.") {
+        if let Some(result) =
+            crate::commands::window::dispatch_window_command(&app, command.clone()).await
+        {
+            return Ok(result);
+        }
     }
 
     let restore_main_window = prepare_transport_side_effects(&app, &command).await;
-    let result: Result<CommandResult, String> = match runtime.dispatch(command.clone()).await {
+    let error_cmd_meta = (
+        command.id.clone(),
+        command.source.clone(),
+        command.target.clone(),
+        command.kind.clone(),
+        command.correlation_id.clone(),
+    );
+    let result: Result<CommandResult, String> = match runtime.dispatch(command).await {
         Ok(result) => Ok(result),
-        Err(error) => Ok(CommandResult::failed(&command, ProtocolError::from(&error))),
+        Err(error) => {
+            let (id, source, target, kind, correlation_id) = error_cmd_meta;
+            let mut stub = AppCommand::new(id, source, target, kind);
+            stub.correlation_id = correlation_id;
+            Ok(CommandResult::failed(&stub, ProtocolError::from(&error)))
+        }
     };
 
     if restore_main_window {

@@ -154,6 +154,7 @@ export const useCompanionAudio = () => {
         () => {
           if (playbackGenerationRef.current !== playbackGeneration) return;
           playbackOwner.started = true;
+          mouthSignal.setPlaybackState?.(true, next.wavPath);
           transitionSpeechPlayback("audio_started");
           next.callbacks.onStarted?.();
         },

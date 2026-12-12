@@ -1,4 +1,4 @@
-use crate::layout::{LoadedOutfit, PreparedLayer};
+use crate::layout::{HitZoneKind, LoadedOutfit};
 
 const ALPHA_THRESHOLD: u8 = 28;
 const PADDING: f32 = 0.04;
@@ -44,55 +44,17 @@ fn fallback_part_code(nx: f32, ny: f32) -> u8 {
     }
 }
 
-fn classify_layer_part(layer: &PreparedLayer) -> u8 {
-    let name = layer.name.to_ascii_lowercase();
-    if name.contains("footwear") || name.contains("shoe") || name.contains("foot") || name.contains("鞋") || name.contains("脚") {
-        return PART_FOOT;
+fn hit_zone_to_part_code(zone: HitZoneKind) -> u8 {
+    match zone {
+        HitZoneKind::Head => PART_HEAD,
+        HitZoneKind::Cheek => PART_CHEEK,
+        HitZoneKind::Chest => PART_CHEST,
+        HitZoneKind::Skirt => PART_SKIRT,
+        HitZoneKind::Thigh => PART_THIGH,
+        HitZoneKind::Hand => PART_HAND,
+        HitZoneKind::Foot => PART_FOOT,
+        HitZoneKind::None => PART_NONE,
     }
-    if name.contains("legwear") || name.contains("thigh") || name.contains("leg") || name.contains("腿") {
-        return PART_THIGH;
-    }
-    if layer.flags.is_skirt || name.contains("bottomwear") || name.contains("skirt") || name.contains("裙") {
-        return PART_SKIRT;
-    }
-    if layer.flags.is_arm || name.contains("handwear") || name.contains("hand") || name.contains("arm") || name.contains("手") {
-        return PART_HAND;
-    }
-    if name.contains("topwear") || name.contains("neck") || name.contains("badge") || name.contains("胸") || name.contains("衣") {
-        return PART_CHEST;
-    }
-    if layer.flags.is_object || name.contains("object") {
-        return PART_HAND;
-    }
-    if name.contains("face")
-        || name.contains("cheek")
-        || name.contains("mouth")
-        || name.contains("nose")
-        || name.contains("eyewhite")
-        || name.contains("irides")
-        || name.contains("eyelash")
-        || name.contains("eyewear")
-        || name.contains("ear")
-        || name.contains("脸")
-        || name.contains("嘴")
-        || name.contains("颊")
-    {
-        return PART_CHEEK;
-    }
-    if layer.flags.is_hair
-        || layer.flags.is_headwear
-        || layer.flags.is_eyebrow
-        || name.contains("hair")
-        || name.contains("hat")
-        || name.contains("headwear")
-        || name.contains("eyebrow")
-        || name.contains("头")
-        || name.contains("帽")
-        || name.contains("眉")
-    {
-        return PART_HEAD;
-    }
-    PART_NONE
 }
 
 /// Compact CPU-side alpha + per-pixel semantic part silhouette mask built once per outfit load.
@@ -132,6 +94,9 @@ impl AlphaMask {
         };
 
         for layer in &outfit.layers {
+            if !layer.visible_by_default {
+                continue;
+            }
             let Some(base) = layer.mips.first() else {
                 continue;
             };
@@ -143,8 +108,8 @@ impl AlphaMask {
                 continue;
             }
 
-            let layer_part = classify_layer_part(layer);
-            let is_hair = layer.flags.is_hair || layer.name.to_ascii_lowercase().contains("hair");
+            let layer_part = hit_zone_to_part_code(layer.hit_zone);
+            let is_hair = layer.flags.is_hair;
             let x0 = (dx.floor() as i32).max(0) as u32;
             let y0 = (dy.floor() as i32).max(0) as u32;
             let x1 = ((dx + dw).ceil() as i32).min(width as i32).max(0) as u32;
@@ -377,7 +342,10 @@ impl AlphaMask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{classify_layer, BlendMode, CharacterBounds, MipLevel, PreparedLayer};
+    use crate::layout::{
+        BlendMode, CharacterBounds, DeformerSpec, EyeVariantMode, LayerFlags, LayerRole, LayerSide,
+        MipLevel, PreparedLayer,
+    };
 
     #[test]
     fn alpha_mask_preserves_transparent_margins_and_interior_hole() {
@@ -393,6 +361,7 @@ mod tests {
             }
         }
         let outfit = LoadedOutfit {
+            avatar_id: "fixture".into(),
             model_name: "fixture".into(),
             canvas_width: 32.0,
             canvas_height: 32.0,
@@ -409,9 +378,13 @@ mod tests {
             face_rect: None,
             face_height: 10.0,
             face_rest_roll: 0.0,
+            bones: Vec::new(),
             mouth_variants: Default::default(),
+            eye_variant_mode: EyeVariantMode::Composite,
             eye_variants: Default::default(),
+            blush_max_opacity: 0.9,
             layers: vec![PreparedLayer {
+                id: "body".into(),
                 name: "body".into(),
                 filename: "body.png".into(),
                 x: 0.0,
@@ -422,7 +395,14 @@ mod tests {
                 shift_depth: 0.5,
                 opacity: 1.0,
                 blend_mode: BlendMode::Normal,
-                flags: classify_layer("body"),
+                role: LayerRole::Torso,
+                side: LayerSide::Center,
+                bone_idx: 0,
+                hit_zone: HitZoneKind::Chest,
+                deformer: DeformerSpec::None,
+                visible_by_default: true,
+                is_blush_variant: false,
+                flags: LayerFlags::from_rig(LayerRole::Torso, LayerSide::Center, &DeformerSpec::None),
                 mips: vec![MipLevel {
                     width: 32,
                     height: 32,
@@ -441,12 +421,10 @@ mod tests {
         let (aspect, rects) = mask.normalized_hit_rects(32);
         assert!((aspect - 1.0).abs() < 0.05);
         assert!(!rects.is_empty());
-        // Center hole (0.5, 0.5) must NOT be covered by any normalized hit rect.
         let hole_hit = rects
             .iter()
             .any(|r| 0.5 >= r[0] && 0.5 <= r[2] && 0.5 >= r[1] && 0.5 <= r[3]);
         assert!(!hole_hit, "normalized_hit_rects must preserve interior hole");
-        // Ring wall (0.31, 0.5) MUST be covered.
         let wall_hit = rects
             .iter()
             .any(|r| 0.31 >= r[0] && 0.31 <= r[2] && 0.5 >= r[1] && 0.5 <= r[3]);
@@ -455,7 +433,16 @@ mod tests {
 
     #[test]
     fn layer_driven_semantic_mask_identifies_all_seven_zones_accurately() {
-        let solid_layer = |name: &str, x: f32, y: f32, w: f32, h: f32, z: i32| -> PreparedLayer {
+        let solid_layer = |id: &str,
+                           role: LayerRole,
+                           side: LayerSide,
+                           hit_zone: HitZoneKind,
+                           x: f32,
+                           y: f32,
+                           w: f32,
+                           h: f32,
+                           z: i32|
+         -> PreparedLayer {
             let pw = 16u32;
             let ph = 16u32;
             let mut rgba = vec![0u8; (pw * ph * 4) as usize];
@@ -463,8 +450,9 @@ mod tests {
                 px[3] = 255;
             }
             PreparedLayer {
-                name: name.into(),
-                filename: format!("{name}.png"),
+                id: id.into(),
+                name: id.into(),
+                filename: format!("{id}.png"),
                 x,
                 y,
                 width: w,
@@ -473,12 +461,19 @@ mod tests {
                 shift_depth: 0.5,
                 opacity: 1.0,
                 blend_mode: BlendMode::Normal,
-                flags: classify_layer(name),
+                role,
+                side,
+                bone_idx: 0,
+                hit_zone,
+                deformer: DeformerSpec::None,
+                visible_by_default: true,
+                is_blush_variant: false,
+                flags: LayerFlags::from_rig(role, side, &DeformerSpec::None),
                 mips: vec![MipLevel { width: pw, height: ph, rgba }],
             }
         };
-        // Full-body proportions matching 学院私服 (0..1000 x 0..2400).
         let outfit = LoadedOutfit {
+            avatar_id: "school_uniform_fixture".into(),
             model_name: "school_uniform_fixture".into(),
             canvas_width: 1000.0,
             canvas_height: 2400.0,
@@ -495,17 +490,19 @@ mod tests {
             face_rect: Some([420.0, 140.0, 200.0, 260.0]),
             face_height: 260.0,
             face_rest_roll: 0.0,
+            bones: Vec::new(),
             mouth_variants: Default::default(),
+            eye_variant_mode: EyeVariantMode::Composite,
             eye_variants: Default::default(),
+            blush_max_opacity: 0.9,
             layers: vec![
-                solid_layer("legwear", 360.0, 1100.0, 340.0, 1100.0, 1),
-                solid_layer("footwear", 420.0, 2140.0, 240.0, 260.0, 2),
-                solid_layer("handwear-l", 700.0, 500.0, 220.0, 620.0, 3),
-                solid_layer("bottomwear", 280.0, 790.0, 480.0, 480.0, 4),
-                solid_layer("topwear", 340.0, 410.0, 360.0, 380.0, 5),
-                solid_layer("face", 420.0, 140.0, 200.0, 260.0, 6),
-                // Long front hair extends from crown down over chest; below chin must NOT steal chest!
-                solid_layer("front hair", 390.0, 0.0, 260.0, 650.0, 7),
+                solid_layer("legwear", LayerRole::Leg, LayerSide::Center, HitZoneKind::Thigh, 360.0, 1100.0, 340.0, 1100.0, 1),
+                solid_layer("footwear", LayerRole::Footwear, LayerSide::Center, HitZoneKind::Foot, 420.0, 2140.0, 240.0, 260.0, 2),
+                solid_layer("handwear-l", LayerRole::Arm, LayerSide::Left, HitZoneKind::Hand, 700.0, 500.0, 220.0, 620.0, 3),
+                solid_layer("bottomwear", LayerRole::Skirt, LayerSide::Center, HitZoneKind::Skirt, 280.0, 790.0, 480.0, 480.0, 4),
+                solid_layer("topwear", LayerRole::Topwear, LayerSide::Center, HitZoneKind::Chest, 340.0, 410.0, 360.0, 380.0, 5),
+                solid_layer("face", LayerRole::Face, LayerSide::Center, HitZoneKind::Cheek, 420.0, 140.0, 200.0, 260.0, 6),
+                solid_layer("front_hair", LayerRole::FrontHair, LayerSide::Center, HitZoneKind::Head, 390.0, 0.0, 260.0, 650.0, 7),
             ],
             total_texture_bytes: 0,
         };
@@ -513,9 +510,7 @@ mod tests {
         let win_w = 100.0;
         let win_h = 240.0;
         assert_eq!(mask.semantic_part_at(50.0, 16.0, win_w, win_h), Some("head"));
-        // Center of chest covered by dangling front hair below chin must still resolve to chest!
         assert_eq!(mask.semantic_part_at(52.0, 58.0, win_w, win_h), Some("chest"));
-        // Plaid skirt at v ≈ 0.42 (y ≈ 100/240) MUST resolve to skirt, NEVER cheek!
         assert_eq!(mask.semantic_part_at(52.0, 100.0, win_w, win_h), Some("skirt"));
         assert_eq!(mask.semantic_part_at(80.0, 80.0, win_w, win_h), Some("hand"));
         assert_eq!(mask.semantic_part_at(52.0, 165.0, win_w, win_h), Some("thigh"));

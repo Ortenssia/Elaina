@@ -212,7 +212,7 @@ pub fn seed_writable_defaults_between(
         "Data/Theater",
         "Characters/Elaina/Persona",
         "Characters/Elaina/World/Canon",
-        "Characters/Elaina/Clothing",
+        "Characters/Elaina/Avatars",
         "Characters/Elaina/Voice",
         "Voice/Engines",
     ] {
@@ -229,7 +229,7 @@ pub fn seed_writable_defaults_between(
         "Config/fast_replies.yaml",
         "Characters/Elaina/Persona",
         "Characters/Elaina/World/Canon",
-        "Characters/Elaina/Clothing",
+        "Characters/Elaina/Avatars",
         "Characters/Elaina/Voice",
         "Characters/Elaina/Settei",
     ] {
@@ -259,34 +259,71 @@ pub fn require_live_state_smoke_opt_in(smoke_name: &str) -> crate::Result<()> {
 }
 
 pub fn list_available_skins() -> Vec<(String, String)> {
-    let clothing = get_characters_dir().join("Elaina").join("Clothing");
-    let mut skins = Vec::new();
-    if clothing.exists() {
-        if let Ok(entries) = std::fs::read_dir(&clothing) {
+    list_available_skins_for_character("Elaina")
+}
+
+pub fn list_available_skins_for_character(character_id: &str) -> Vec<(String, String)> {
+    let trimmed = character_id.trim();
+    let folder = if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+    {
+        "Elaina"
+    } else {
+        trimmed
+    };
+    let avatars = get_characters_dir().join(folder).join("Avatars");
+    list_available_skins_in(&avatars)
+}
+
+fn list_available_skins_in(avatars: &Path) -> Vec<(String, String)> {
+    let mut found: Vec<(i32, String, String, String)> = Vec::new();
+    if avatars.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(avatars) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
-                    if let Ok(psd_files) = std::fs::read_dir(&path) {
-                        for psd in psd_files.flatten() {
-                            let name = psd.file_name().to_string_lossy().to_string();
-                            if name.ends_with(".psd") {
-                                let dir_name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_default();
-                                skins.push((
-                                    dir_name.clone(),
-                                    format!("Clothing/{}/{}", dir_name, name),
-                                ));
-                                break;
-                            }
-                        }
-                    }
+                if !path.is_dir() {
+                    continue;
                 }
+                let manifest_path = path.join("manifest.json");
+                if !manifest_path.is_file() {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+                    continue;
+                };
+                let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let id = doc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| path.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .unwrap_or_default();
+                if id.is_empty() {
+                    continue;
+                }
+                let display_name = doc
+                    .get("display_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&id)
+                    .to_string();
+                let order = doc.get("order").and_then(|v| v.as_i64()).unwrap_or(999) as i32;
+                found.push((order, id.clone(), display_name, format!("Avatars/{id}")));
             }
         }
     }
-    skins
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .map(|(_, _, display_name, path)| (display_name, path))
+        .collect()
 }
 
 #[cfg(test)]
@@ -399,6 +436,36 @@ mod tests {
         let d = resolve_runtime_paths(&sub, Some(&sub), None, Some(app_data), None);
         assert_eq!(d.data_root, ws);
         assert_eq!(d.resource_root, ws);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn list_available_skins_discovers_avatars_ordered_by_manifest_order() {
+        let base = temp_dir("skins-avatars");
+        let classic = base.join("classic");
+        let casual = base.join("casual");
+        std::fs::create_dir_all(&classic).unwrap();
+        std::fs::create_dir_all(&casual).unwrap();
+        std::fs::write(
+            classic.join("manifest.json"),
+            r#"{"id":"classic","display_name":"经典","order":0}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            casual.join("manifest.json"),
+            r#"{"id":"casual","display_name":"私服","order":8}"#,
+        )
+        .unwrap();
+
+        let skins = list_available_skins_in(&base);
+        assert_eq!(
+            skins,
+            vec![
+                ("经典".to_string(), "Avatars/classic".to_string()),
+                ("私服".to_string(), "Avatars/casual".to_string()),
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

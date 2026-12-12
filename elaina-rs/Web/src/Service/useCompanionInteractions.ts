@@ -125,8 +125,6 @@ export const useCompanionInteractions = ({
   }, []);
 
   const handlePartClick = async (rawPartName: string) => {
-    audio.beginPlaybackIntent();
-
     const { zone, gesture } = parseInteractionPart(rawPartName);
     const now = Date.now();
     const prevCombo = comboStateRef.current;
@@ -208,6 +206,7 @@ export const useCompanionInteractions = ({
       dialogueStream.replaceText(dialogue.zh, dialogue.ja);
       scheduleBubbleHide(8000);
       if (voiceEnabled) {
+        audio.beginPlaybackIntent();
         const voiceLang = runtimeConfig?.companion.tts_speech_language ?? "ja";
         const voiceText = voiceLang === "zh" ? dialogue.zh : dialogue.ja;
         void speakText(voiceText, dialogue.mood);

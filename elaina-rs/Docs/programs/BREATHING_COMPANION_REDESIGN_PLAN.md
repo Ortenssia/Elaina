@@ -2114,3 +2114,215 @@ Verification results:
 - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`54.0 MB`, SHA-256 `0595FB06A8DFA3402742C1B730B608550AEEE5E7CF10FEB1D1194613964967E7`) — PASS.
 - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; release `Startup/elaina-tauri.exe` unchanged).
 - Remaining risks: Live visual feel of drag inertia, cursor breeze sensitivity, and tool-free touch reply latency await confirmation in the restarted Debug client.
+
+### Phase 6.28 Plan — Fix Silent TTS Drop on Multi-Touch/Hover-Rub & Stuck Speech Bubble Auto-Hide
+
+Status: Planned (2026-12-11).
+
+Root Causes (verified from live screenshot + `Data/tts_cache/elaina_rs_8ba7329ef26c818a.wav` + source trace):
+1. `Web/src/Service/useCompanionInteractions.ts`: `handlePartClick` unconditionally called `audio.beginPlaybackIntent()` (which calls `stopAudio("replacement")` and bumps `intentEpoch`) on EVERY click and hover-rub (`cheek:rub`/`head:rub`), even when in cooldown or while the previous dynamic LLM reply's TTS was actively synthesizing. When the synthesized WAV arrived, `useCompanionAudio.processQueue` rejected it (`intentEpoch` mismatch) and silently dropped audio playback; simultaneously `completeIncrementalPlayback` returned early on `!isPlaybackIntentCurrent`, leaving `statusText` stuck and preventing bubble auto-hide.
+2. `Web/src/Service/useCompanionPresentation.ts` & `useCompanionSpeechBubbles.ts`: `"companion-pointer-left"` / `"blur"` cleared `windowHovered` and `controlBarHovered`, but did NOT clear `bubbleHoveredRef` in `useCompanionSpeechBubbles`. Moving the pointer off `SpeechBubble` quickly before WebView2 fired `mouseleave` left `bubbleHoveredRef = true` permanently, deferring `armBubbleHideTimer` indefinitely.
+
+Fix:
+1. `Web/src/Service/useCompanionInteractions.ts`: remove unconditional `audio.beginPlaybackIntent()` from top of `handlePartClick`; only invoke it in the offline `!hasConfiguredLlm` branch (`submitUserPrompt` already owns playback intent for new LLM turns).
+2. `Web/src/Service/useCompanionEventBridge.ts`: in `completeIncrementalPlayback`, if an incremental batch finishes after its `intentEpoch` was superseded while no newer turn is streaming, still release `activeSpeechOperationIdRef`, restore `statusText = "ready"`, and schedule bubble hide so bubbles can never wedge.
+3. `Web/src/Service/useCompanionPresentation.ts` & `Web/src/App.tsx`: invoke `onPointerLeft` (`speechBubbles.setBubbleHovered(false)`) whenever `"companion-pointer-left"` or window `"blur"` fires so click-through transitions can never leave `bubbleHoveredRef` stuck `true`.
+4. Verification: `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-companion-speech-ownership.mjs` + `check-speech-playback-lifecycle.mjs`), `deploy-debug.ps1 -NoRestart -SkipWeb`, and `check:docs`.
+
+### Phase 6.28 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- `Web/src/Service/useCompanionInteractions.ts`: removed unconditional `audio.beginPlaybackIntent()` at the top of `handlePartClick` (kept strictly in the offline `!hasConfiguredLlm` branch) so follow-up taps or hover-rubs (`cheek:rub`/`head:rub`/`hand:rub`) during TTS synthesis never bump `intentEpoch` and silently drop the arriving WAV.
+- `Web/src/Service/useCompanionEventBridge.ts`: hardened `completeIncrementalPlayback` so even if a playback intent was superseded while no newer stream took over, `activeSpeechOperationIdRef` is cleared, `statusText` returns to `"ready"`, and `scheduleBubbleHide()` arms reliably.
+- `Web/src/Service/useCompanionSpeechBubbles.ts`: subscribed to `"companion-pointer-left"` and `"blur"` (SSR-guarded) to clear `bubbleHoveredRef` whenever the transparent overlay restores click-through without firing DOM `mouseleave`.
+
+Verification:
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-speech-playback-lifecycle.mjs` + `check-companion-speech-ownership.mjs`, `tsc`, `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `F681927931AB120384568D9840C6D86D9BF81AFB960007910EC477A0E13C6F93`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+
+### Phase 6.29 Plan — Auto-Hide Companion Behind Settings/Theater & Live Preview on Wardrobe Tab
+
+Status: Planned (2026-12-11).
+
+Problem:
+- Opening Settings ("星象仪") frequently got occluded or click-blocked by the Elaina companion window + native D3D11 `stage_hwnd` overlay due to: (1) async frontend-only `setAlwaysOnTop(false)` racing with `open_window`, (2) tray opens bypassing frontend layer coordination, and (3) the 125Hz click-through loop capturing mouse events inside overlapping regions of Settings.
+
+Design (User-chosen Plan B + Wardrobe live preview):
+1. **Rust-Owned Companion Modal Visibility (`crates/tauri/src/window_manager.rs`)**:
+   - Add pure state predicate `should_hide_companion_for_state(settings_open, theater_open, wardrobe_preview_active)` (`theater_open || (settings_open && !wardrobe_preview_active)`).
+   - Immediately hide `main` (which automatically hides D3D11 `stage_hwnd` and drops its render thread to 0 FPS via `IsWindowVisible(owner_hwnd)`) whenever `settings` or `theater` opens—before the modal window even appears—and restore `main` (with configured `always_on_top`) when both close, without waking low-memory sleep.
+   - Track `companion_hidden_for_modal` and `wardrobe_preview_active` so switching to the `wardrobe` tab inside Settings temporarily reveals `main` (demoted to `always_on_top(false)`, with Settings re-focused above it) for live outfit preview, and hides it again when switching to any other Settings tab.
+2. **Wardrobe Preview Event & Click-Through Modal Guard (`crates/tauri/src/lib.rs`, `Web/src/App.tsx`)**:
+   - Listen for `"settings-wardrobe-preview"` in `crates/tauri/src/lib.rs` and forward to `WindowManager::set_wardrobe_preview_active`.
+   - Emit `"settings-wardrobe-preview"` (`{ active: settingsPanel.settingsTab === "wardrobe" }`) from `SettingsWindow` in `Web/src/App.tsx`.
+   - In the 125Hz click-through loop (`crates/tauri/src/lib.rs`), sleep cleanly while `main` is hidden and treat cursor positions inside visible `"settings"` / `"provider_setup"` / `"theater"` bounds as non-hit so even during live Wardrobe preview, `main` can never intercept a click inside Settings.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` (incl. new unit tests for `should_hide_companion_for_state`)
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Phase 6.29 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- `crates/tauri/src/window_manager.rs`: added `should_hide_companion_for_state(settings_open, theater_open, wardrobe_preview_active)`, `sync_companion_visibility_with`, and `set_wardrobe_preview_active`. Opening `settings` or `theater` immediately hides `main` (which automatically hides D3D11 `stage_hwnd` and drops its render loop to 0 FPS); switching to the `wardrobe` tab temporarily shows `main` demoted (`always_on_top(false)`) with Settings re-focused above it for live outfit preview; closing Settings/Theater restores `main` and its configured `always_on_top` (without waking low-memory sleep).
+- `crates/tauri/src/lib.rs`: subscribed to `"settings-wardrobe-preview"` events forwarding to `WindowManager::set_wardrobe_preview_active`; skipped 125Hz hit-test polling while `main` is hidden; guarded hit-testing so cursor positions over visible `settings` / `provider_setup` / `theater` windows always keep `main` click-through even during live Wardrobe preview.
+- `Web/src/App.tsx`: emitted `"settings-wardrobe-preview"` from `SettingsWindow` whenever `settingsPanel.settingsTab === "wardrobe"` (and `{ active: false }` on leave/unmount).
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (30/30 passed, incl. `companion_hides_for_settings_and_theater_except_during_wardrobe_preview`).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`, `tsc`, `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.2 MB`, SHA-256 `CC491E7FDC7E6CDE9B5E1DF0C1EDE54D9AD7E78EB9E68E2CD8309D38132AE90B`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+
+### Phase 6.30 Plan — Fix Companion Interaction Freeze (Self-Healing Native D3D11 Hit-Test + Maximize-Safe In-Place Modal Restore + Non-Wiping `MascotCanvas` Geometry Sync)
+
+Status: Planned (2026-12-11).
+
+Root Causes (reproduced & verified):
+1. **`MascotCanvas` Wiped `renderer.mascot` Hit Regions on Modal Hide (`Web/src/components/MascotCanvas.tsx`)**: The native-stage geometry `useEffect` included `renderActive` in its dependency array and ran cleanup `syncRenderObject("renderer.mascot", false, 10, null, [])` whenever `CompanionStage` was hidden (`settingsWindowOpen || theaterWindowOpen`) or `IntersectionObserver` flickered; on restore, `"companion-restored"` could fire before DOM un-hid (`rect = 0×0`), leaving `renderer.mascot` permanently at 0 hit regions while D3D11 Elaina reappeared and played Win32-cursor animations.
+2. **Maximized Window Morph Without `unmaximize()`/`maximize()` (`crates/tauri/src/window_manager.rs`, `Web/src/Service/useFreeWindowSize.ts`)**: Companion `main` runs maximized on desktop; morphing to `1120×780`/`1280×760` without `unmaximize()` and restoring without `maximize()` could corrupt Windows maximized geometry and caused `useFreeWindowSize`'s `resize` listener to delete `elaina_desktop_layout` from `localStorage`.
+3. **Fragile JS-Only Hit-Test Dependency (`crates/companion-stage/src/embedded.rs`, `crates/tauri/src/{native_stage.rs,lib.rs}`)**: Even when Rust itself is rendering D3D11 Elaina on screen with exact `AlphaMask` `hit_rects`, the 125Hz click-through loop depended solely on JS round-tripping `renderer.mascot` regions back to Rust.
+
+Changes:
+1. **Self-Healing Native D3D11 Hit-Test in Rust (`crates/companion-stage/src/embedded.rs`, `crates/tauri/src/{native_stage.rs,lib.rs}`)**:
+   - Track `stage_screen_rect: Option<(i32, i32, u32, u32)>` in `SharedControl` (set when `stage_hwnd` is shown/positioned, cleared when hidden) and implement `EmbeddedNativeStage::hit_test_screen_point(cx, cy)` using exact letterboxed `hit_rects`.
+   - Expose `NativeStageBridge::hit_test_screen_point(cx, cy)` and OR it into the 125Hz click-through `hit` check in `lib.rs` (plus reset `last_ignore = None` on exit from `in_place_modal_open`).
+2. **Maximize-Safe In-Place Modal Morph (`crates/tauri/src/window_manager.rs`, `Web/src/Service/useFreeWindowSize.ts`)**:
+   - Record `was_maximized` in `SavedMainGeometry`; call `main.unmaximize()` before morphing to Settings/Theater and `main.maximize()` when restoring a maximized companion window.
+   - Guard `useFreeWindowSize.ts` against saving modal window dimensions when `"in-place-modal-changed"` marks a modal open.
+3. **Non-Wiping `MascotCanvas` Geometry Sync (`Web/src/components/MascotCanvas.tsx`, `Web/src/App.tsx`)**:
+   - Remove `renderActive` from the native-stage geometry `useEffect` dependency array so transient hides never wipe `renderer.mascot`.
+   - Subscribe to `"companion-restored"` / `"in-place-modal-changed"` inside the geometry effect to invalidate `nativeLastRectRef` and force `pushNativeGeometry(true)` across `rAF -> rAF` + `180ms` + `500ms`.
+   - Replace `display: contents` wrapper in `App.tsx` with `absolute inset-0 pointer-events-none`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` (incl. `hit_test_screen_point` unit test)
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`)
+- Deploy `Startup/elaina-tauri-debug.exe` and run live DPI-aware cursor hover probe confirming `WS_EX_TRANSPARENT = false` and `44×44` StarBrooch badge sync.
+
+### Phase 6.30 Results
+
+Status: Completed, verified (including live DPI-aware hover/click-through probe on deployed `Startup/elaina-tauri-debug.exe`), and deployed.
+
+Changed & Measured:
+1. **Self-Healing Native D3D11 Hit-Test (`crates/companion-stage/src/embedded.rs`, `crates/tauri/src/{native_stage.rs,lib.rs}`)**:
+   - Tracked live `stage_screen_rect: Option<(i32, i32, u32, u32)>` on `SharedControl` and implemented `EmbeddedNativeStage::hit_test_screen_point` / `hit_test_normalized_letterbox` + `NativeStageBridge::hit_test_screen_point`.
+   - Wired `NativeStageBridge::hit_test_screen_point(cx, cy)` as a self-healing hit-test authority in the 125Hz click-through loop alongside `cached_hit_sources`, and reset `last_ignore` / `capture` on exit from `in_place_modal_open`.
+2. **Maximize-Safe In-Place Modal Morph (`crates/tauri/src/window_manager.rs`, `Web/src/Service/useFreeWindowSize.ts`)**:
+   - Recorded `was_maximized` in `SavedMainGeometry`; called `main.unmaximize()` before morphing to Settings/Theater and `main.maximize()` when restoring a maximized companion window.
+   - Guarded `useFreeWindowSize.ts` against saving modal dimensions via `"in-place-modal-changed"` listener.
+3. **Non-Wiping `MascotCanvas` Geometry Sync (`Web/src/components/MascotCanvas.tsx`, `Web/src/App.tsx`)**:
+   - Removed `renderActive` from the native-stage geometry `useEffect` dependency array so hiding/showing `CompanionStage` never wipes `renderer.mascot` hit regions; added multi-tick (`rAF->rAF`, `180ms`, `500ms`) forced geometry re-sync on `"companion-restored"` and `"in-place-modal-changed"` (`open: false`).
+   - Replaced `display: contents` wrapper in `App.tsx` with `absolute inset-0 pointer-events-none`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (15/15 passed, incl. `screen_hit_test_matches_letterboxed_silhouette_and_rejects_transparent_margins`).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (31/31 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.2 MB`, SHA-256 `A10B28015BC1E7EF266C42D3FF03A3A8E7E25A627DEB8736DEF9095BD767CD2D`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Live DPI-aware probe against `Startup/elaina-tauri-debug.exe`: `Blank(100,100) trans=True`, 5/5 Elaina body points (`frac=0.12..0.88`) `trans=False`, `ExitBlank(100,100) trans=True`, `Elaina.exe` resident Working Set **`38.6 MB`** — PASS.
+- Startup sync: `deployed`.
+
+### Phase 6.31 Plan — Classic (`经典`) Layered Outfit Integration, Cache-v3 Skin Discovery, and Full-Eye `eye_variants` Rendering
+
+Status: Planned (2026-12-11).
+
+Scope & Root Causes:
+1. **Cache-v3-Only Skin Discovery (`crates/core/src/infra/loader/paths.rs`)**: `list_available_skins()` previously required a physical `*.psd` file inside `Characters/Elaina/Clothing/<dir>/`, even though runtime PSD parsing was removed and outfits load strictly from `<dir>_cache_v3/model_layout.json`. Extend `list_available_skins()` to discover outfit folders that have either `<dir>.psd` or `<dir>_cache_v3/model_layout.json` (emitting the canonical `Clothing/<dir>/<dir>.psd` path).
+2. **`iris` Eye-Layer Classification & Full-Eye `eye_variants` Compositing (`crates/companion-stage/src/{layout.rs,motion.rs}`, `Web/src/components/MascotCanvas.tsx`)**:
+   - Include `"iris"` in `is_eye` (excluding `"eyebrow"`) so separate highlight layers (`iris_highlight-*` / `irides_highlight-*`) participate in blink fade and eye-variant hiding.
+   - Support full-eye composite `eye_variants` sprites (eyelash + sclera + iris, e.g. `jitome`, `starry`, `avert`, `closed_smug`) without double-eyelash ghosting or aspect-ratio stretching: when an outfit provides a loaded `eye_variants` sprite for the active mood, swap the `is_eyelash` layer to that sprite centered at its natural trimmed scale (suppressing blink squash on `closed_smug`) and hide `is_eye_white` / `is_iris` (`alpha = 0`). Outfits without `eye_variants` preserve existing behavior unchanged.
+3. **Classic (`经典`) Outfit Asset Conversion & Registration (`Characters/Elaina/Clothing/经典/`, `Characters/Elaina/Clothing/wardrobe.yaml`)**:
+   - Convert the 48-layer Ash Witch package (`Elaina_Witch_cache_v3.zip`) into `Characters/Elaina/Clothing/经典/经典_cache_v3/` with compliant `model_layout.json` (`model_name`, `filename`, string `mouth_variants`, `{left,right}` `eye_variants`), flipped to Elaina's character-perspective `L/R` convention (`viewer_right_is_l` so shoulder pivots and asymmetric expressions align), and `irides_highlight-l/r` naming.
+   - Add `Characters/Elaina/Clothing/经典/skin_lore.yaml` and register `id: classic` (`display_name: 经典`) in `Characters/Elaina/Clothing/wardrobe.yaml`.
+
+Compatibility & Risk:
+- Cross-platform: all path discovery uses `Path` / `PathBuf` relative helpers with zero hard-coded paths or OS-specific APIs.
+- Regression risk: existing 12 outfits have `eye_variants: None` and keep identical rendering; `list_available_skins()` deduplicates per folder so existing `.psd` + `_cache_v3` outfits still appear once.
+
+Verification Plan:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core` (incl. cache-v3-only `list_available_skins` test and `wardrobe.yaml` loader test)
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` (incl. `iris_highlight` classification, full-eye `eye_variants` compositing/hiding, and real `经典_cache_v3` `load_outfit` + `AlphaMask` test)
+- `npm --prefix elaina-rs/Web run build` (all gates + `tsc` + `vite build`)
+- `npm --prefix elaina-rs/Web run check:docs`
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` to sync `Startup/elaina-tauri-debug.exe`
+- Note: subjective visual/animation quality of `经典` in the live desktop window remains to be verified visually by the user.
+
+### Phase 6.31 Results
+
+Status: Completed, verified (Rust unit & real-asset load tests, Web 14-gate build, docs link check, offline multi-expression composite check), and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+- `Characters/Elaina/Clothing/经典/经典_cache_v3/` (untracked local asset): converted 48 layers + 8 `mouth_variants` + 4×2 `eye_variants` + `src_img.png` from `Elaina_Witch_cache_v3.zip` into compliant `model_layout.json` (`model_name: "经典"`, `filename`, string `mouth_variants`, `{left,right}` `eye_variants`, character-perspective `L/R` swap matching `motion.rs` shoulder pivots, `irides_highlight-l/r`).
+- `Characters/Elaina/Clothing/经典/skin_lore.yaml` & `Characters/Elaina/Clothing/wardrobe.yaml`: registered `id: classic` (`display_name: 经典`, `model_path: Characters/Elaina/Clothing/经典/经典.psd`).
+- `crates/core/src/infra/loader/paths.rs`: extended `list_available_skins()` via `list_available_skins_in()` to discover cache-v3-only outfit directories (`<dir>_cache_v3/model_layout.json`) without duplicates or requiring a raw `.psd` file.
+- `crates/companion-stage/src/{layout.rs,motion.rs}` & `Web/src/components/MascotCanvas.tsx`: added `"iris"` to `is_eye` (excluding `"eyebrow"`); upgraded `eye_variants` compositing so full-eye variant sprites swap onto `is_eyelash` at natural trimmed aspect ratio (suppressing blink squash on `closed_smug`) while hiding `is_eye_white` and `is_iris` (`alpha = 0`), leaving outfits without `eye_variants` unchanged.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (17/17 passed, incl. `full_eye_variants_swap_eyelash_and_hide_sclera_and_iris_without_ghosting` and real-asset `loads_classic_outfit_with_mouth_and_eye_variants_when_present` covering 48 layers, 8 mouth variants, 8 eye variants, and `AlphaMask` hit/part rects).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core paths::tests` — PASS (3/3 passed, incl. `list_available_skins_discovers_cache_v3_only_outfits_without_duplicates`).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core renderer::` — PASS (8/8 passed) and `character::tests` — PASS (1/1 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`) & `npm --prefix elaina-rs/Web run check:docs` (172 links in 46 files) — PASS.
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.3 MB`, SHA-256 `43EAA17251BBFC21A0F145357D7DC38938D3CCDC7728F40694474B91005CCBFB`) — PASS.
+- Offline 4-expression composite check (`Normal`, `jitome + pout`, `starry + a`, `closed_smug + smile`) rendered cleanly from the converted `经典_cache_v3/model_layout.json` with zero double-eyelash ghosting or L/R inversion.
+- Startup sync: `deployed`.
+- Remaining visual check: live desktop D3D11 animation motion (arm/hair/skirt sway and real-time blink/expression transitions) awaits user inspection in the running app; uncommitted in worktree alongside prior changes.
+
+### Phase 6.31 Follow-up Plan — Cache-v3-Only Skin Validation Across Settings, Outfit Profile, and Agent `change_skin`
+
+Status: Planned (2026-12-11).
+
+Root Cause (reproduced by user switching to `经典` in Wardrobe):
+- Switching to `经典` failed with `Skin asset does not exist: elaina/Clothing/经典/经典.psd` because three backend call sites still required a physical `.psd` file on disk instead of accepting `<stem>_cache_v3/model_layout.json`:
+  1. `crates/core/src/runtime/settings/config.rs` (`validate_skin_asset`)
+  2. `crates/core/src/infra/loader/outfit_profile.rs` (`resolve_skin_dir_for_character_at`, `resolve_skin_dir_at`)
+  3. `crates/core/src/service/agent/tools.rs` (`change_skin` candidate enumeration)
+
+Changes:
+- Accept either the `.psd` file OR `<stem>_cache_v3/model_layout.json` in all three sites, add unit tests covering cache-v3-only skin validation and `load_outfit_profile_for_character("Elaina", "Clothing/经典/经典.psd")`, re-run `cargo test -p elaina-core`, and redeploy `Startup/elaina-tauri-debug.exe`.
+
+### Phase 6.31 Follow-up Results
+
+Status: Completed, verified, and deployed (`Startup/elaina-tauri-debug.exe`).
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core outfit_profile::tests` — PASS (incl. `test_cache_v3_only_outfit_resolves_without_psd_file`).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core runtime::settings::config::tests` — PASS (incl. `validate_skin_asset_accepts_cache_v3_only_skin_without_raw_psd`).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core service::agent::tools::tests` — PASS (3/3 passed).
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.3 MB`, SHA-256 `890AE2EBEBD718260DEB22C6F7A4DB6BEDE769781BC3E7DB47AC864911948232`) — PASS.
+- Startup sync: `deployed`.
+
+### Phase 6.32 Plan — Mirror `WS_EX_TOPMOST` Promotion on Native D3D11 Stage & Hot-Reload Existing `cache_v3` on Refresh
+
+Status: Planned (2026-12-11).
+
+Root Causes (reproduced in user screenshots):
+1. **D3D11 Stage Buried Behind Normal Windows While WebView2 Overlay Stays On Top (`crates/companion-stage/src/embedded.rs`)**:
+   - `run_embedded_stage_loop()` demoted `stage_hwnd` to `HWND_NOTOPMOST` when `!owner_topmost && stage_topmost` (e.g., when Settings/Wardrobe demotes `main`), and created `stage_hwnd` without `WS_EX_TOPMOST`, but had **no symmetric `owner_topmost && !stage_topmost` promotion via `HWND_TOPMOST`**.
+   - On Windows, `SetWindowPos(non_topmost, topmost_owner)` does NOT promote a non-topmost window into the topmost Z-band; it only places it at the top of the non-topmost band. As soon as the user focused another app (such as Antigravity), that app jumped above `stage_hwnd` and hid Elaina while topmost `owner_hwnd` (speech bubble + StarBrooch) remained visible above it.
+2. **Legacy Cache Refresh Button Error on Pre-Exported `cache_v3` Outfits (`crates/core/src/renderer/resource.rs`)**:
+   - `regenerate_psd_cache_for_character()` rejected `force = true` with `Runtime Python PSD conversion has been removed...` even when `<stem>_cache_v3/model_layout.json` was already present and valid on disk, preventing the Wardrobe refresh button from hot-reloading disk `cache_v3` assets.
+
+Changes:
+- `crates/companion-stage/src/embedded.rs`: import `HWND_TOPMOST`; promote `stage_hwnd` to `HWND_TOPMOST` whenever `owner_topmost && !stage_topmost` before gluing it immediately beneath `owner_hwnd` via `SetWindowPos(stage_hwnd, Some(owner_hwnd), ...)`.
+- `crates/core/src/renderer/resource.rs`: when `<stem>_cache_v3/model_layout.json` exists on disk, allow `regenerate_psd_cache_for_character()` to succeed so `wardrobe_refresh_cache` reloads the on-disk `cache_v3` layout cleanly (returning `Unsupported` only when no pre-exported cache exists).
+- Verification: `cargo test -p elaina-companion-stage`, `cargo test -p elaina-core renderer::`, and `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+### Phase 6.32 Results
+
+Status: Completed, verified, and deployed (`Startup/elaina-tauri-debug.exe`).
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage` — PASS (17/17 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core renderer::` — PASS (8/8 passed, 2 local timing fixtures ignored).
+- `npm --prefix elaina-rs/Web run check:docs` — PASS (172 links in 46 files).
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.3 MB`, SHA-256 `E0ADFF9CB56585754CFA72811CC95A64BA41A6937EE79219DE8A7A26FADF9389`) — PASS.
+- Startup sync: `deployed`.
+- Remaining visual check: confirm in live desktop session that focusing Antigravity or other windows no longer covers the D3D11 character stage after closing Settings/Wardrobe.

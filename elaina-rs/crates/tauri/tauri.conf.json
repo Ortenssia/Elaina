@@ -3,7 +3,7 @@
   "productName": "Elaina",
   "identifier": "com.elaina.rust",
   "build": {
-    "beforeBuildCommand": "npm --prefix ../../Web run build",
+    "beforeBuildCommand": "npm --prefix ../Web run build",
     "frontendDist": "../../Web/dist"
   },
   "app": {
@@ -21,7 +21,7 @@
         "alwaysOnTop": true,
         "resizable": true,
         "skipTaskbar": false,
-        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required --js-flags=--max-old-space-size=192"
       }
     ],
     "security": {
@@ -49,7 +49,13 @@
       "../../../Characters/Elaina/Clothing/wardrobe.yaml": "Characters/Elaina/Clothing/wardrobe.yaml",
       "../../../Characters/Elaina/Clothing/expressions.yaml": "Characters/Elaina/Clothing/expressions.yaml",
       "../../../Characters/Elaina/Voice/voice.yaml": "Characters/Elaina/Voice/voice.yaml",
-      "../../../Characters/Elaina/Settei/settei.yaml": "Characters/Elaina/Settei/settei.yaml"
+      "../../../Characters/Elaina/Settei/settei.yaml": "Characters/Elaina/Settei/settei.yaml",
+      "../../../Characters/Elaina/Avatars/expressions.json": "Characters/Elaina/Avatars/expressions.json",
+      "../../../Characters/Elaina/Avatars/casual/manifest.json": "Characters/Elaina/Avatars/casual/manifest.json",
+      "../../../Characters/Elaina/Avatars/casual/assets/preview.png": "Characters/Elaina/Avatars/casual/assets/preview.png",
+      "../../../Characters/Elaina/Avatars/casual/assets/layers/*.png": "Characters/Elaina/Avatars/casual/assets/layers/",
+      "../../../Characters/Elaina/Avatars/casual/assets/mouth/*.png": "Characters/Elaina/Avatars/casual/assets/mouth/",
+      "../../../Characters/Elaina/Avatars/casual/assets/eye/*.png": "Characters/Elaina/Avatars/casual/assets/eye/"
     },
     "windows": {
       "nsis": {

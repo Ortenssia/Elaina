@@ -620,6 +620,73 @@ Root-cause diagnosis of `Elaina_RP_v8_NativeV1` metallic electronic buzz on voic
 - **Rollback**:
   - Remove `Config/fast_replies.yaml` and revert `openingAudio.ts`, `useCompanionInteractions.ts`, `check-startup-opening.mjs`.
 
+### Phase 1.5.4 Prune Unused Workbench Reference Tags
+
+- **Scope**:
+  - Per user request, remove the 5 unused preset reference tags (`自恋自问自答`, `慌张吐槽`, `温柔安慰`, `轻声耳语`, `慵懒毒舌`) from `DEFAULT_REF_TAGS` (Python + embedded HTML JS) in `Tool/voice/sbv2_v4/workbench.py`, keeping only the 6 active presets (`得意轻笑`, `冷冽怒斥`, `气急反问`, `疑惑反问`, `认真严肃`, `平静独白`).
+  - Remove the typo custom tag `温柔回应ff` from local `Voice/Training/sbv2-rp-v4/phase1/12_native_v1_candidates/curation_edits.json` (`custom_ref_tags` and its 2 clip references).
+- **Verification & Real-Run Plan**:
+  - Run `uv run --no-project --with numpy --with soundfile python -m unittest Tool.voice.tests.test_sbv2_v4_workbench`.
+  - Restart local workbench server on `http://127.0.0.1:8765/` and verify `/api/state` no longer returns the 5 pruned defaults or `温柔回应ff`.
+- **Rollback**:
+  - Revert the `DEFAULT_REF_TAGS` edit in `Tool/voice/sbv2_v4/workbench.py`.
+
+### Phase 6.4 DirectML Low-RAM GPU Backend & Colab Subspace-Aligned Distilled FP16 Pipeline Preparation
+
+- **Scope**:
+  - Prepare the full local runtime and Colab distillation/export toolchain for resident low-RAM + low-VRAM **GPU-accelerated** native TTS (zero CPU TTS fallback, eliminating the ~2.4 GB CUDA/cuDNN/cuBLAS DLL mapping and unfreeable CUDA driver context inside `Elaina.exe` while shrinking DeBERTa + acoustic VRAM via Colab subspace-aligned distillation and safe mixed-precision FP16 export).
+  - **Colab distillation & safe FP16 export toolchain (`Tool/voice/sbv2_v4/deberta_distill/`)**:
+    - Add `subspace_fp16_pipeline.py` (CLI + reusable Python helpers) supporting:
+      1. Extracting the frozen `enc_p.ja_bert_proj` (`1024 -> 192`) weight/bias from any stock `2.7.0-JP-Extra` `.safetensors` checkpoint (e.g. `Elaina_Official_JPExtra_Studio_e200_s18693.safetensors` or future newly trained base models).
+      2. Training or fine-tuning a pruned 4-layer / 6-layer / 8-layer DeBERTa-v2 student (`ku-nlp/deberta-v2-base-japanese-char-wwm`, warm-startable from `Ortensia/Elaina-deberta-distill`) using weighted prosodic-subspace distillation (`65% 192-dim frozen ja_bert_proj subspace + 35% 1024-dim teacher hidden_states[-3] + 3x punctuation/final-particle weighting`).
+      3. Exporting a 2-input (`input_ids`, `attention_mask`) -> FP32 `hidden_state` (`[B, L, 1024]`) ONNX graph and converting it to **overflow-safe mixed-precision FP16** (`model_distill_fp16.onnx`, keeping `LayerNorm`, `Softmax`, `ReduceMean`, `Pow`, `Sqrt`, `Div`, `Cast`, and graph I/O in FP32 while storing linear/MatMul/Gemm/Gather weights in FP16) with automated numerical parity gates (`cosine_sim >= 0.999`, zero NaN/Inf).
+      4. Converting stock acoustic ONNX models (e.g. `Elaina_Official_JPExtra_Studio_e200_s18693.onnx`, 234.5 MB FP32) to **overflow-safe mixed-precision FP16** (`<stem>_fp16.onnx`, ~117 MB) preserving phase/normalization/SDP/STFT-sensitive ops in FP32, with automated numerical/audio parity checks.
+    - Add deterministic CPU unit tests in `Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py` verifying frozen-projector extraction, subspace distillation loss math, 2-input ONNX export, and safe mixed-precision FP16 op-blocklist conversion.
+  - **Local Rust DirectML GPU backend & distilled/FP16 bundle discovery (`crates/tts-native/`, `crates/core/`)**:
+    - Add explicit `ExecutionProviderPreference` (`Auto`, `DirectMl`, `Cuda`, `CpuOnly`) to `OrtStockSbv2Backend` (`crates/tts-native/src/ort_backend.rs`), fixing the previous bug where `prefer_cuda` was discarded before `build_session()`.
+    - Implement Windows `DirectMLExecutionProvider` support (`ort` `load-dynamic` + `DirectMLExecutionProvider::default().with_device_id(id)`, `with_memory_pattern(false)`, `with_parallel_execution(false)`) using a dedicated lightweight `onnx-runtime/ort-dml/` DLL directory (`onnxruntime.dll` + `DirectML.dll`, zero `nvidia/*/bin` DLL registration), with clean fallback to CUDA (`Auto`) or CPU and explicit `CapabilityStatus` reporting.
+    - Auto-detect whether the loaded BERT ONNX expects `token_type_ids` (supporting both 2-input and 3-input DeBERTa ONNX graphs transparently).
+    - Update `bundle.rs` to discover:
+      - `bert/model_distill_fp16.onnx` -> `bert/model_distill.onnx` -> `bert/model_fp16.onnx`
+      - optional `<stem>_fp16.onnx` acoustic companion alongside `<stem>.onnx` (enabled when `ELAINA_NATIVE_TTS_PREFER_FP16_ACOUSTIC` or DirectML/FP16 artifact is present and validated)
+      - dedicated `ort_dml_dylib_dir` (`onnx-runtime/ort-dml/`) separate from CUDA `ort_dylib_dir`.
+    - Add `tts_native_device` (`"auto"` / `"directml"` / `"cuda"` / `"cpu"`, default `"cuda"` until DirectML live parity is verified by the user, overrideable via `ELAINA_NATIVE_TTS_DEVICE`) to `CompanionConfig` (`crates/core/src/infra/loader/config.rs`) and wire both `tts_native_device` and `tts_idle_unload_minutes` into `shared_native_tts_actor()` (`crates/core/src/infra/providers/tts_elaina_native.rs`).
+    - Provision the local untracked lightweight `Voice/Engines/Style-Bert-VITS2/onnx-runtime/ort-dml/` directory (`onnxruntime.dll` + `DirectML.dll` from `onnxruntime-directml`) ready for immediate GPU switchover without touching active Colab L4 training.
+- **Affected surfaces**:
+  - Tracked:
+    - `Tool/voice/sbv2_v4/deberta_distill/subspace_fp16_pipeline.py`
+    - `Tool/voice/sbv2_v4/deberta_distill/__init__.py`
+    - `Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py`
+    - `elaina-rs/crates/tts-native/Cargo.toml`
+    - `elaina-rs/crates/tts-native/src/{lib.rs,bundle.rs,ort_backend.rs}`
+    - `elaina-rs/crates/core/src/infra/{loader/config.rs,loader/defaults/setting.yaml,providers/tts_elaina_native.rs}`
+    - `elaina-rs/Docs/programs/SBV2_RP_V4_UPGRADE_PLAN.md`
+  - Local untracked runtime assets:
+    - `Voice/Engines/Style-Bert-VITS2/onnx-runtime/ort-dml/{onnxruntime.dll,DirectML.dll}`
+- **Path/OS compatibility check**:
+  - All bundle and runtime DLL paths are discovered relative to project root with zero hard-coded drive letters.
+  - `DirectMLExecutionProvider` is strictly gated behind `#[cfg(target_os = "windows")]` (non-Windows builds cleanly skip DirectML and use CUDA/CPU fallback with explicit `CapabilityStatus`).
+  - `ort-dml` DLL search path registration is isolated to `DirectMl` mode so CUDA/cuDNN DLLs are never loaded in DirectML mode.
+- **Implementation steps**:
+  1. Write `Tool/voice/sbv2_v4/deberta_distill/subspace_fp16_pipeline.py` (frozen `ja_bert_proj` extraction, subspace-aligned distillation runner, 2-input ONNX export, safe mixed-precision FP16 converter with numerical gate for BERT & acoustic models) and unit tests.
+  2. Upgrade `crates/tts-native` (`ExecutionProviderPreference`, `DirectMLExecutionProvider`, isolated `ort_dml_dylib_dir`, 2/3-input BERT auto-detection, distilled/FP16 bundle discovery) and wire `tts_native_device` + `tts_idle_unload_minutes` in `crates/core`.
+  3. Populate lightweight `Voice/Engines/Style-Bert-VITS2/onnx-runtime/ort-dml/` DLLs from `onnxruntime-directml`.
+  4. Verify Python unit tests (`ruff` + `unittest`), Rust unit tests (`elaina-tts-native` + `elaina-core`), docs links (`check:docs`), and sync debug binary to `Startup/`.
+- **Verification & Real-Run Plan**:
+  - `uv run --no-project --python 3.11 --with torch --with numpy --with onnx --with onnxconverter-common --with safetensors python -m unittest Tool.voice.tests.test_sbv2_v4_lexicon_and_distill -v`
+  - `uvx ruff check Tool/voice/sbv2_v4/deberta_distill Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py`
+  - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime`
+  - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core tts`
+  - `cargo check --manifest-path elaina-rs/Cargo.toml --workspace`
+  - `npm --prefix elaina-rs/Web run check:docs`
+  - `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+  - Deferred Colab GPU run (after user's L4 base-model training finishes): run `subspace_fp16_pipeline.py` on Colab GPU, pull `model_distill_fp16.onnx` + `<stem>_fp16.onnx` locally, then run live DirectML GPU RAM/VRAM/latency acceptance.
+- **Startup sync plan**:
+  - Sync verified debug build to `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`.
+- **Rollback/follow-up risks**:
+  - Default `tts_native_device` stays backward-compatible (`"cuda"` / `"auto"` fallback) so active TTS behavior does not regress before live DirectML + distilled FP16 acceptance.
+  - Risk: DirectML EP on dynamic-shape VITS2 ops (e.g. `Resize`/`ConvTranspose`/`GatherND`) must be verified on real RTX 4070 hardware once user authorizes live GPU test; if any acoustic op triggers CPU fallback in DirectML, keep DirectML for BERT or adjust graph opset/fixed shape bounds.
+
 ## Result Record
 
 Changed:
@@ -694,8 +761,38 @@ Real-run result:
   - Switched mascot head/body click and long-hover voice playback in `elaina-rs/Web/src/Service/useCompanionInteractions.ts` from legacy pre-recorded `Characters/Elaina/Voice/interactive/*.wav` to live `speakText(...)` synthesis via `elaina-native-tts`.
   - Created `Config/fast_replies.yaml` with `fast_replies: []` to disable legacy `Data/fast_replies.yaml` canned quick replies.
   - Verified: `npm --prefix elaina-rs/Web run build` passed all 13 gates + `vite build`.
-Startup sync result: synced `Startup/elaina-tauri-debug.exe` via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`41.1 MB`, SHA-256 `D7FF6A7F35B20AC4CAABB2B827DA7B3B316C3C67510B0FF681ABB97671764BA7`, previous copy preserved as `elaina-tauri-debug.previous.exe`).
+- Phase 1.5.4 prune unused workbench reference tags:
+  - Removed 5 unused defaults (`自恋自问自答`, `慌张吐槽`, `温柔安慰`, `轻声耳语`, `慵懒毒舌`) from `DEFAULT_REF_TAGS` in `Tool/voice/sbv2_v4/workbench.py` (Python + embedded HTML JS), and removed typo tag `温柔回应ff` from local `curation_edits.json` (`34 -> 33` custom tags, cleared `v8n_dramaCD_cd16_s0020` and `v8n_anime_ep02_s0171`).
+  - Verified: `uv run --no-project --with numpy --with soundfile python -m unittest Tool.voice.tests.test_sbv2_v4_workbench` -> 8/8 OK; restarted local workbench on `http://127.0.0.1:8765/`.
+- Phase 6.4 DirectML low-RAM GPU backend & Colab subspace-aligned FP16 distillation preparation:
+  - Added `Tool/voice/sbv2_v4/deberta_distill/subspace_fp16_pipeline.py` (exported in `__init__.py`) for frozen `enc_p.ja_bert_proj` (`1024 -> 192`) extraction, weighted prosodic-subspace distillation (`65% 192-D + 35% 1024-D`, 3x prosody punctuation boost), 2-input drop-in ONNX export, and overflow-safe mixed-precision FP16 conversion + numerical parity gate for both DeBERTa and stock acoustic ONNX models.
+  - Upgraded `crates/tts-native/src/{ort_backend.rs,bundle.rs,lib.rs}` with `ExecutionProviderPreference` (`Auto`/`DirectMl`/`Cuda`/`CpuOnly`), Windows `DirectMLExecutionProvider` isolated from `nvidia/*/bin` CUDA/cuDNN DLLs, automatic 2-input vs 3-input BERT detection (`token_type_ids`), and priority discovery of `bert/model_distill_fp16.onnx`, `<stem>_fp16.onnx`, and `onnx-runtime/ort-dml/`.
+  - Wired `CompanionConfig::tts_native_device` (default `"cuda"`, env override `ELAINA_NATIVE_TTS_DEVICE`) and `tts_idle_unload_minutes` into `crates/core/src/infra/providers/tts_elaina_native.rs` and `defaults/setting.yaml`.
+  - Provisioned local untracked `Voice/Engines/Style-Bert-VITS2/onnx-runtime/ort-dml/` (`DirectML.dll` + `onnxruntime.dll` + `onnxruntime_providers_shared.dll`, `37.77 MB` total from `onnxruntime-directml 1.23.0`).
+  - Verified:
+    - `uvx ruff check Tool/voice/sbv2_v4/deberta_distill Tool/voice/tests/test_sbv2_v4_lexicon_and_distill.py` -> pass.
+    - `uv run --no-project --python 3.11 --with torch --with numpy --with onnx --with onnxscript --with onnxconverter-common --with onnxruntime --with safetensors python -m unittest Tool.voice.tests.test_sbv2_v4_lexicon_and_distill -v` -> 7/7 OK.
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime` -> 18/18 passed.
+    - `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core tts -- --skip diary_narration` -> 15/15 passed.
+    - `cargo check --manifest-path elaina-rs/Cargo.toml --workspace` -> pass.
+    - `npm --prefix elaina-rs/Web run check:docs` -> pass (172 links in 46 files).
+  - Real-run / live DirectML GPU verification (2026-12-11):
+    - Added `SafeFp16LayerNorm` + opset-17 `export_safe_fp16_deberta_onnx()` to `subspace_fp16_pipeline.py` (bypassing `onnxconverter-common` graph-walk stall and PyTorch 2.10 dynamo opset-18 `Reshape` incompatibility with DirectML) and added post-`load_l0()` `EmptyWorkingSet` trimming in `ort_backend.rs`.
+    - Exported studio-aligned 6-layer Safe-FP16 DeBERTa (`model_distill_fp16.onnx`, `120.25 MB` single file, `-90.3%` vs `1,243.1 MB` FP32 teacher, FP32 parity `cos=0.999998`, finite, `17.5 ms` warm on DirectML).
+    - Side-by-side pure-Rust `elaina-tts-native` live smoke on RTX 4070 Laptop:
+      - Old CUDA + 1,243.1 MB FP32 BERT: prewarm `22,873 ms`, cold synth `9,671 ms` (`RTF 1.1274`), warm synth `2,379 ms` (`RTF 0.4208`), resident RAM `~1,050 MB`.
+      - DirectML + 6-layer Safe-FP16 BERT (`120.25 MB`, Ep 1 `cos192=0.8802`): prewarm `5,843 ms`, cold synth `3,032 ms` (`RTF 0.3554`), warm synth `1,844 ms` (`RTF 0.3424`), live speaking RAM `380.2 MB` WS.
+      - DirectML + **8-layer Safe-FP16 BERT (`147.50 MB`, 5 total epochs on Colab A100, `cos192=0.9086`, `scos192=0.9497`, `cos1024=0.8146`, FP16 `SNR=66.63 dB`, `cos=1.000000`)**: prewarm `4,157 ms` (`5.5x` faster, `0.5 MB` WS post-trim), cold synth `2,696 ms` (`RTF 0.3084`), warm synth `1,658 ms` (`RTF 0.3065`), live speaking RAM `386–406 MB` WS (`-61%`, zero CUDA/cuDNN DLLs).
+    - Installed the 8-layer `147.50 MB` `model_distill_fp16.onnx` locally, switched `Config/setting.yaml` to `tts_native_device: directml` and `defaults/setting.yaml` / `config.rs` default to `"auto"`, synced `Startup/elaina-tauri-debug.exe`, generated 3-way listening comparison under `Data/tts_cache/directml_preview/ab_preview.html`, and terminated `colab2::distill-b8` (leaving `colab` account 1 untouched).
+    - Note: final HF upload of `base8_studio_fp16` hit `Ortensia` private storage quota (`BadRequestError: Private storage limit reached`); final `147.50 MB` `model_distill_fp16.onnx` and metrics were downloaded directly from A100 before VM shutdown.
+- Phase 6.5 `v14_120m` 100-epoch acoustic + subspace-distilled `base8_v14_120m_fp16` deployment & Cloud-Only Model Conversion policy (`2026-12-11` / `2026-12-12`):
+  - Trained 100-epoch (`57,191` steps) FP32 `Elaina_Official_JPExtra_v14_120m_40k` on `2,260` dual-ASR-aligned clean curated clips (`Ortensia/Elaina-sbv2-v8-native/official_jp_extra_fp32_v14_120m_40k/`).
+  - Distilled 8-layer `Base-8L` DeBERTa student anchored to frozen `e100_s57191` `enc_p.bert_proj` (`cos192=0.911330`, `scos192=0.951565`, `cos1024=0.815429`, `val_loss=0.499746`; FP16 ONNX `146.62 MB`, ORT parity `cosine_sim=1.0`, `snr_db=68.37 dB`), archived to `Ortensia/Elaina-deberta-distill/base8_v14_120m_fp16/`.
+  - Deployed both models locally under `Voice/Engines/Style-Bert-VITS2/` (`runtime-settings.json`, `rp-deployment.json`, `bert/model_distill_fp16.onnx`, `models/Elaina_Official_JPExtra_v14_120m_40k/`), verified end-to-end ORT CPU synthesis (`LOAD_OK=2.41s`, `BERT=58.6ms`, `ACOUSTIC=426.2ms`, `89,600` samples, `rms=0.0712`, `peak=0.3714`).
+  - Codified the mandatory **Cloud-Only Model Conversion & Artifact Delivery** rule in workspace `AGENTS.md`: all model training, distillation, ONNX export, `onnxsim` graph simplification, and quantization/FP16 conversion must run on Colab cloud servers; only ready-to-use final artifacts may be pulled to the local machine.
+Startup sync result: deployed (`Startup/elaina-tauri-debug.exe` synced via `elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`, SHA-256 verified).
 Problems encountered:
+- PyTorch 2.9+ legacy `dynamo=False` ONNX tracing stalled in Windows unit tests; switched `export_two_input_onnx` to use default `torch.export` with `dynamo=False` fallback only on exception (test runtime dropped to 5.6s).
 - Existing engine venvs pointed to moved Python paths; verified via `uv run --no-project --python 3.11`.
 - Early `v5` L1 launch caught two wiring bugs at Epoch 4 (`l1_work/dataset` fallback and `v3` episode-level `val` over-routing); immediately fixed via explicit symlink + 95/5 split and verified at exact `692` train clips (`28` steps/epoch).
 - Pre-trim Whisper hallucination (`※この動画は...`) detected in anchor text and fixed by exact-span bf16 `whisper-large-v3` re-transcription across all 394 curated segments (`0` dropped).

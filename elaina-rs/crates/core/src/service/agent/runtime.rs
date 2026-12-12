@@ -111,6 +111,35 @@ fn resolve_model_route<'a>(config: &'a RuntimeConfig, model_route: Option<&str>)
     }
 }
 
+/// Upper bound for the internal non-streaming tool-planning pass.
+/// Fits multiple JSON tool calls while preventing models from wasting seconds
+/// generating long discarded prose drafts when no tool is needed.
+const TOOL_PLANNING_MAX_TOKENS: u32 = 512;
+
+/// Suppress deep thinking during the lightweight internal tool-selection pass
+/// whenever the provider/route safely supports a thinking toggle.
+pub(crate) fn planning_thinking_mode(
+    config: &RuntimeConfig,
+    route: &ModelRoute,
+) -> Option<&'static str> {
+    if route.effective_thinking_mode().is_some() {
+        return Some("disabled");
+    }
+    let supports_native_suppression = config
+        .providers
+        .get(&route.provider)
+        .is_some_and(|provider| {
+            matches!(
+                provider.api_type,
+                crate::infra::loader::config::ProviderApiType::Gemini
+                    | crate::infra::loader::config::ProviderApiType::VertexAi
+                    | crate::infra::loader::config::ProviderApiType::Anthropic
+                    | crate::infra::loader::config::ProviderApiType::OpenaiResponses
+            )
+        });
+    supports_native_suppression.then_some("disabled")
+}
+
 /// The unified agent execution runtime.
 ///
 /// Built per-turn from configuration and dialogue policy, then discarded
@@ -316,6 +345,7 @@ impl AgentRuntime {
 
             self.model_requests += 1;
             // Call LLM with current messages + tools
+            let planning_thinking = planning_thinking_mode(config, route);
             let response = match client
                 .chat_agent_with_tool_choice_and_thinking(
                     &route.model,
@@ -323,8 +353,8 @@ impl AgentRuntime {
                     messages,
                     tools,
                     tool_choice.as_ref(),
-                    None,
-                    route.effective_thinking_mode(),
+                    Some(TOOL_PLANNING_MAX_TOKENS),
+                    planning_thinking,
                 )
                 .await
             {
@@ -528,5 +558,43 @@ mod cancellation_tests {
         assert_eq!(runtime.execute_tool_batch(&mut messages,&calls,&dispatch).await,ToolBatchOutcome::Stop);
         assert_eq!(effects.load(Ordering::SeqCst),1);
         assert_eq!(runtime.receipts.iter().map(|r|r.status).collect::<Vec<_>>(),vec![ToolStatus::Succeeded,ToolStatus::NotExecuted,ToolStatus::NotExecuted]);
+    }
+
+    #[test]
+    fn planning_thinking_mode_suppresses_native_and_configured_routes_without_polluting_unknown_openai_proxies() {
+        use crate::infra::loader::config::{ProviderApiType, ProviderConfig};
+        let mut config = RuntimeConfig::default();
+        for (name, api_type) in [
+            ("gemini", ProviderApiType::Gemini),
+            ("vertex", ProviderApiType::VertexAi),
+            ("anthropic", ProviderApiType::Anthropic),
+            ("responses", ProviderApiType::OpenaiResponses),
+            ("openai_chat", ProviderApiType::OpenaiChat),
+        ] {
+            config.providers.insert(
+                name.into(),
+                serde_json::from_value::<ProviderConfig>(serde_json::json!({"api_type": api_type}))
+                    .unwrap(),
+            );
+        }
+        let route = |provider: &str, thinking_mode: Option<&str>| ModelRoute {
+            provider: provider.into(),
+            model: "m".into(),
+            thinking_mode: thinking_mode.map(str::to_string),
+            streaming_tools: None,
+        };
+        assert_eq!(planning_thinking_mode(&config, &route("gemini", None)), Some("disabled"));
+        assert_eq!(planning_thinking_mode(&config, &route("vertex", None)), Some("disabled"));
+        assert_eq!(planning_thinking_mode(&config, &route("anthropic", None)), Some("disabled"));
+        assert_eq!(planning_thinking_mode(&config, &route("responses", None)), Some("disabled"));
+        assert_eq!(planning_thinking_mode(&config, &route("openai_chat", None)), None);
+        assert_eq!(
+            planning_thinking_mode(&config, &route("openai_chat", Some("enabled"))),
+            Some("disabled")
+        );
+        assert_eq!(
+            planning_thinking_mode(&config, &route("openai_chat", Some("disabled"))),
+            Some("disabled")
+        );
     }
 }

@@ -204,7 +204,64 @@ fn parse_wav(bytes: &[u8]) -> Result<ParsedWav> {
     Err(wav_error("WAV data chunk missing"))
 }
 
+fn wav_duration_ms_from_headers(path: &std::path::Path) -> Option<u32> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 44 {
+        return None;
+    }
+    let mut riff = [0u8; 12];
+    file.read_exact(&mut riff).ok()?;
+    if &riff[0..4] != b"RIFF" || &riff[8..12] != b"WAVE" {
+        return None;
+    }
+    let riff_declared = u32::from_le_bytes([riff[4], riff[5], riff[6], riff[7]]) as u64;
+    let riff_end = riff_declared.saturating_add(8).min(file_len);
+    let mut cursor = 12u64;
+    let mut sample_rate = 0u32;
+    let mut frame_bytes = 0u16;
+
+    while cursor + 8 <= riff_end {
+        let mut hdr = [0u8; 8];
+        file.read_exact(&mut hdr).ok()?;
+        let chunk_len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as u64;
+        let body_start = cursor + 8;
+        let body_end = body_start.checked_add(chunk_len)?;
+        if body_end > riff_end {
+            return None;
+        }
+        if &hdr[0..4] == b"fmt " && chunk_len >= 16 {
+            let mut fmt = [0u8; 16];
+            file.read_exact(&mut fmt).ok()?;
+            let channels = u16::from_le_bytes([fmt[2], fmt[3]]);
+            sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+            let block_align = u16::from_le_bytes([fmt[12], fmt[13]]);
+            let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+            frame_bytes = if block_align > 0 {
+                block_align
+            } else {
+                channels.saturating_mul(bits / 8)
+            };
+        } else if &hdr[0..4] == b"data" {
+            if sample_rate == 0 || frame_bytes == 0 {
+                return None;
+            }
+            let frames = chunk_len / frame_bytes as u64;
+            return Some(((frames * 1000) / sample_rate as u64).min(u32::MAX as u64) as u32);
+        }
+        let next = body_end.saturating_add(chunk_len & 1);
+        file.seek(SeekFrom::Start(next)).ok()?;
+        cursor = next;
+    }
+    None
+}
+
 pub fn wav_duration_ms(path: &std::path::Path) -> Result<u32> {
+    if let Some(ms) = wav_duration_ms_from_headers(path) {
+        return Ok(ms);
+    }
     let bytes = std::fs::read(path)?;
     let layout = parse_wav_layout(&bytes)?;
     if layout.sample_rate == 0 || layout.frame_bytes == 0 {

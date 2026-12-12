@@ -25,12 +25,214 @@ pub(crate) fn normalize_skin_path(skin_path: &str) -> Result<String> {
             "Skin path contains invalid components".into(),
         ));
     }
-    if segments.first() != Some(&"Clothing") || !normalized.to_ascii_lowercase().ends_with(".psd") {
+
+    // Canonical format: Avatars/<avatar_id> (or Avatars/<avatar_id>/manifest.json)
+    if segments.first() == Some(&"Avatars") {
+        if segments.len() == 2 {
+            return Ok(format!("Avatars/{}", segments[1]));
+        }
+        if segments.len() == 3 && segments[2].eq_ignore_ascii_case("manifest.json") {
+            return Ok(format!("Avatars/{}", segments[1]));
+        }
         return Err(AppError::Parse(
-            "Skin path must identify a PSD under Clothing/".into(),
+            "Avatar path must be Avatars/<avatar_id>".into(),
         ));
     }
-    Ok(segments.join("/"))
+
+    // Legacy compatibility input (normalized to Avatars/<id> via legacy_aliases during resolution)
+    if segments.first() == Some(&"Clothing") && normalized.to_ascii_lowercase().ends_with(".psd") {
+        return Ok(segments.join("/"));
+    }
+
+    Err(AppError::Parse(
+        "Skin path must identify an avatar under Avatars/<id>".into(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct AvatarManifestSummary {
+    id: String,
+    name: String,
+    display_name: String,
+    #[serde(default)]
+    order: i32,
+    #[serde(default)]
+    legacy_aliases: Vec<String>,
+    #[serde(default)]
+    lore: AvatarLoreSummary,
+    #[serde(default)]
+    voice: AvatarVoiceSummary,
+    #[serde(default)]
+    hit_zones: Vec<HitZone>,
+    #[serde(default)]
+    expression_overrides: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AvatarLoreSummary {
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    scope: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AvatarVoiceSummary {
+    #[serde(default)]
+    groups: OutfitVoiceGroups,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpressionsFile {
+    expressions: std::collections::HashMap<String, serde_json::Value>,
+}
+
+/// Resolve an avatar identifier (canonical `Avatars/<id>`, bare `<id>`, or legacy
+/// `Clothing/<name>/<name>.psd` alias) under a character directory.
+pub(crate) fn resolve_avatar_dir_in(
+    character_dir: &Path,
+    raw_skin_path: &str,
+) -> Result<(String, std::path::PathBuf)> {
+    let trimmed = raw_skin_path.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err(AppError::Config("No avatar configured".into()));
+    }
+    let avatars_dir = character_dir.join("Avatars");
+    if !avatars_dir.is_dir() {
+        return Err(AppError::NotFound(format!(
+            "Avatars directory not found under {}",
+            character_dir.display()
+        )));
+    }
+
+    // Fast path: canonical Avatars/<id> or bare <id>
+    let candidate_id = trimmed
+        .strip_prefix("Avatars/")
+        .map(|s| s.trim_end_matches("/manifest.json"))
+        .unwrap_or(trimmed.as_str());
+    if !candidate_id.is_empty()
+        && !candidate_id.contains('/')
+        && !candidate_id.contains("..")
+        && !candidate_id.contains(':')
+    {
+        let direct = avatars_dir.join(candidate_id);
+        if direct.join("manifest.json").is_file() {
+            return Ok((candidate_id.to_string(), direct));
+        }
+    }
+
+    // Alias lookup across Avatars/*/manifest.json (supports legacy Clothing/*.psd config values)
+    let needle = trimmed.to_lowercase();
+    if let Ok(entries) = std::fs::read_dir(&avatars_dir) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let manifest_path = dir.join("manifest.json");
+            if !dir.is_dir() || !manifest_path.is_file() {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+                continue;
+            };
+            let Ok(summary) = serde_json::from_str::<AvatarManifestSummary>(&raw) else {
+                continue;
+            };
+            let matches_alias = summary.id.eq_ignore_ascii_case(&trimmed)
+                || summary.name.eq_ignore_ascii_case(&trimmed)
+                || summary.display_name == trimmed
+                || summary
+                    .legacy_aliases
+                    .iter()
+                    .any(|alias| alias.replace('\\', "/").to_lowercase() == needle);
+            if matches_alias {
+                return Ok((summary.id, dir));
+            }
+        }
+    }
+
+    Err(AppError::NotFound(format!(
+        "Avatar asset does not exist: {trimmed}"
+    )))
+}
+
+fn load_avatars(dir: &Path) -> Result<Vec<OutfitDescriptor>> {
+    let avatars_dir = dir.join("Avatars");
+    if !avatars_dir.is_dir() {
+        return Err(AppError::Config(format!(
+            "Avatars directory missing at {}",
+            avatars_dir.display()
+        )));
+    }
+    let mut loaded: Vec<(i32, String, OutfitDescriptor)> = Vec::new();
+    for entry in std::fs::read_dir(&avatars_dir).map_err(|error| {
+        AppError::Config(format!("Failed to read {}: {error}", avatars_dir.display()))
+    })? {
+        let entry = entry.map_err(|error| {
+            AppError::Config(format!("Failed to inspect {}: {error}", avatars_dir.display()))
+        })?;
+        let avatar_dir = entry.path();
+        if !avatar_dir.is_dir() {
+            continue;
+        }
+        let manifest_path = avatar_dir.join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&manifest_path).map_err(|error| {
+            AppError::Config(format!("Failed to read {}: {error}", manifest_path.display()))
+        })?;
+        let summary: AvatarManifestSummary = serde_json::from_str(&raw).map_err(|error| {
+            AppError::Config(format!(
+                "Failed to parse avatar manifest {}: {error}",
+                manifest_path.display()
+            ))
+        })?;
+        let skin_lore = if !summary.lore.summary.trim().is_empty() {
+            summary.lore.summary
+        } else {
+            summary.lore.prompt
+        };
+        let descriptor = OutfitDescriptor {
+            id: summary.id.clone(),
+            name: summary.name,
+            display_name: summary.display_name,
+            keywords: summary.lore.scope.clone(),
+            skin_lore,
+            render_config: OutfitRenderConfig {
+                model_path: format!("Avatars/{}", summary.id),
+            },
+            hit_zones: summary.hit_zones,
+            voice_groups: summary.voice.groups,
+            lore_scope: summary.lore.scope,
+            expression_overrides: ExpressionMap {
+                map: summary.expression_overrides,
+            },
+        };
+        loaded.push((summary.order, summary.id, descriptor));
+    }
+    loaded.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok(loaded.into_iter().map(|(_, _, d)| d).collect())
+}
+
+fn load_expressions(dir: &Path) -> Result<ExpressionMap> {
+    let expr_path = dir.join("Avatars").join("expressions.json");
+    let raw = std::fs::read_to_string(&expr_path).map_err(|error| {
+        AppError::Config(format!("Failed to read {}: {error}", expr_path.display()))
+    })?;
+    let parsed: ExpressionsFile = serde_json::from_str(&raw).map_err(|error| {
+        AppError::Config(format!("Failed to parse {}: {error}", expr_path.display()))
+    })?;
+    let mut map = std::collections::HashMap::with_capacity(parsed.expressions.len());
+    for mood in parsed.expressions.keys() {
+        let value = if mood == "Normal" {
+            "idle".to_string()
+        } else {
+            mood.to_lowercase()
+        };
+        map.insert(mood.clone(), value);
+    }
+    Ok(ExpressionMap { map })
 }
 
 impl CharacterDescriptor {
@@ -73,8 +275,8 @@ impl CharacterDescriptor {
         }
 
         let voice = read_required_yaml(&dir.join("Voice").join("voice.yaml"))?;
-        let expressions = read_required_yaml(&dir.join("Clothing").join("expressions.yaml"))?;
-        let wardrobe = read_required_yaml(&dir.join("Clothing").join("wardrobe.yaml"))?;
+        let expressions = load_expressions(dir)?;
+        let wardrobe = load_avatars(dir)?;
 
         Ok(CharacterDescriptor {
             id,
@@ -325,13 +527,13 @@ fn character_health(desc: &CharacterDescriptor) -> CharacterHealth {
     if desc.wardrobe.is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_wardrobe".into(),
-            message: "Clothing/wardrobe.yaml should define at least one outfit".into(),
+            message: "Avatars/*/manifest.json should define at least one avatar".into(),
         });
     }
     if desc.expressions.map.is_empty() {
         issues.push(CharacterHealthIssue {
             code: "missing_expressions".into(),
-            message: "Clothing/expressions.yaml should define mood mappings".into(),
+            message: "Avatars/expressions.json should define mood mappings".into(),
         });
     }
 
@@ -381,7 +583,7 @@ mod tests {
 
     fn write_minimal_character_layout(dir: &Path) {
         fs::create_dir_all(dir.join("Persona")).expect("create Persona directory");
-        fs::create_dir_all(dir.join("Clothing")).expect("create Clothing directory");
+        fs::create_dir_all(dir.join("Avatars/default")).expect("create Avatars directory");
         fs::create_dir_all(dir.join("Voice")).expect("create Voice directory");
         fs::write(
             dir.join(CHARACTER_ENTRY_RELATIVE_PATH),
@@ -389,15 +591,15 @@ mod tests {
         )
         .expect("write character entry");
         fs::write(
-            dir.join("Clothing/expressions.yaml"),
-            "Normal: idle\nHappy: smile\n",
+            dir.join("Avatars/expressions.json"),
+            r#"{"expressions":{"Normal":{},"Happy":{}}}"#,
         )
         .expect("write expressions");
         fs::write(
-            dir.join("Clothing/wardrobe.yaml"),
-            "- id: default\n  name: Default\n  display_name: Default\n  skin_lore: ''\n  render_config:\n    model_path: Clothing/Test/test.psd\n",
+            dir.join("Avatars/default/manifest.json"),
+            r#"{"id":"default","name":"Default","display_name":"Default","order":0,"backend":"layered_2d","lore":{"summary":"","prompt":"","description":"Default","scope":[]},"voice":{"default_mood":"Normal","speed":1.0,"style_weight":1.0,"groups":{}},"hit_zones":[],"expression_overrides":{},"canvas":{"width":512,"height":768},"preview":"assets/preview.png","rig":{"bones":[],"layers":[]},"variants":{}}"#,
         )
-        .expect("write wardrobe");
+        .expect("write avatar manifest");
         fs::write(
             dir.join("Voice/voice.yaml"),
             "preferred_provider: style_bert\nref_audio_map: {}\nstyle_overrides: {}\nspeed_overrides: {}\n",
@@ -428,7 +630,7 @@ mod tests {
                 .render_config
                 .model_path
                 .replace('\\', "/")
-                .contains("/Clothing/"));
+                .starts_with("Avatars/"));
             assert_eq!(character.expression_for_mood("Normal"), "idle");
             assert_ne!(character.health().status, CharacterHealthStatus::Broken);
         }

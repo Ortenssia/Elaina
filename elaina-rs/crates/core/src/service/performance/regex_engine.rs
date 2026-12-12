@@ -26,19 +26,35 @@ const REGEX_SIZE_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 const FANCY_BACKTRACK_LIMIT: usize = 250_000;
 const BOA_REGEX_LOOP_LIMIT: u64 = 100_000;
 const BOA_REGEX_RECURSION_LIMIT: usize = 64;
+const COMPILED_REGEX_CACHE_CAP: usize = 512;
+
+thread_local! {
+    static BOA_REGEX_CTX: std::cell::RefCell<boa_engine::Context> = std::cell::RefCell::new({
+        let mut ctx = boa_engine::Context::default();
+        ctx.runtime_limits_mut()
+            .set_loop_iteration_limit(BOA_REGEX_LOOP_LIMIT);
+        ctx.runtime_limits_mut()
+            .set_recursion_limit(BOA_REGEX_RECURSION_LIMIT);
+        ctx
+    });
+}
+
+fn with_boa_regex_ctx<T>(f: impl FnOnce(&mut boa_engine::Context) -> T) -> T {
+    BOA_REGEX_CTX.with(|cell| {
+        let mut ctx = cell.borrow_mut();
+        f(&mut ctx)
+    })
+}
 
 fn validate_boa_js_regex(pattern: &str, flags: &str) -> Result<(), String> {
     let pat_js = serde_json::to_string(pattern).map_err(|e| e.to_string())?;
     let flags_js = serde_json::to_string(flags).map_err(|e| e.to_string())?;
     let script = format!("new RegExp({pat_js}, {flags_js}); true");
-    let mut ctx = boa_engine::Context::default();
-    ctx.runtime_limits_mut()
-        .set_loop_iteration_limit(BOA_REGEX_LOOP_LIMIT);
-    ctx.runtime_limits_mut()
-        .set_recursion_limit(BOA_REGEX_RECURSION_LIMIT);
-    ctx.eval(boa_engine::Source::from_bytes(script.as_bytes()))
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    with_boa_regex_ctx(|ctx| {
+        ctx.eval(boa_engine::Source::from_bytes(script.as_bytes()))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
 }
 
 fn apply_boa_js_regex(
@@ -54,20 +70,62 @@ fn apply_boa_js_regex(
     let script = format!(
         "(function() {{ const re = new RegExp({pat_js}, {flags_js}); return ({input_js}).replace(re, {repl_js}); }})()"
     );
-    let mut ctx = boa_engine::Context::default();
-    ctx.runtime_limits_mut()
-        .set_loop_iteration_limit(BOA_REGEX_LOOP_LIMIT);
-    ctx.runtime_limits_mut()
-        .set_recursion_limit(BOA_REGEX_RECURSION_LIMIT);
-    let val = ctx
-        .eval(boa_engine::Source::from_bytes(script.as_bytes()))
-        .map_err(|e| e.to_string())?;
-    val.to_string(&mut ctx)
-        .map(|s| s.to_std_string_escaped())
-        .map_err(|e| e.to_string())
+    with_boa_regex_ctx(|ctx| {
+        let val = ctx
+            .eval(boa_engine::Source::from_bytes(script.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        val.to_string(ctx)
+            .map(|s| s.to_std_string_escaped())
+            .map_err(|e| e.to_string())
+    })
 }
 
 impl CompiledScriptRegex {
+    fn compile_cached(
+        pattern: &str,
+        case_insensitive: bool,
+        multi_line: bool,
+        dot_matches_new_line: bool,
+        global: bool,
+    ) -> Result<std::sync::Arc<Self>, String> {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        type CacheKey = (String, bool, bool, bool, bool);
+        static CACHE: OnceLock<Mutex<HashMap<CacheKey, Result<Arc<CompiledScriptRegex>, String>>>> =
+            OnceLock::new();
+
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = (
+            pattern.to_string(),
+            case_insensitive,
+            multi_line,
+            dot_matches_new_line,
+            global,
+        );
+        if let Ok(guard) = cache.lock() {
+            if let Some(hit) = guard.get(&key) {
+                return hit.clone();
+            }
+        }
+
+        let compiled = Self::compile(
+            pattern,
+            case_insensitive,
+            multi_line,
+            dot_matches_new_line,
+            global,
+        )
+        .map(Arc::new);
+
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= COMPILED_REGEX_CACHE_CAP {
+                guard.clear();
+            }
+            guard.insert(key, compiled.clone());
+        }
+        compiled
+    }
     fn compile(
         pattern: &str,
         case_insensitive: bool,
@@ -231,7 +289,7 @@ pub fn apply_regex_scripts_with_depth(
         let (pattern, case_insensitive, multi_line, dot_matches_new_line, global) =
             parse_js_or_plain_regex(script.find_regex.trim());
 
-        let re = match CompiledScriptRegex::compile(
+        let re = match CompiledScriptRegex::compile_cached(
             pattern,
             case_insensitive,
             multi_line,

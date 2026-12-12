@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { TheaterStoryNode } from "../../Service/theaterApi";
 import { theaterFoley } from "./theaterFoley";
 import { extractTheaterStatusBlocks } from "./theaterRichText";
@@ -43,6 +43,18 @@ interface TheaterBranchTreeProps {
 const ROW_HEIGHT = 82;
 const LANE_WIDTH = 18;
 const LEFT_PAD = 14;
+const VIRTUAL_OVERSCAN = 6;
+const previewCache = new WeakMap<TheaterStoryNode, string>();
+
+function getNodePreviewText(node: TheaterStoryNode): string {
+  const cached = previewCache.get(node);
+  if (cached !== undefined) return cached;
+  const firstBeat = node.stageTurn.beats[0];
+  const prose = extractTheaterStatusBlocks(firstBeat?.displayText ?? "").prose;
+  const preview = prose.replace(/\s+/g, " ").trim() || "（空白篇章）";
+  previewCache.set(node, preview);
+  return preview;
+}
 
 export const TheaterBranchTree = React.memo(function TheaterBranchTree({
   nodes,
@@ -53,6 +65,22 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
   onDeleteNode,
 }: TheaterBranchTreeProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(640);
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
+    };
+    syncHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const { rows, maxLane } = useMemo(() => {
     if (nodes.length === 0) return { rows: [] as LayoutRow[], maxLane: 0 };
@@ -154,10 +182,34 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
 
   const graphWidth = LEFT_PAD * 2 + Math.min(maxLane, 6) * LANE_WIDTH + 10;
   const totalHeight = rows.length * ROW_HEIGHT;
+  const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - VIRTUAL_OVERSCAN);
+  const endRow = Math.min(
+    rows.length,
+    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + VIRTUAL_OVERSCAN,
+  );
+  const visibleRows = useMemo(
+    () => rows.slice(startRow, endRow),
+    [rows, startRow, endRow],
+  );
+  const visibleEdges = useMemo(
+    () =>
+      rows.filter(
+        (item) =>
+          item.parentRow !== null &&
+          item.parentLane !== null &&
+          item.row >= startRow &&
+          item.parentRow <= endRow,
+      ),
+    [rows, startRow, endRow],
+  );
 
   return (
-    <div className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1">
-      <div className="relative" style={{ minHeight: `${totalHeight}px` }}>
+    <div
+      ref={scrollContainerRef}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      className="relative flex-1 overflow-y-auto overflow-x-hidden pr-1"
+    >
+      <div className="relative" style={{ height: `${totalHeight}px` }}>
         {/* SVG Botanical Branch Connectors */}
         <svg
           aria-hidden="true"
@@ -165,7 +217,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
           height={totalHeight}
           className="pointer-events-none absolute left-0 top-0"
         >
-          {rows.map((item) => {
+          {visibleEdges.map((item) => {
             if (item.parentRow === null || item.parentLane === null) return null;
             const x1 = LEFT_PAD + Math.min(item.parentLane, 6) * LANE_WIDTH;
             const y1 = item.parentRow * ROW_HEIGHT + ROW_HEIGHT * 0.5;
@@ -185,7 +237,7 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
             );
           })}
 
-          {rows.map((item) => {
+          {visibleRows.map((item) => {
             const cx = LEFT_PAD + Math.min(item.lane, 6) * LANE_WIDTH;
             const cy = item.row * ROW_HEIGHT + ROW_HEIGHT * 0.5;
             if (item.isCurrentPage) {
@@ -213,17 +265,19 @@ export const TheaterBranchTree = React.memo(function TheaterBranchTree({
           })}
         </svg>
 
-        {/* Interactive Parchment Node Cards */}
-        {rows.map((item) => {
-          const firstBeat = item.node.stageTurn.beats[0];
-          const prose = extractTheaterStatusBlocks(firstBeat?.displayText ?? "").prose;
-          const previewText = prose.replace(/\s+/g, " ").trim() || "（空白篇章）";
+        {/* Interactive Parchment Node Cards (virtualized window) */}
+        {visibleRows.map((item) => {
+          const previewText = getNodePreviewText(item.node);
           const isConfirmingDelete = confirmDeleteId === item.node.id;
 
           return (
             <div
               key={item.node.id}
               style={{
+                position: "absolute",
+                top: `${item.row * ROW_HEIGHT}px`,
+                left: 0,
+                right: 0,
                 height: `${ROW_HEIGHT}px`,
                 paddingLeft: `${graphWidth + 6}px`,
               }}

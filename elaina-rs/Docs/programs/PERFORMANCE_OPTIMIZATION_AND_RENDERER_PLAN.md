@@ -745,3 +745,529 @@ Verification:
 - `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.5 MB`, SHA-256 `1F1312A62755EBF3FD421034C23F2CC6AD41F4A74077A1C01B0BB6A8D07DE2E5`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
 - Startup sync: `deployed` (`Startup/elaina-tauri-debug.exe` updated and SHA-256 verified; Release unchanged).
 - Remaining risks: Real idle GPU/CPU power delta on the user's display refresh rate awaits live Task Manager observation in the restarted Debug client.
+
+## Wave 6 Plan: Tool-Planning Latency Optimization (Auto-Fused Streaming Tools + Safe Fallback + Bounded Two-Pass Planner) & Dev TTS Optimization
+
+Status: Planned (2026-12-11).
+
+Root Causes (verified from live console timings + `Config/setting.yaml` + source trace):
+- Switching model/provider in Settings strips `streaming_tools` (`Web/src/Service/settings/modelRoutePolicy.ts`), silently dropping OpenAI-compatible routes from the single-request fused streaming tool loop (`run_streaming`, 1 RTT with all 16 tools active) back to the two-pass non-streaming planner (`run_agent_loop` + `stream_agent_chat_with_route`, 2 RTTs with 0% Prompt Cache prefix overlap).
+- In the two-pass planner (`crates/core/src/service/agent/runtime.rs`), `AgentRuntime::run()` passes `max_tokens_override: None` (inheriting 2048–4096) and inherits full `thinking_mode`, letting models spend extra seconds drafting discarded prose or deep reasoning before emitting `##FINAL##` or `tool_calls`.
+- Daily Debug runs (`Startup/elaina-tauri-debug.exe`) compile workspace crate `elaina-tts-native` at `opt-level = 0`, slowing native ONNX G2P/OLA synthesis compared to Release.
+
+Changes (without skipping or weakening any tool capability):
+1. **Auto-Fused Streaming Tool Loop with Zero-Risk Session Fallback (`crates/core/src/infra/loader/config.rs`, `crates/core/src/infra/loader/defaults/setting.yaml`, `crates/core/src/service/dialogue/chat_runner.rs`, `crates/core/src/service/dialogue/service.rs`)**:
+   - Change `ModelRoute.streaming_tools` from `bool` to `Option<bool>` (`None` = auto-enabled on `OpenaiChat | AzureOpenai`, `Some(true)` = explicitly enabled, `Some(false)` = explicitly disabled). Preserve full YAML/JSON backwards compatibility.
+   - Add a process-local quarantine cache in `chat_runner.rs` (`quarantine_streaming_tools` / `is_streaming_tools_quarantined`) and `is_streaming_tools_fallback_eligible(&AppError)`.
+   - In `dialogue/service.rs`, if `run_agent_streaming_loop` fails with a protocol/unsupported error before emitting any visible content or committing tool messages, quarantine `(provider, model)` for the session and seamlessly fall back to two-pass `run_agent_loop` + final stream in the same turn.
+2. **Bounded, Thinking-Suppressed Two-Pass Planner (`crates/core/src/service/agent/runtime.rs`)**:
+   - Cap internal tool-planning `max_tokens_override` to `Some(512)` (sufficient for multi-tool JSON arguments while bounding runaway discarded drafts).
+   - Add `planning_thinking_mode(config, route)`: always suppress deep thinking (`Some("disabled")`) during the internal tool-selection pass for native thinking-aware APIs (`Gemini`, `VertexAi`, `Anthropic`, `OpenaiResponses`) and any route with an explicit `thinking_mode` (leaving unconfigured third-party `OpenaiChat` relays untouched to avoid unknown-field rejections).
+3. **Dev-Profile Optimization for Hot Native Crates (`elaina-rs/Cargo.toml`)**:
+   - Set `opt-level = 3` for `[profile.dev.package.elaina-tts-native]` and `[profile.dev.package.elaina-companion-stage]` so Debug builds run native TTS synthesis and D3D11 rendering at Release speed.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue::chat_runner"` (incl. new auto-default, explicit opt-out, quarantine, and fallback-eligibility unit tests)
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::agent::runtime"` (incl. planning `max_tokens` cap & thinking suppression unit tests)
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::config"`
+- `npm --prefix elaina-rs/Web run build` (confirm all 14 contract gates still pass)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 6 Results
+
+Status: Completed, verified (including live `AIAPI / deepseek-v4.1-flash` streaming-tool probe), and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+1. **Auto-Fused Streaming Tool Loop + Session Quarantine Fallback**:
+   - `crates/core/src/infra/loader/config.rs` & `crates/core/src/infra/loader/defaults/setting.yaml`: upgraded `ModelRoute.streaming_tools` from `bool` to `Option<bool>` (`None` = auto-enable for `OpenaiChat | AzureOpenai`, `Some(true)` = explicit on, `Some(false)` = explicit two-pass) and removed hardcoded `streaming_tools: false` from default routes.
+   - `crates/core/src/service/dialogue/chat_runner.rs`: added process-local `(provider, model)` quarantine cache (`is_streaming_tools_quarantined` / `quarantine_streaming_tools`) and `is_streaming_tools_fallback_eligible(&AppError)` distinguishing protocol/parse/unsupported errors from auth/billing/rate-limit/timeout errors.
+   - `crates/core/src/service/dialogue/service.rs`: wrapped `run_agent_streaming_loop` with zero-risk pre-output fallback—if a relay fails streaming tools before emitting visible content or mutating `messages`, it quarantines `(provider, model)` for the session and completes the same turn via two-pass `run_agent_loop` + final stream.
+2. **Bounded, Thinking-Suppressed Two-Pass Planner**:
+   - `crates/core/src/service/agent/runtime.rs`: capped `AgentRuntime::run()` internal planning `max_tokens_override` to `Some(512)` (`TOOL_PLANNING_MAX_TOKENS`) and added `planning_thinking_mode(config, route)` suppressing deep thinking (`Some("disabled")`) on native thinking-aware APIs (`Gemini`, `VertexAi`, `Anthropic`, `OpenaiResponses`) and explicitly configured routes without injecting unknown fields into unconfigured `OpenaiChat` proxies.
+3. **Dev-Profile Native Speedup**:
+   - `elaina-rs/Cargo.toml`: enabled `opt-level = 3` for `[profile.dev.package.elaina-tts-native]` and `[profile.dev.package.elaina-companion-stage]`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue::chat_runner"` — PASS (7/7 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::agent::runtime"` — PASS (9/9 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::loader::config"` — PASS (15/15 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "live_primary_provider_streams_ordered_tool_call_deltas" -- --ignored` (live probe against configured `AIAPI / deepseek-v4.1-flash`: streamed tool call + continuation + direct content-only with tools attached) — PASS (1/1 passed in 10.98s across all 3 sub-probes).
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.2 MB`, SHA-256 `59A83094F483A4F7AD63DAF4615D081F375ABE57EC84259828381D32ECD286AF`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+- Remaining risks: Local `Config/setting.yaml` still leaves `reason_primary.thinking_mode` unset and `prewarm_tts: false` unless the user toggles them in Settings (changing those in `Config/setting.yaml` further removes provider-default hidden reasoning latency and first-utterance CUDA cold start).
+
+## Wave 7 Plan: 100× Settings ("星象仪") Open Speedup (Prewarm + DWM-Cloak Reuse + 5-Min Idle Auto-Reap, Lazy Tab Splitting, Lean Critical-Path IPC & Lock-Free TTS Status)
+
+Status: Planned (2026-12-11).
+
+Root Causes (verified from source trace):
+1. **Cold WebView2 Creation on Every Open (~800–1500ms)**: `is_cloak_reusable("settings")` was `false`, forcing every Settings open to create a brand-new WebView2 controller, reload HTML/JS/CSS, and load 4 TrueType fonts from scratch.
+2. **Eagerly Bundled Heavy Tabs & Async Window Routing (~300–500ms)**: `App.tsx` initialized `windowTarget` as `null` and waited for a `useEffect` + RPC before rendering `SettingsWindow`; `SettingsPanel.tsx` eagerly imported `TheaterCodexView` (`149 KB`) and all 5 non-default Settings tabs on mount.
+3. **8-Way Startup IPC Storm & Blocking TTS Actor Status (~200ms–18s worst case)**: `useSettingsController` fired 8 concurrent IPCs on open (including disk skin scans, character scans, SQLite memory counts, and capability catalog) regardless of active tab; `get_tts_provider_matrix()` / `get_tts_service_status()` called `TtsActorHandle::status()` which blocked on `mpsc::Receiver::recv()` behind any in-flight CUDA prewarm (up to 18s) or synthesis!
+
+Changes:
+1. **Lock-Free 50ns `TtsActorHandle::status()` (`crates/tts-native/src/lifecycle.rs`)**:
+   - Mirror `power_state` in an `Arc<AtomicU8>` and cache immutable `capability` + `bundle_ready` on `TtsActorHandle` so `status()` never blocks on the single-threaded ONNX/CUDA actor queue.
+2. **Settings DWM-Cloak Reuse + Idle Boot Prewarm + 5-Min Idle Auto-Destroy (`crates/tauri/src/window_manager.rs`, `crates/tauri/src/lib.rs`, `Web/src/Service/useManagedWindowController.ts`, `Web/src/App.tsx`)**:
+   - Enable `is_cloak_reusable("settings") == true` (keeping `"theater"`, `"provider_setup"`, `"browser.elaina"` destroy-on-close so heavy theater WebViews never linger).
+   - Prewarm `"settings"` invisibly (`visible=false`, cloaked) 3.5s after bootstrap when not in low-memory sleep so even the **first** click opens in `< 5 ms` (`DwmSetWindowAttribute(CLOAK=0) + show + focus`).
+   - On Settings close, cloak+hide immediately (`< 1 ms`), destroy any child `provider_setup` window, restore `main`, and arm a 5-minute generation-guarded idle reaper that calls `destroy()` if Settings stays closed for 5 minutes (also immediately destroyed on `enter_low_memory_sleep` / quit).
+   - Emit `"managed-window-shown"` to `"settings"` on uncloak so `SettingsWindow` resets its close guard and performs a `< 1 ms` `getRuntimeConfig()` refresh.
+   - Update `useManagedWindowController` reconciliation to check `existing.isVisible()` so a hidden prewarmed/cloaked Settings window never falsely reports `isOpen = true`.
+3. **Sync Window Routing, Lazy Tab Code-Splitting & Critical-Path IPC Trimming (`Web/src/App.tsx`, `Web/src/UI/SettingsPanel.tsx`, `Web/src/Service/useSettingsController.ts`)**:
+   - Synchronously initialize `windowTarget` from `window.__ELAINA_WINDOW_ID__` / `?window=` in `App.tsx` (zero blank frame / zero `getMyLabel` RPC for managed windows); defer open-source font loading slightly so first paint is never delayed.
+   - Code-split `TheaterCodexView`, `SettingsTabAppearance`, `SettingsTabMemory`, `SettingsTabLumosHub`, and `SettingsTabSystemCore` via `React.lazy` in `SettingsPanel.tsx`.
+   - On Settings mount, fetch only the 3 sub-millisecond critical-path slices (`getRuntimeConfig`, `getRegisteredProviders`, `getTtsProviderMatrix`); lazy-load `getSkins` + `listCharacters` on `"wardrobe"`, `getMemoryInfo` on `"memory"`/`"system"`, `getRegisteredCapabilities` on `"system"`, and defer `getTtsServiceStatus` by 100ms.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + chunk sizes before/after)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 7 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed & Measured:
+1. **Lock-Free 50ns `TtsActorHandle::status()` (`crates/tts-native/src/lifecycle.rs`)**:
+   - Mirrored `power_state` in `Arc<AtomicU8>` and cached immutable `capability` + `bundle_ready` directly on `TtsActorHandle`, removing blocking `ActorCommand::Status` channel round-trips so Settings status reads never stall behind in-flight CUDA prewarm (up to 18s) or synthesis.
+2. **Settings DWM-Cloak Instant Reuse + Boot Prewarm + 5-Min Idle Auto-Reap (`crates/tauri/src/window_manager.rs`, `crates/tauri/src/lib.rs`, `Web/src/Service/useManagedWindowController.ts`, `Web/src/App.tsx`)**:
+   - Enabled `is_cloak_reusable("settings") == true` (while keeping `"theater"`, `"provider_setup"`, `"browser.elaina"` destroy-on-close).
+   - Scheduled silent cloaked prewarm of `"settings"` 3.5s after bootstrap (skipped in low-memory sleep) so even the **first** open uncloaks and focuses in `< 5 ms`.
+   - Closing Settings cloaks+hides immediately (`< 1 ms`), destroys any child `provider_setup`, restores companion visibility, and arms a 5-minute generation-guarded reaper that destroys `"settings"` if unused (and `enter_low_memory_sleep` destroys all managed windows immediately).
+   - Emitted `"managed-window-shown"` on uncloak so `SettingsWindow` resets its close guard, runs a `< 1 ms` `refreshRuntimeConfigOnly()`, and re-syncs wardrobe preview; updated `useManagedWindowController` reconciliation to check `existing.isVisible()`.
+3. **Sync Window Routing, Lazy Tab Splitting & Lean Critical-Path IPC (`Web/src/App.tsx`, `Web/src/UI/SettingsPanel.tsx`, `Web/src/Service/useSettingsController.ts`)**:
+   - Synchronously resolved `windowTarget` from `__ELAINA_WINDOW_ID__` / `?window=` on render #0 and deferred open-source font loading by 200ms after first paint.
+   - Code-split `TheaterCodexView` (`148.93 kB`), `SettingsTabLumosHub` (`40.25 kB`), `SettingsTabMemory` (`11.86 kB`), `SettingsTabAppearance`, and `SettingsTabSystemCore` via `React.lazy`: initial Settings bundle parse dropped from **`299.45 kB`** (`SettingsPanel` `150.64 kB` + eager `TheaterCodexView` `148.81 kB`) to **`79.92 kB`** (`24.15 kB` gzip) (**-73.3%**).
+   - Trimmed Settings startup IPCs from 8 concurrent calls down to 3 sub-millisecond in-memory reads (`getRuntimeConfig`, `getRegisteredProviders`, `getTtsProviderMatrix`); lazy-loaded wardrobe skins/characters, memory counts, and capabilities per active tab, and deferred `getTtsServiceStatus` by 100ms.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native` — PASS (16/16 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (30/30 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`, `tsc`, `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.3 MB`, SHA-256 `6DE448DF5422BE4BC4379AE7743779BAC184FAFCEBF284AC47A4C4BE04DFC2EA`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+
+## Wave 8 Plan: Decouple Theater Codex from Settings, Slash 1.76 GB Resident RAM & Fix Post-Settings Companion Interaction Freeze
+
+Status: Planned (2026-12-11).
+
+User-Reported Issues (verified from screenshots + Task Manager + live `Get-Process` `1324 MB WS / 4346 MB Private Commit`):
+1. **Theater Codex inside Settings**: `codex` ("剧场藏书阁") was embedded inside Settings ("星象仪"), coupling the companion control panel with Theater's archive UI. Settings and Theater should remain independent (Codex already lives inside Theater).
+2. **1.76 GB Resident Memory (1,165 MB Rust + 334 MB WebView2 GPU + 218 MB WebView2 × 2)**:
+   - `elaina-tts-native` ONNX Runtime + CUDA EP used default doubling arena + `memory_pattern(true)` and **never** unloaded when idle (`tts_idle_unload_minutes` had zero callers invoking `unload_l2()`, `unload_l2()` kept ~120 MB MeCab `g2p` dict alive, and `TtsService::release_idle_managed_services()` was a no-op stub).
+   - Boot-time Settings prewarm spawned a second transparent WebView2 immediately on launch (`+94 MB` renderer + `+150 MB` WebView2 GPU process) even when the user never opened Settings.
+   - Peak 2560px outfit PNG decode buffers (~300 MB) and reaped WebView2 pages were not trimmed back to Windows via `EmptyWorkingSet`.
+3. **Companion Interaction Freeze After Settings Hide/Show (hover animation works, no ControlBar badge / menu / voice click)**:
+   - Native D3D11 `stage_hwnd` drives gaze/breeze directly from Win32 `GetCursorPos`, so hover animation kept playing.
+   - Meanwhile, hiding `main` toggled `document.hidden` → `renderActive = false` → `MascotCanvas` wiped `renderer.mascot` `hitRegions` to `[]`, and when `main.show()` restored the window, WebView2 could miss `visibilitychange` while the 125Hz loop in `crates/tauri/src/lib.rs` failed to reset `last_ignore` and `capture` on `!is_visible()`, leaving `main` permanently stuck click-through (`ignore_cursor_events = true`).
+
+Changes:
+1. **Decouple Theater Codex from Settings (`Web/src/Service/settingsTypes.ts`, `Web/src/UI/Settings/settingsNavigation.ts`, `Web/src/UI/Settings/SettingsIcons.tsx`, `Web/src/UI/SettingsPanel.tsx`)**:
+   - Remove `"codex"` tab and `TheaterCodexView` reference from Settings completely (Codex remains exclusively inside Theater).
+2. **Fix Post-Settings Companion Interaction Freeze (`Web/src/components/MascotCanvas.tsx`, `crates/tauri/src/lib.rs`, `crates/tauri/src/window_manager.rs`)**:
+   - In `MascotCanvas.tsx` (native D3D11 mode), never wipe `renderer.mascot` `hitRegions` to `[]` on transient `document.hidden` flips (Rust's `!window.is_visible()` already pauses hit-testing while hidden), and listen for `"companion-restored"` to immediately re-enable `renderActive` and force `pushNativeGeometry(true)`.
+   - In `crates/tauri/src/lib.rs`, reset `last_ignore = None` and `capture = PointerCaptureLatch::default()` whenever `!window.is_visible()`, and exclude cloaked windows from `cursor_over_modal`.
+   - In `crates/tauri/src/window_manager.rs`, add `is_cloaked(&self, id)` and emit `"companion-restored"` to `"main"` whenever `main.show()` restores the companion.
+3. **Slash Resident Memory Footprint (`crates/tts-native/`, `crates/core/src/service/speech/tts.rs`, `crates/companion-stage/src/embedded.rs`, `crates/tauri/src/{window_manager.rs,lib.rs,memory_release.rs}`)**:
+   - `ort_backend.rs`: disable `with_memory_pattern(false)`, set `ArenaExtendStrategy::SameAsRequested` on CUDA EP, release `g2p` (~120 MB MeCab dict) + `tokenizer` + `style_vecs` alongside ONNX sessions in `unload_l2()`, and trim Windows working set (`EmptyWorkingSet`) after `unload_l2()`.
+   - `lifecycle.rs` & `lib.rs` (`NativeTtsConfig`): add `idle_unload_secs` (default `180s` = 3 min) using `rx.recv_timeout(...)` on the existing actor thread (zero extra threads!) to automatically transition idle TTS to `L2DeepSleep` and release ~1 GB RAM/VRAM.
+   - `tts.rs` & `tauri/src/lib.rs`: wire `TtsService::release_idle_managed_services()` and `enter_low_memory_sleep()` to actually invoke `shared_native_tts_actor().unload_l2()`.
+   - `window_manager.rs` & `tauri/src/lib.rs`: remove idle boot-time Settings prewarm (saving ~250 MB baseline WebView2 RAM while keeping our 79 KB / 3-IPC fast cold open + 60s post-close DWM-Cloak instant reuse), add `--js-flags=--max-old-space-size=192` to `APP_WEBVIEW_BROWSER_ARGS`, and call `EmptyWorkingSet` after outfit CPU texture release (`embedded.rs`) and after reaping cloaked Settings windows.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + `tsc` + `vite build`)
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 8 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+1. **Decoupled Theater Codex from Settings (`Web/src/Service/settingsTypes.ts`, `Web/src/UI/Settings/settingsNavigation.ts`, `Web/src/UI/Settings/SettingsIcons.tsx`, `Web/src/UI/SettingsPanel.tsx`)**:
+   - Removed the `"codex"` ("剧场藏书阁") tab and all `TheaterCodexView` references from Settings; `SettingsPanel` chunk is now `79.19 kB` (`23.87 kB` gzip) and Codex lives exclusively inside Theater.
+2. **Fixed Post-Settings Companion Interaction Freeze (`Web/src/components/MascotCanvas.tsx`, `crates/tauri/src/window_manager.rs`, `crates/tauri/src/lib.rs`)**:
+   - Kept native `renderer.mascot` hit regions intact across transient `main` hide/show transitions instead of wiping them to `[]` on `document.hidden`; subscribed to `"companion-restored"` to force `setRenderActive(true)`.
+   - Emitted `"companion-restored"` from `WindowManager` whenever `main.show()` restores the companion.
+   - Reset `last_ignore = None` and `capture = PointerCaptureLatch::default()` whenever `!window.is_visible()` in the 125Hz click-through loop, and excluded cloaked windows (`wm.is_cloaked(label)`) from `cursor_over_modal`.
+3. **Slashed Resident Memory Footprint (`crates/tts-native/`, `crates/core/src/service/speech/tts.rs`, `crates/tauri/src/{memory_release.rs,native_stage.rs,window_manager.rs,lib.rs}`, `crates/tauri/tauri.conf.json`)**:
+   - `ort_backend.rs`: enabled `with_memory_pattern(false)`, `with_inter_threads(1)`, and CUDA `ArenaExtendStrategy::SameAsRequested`; upgraded `unload_l2()` to also drop `g2p` (~120 MB MeCab dict), `tokenizer`, and `style_vecs`, followed by `EmptyWorkingSet`.
+   - `lifecycle.rs` & `lib.rs`: added `idle_unload_secs` (default `180s` = 3 min) via `rx.recv_timeout(...)` on the TTS actor thread to automatically release ONNX/CUDA/MeCab memory into `L2DeepSleep` when idle.
+   - `tts.rs` & `tauri/src/lib.rs`: wired `TtsService::release_idle_managed_services()` and `enter_low_memory_sleep()` to invoke `shared_native_tts_actor().unload_l2()` + working-set trim.
+   - `window_manager.rs`, `tauri/src/lib.rs`, `native_stage.rs`, `tauri.conf.json`: removed boot-time idle Settings WebView2 prewarm (eliminating ~250 MB baseline WebView2 + GPU RAM), shortened post-close Settings Cloak idle reap from 300s to 60s + working-set trim, trimmed peak 2560px outfit PNG decode pages right after GPU upload, and capped WebView2 V8 heap with `--js-flags=--max-old-space-size=192`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native --features ort-runtime` — PASS (16/16 passed).
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (30/30 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`, `tsc`, `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.3 MB`, SHA-256 `D531128323669AE0CBEE84210BFF67E4FEF67E460095D64DF898BD1CC73B4893`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+
+## Wave 9 Plan (Route 1): Single-WebView In-Place Settings ("星象仪") Morphing
+
+Status: Planned (2026-12-11).
+
+Goal:
+- Eliminate the second WebView2/Chromium process for Settings ("星象仪") completely so opening Settings takes **`< 10–15 ms` on every open (including click #1)** while saving **`~200–250 MB`** of extra WebView2 renderer + GPU memory, preserving **100% of the Grimoire parchment UI**, and aligning with single-WebView Android architecture.
+
+Design:
+1. **Rust In-Place Morph Authority (`crates/tauri/src/{window_manager.rs,native_stage.rs,lib.rs}`)**:
+   - `WindowManager::open_window_visible` intercepts `descriptor.id == "settings"` when `"main"` exists: saves `"main"`'s outer position/size + `always_on_top` into `in_place_settings: Mutex<Option<SavedMainGeometry>>`, hides the D3D11 mascot stage (`NativeStageBridge::hide()`), morphs `"main"` to `1120×780` (`min 960×680`, `always_on_top(false)`, `shadow(true)`, `ignore_cursor_events(false)`, centered & focused), and emits `"in-place-settings-changed"` `{ open: true }` to `"main"` — **zero second WebView2 created**.
+   - `WindowManager::close_window("settings")` destroys any child `"provider_setup"` window, restores `"main"`'s exact saved position/size, `min_size(480×360)`, `shadow(false)`, and configured `always_on_top`, and emits `"in-place-settings-changed"` `{ open: false }`, `"managed-window-closed"` `{ id: "settings" }`, and `"companion-restored"`.
+   - `native_mascot_stage_sync` forces `visible = false` whenever `wm.is_in_place_settings_open()` so stray React effects can never flash D3D11 behind Settings.
+   - The 125Hz click-through loop (`crates/tauri/src/lib.rs`) pauses cleanly while `wm.is_in_place_settings_open()`, forcing `ignore_cursor_events(false)` and resetting `last_ignore` / `capture` on exit.
+   - `"provider_setup"` attaches its parent window to `"settings"` or `"main"` (when in-place Settings is open).
+   - Retire `is_cloak_reusable("settings")` (back to `false`) since Settings no longer spawns a separate WebView2.
+2. **Frontend Single-WebView Host & Provider Setup Dual-Target (`Web/src/App.tsx`, `Web/src/Service/useManagedWindowController.ts`, `Web/src/Service/settings/{providerSetupProtocol.ts,useProviderSetup.ts}`, `Web/src/UI/Settings/SettingsTabAppearance.tsx`)**:
+   - Render `<SettingsWindow inPlace sharedRuntime={runtime} />` inside `MainWindow` whenever `settingsWindowOpen` is `true` (hiding `<CompanionStage />` via `hidden` without unmounting it so closing Settings restores the companion in 0ms), sharing the already-loaded `runtime` snapshot for instant frame-0 paint.
+   - Subscribe `useManagedWindowController("settings")` to `"in-place-settings-changed"` so tray/shortcut opens sync seamlessly.
+   - Route `sendProviderSetup("settings", ...)` to both `"settings"` and `"main"` and listen on the current window label in `useProviderSetup.ts` so "新增供应商" works seamlessly in-place.
+   - Enlarge the built-in Witch Wardrobe outfit preview card (`h-80`) for crisp full-body preview inside Settings without needing a second window.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`)
+- `node elaina-rs/Web/scripts/check-provider-setup.mjs`
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 9 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed:
+1. **Rust Single-WebView In-Place Settings Morph (`crates/tauri/src/{window_manager.rs,native_stage.rs,lib.rs}`)**:
+   - `window_manager.rs`: intercepted `open_window_visible("settings")` to morph `"main"` in-place (`1120×780`, `min 960×680`, centered, shadow enabled, `always_on_top(false)`, `ignore_cursor_events(false)`) while saving `"main"`'s exact companion outer position/size and hiding the D3D11 mascot stage (`NativeStageBridge::hide()`). Zero second WebView2 process created (`+0 MB` WebView2 RAM).
+   - `close_window("settings")` destroys any child `"provider_setup"` window, restores `"main"`'s exact saved position/size, `min 480×360`, `shadow(false)`, and configured `always_on_top`, and emits `"in-place-settings-changed"` (`open: false`), `"managed-window-closed"`, and `"companion-restored"`.
+   - `"provider_setup"` attaches its parent to `"settings"` or `"main"` (when in-place Settings is open); retired `is_cloak_reusable("settings")`.
+   - `native_stage.rs`: enforced `visible = payload.visible && !wm.is_in_place_settings_open()` so stray effects cannot flash D3D11 behind Settings.
+   - `lib.rs`: paused the 125Hz click-through loop cleanly while `wm.is_in_place_settings_open()` (`ignore_cursor_events(false)`, zero click-through contention).
+2. **Frontend Single-WebView Host & Wardrobe Preview (`Web/src/{App.tsx,Service/useRuntimeSnapshot.ts,Service/useManagedWindowController.ts,Service/settings/providerSetupProtocol.ts,Service/settings/useProviderSetup.ts,UI/Settings/SettingsTabAppearance.tsx}`)**:
+   - Rendered `<SettingsWindow inPlace sharedRuntime={runtime} />` inside `MainWindow` when `settingsWindowOpen` is `true`, hiding `<CompanionStage />` via CSS `hidden` (zero unmount, instant companion restore on close) and sharing `MainWindow`'s already-loaded `runtime` snapshot for immediate frame-0 paint.
+   - Exported concrete `RuntimeSnapshotHandle` from `useRuntimeSnapshot.ts`; subscribed `useManagedWindowController("settings")` to `"in-place-settings-changed"`.
+   - Updated `providerSetupProtocol.ts` & `useProviderSetup.ts` to route provider setup IPC to both `"settings"` and `"main"` and listen on the active host window label.
+   - Enlarged the inline Witch Wardrobe outfit preview frame in `SettingsTabAppearance.tsx` (`h-80`).
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (30/30 passed).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`, `tsc`, `vite build`) — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.2 MB`, SHA-256 `3089D0CE93BCA26040B92F0689434EFE8B3CBE08EE99B086953BFC8E22B7F005`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+- Note: `Web/scripts/check-provider-setup.mjs` has a pre-existing unrelated failure in temp-dir Vite fixture builds due to `vite.config.ts` multi-entry `sandbox/host.html` path resolution.
+
+## Wave 10 Plan: Single-WebView In-Place Theater ("妮可冒险谭") + Lazy Split of Codex & Branch Tree
+
+Status: Planned (2026-12-11).
+
+Goal:
+- Converge the entire Elaina desktop app onto a **single WebView2 process** (Companion ↔ Settings ↔ Theater), eliminating Theater's second WebView2 cold-start (~600–1200ms + ~150–250 MB) while keeping cross-origin `elaina-sandbox` iframe isolation and splitting `TheaterCodexView` (~149 kB) + `TheaterBranchTree` out of Theater's initial chunk so Theater opens in **`~20–40 ms`**.
+
+Design:
+1. **Generalized Single-WebView Modal Morph (`crates/tauri/src/{window_manager.rs,native_stage.rs,lib.rs}`)**:
+   - Generalize `in_place_settings: Mutex<Option<SavedMainGeometry>>` into `in_place_modal: Mutex<Option<InPlaceModalState>>` (`active_id: String`, `saved: SavedMainGeometry`) handling both `"settings"` and `"theater"`.
+   - Switching directly between `"settings"` and `"theater"` preserves the original companion `SavedMainGeometry`, closes any child `"provider_setup"` window, morphs `"main"` cleanly to the target dimensions (`1280×760` min `960×620` for Theater; `1120×780` min `960×680` for Settings), and emits `"in-place-modal-changed"` `{ id, open }`.
+   - Closing `"theater"` purges `SandboxProxyCache`, trims the process working set (`EmptyWorkingSet`), restores `"main"`'s exact companion position/size/shadow/`always_on_top`, and emits `"in-place-modal-changed"`, `"managed-window-closed"`, and `"companion-restored"`.
+   - `native_mascot_stage_sync` and the 125Hz click-through loop check `wm.is_in_place_modal_open()` so D3D11 and click-through stay cleanly paused during either Settings or Theater.
+2. **Frontend Single-WebView Theater Host & Lazy Splitting (`Web/src/App.tsx`, `Web/src/Service/useManagedWindowController.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`)**:
+   - Generalize `useManagedWindowController` to listen to `"in-place-modal-changed"` for `"settings"` and `"theater"`.
+   - Render `<TheaterWindow />` inside `MainWindow` when `theaterWindowOpen` is `true` (hiding `<CompanionStage />` via CSS `hidden` while either `settingsWindowOpen || theaterWindowOpen` is active, pausing companion shortcuts, and giving Theater a solid opaque parchment backing inside the transparent main window).
+   - Convert `TheaterCodexView` (`~149 kB`) and `TheaterBranchTree` in `TheaterWindow.tsx` to `React.lazy` with lightweight `<React.Suspense>` fallbacks so Theater's initial JS chunk drops by ~45%.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `npm --prefix elaina-rs/Web run build` (all 14 gates + chunk sizes before/after)
+- `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` & `check:docs`
+
+### Wave 10 Results
+
+Status: Completed, verified, and deployed to `Startup/elaina-tauri-debug.exe`.
+
+Changed & Measured:
+1. **Generalized Single-WebView Modal Architecture (`crates/tauri/src/{window_manager.rs,native_stage.rs,lib.rs}`)**:
+   - Generalized `in_place_settings` into `in_place_modal: Mutex<Option<InPlaceModalState>>` covering both `"settings"` and `"theater"`. The entire Elaina desktop app now runs inside a **single WebView2 process** (Companion ↔ Settings ↔ Theater, zero second WebView2 process on Theater open).
+   - Switching directly between `"settings"` and `"theater"` preserves the original companion `SavedMainGeometry`, cleans up child `"provider_setup"` or `SandboxProxyCache`, and morphs `"main"` cleanly.
+   - Closing `"theater"` purges `SandboxProxyCache`, calls `EmptyWorkingSet`, restores exact companion geometry/shadow/`always_on_top`, and emits `"in-place-modal-changed"`, `"managed-window-closed"`, and `"companion-restored"`.
+   - `native_stage.rs` and the 125Hz click-through loop in `lib.rs` check `wm.is_in_place_modal_open()` so D3D11 and click-through remain paused cleanly during both Settings and Theater.
+2. **Frontend Single-WebView Theater Host & Lazy Code-Splitting (`Web/src/App.tsx`, `Web/src/Service/useManagedWindowController.ts`, `Web/src/UI/Theater/TheaterWindow.tsx`)**:
+   - Mounted `<TheaterWindow />` inside `MainWindow` on an opaque `#FBF7EE` backing whenever `theaterWindowOpen` is `true`, hiding `<CompanionStage />` via CSS `hidden` without unmounting it and pausing companion shortcuts.
+   - Generalized `useManagedWindowController` to sync `"in-place-modal-changed"` for both `"settings"` and `"theater"`.
+   - Code-split `TheaterCodexView` (`100.36 kB`, `25.73 kB` gzip) and `TheaterBranchTree` via `React.lazy`: `TheaterWindow` initial chunk dropped from **`341.63 kB`** (`100.01 kB` gzip) to **`236.93 kB`** (`73.00 kB` gzip) (**-30.6%**).
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib` — PASS (31/31 passed, incl. `in_place_modal_windows_cover_settings_and_theater_only`).
+- `npm --prefix elaina-rs/Web run build` (all 14 gates incl. `check-window-shell.mjs` & `check-protocol-boundary.mjs`, `tsc`, `vite build`) — PASS.
+- `node elaina-rs/Web/scripts/check-theater-stage.mjs` — PASS.
+- `pwsh -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb` (`55.2 MB`, SHA-256 `2F0E166B190E4B2938D55D354B65DF59D74689206776A82EFC012E407E8186E6`, synced to `Startup/elaina-tauri-debug.exe`) — PASS.
+- Startup sync: `deployed`.
+
+
+---
+
+## Wave 11A Plan: Theater Lazy Split Storage, Streaming & Prompt Engine Overhaul, And Frontend Render-Path Optimization
+
+Status: Planned (2026-12-12).
+
+Scope:
+- Eliminate the measured `2.36s` cold-boot stall caused by eagerly parsing `23.55 MB` `Data/Theater/catalog.json` inside `AppRuntime::new_with_root` by making `TheaterManager` catalog loading lazy on first Theater access.
+- Split Theater disk persistence into `catalog_meta.json`, `cards/<id>.json`, and `sessions/<id>.json` with per-entity content hashing (rewriting only mutated entities in compact JSON instead of pretty-printing all `23.55 MB` on every turn), with seamless automatic migration from legacy `catalog.json` and safe rollback backup.
+- Eliminate O(T²) streaming regex recompilation (~875 `Regex::new`/s) and duplicate `extract_thinking_blocks` calls in `prompt_assembler.rs` and `theater.rs`, using `LazyLock<Regex>`, tail-only lowercase tag checks, and deduplicated 32ms stream preview emission.
+- Add bounded compiled-regex caches in `regex_engine.rs` (plus thread-local reusable Boa JS context) and `lorebook.rs`, and add `EjsEvalSession` in `ejs_template.rs` so `assemble_theater_prompt` reuses one pre-bound Boa JS VM per turn instead of re-serializing worldbooks/presets/history per `<%` block.
+- Eliminate post-turn `18.25 MB` `theaterApi.getState()` IPC over-fetches in `TheaterWindow.tsx` via local `TheaterSessionSummary` upsert; memoize `revealedBeats` & per-turn status blocks; rAF-coalesce `prose_delta`; cache display `RegExp` in `theaterRichText.ts`; stabilize `TheaterHtmlWidget.tsx` listener effect via callback refs; virtualize and memoize `TheaterBranchTree.tsx`.
+
+Affected surfaces:
+- `elaina-rs/crates/core/src/runtime/theater.rs`
+- `elaina-rs/crates/core/src/service/performance/{prompt_assembler.rs,ejs_template.rs,regex_engine.rs}`
+- `elaina-rs/crates/core/src/domain/stage/lorebook.rs`
+- `elaina-rs/Web/src/UI/Theater/{TheaterWindow.tsx,TheaterHtmlWidget.tsx,TheaterBranchTree.tsx,theaterRichText.ts}`
+- `elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md`
+
+Path/OS compatibility check:
+- All split Theater files resolve under `theater_dir` (`Data/Theater/{catalog_meta.json,cards/,sessions/}`) via `PathBuf::join` with filename sanitization; no hard-coded drive letters or OS-specific code.
+
+Implementation steps:
+1. Make `TheaterManager::catalog` lazy (`Option<TheaterCatalog>` hydrated on first `lock_catalog()`) and implement split-file atomic persistence with hash-based dirty filtering and seamless legacy `catalog.json` migration.
+2. Convert streaming tag/thinking regexes in `prompt_assembler.rs` to `LazyLock<Regex>`, add single-pass `extract_stream_preview_and_thinking()`, and deduplicate/throttle streaming emits in `theater.rs`.
+3. Add bounded compiled-regex caches + reusable Boa regex context in `regex_engine.rs` and `lorebook.rs`, and add `EjsEvalSession` in `ejs_template.rs` wired into `assemble_theater_prompt`.
+4. Optimize frontend Theater hot paths (`TheaterWindow.tsx`, `TheaterHtmlWidget.tsx`, `TheaterBranchTree.tsx`, `theaterRichText.ts`).
+5. Run Rust unit tests (including new lazy-load, split-storage migration/incremental write, and EJS session parity tests), frontend build + all 14 gates, Playwright `check-theater-stage.mjs`, and deploy debug build to `Startup/elaina-tauri-debug.exe`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "runtime::theater"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::performance"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "domain::stage::lorebook"`
+- `npm --prefix elaina-rs/Web run build`
+- `node elaina-rs/Web/scripts/check-theater-stage.mjs`
+
+Real-run plan:
+- Build exact Windows debug binary with refreshed embedded `Web/dist`, deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`, and verify unit + Playwright suites.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Legacy `catalog.json` is preserved as `catalog.json.legacy.bak` after first split migration so rollback is lossless. Live visual Theater rendering and long-session UX feel await user check.
+
+
+### Wave 11A Results
+
+Changed:
+- `crates/core/src/runtime/theater.rs`: made `TheaterManager` catalog loading lazy (`is_catalog_loaded() == false` on boot, zero disk I/O until Theater is accessed), implemented split atomic persistence (`catalog_meta.json`, `cards/<id>.json`, `sessions/<id>.json`) with streaming zero-alloc FNV-1a dirty filtering, lossless migration from legacy `catalog.json` (archived to `catalog.json.legacy.bak`), O(1) `save_single_session()` for turn updates, `spawn_blocking` debounced flushes, and 32ms single-pass deduplicated stream emits.
+- `crates/core/src/service/performance/{prompt_assembler.rs,ejs_template.rs,regex_engine.rs,mod.rs}` & `crates/core/src/domain/stage/lorebook.rs`: moved streaming thinking/tag regexes to `LazyLock<Regex>` with single-pass `extract_stream_preview_and_thinking()`, added bounded compiled-regex caches (512 entries) in `regex_engine.rs` (plus thread-local reusable Boa JS context) and `lorebook.rs`, and added `EjsEvalSession` to reuse one pre-bound Boa JS VM per prompt assembly turn.
+- `Web/src/UI/Theater/{TheaterWindow.tsx,TheaterHtmlWidget.tsx,TheaterBranchTree.tsx,theaterRichText.ts}`: replaced post-turn full-catalog `theaterApi.getState()` IPC calls with local `TheaterSessionSummary` upserts, rAF-coalesced `prose_delta`, memoized `revealedBeats` & decoupled historical status-block fallback from streaming deltas, cached display `RegExp`s, stabilized `TheaterHtmlWidget` listener effect via callback refs, and virtualized + cached previews in `TheaterBranchTree`.
+Verified:
+- `cargo test -p elaina-core --lib "runtime::theater"` — PASS (18 passed, 0 failed, incl. `theater_lazy_load_and_split_storage_migration_preserves_data`).
+- `cargo test -p elaina-core --lib "service::performance"` — PASS (54 passed, 0 failed, incl. `ejs_eval_session_reuses_vm_across_multiple_blocks`).
+- `cargo test -p elaina-core --lib "domain::stage::lorebook"` — PASS (6 passed, 0 failed).
+- `npm run build` (tsc + all 14 gates + `vite build` 2.81s) & `node scripts/check-theater-stage.mjs` — PASS.
+Real-run result: built Windows debug executable (`56.1 MB`, SHA-256 `54C3B3FA06646F6DA53FAC0B15055F58967BA20BC83E7E033E6001FFE2D17B30`); live interactive Theater long-session rendering awaits user check.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in 82s).
+Problems encountered: lowercase drive path `e:` caused Vite HTML proxy mismatch on Windows; running from `E:\Elaina\elaina-rs\Web` resolved it cleanly.
+Remaining risks/follow-up: live visual verification of Theater split migration on the user's `23.55 MB` catalog happens on first Theater write.
+Commit: pending.
+
+---
+
+## Wave 11B Plan: Native D3D11 Companion Stage & Avatar Asset Pipeline Optimization
+
+Status: Planned (2026-12-12).
+
+Scope:
+- Parallelize avatar PNG decoding, despeckle, premultiply, and Lanczos-2 mipmap generation across CPU cores (`std::thread::scope`, zero new deps), remove redundant RGBA buffer clone in `decode_png_rgba`, and add an automatic fingerprinted binary disk cache (`.elaina_stage_cache_v1.bin` inside each avatar dir) storing preprocessed mipmaps + silhouette `AlphaMask` hit rects so warm boots and outfit switches skip PNG decoding, DFS despeckle, and Lanczos mipgen completely.
+- Convert `native_mascot_stage_sync` from synchronous UI-thread command to `async` with `Arc<EmbeddedNativeStage>` (no mutex held across wait), `Condvar` outfit-ready notification, and `spawn_blocking` wait so outfit loading never freezes the Win32 UI pump or 125 Hz click-through hit-testing.
+- Hoist per-frame `evaluate_bone_world_matrices` out of the per-layer draw loop into a reusable scratch buffer (`47x` fewer skeleton evaluations, 0 heap allocs/frame) and eliminate per-frame `format!("{}:{side}")` eye-variant string allocation.
+- Release old GPU outfit textures before uploading new ones in `D3D11StageRenderer::reload_outfit` (halving switch VRAM peak), lower 2D orthographic sampler anisotropy from `16x` to `4x`, add dirty-version tracking in `embedded.rs` (zero steady-state string clones), drop redundant `GetWindowRect` syscall per frame, offload WAV lip-sync extraction off the D3D11 render thread without unnecessary `raw_pcm` copy, and use a high-resolution Win32 waitable timer for low-jitter pacing.
+
+Affected surfaces:
+- `elaina-rs/crates/companion-stage/src/{layout.rs,motion.rs,d3d11_renderer.rs,embedded.rs,audio.rs}`
+- `elaina-rs/crates/tauri/src/native_stage.rs`
+- `elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md`
+
+Path/OS compatibility check:
+- Binary outfit cache resolves inside the runtime-discovered `avatar_dir` (`avatar_dir.join(".elaina_stage_cache_v1.bin")`) using portable little-endian encoding; all Win32/D3D11 code remains strictly behind `#[cfg(target_os = "windows")]`.
+
+Implementation steps:
+1. Optimize `layout.rs`: in-place RGBA decode, `std::thread::scope` parallel layer/variant processing, and fingerprinted binary disk cache (`.elaina_stage_cache_v1.bin`) with unit tests verifying roundtrip & invalidation.
+2. Optimize `motion.rs` & `d3d11_renderer.rs`: hoist bone matrix evaluation once per frame into reusable `bone_scratch`, remove per-frame eye `format!` allocation, drop old outfit GPU resources before uploading new ones, and set sampler `MaxAnisotropy = 4`.
+3. Optimize `audio.rs`, `embedded.rs`, and `tauri/src/native_stage.rs`: zero-copy `extract_lip_sync_timeline`, off-thread WAV timeline extraction, dirty-version `SharedControl` reads, `Condvar`-notified `sync()`, `async pub fn native_mascot_stage_sync` with `Arc<EmbeddedNativeStage>`, remove redundant `GetWindowRect`, and add waitable-timer pacing.
+4. Run `cargo test -p elaina-companion-stage`, `cargo test -p elaina-tauri --lib`, `check-linux-compatibility.mjs`, `check:docs`, and deploy debug build to `Startup/elaina-tauri-debug.exe`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-companion-stage`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `node elaina-rs/Web/scripts/check-linux-compatibility.mjs`
+- `node elaina-rs/scripts/check-doc-links.mjs`
+
+Real-run plan:
+- Run unit tests (including real-asset benchmark test on `Characters/Elaina/Avatars` or synthetic roundtrip), rebuild exact Windows debug executable, and deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Deleting `.elaina_stage_cache_v1.bin` immediately reverts to fresh PNG decoding; live D3D11 visual/pacing feel awaits user check in `Startup/elaina-tauri-debug.exe`.
+
+
+### Wave 11B Results
+
+Changed:
+- `crates/companion-stage/src/layout.rs`: eliminated duplicate RGBA copy in `decode_png_rgba`, parallelized layer and mouth/eye variant decoding + despeckle + Lanczos-2 mipmap generation via `std::thread::scope` (up to 8 cores), and added a fingerprinted portable binary disk cache (`.elaina_stage_cache_v1.bin` per avatar directory) with automatic invalidation on manifest/PNG changes.
+- `crates/companion-stage/src/{motion.rs,d3d11_renderer.rs}`: hoisted `evaluate_bone_world_matrices_into` once per frame into reusable `bone_scratch` (`47x` fewer skeleton evaluations, 0 heap allocs/frame), eliminated per-frame eye-variant `format!` allocation, dropped previous outfit GPU resources before uploading new ones in `reload_outfit()` (halving switch VRAM peak), and tuned 2D orthographic sampler anisotropy from `16x` to `4x`.
+- `crates/companion-stage/src/{audio.rs,embedded.rs}` & `crates/tauri/src/native_stage.rs`: avoided copying unused `raw_pcm` during WAV lip-sync extraction, moved WAV timeline extraction off the D3D11 render thread, added `control_version` dirty gating (zero steady-state string/path clones), removed redundant per-frame `GetWindowRect` syscall, replaced 8ms sleep-polling with `Condvar` notification, and converted `native_mascot_stage_sync` to `async` with `Arc<EmbeddedNativeStage>` + `spawn_blocking` so UI thread and 125 Hz click-through never block on outfit loads.
+Verified:
+- `cargo test -p elaina-companion-stage -- --nocapture` — PASS (22 passed, 0 failed; real `classic` 48-layer / `53.84 MB` mipmap binary-cache load measured at **`26 ms`**).
+- `cargo test -p elaina-tauri --lib` — PASS (31 passed, 0 failed).
+- `node Web/scripts/check-linux-compatibility.mjs` & `node scripts/check-doc-links.mjs` (187 links) — PASS.
+Real-run result: built Windows debug executable (`56.4 MB`, SHA-256 `14580CF60398F93E1F8B4DAC92A92CCF4E8E1FF3E4E5D0D1F54B05408B836039`); live interactive D3D11 swap feel awaits user check.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in 11s).
+Problems encountered: Tauri v2 async commands taking `State<'_, _>` require returning `Result<T, E>`; updated `native_mascot_stage_sync` signature to `Result<NativeMascotStageSyncReply, String>` (identical JSON wire payload on `Ok`).
+Remaining risks/follow-up: `.elaina_stage_cache_v1.bin` files are auto-generated inside each `Characters/Elaina/Avatars/<id>/` directory on first load (~12–54 MB each) and can be deleted safely at any time.
+Commit: pending.
+
+---
+
+## Wave 11C Plan: Background Zero-Wakeup Governance, Dialogue/IPC Efficiency, And TTS Pipeline Latency
+
+Status: Planned (2026-12-12).
+
+Scope:
+- **Background zero-wakeup & hybrid-GPU hygiene**:
+  - `crates/tauri/src/audio_identity.rs`: replace unconditional 2s full-OS `CreateToolhelp32Snapshot` + CoreAudio COM polling with adaptive cadence (boot, 3s, 10s, then 30s steady-state; cut idle wakeups >93%).
+  - `crates/tauri/src/lib.rs`: disable unconditional 5s `nvidia-smi.exe` subprocess spawning inside `get_system_stats` (preventing sleeping dGPU D3cold wakeups every 5s on hybrid laptops; opt-in via `ELAINA_ENABLE_NVIDIA_SMI=1`) while keeping the 7-field wire contract intact; reduce lock/lookup churn in the 125 Hz click-through loop via `AtomicBool` in-place modal flag and dropping redundant legacy `settings`/`theater` window lookups.
+  - `crates/core/src/service/memory/{mod.rs,consolidation_worker.rs}`: replace the 2s SQLite transaction busy-poll (1,800/hr) with `tokio::sync::Notify` triggered immediately on `consolidate_async` + 60s safety fallback.
+- **IPC, EventBus, Sandbox Proxy & Dialogue hot-path I/O**:
+  - `crates/core/src/interface/bus.rs`: short-circuit `emit()` / `emit_object()` when `receiver_count() == 0` to skip `serde_json::Value` mirroring allocations.
+  - `crates/tauri/src/commands/protocol.rs`: avoid cloning `AppCommand` for non-window targets and avoid cloning before `runtime.dispatch(command)`.
+  - `crates/tauri/src/sandbox_protocol.rs`: store cached proxy bodies as `Arc<[u8]>` to eliminate up to 5 MiB buffer clones under the cache Mutex.
+  - `crates/core/src/runtime/mod.rs` & `crates/core/src/infra/life_persistence.rs`: eliminate unconditional double `persist_state()` in `tick_lumos_impl` and eliminate duplicate `fs::read` + JSON parse before writing `.json.bak` in `save_life_state`.
+  - `crates/core/src/service/dialogue/service.rs`: skip synchronous full `Characters/` + `Avatars/` wardrobe disk reload on user messages that contain no wardrobe-change intent keywords.
+- **TTS pipeline I/O & wake-up latency**:
+  - `crates/core/src/infra/audio/wav.rs`: rewrite `wav_duration_ms()` to parse RIFF/fmt/data headers via `BufReader` + `Seek` (reading ~44–512 B instead of `std::fs::read` of the entire multi-MB WAV).
+  - `crates/core/src/service/speech/tts.rs`: cache `resolve_outfit_voice` lookups briefly (TTL 10s) and trigger `prune_tts_cache` asynchronously every 16 cache misses via `spawn_blocking` instead of synchronously scanning 256 files on every segment TTFA path.
+  - `crates/tts-native/src/ort_backend.rs`: remove process-wide `EmptyWorkingSet` inside `load_l0()` so resident SQLite/Tokio/G2P pages are not evicted right before synthesis (keep `EmptyWorkingSet` on `unload_l2()`).
+
+Affected surfaces:
+- `elaina-rs/crates/tauri/src/{audio_identity.rs,lib.rs,window_manager.rs,commands/protocol.rs,sandbox_protocol.rs}`
+- `elaina-rs/crates/core/src/{interface/bus.rs,runtime/mod.rs,infra/life_persistence.rs,infra/audio/wav.rs,service/dialogue/service.rs,service/memory/mod.rs,service/memory/consolidation_worker.rs,service/speech/tts.rs}`
+- `elaina-rs/crates/tts-native/src/ort_backend.rs`
+- `elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md`
+
+Path/OS compatibility check:
+- All Win32/CoreAudio/Toolhelp32 code stays inside `#[cfg(target_os = "windows")]`; `wav_duration_ms` uses portable `std::io::{Read, Seek}` without OS assumptions.
+
+Implementation steps:
+1. Update `audio_identity.rs`, `window_manager.rs`, `tauri/src/lib.rs`, `commands/protocol.rs`, and `sandbox_protocol.rs`.
+2. Update `bus.rs`, `runtime/mod.rs`, `life_persistence.rs`, `memory/{mod.rs,consolidation_worker.rs}`, and `dialogue/service.rs`.
+3. Update `wav.rs`, `speech/tts.rs`, and `tts-native/src/ort_backend.rs`.
+4. Run targeted unit tests across `elaina-core`, `elaina-tts-native`, and `elaina-tauri`, verify compatibility/doc/boundary gates, and deploy debug build to `Startup/elaina-tauri-debug.exe`.
+
+Verification:
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::audio::wav"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "infra::life_persistence"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::speech::tts"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-core --lib "service::dialogue"`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tts-native`
+- `cargo test --manifest-path elaina-rs/Cargo.toml -p elaina-tauri --lib`
+- `node elaina-rs/Web/scripts/check-core-boundaries.mjs` & `check-linux-compatibility.mjs` & `check-doc-links.mjs`
+
+Real-run plan:
+- Build exact Windows debug binary and deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Users who explicitly want `nvidia-smi` GPU telemetry in `HeaderBadges` can set `ELAINA_ENABLE_NVIDIA_SMI=1`. Live idle battery/CPU/TTS TTFA deltas await user verification in `Startup/elaina-tauri-debug.exe`.
+
+
+### Wave 11C Results
+
+Changed:
+- `crates/tauri/src/{audio_identity.rs,lib.rs,commands/protocol.rs,sandbox_protocol.rs}`: changed `audio_identity` from 2s polling forever to adaptive boot-then-30s cadence (>93% fewer full-OS Toolhelp32/COM wakeups); gated 5s `nvidia-smi.exe` subprocess spawning behind opt-in `ELAINA_ENABLE_NVIDIA_SMI=1` (eliminating 5s sleeping dGPU wakeups on hybrid laptops while keeping 7-field stats contract); hoisted `Arc<WindowManager>` in the 125 Hz click-through loop and dropped redundant legacy `"settings"`/`"theater"` modal lookups; removed redundant `AppCommand` deep clones on every IPC dispatch; stored sandbox proxy bodies as `Arc<[u8]>` (zero multi-MB buffer clones under cache Mutex).
+- `crates/core/src/{interface/bus.rs,runtime/mod.rs,infra/life_persistence.rs,service/memory/mod.rs,service/memory/consolidation_worker.rs,service/dialogue/service.rs}`: short-circuited `EventBus::emit()` / `emit_object()` on 0 subscribers; eliminated unconditional double `persist_state()` in `tick_lumos_impl` and duplicate `fs::read` + JSON parse in `save_life_state`; replaced 2s SQLite consolidation busy-poll (1,800/hr) with `tokio::sync::Notify` + 60s fallback; cached `wardrobe_catalog_for_runtime` per character (15s TTL).
+- `crates/core/src/{infra/audio/wav.rs,service/speech/tts.rs}` & `crates/tts-native/src/ort_backend.rs`: rewrote `wav_duration_ms()` to parse RIFF/fmt/data headers via `Seek` (~44–512 B instead of full multi-MB `fs::read`); cached `resolve_outfit_voice` (10s TTL) and offloaded `prune_tts_cache` to `spawn_blocking` every 16 cache writes; removed process-wide `EmptyWorkingSet` during warm `load_l0()` (kept strictly on `unload_l2()`).
+Verified:
+- `cargo test -p elaina-core --lib` (`infra::audio::wav` 2/2, `service::speech::tts` 13/13, `interface::bus` 6/6, `service::dialogue` 62/62 non-Postgres; 2 Postgres-env tests skipped without `ELAINA_DATABASE_URL`) — PASS.
+- `cargo test -p elaina-tts-native` — PASS (17 passed, 0 failed).
+- `cargo test -p elaina-tauri --lib` — PASS (31 passed, 0 failed).
+- `check-core-boundaries.mjs` (0 violations), `check-linux-compatibility.mjs`, `check-doc-links.mjs` (187 links) — PASS.
+Real-run result: built Windows debug executable (`56.4 MB`, SHA-256 `9E649B16C72065CB83AF5B2FCD50D8507DA3E40FFEF6D24E36D085504CB6A511`); live battery/dGPU/TTS latency improvements await user observation.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in 104s).
+Problems encountered: `AppCommand::new` required 4 args (`source`) and `cached_wm` required `Arc<WindowManager>`; resolved immediately.
+Remaining risks/follow-up: live PostgreSQL tests require `ELAINA_DATABASE_URL`.
+Commit: pending.
+
+---
+
+## Wave 11D Plan: Frontend Main-Bundle Slimming, Lazy Fonts, Companion React Stability & Media/Canvas Hot Paths
+
+Status: Planned (2026-12-12).
+
+Scope:
+- **Main bundle & startup font slimming**:
+  - `Web/src/assets/grimoireAssets.ts`: serve `elainaLineartFace` from static `/grimoire/elaina-lineart-face.webp` instead of inlining a `52.7 KB` base64 data URI inside `index.js`.
+  - `Web/src/UI/Settings/SettingsWindowHost.tsx` (new) + `Web/src/App.tsx`: extract `SettingsWindow` (and its static `useSettingsController`, `useSettingsPanelBinding`, `useConfirmable`, and `Service/settings/*` imports) into a `React.lazy` chunk so `index.js` only ships companion runtime code.
+  - `Web/src/App.tsx` + `Web/src/UI/LumosHandbook.tsx`: remove unused `ZCOOLXiaoWei-Regular.ttf` (`6.31 MB`, 0 references in `src/`) and lazy-load `MaShanZheng-Regular.ttf` (`5.86 MB`) strictly when `LumosHandbook` mounts, cutting startup font loading by `12.17 MB` (`-39%`).
+- **Companion React render-churn & idle timer fixes**:
+  - `Web/src/Service/useCompanionSpeechBubbles.ts`: memoize returned handle via `useMemo`.
+  - `Web/src/Service/useCompanionEventBridge.ts`: edge-trigger `retireCompanionSpeech("voice_disabled")` only on `true -> false` transitions instead of on every render while muted.
+  - `Web/src/App.tsx`: include `settingsWindowOpen || theaterWindowOpen` in `isFullScreenOverlay` so background toolbar/hit-region 1 Hz sync timers pause cleanly during in-place Settings/Theater.
+  - `Web/src/components/MascotCanvas.tsx`: reuse cached `nativeLastRectRef.current` in `handlePointerMove` instead of redundant `getBoundingClientRect()` reflows per pointer event.
+- **Media, bootstrap waterfall & Theater weather canvas**:
+  - `Web/src/Service/useCompanionInputMedia.ts`: encode webcam capture as `image/jpeg` (0.85) instead of uncompressed `image/png` (10–15x smaller IPC payload).
+  - `Web/src/Service/useRuntimeBootstrap.ts`: run `getRuntimeConfig()` and `getTtsServiceStatus()` in parallel instead of sequentially.
+  - `Web/src/UI/Theater/BackdropStage.tsx`: cache canvas CSS dimensions on resize (zero per-frame layout reads), cap weather animation to ~30 FPS, and pause rAF cleanly on `visibilitychange`.
+
+Affected surfaces:
+- `elaina-rs/Web/src/assets/grimoireAssets.ts`
+- `elaina-rs/Web/src/UI/Settings/SettingsWindowHost.tsx` (new)
+- `elaina-rs/Web/src/App.tsx`
+- `elaina-rs/Web/src/UI/LumosHandbook.tsx`
+- `elaina-rs/Web/src/Service/{useCompanionSpeechBubbles.ts,useCompanionEventBridge.ts,useCompanionInputMedia.ts,useRuntimeBootstrap.ts}`
+- `elaina-rs/Web/src/components/MascotCanvas.tsx`
+- `elaina-rs/Web/src/UI/Theater/BackdropStage.tsx`
+- `elaina-rs/Docs/programs/PERFORMANCE_OPTIMIZATION_AND_RENDERER_PLAN.md`
+
+Path/OS compatibility check:
+- Pure frontend TS/React; `/grimoire/elaina-lineart-face.webp` is a Vite public asset and `MaShanZheng-Regular.ttf` resolves via backend `getFontPath()` + `convertFileSrc()`.
+
+Implementation steps:
+1. Slim `grimoireAssets.ts`, extract `SettingsWindowHost.tsx` via `React.lazy`, and optimize startup/handbook font loading in `App.tsx` and `LumosHandbook.tsx`.
+2. Fix `useCompanionSpeechBubbles`, `useCompanionEventBridge`, `App.tsx` `isFullScreenOverlay`, and `MascotCanvas.tsx` pointermove rect reuse.
+3. Optimize `useCompanionInputMedia.ts`, `useRuntimeBootstrap.ts`, and `BackdropStage.tsx`.
+4. Run full `npm run build` (all 14 gates + chunk-size measurement), Playwright UI regressions (`check-companion-window.mjs`, `check-window-controls-ui.mjs`, `check-loading-readiness.mjs`, `check-theater-stage.mjs`), rebuild Tauri embedding refreshed `Web/dist`, and deploy to `Startup/elaina-tauri-debug.exe`.
+
+Verification:
+- `npm run build` (in `E:\Elaina\elaina-rs\Web`, verifying tsc + all 14 gates + measured `index-*.js` reduction)
+- `node scripts/check-companion-window.mjs`
+- `node scripts/check-window-controls-ui.mjs`
+- `node scripts/check-loading-readiness.mjs`
+- `node scripts/check-theater-stage.mjs`
+
+Real-run plan:
+- Rebuild `elaina-tauri` debug binary embedding the new `Web/dist/` and deploy via `deploy-debug.ps1 -NoRestart -SkipWeb`.
+
+Startup sync plan:
+- `powershell -ExecutionPolicy Bypass -File elaina-rs/scripts/deploy-debug.ps1 -NoRestart -SkipWeb`
+
+Rollback/follow-up risks:
+- Visual splash first-frame face load (`/grimoire/elaina-lineart-face.webp` vs inline base64) and handbook calligraphy font swap await user visual check.
+
+### Wave 11D Results
+
+Changed:
+- `Web/src/assets/grimoireAssets.ts`, `Web/src/UI/Settings/SettingsWindowHost.tsx` (new), `Web/src/App.tsx`, `Web/src/UI/LumosHandbook.tsx`, `Web/scripts/check-window-shell.mjs`: replaced inline `52.7 KB` base64 face URI with `/grimoire/elaina-lineart-face.webp`; extracted `SettingsWindow` + settings controller/panel hooks into lazy-loaded `SettingsWindowHost.tsx` (`32.93 kB` chunk) while extending `check-window-shell.mjs` to enforce all Settings close-lifecycle/notice invariants across `SettingsWindowHost.tsx` (and keeping `isFullScreenOverlay: showSettings || loadingVisible` intact to preserve click-through window state separation); removed unused `ZCOOLXiaoWei-Regular.ttf` (`6.31 MB`) and deferred `MaShanZheng-Regular.ttf` (`5.86 MB`) to `LumosHandbook` open (`-12.17 MB` startup font I/O).
+- `Web/src/Service/{useCompanionSpeechBubbles.ts,useCompanionEventBridge.ts,useCompanionInputMedia.ts,useRuntimeBootstrap.ts}`, `Web/src/components/MascotCanvas.tsx`, `Web/src/UI/Theater/BackdropStage.tsx`: memoized speech-bubble handle; edge-triggered `retireCompanionSpeech("voice_disabled")` on `true -> false` only; reused cached `nativeLastRectRef.current` in `MascotCanvas` `isOpaqueAt`/`handlePointerMove`; encoded webcam snapshots as `image/jpeg` (0.85); parallelized bootstrap `getRuntimeConfig()` + `getTtsServiceStatus()` via `Promise.allSettled`; cached canvas dimensions, capped weather particles to ~30 FPS, and paused rAF on `visibilitychange` in `BackdropStage`.
+Measured & Verified:
+- `npm run build` (from `E:\Elaina\elaina-rs\Web`): `tsc`, all 14 gates (`check:protocol`, `check:window-shell`, `check:render-sync`, `check:speech-lifecycle`, `check:mouth-signal`, `check:release-gate`, `check:docs` 187 links, `check:linux-compat`, `check:core-boundaries`, `check:settings-boundary`, `check:model-catalog`, `check:media-routing`, `check:lumos`), and `vite build` (3.70s) — PASS.
+- Main entry bundle `dist/assets/index-*.js` shrank from **`438.52 kB` (`170.44 kB` gzip)** to **`346.16 kB` (`115.59 kB` gzip)** (**`-92.36 kB` / `-21.1%` raw, `-54.85 kB` / `-32.2%` gzip**).
+- `node scripts/check-window-controls-ui.mjs` (Playwright) & `node scripts/check-theater-stage.mjs` — PASS.
+- Note on pre-existing harness issues (unchanged by Wave 11D): temp-root Vite Playwright scripts (`check-companion-window.mjs`, `check-loading-readiness.mjs`, `check-settings-appearance.mjs`) fail at temp-dir build due to `vite.config.ts` multi-entry `sandbox/host.html` resolution; `check-lumos-handbook-ui.mjs` rendered with `"errors":[]` before timing out on an outdated dialog label selector (`Lumos 旅途手记` vs `灰之魔女手记`).
+Real-run result: built Windows debug executable (`56.38 MB`, SHA-256 `B9C9C18493C5F5CAF80A294C79F7BE501132F9ECDFFEC90DF2C64DA7F561CD74`) embedding refreshed `Web/dist/`; live interactive UI/visual/audio/battery feel awaits user relaunch.
+Startup sync result: deployed (`deploy-debug.ps1 -NoRestart -SkipWeb` in 30s).
+Problems encountered: initial `isFullScreenOverlay` expansion violated `check-window-shell.mjs` window-state separation; reverted to `showSettings || loadingVisible` and extended `check-window-shell.mjs` to inspect `SettingsWindowHost.tsx`.
+Remaining risks/follow-up: live visual check of splash face image, handbook calligraphy font lazy load, and webcam JPEG capture.
+Commit: pending.

@@ -10,9 +10,10 @@ backlog and known risks. Keep this page short; history belongs in `archive/`.
   it from the crate, and `Web/package.json` must match (release gate).
 - Release notes: [CHANGELOG.md](../../CHANGELOG.md). Each release is tagged
   `vX.Y.Z`.
-- Until 1.0.0, a milestone bumps the minor version and a fix bumps the patch
-  version. The active redesign route is defined in
-  [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md).
+- From `1.0.0`, SemVer governs product releases (`MAJOR.MINOR.PATCH`). The
+  active redesign and release route is defined in
+  [BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md)
+  and [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md).
 - The former `object-architecture-vX` marker and V3-V7 route numbers are
   retired; they remain in archived records and in older reference text.
 
@@ -47,11 +48,20 @@ This table is the authoritative list. A plan not listed here is historical.
 | [THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md](./programs/THEATER_PRESET_WORLDBOOK_CODEX_PLAN.md) | SillyTavern-compatible Theater presets, multi-turn prompt stack (`@D` depth & prefill), standalone/card Worldbooks, CBS variable macros, regex scripts, and dual-surface Grimoire Codex UI (`藏书阁` + `星相仪`). |
 | [THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md](./programs/THEATER_TAVERN_COMPAT_RUNTIME_PLAN.md) | Performance-bounded dual-pipeline Theater rendering (`Grimoire` vs `TavernCompat`), isolated `elaina-sandbox` protocol with lazy local vendor runtimes, standardized `TavernBridge` RPC + worldbook/floor/variable CRUD, and ST `SlashEngine`. |
 | [CHARACTER_ASSET_TUNING_PLAN.md](./programs/CHARACTER_ASSET_TUNING_PLAN.md) | Running record of character voice and skin tuning. |
+| [AVATAR_RIG_V4_REFACTOR_PLAN.md](./programs/AVATAR_RIG_V4_REFACTOR_PLAN.md) | Strong-contract `Avatars/` directory refactor, unified Rig manifest (`CHARACTER_RIG_SPEC.md`), shared FK skeleton, partitioned cloth soft-mesh, and zero-lag lip-sync. |
+| [AVATAR_WORKSHOP_PLAN.md](./programs/AVATAR_WORKSHOP_PLAN.md) | Wardrobe one-click `.elaina-avatar.zip` package importer (`elaina-core` + `Web`) and standalone cross-platform Grimoire Atelier (`Workshop/`). |
 | [PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md](./programs/PORTABLE_DISTRIBUTION_AND_SQLITE_PLAN.md) | Path decoupling (read-only resources vs writable user data), zero-config embedded SQLite memory backend alongside PostgreSQL, and future installer/asset-pack distribution. |
 
 ## Now And Next
 
-- **Released**: 0.2.0, documentation and version cleanup (2026-10-05).
+- **Released (`1.0.0`, 2026-12-12)**: First formal Windows NSIS
+  installer release with bundled original `casual` (`私服`) 41-layer +
+  16-expression-variant avatar, zero-config embedded SQLite, 3-step Grimoire
+  Setup Wizard, clean Text-Only default with pluggable OpenAI `/audio/speech`
+  or single-directory `Voice/Engines/ElainaNative/` ONNX voice packs, native
+  D3D11 companion stage, and full SillyTavern-compatible Multimodal VN RP
+  Theater (`《妮可冒险谭》`).
+- **Previous Release**: `0.2.0`, documentation and version cleanup (2026-10-05).
 - **Done on main, releases deferred by the user**: Workbench 0.3.0
   foundation (PostgreSQL storage, module registry, design system, coding
   detached from the companion), 0.4.0 conversation core (topics, message

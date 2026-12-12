@@ -88,15 +88,19 @@ const BackdropStage = React.memo(function BackdropStage({
     const particleCount = weather === "rain" ? 42 : weather === "dust" ? 20 : weather === "snow" ? 32 : 24;
     let particles: Particle[] = [];
     let rafId = 0;
+    let cachedW = 1280;
+    let cachedH = 720;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = 1;
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      cachedW = Math.max(1, Math.floor(rect.width * dpr));
+      cachedH = Math.max(1, Math.floor(rect.height * dpr));
+      canvas.width = cachedW;
+      canvas.height = cachedH;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       particles = Array.from({ length: particleCount }, () =>
-        createParticle(Math.max(1, rect.width), Math.max(1, rect.height), weather),
+        createParticle(cachedW, cachedH, weather),
       );
     };
 
@@ -105,18 +109,23 @@ const BackdropStage = React.memo(function BackdropStage({
 
     let tick = 0;
     let lastFrameTime = 0;
+    let disposed = false;
     const step = (frameTime: number) => {
-      if (document.hidden) {
-        lastFrameTime = frameTime;
+      rafId = 0;
+      if (disposed || document.hidden) {
+        lastFrameTime = 0;
+        return;
+      }
+      if (lastFrameTime > 0 && frameTime - lastFrameTime < 31) {
         rafId = requestAnimationFrame(step);
         return;
       }
-      const rawDtMs = lastFrameTime > 0 ? frameTime - lastFrameTime : 16.67;
+      const rawDtMs = lastFrameTime > 0 ? frameTime - lastFrameTime : 33.33;
       lastFrameTime = frameTime;
       const dtScale = Math.min(2.5, Math.max(0.2, rawDtMs / 16.67));
       tick += 0.022 * dtScale;
-      const w = canvas.clientWidth || 1280;
-      const h = canvas.clientHeight || 720;
+      const w = cachedW;
+      const h = cachedH;
       ctx.clearRect(0, 0, w, h);
 
       for (const p of particles) {
@@ -182,10 +191,31 @@ const BackdropStage = React.memo(function BackdropStage({
       }
       rafId = requestAnimationFrame(step);
     };
-    rafId = requestAnimationFrame(step);
+
+    const scheduleIfVisible = () => {
+      if (!disposed && !document.hidden && rafId === 0) {
+        lastFrameTime = 0;
+        rafId = requestAnimationFrame(step);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        lastFrameTime = 0;
+      } else {
+        scheduleIfVisible();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    scheduleIfVisible();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      disposed = true;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("resize", resize);
     };
   }, [weather, theme]);

@@ -123,6 +123,7 @@ requirement to read this guide and update the plan before implementation.
 | Capability names, security semantics, approval/audit behavior | [reference/CAPABILITY_INVENTORY.md](./reference/CAPABILITY_INVENTORY.md) |
 | Lumos, Life OS, relationship, rhythm, narrative, LifeIntent | [reference/LIFE_OS_TECHNICAL.md](./reference/LIFE_OS_TECHNICAL.md), [archive/V5_ROADMAP.md](./archive/V5_ROADMAP.md) |
 | Breathing Companion redesign, unified StageBeat core, perception, Presence, Multimodal VN Theater | [programs/BREATHING_COMPANION_REDESIGN_PLAN.md](./programs/BREATHING_COMPANION_REDESIGN_PLAN.md) |
+| 2.5D character avatars, Rig v4 manifest, shared FK skeleton, soft-cloth deformers, lip-sync contract | [reference/CHARACTER_RIG_SPEC.md](./reference/CHARACTER_RIG_SPEC.md), [programs/AVATAR_RIG_V4_REFACTOR_PLAN.md](./programs/AVATAR_RIG_V4_REFACTOR_PLAN.md) |
 | Stardust Workbench (retiring): chat, assistants, materials, drawing, tools, Coding Hub, Workbench storage | [archive/STARDUST_WORKBENCH_ROADMAP.md](./archive/STARDUST_WORKBENCH_ROADMAP.md) |
 | Stardust Activities (paused): rooms, branching, participant identity, game cartridges | [archive/V6_ROADMAP.md](./archive/V6_ROADMAP.md) |
 | Browser, World artifacts, page cache, managed window profile | [reference/ELAINA_BROWSER_DESIGN.md](./reference/ELAINA_BROWSER_DESIGN.md) |

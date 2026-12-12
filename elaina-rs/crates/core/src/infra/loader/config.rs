@@ -56,16 +56,13 @@ pub struct ModelRoute {
     /// default behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<String>,
-    /// Explicit opt-in for the OpenAI-compatible streamed tool-call loop.
-    /// Absent/false routes retain the two-request planner/final path.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub streaming_tools: bool,
+    /// Optional override for the OpenAI-compatible fused streaming tool-call loop.
+    /// `None` (default) auto-enables fused streaming tools for compatible API types
+    /// with automatic session fallback to the two-pass planner; `Some(false)` forces
+    /// the two-pass planner; `Some(true)` explicitly enables fused streaming tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaming_tools: Option<bool>,
 }
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 impl ModelRoute {
     /// Empty perception bindings explicitly disable the corresponding feature.
     pub fn is_enabled(&self) -> bool {
@@ -81,7 +78,7 @@ impl ModelRoute {
     }
 
     pub fn supports_streaming_tools(&self) -> bool {
-        self.streaming_tools
+        self.streaming_tools != Some(false)
     }
 }
 
@@ -300,12 +297,20 @@ pub struct CompanionConfig {
     /// the main lever on voice-engine memory for idle-ish sessions.
     #[serde(default = "default_tts_idle_unload_minutes")]
     pub tts_idle_unload_minutes: u64,
+    /// Native ONNX TTS execution provider preference: `"cuda"` (default),
+    /// `"directml"` (Windows low-RAM GPU, zero CUDA/cuDNN DLLs), `"auto"`, or `"cpu"`.
+    #[serde(default = "default_tts_native_device")]
+    pub tts_native_device: String,
 }
 
 pub const MAX_TTS_IDLE_UNLOAD_MINUTES: u64 = 240;
 
 pub fn default_tts_idle_unload_minutes() -> u64 {
     10
+}
+
+pub fn default_tts_native_device() -> String {
+    "auto".into()
 }
 
 impl Default for CompanionConfig {
@@ -339,6 +344,7 @@ impl Default for CompanionConfig {
             dialogue: CompanionDialogueConfig::default(),
             prewarm_tts: false,
             tts_idle_unload_minutes: default_tts_idle_unload_minutes(),
+            tts_native_device: default_tts_native_device(),
         }
     }
 }

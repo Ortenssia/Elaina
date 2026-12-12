@@ -429,8 +429,8 @@ impl AppRuntime {
                 engine.state.environment.screen_context = None;
             }
 
-            // Perform regular engine tick
-            engine.tick(now_utc);
+            // Perform regular engine tick (which persists when life state advances)
+            let ticked = engine.tick(now_utc);
             let pending = engine.pending_life_intents();
 
             // Check if today's diary is due
@@ -449,8 +449,11 @@ impl AppRuntime {
                     &today_str,
                 );
 
-            if let Err(e) = engine.persist_state() {
-                tracing::warn!("Failed to persist life state: {e}");
+            // Avoid double synchronous fsync when engine.tick() already persisted and no diary task was added.
+            if diary_due || !ticked && engine.state.environment.screen_context.is_some() {
+                if let Err(e) = engine.persist_state() {
+                    tracing::warn!("Failed to persist life state: {e}");
+                }
             }
 
             let _ = engine.take_expired_life_intents();

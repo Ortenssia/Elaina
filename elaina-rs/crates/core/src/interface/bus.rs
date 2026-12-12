@@ -85,6 +85,9 @@ impl EventBus {
     }
 
     pub fn emit(&self, event: AppEvent) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
         let mirrored = self.mirror_legacy_event(&event);
         let _ = self.tx.send(event);
         if let Some(object_event) = mirrored {
@@ -93,6 +96,9 @@ impl EventBus {
     }
 
     pub fn emit_object(&self, event: ObjectEvent) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
         let _ = self.tx.send(AppEvent::Object(event));
     }
 

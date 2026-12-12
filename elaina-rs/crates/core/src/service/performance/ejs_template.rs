@@ -41,6 +41,235 @@ pub struct EjsEvalResult {
     pub warnings: Vec<String>,
 }
 
+/// Reusable per-turn Boa JS session for evaluating multiple `<% %>` EJS blocks
+/// without rebuilding the JS VM or re-serializing worldbooks/presets/history per block.
+pub struct EjsEvalSession<'a> {
+    char_name: &'a str,
+    user_name: &'a str,
+    last_user_message: &'a str,
+    last_char_message: &'a str,
+    stat_data: Option<&'a Value>,
+    global_vars: &'a BTreeMap<String, String>,
+    lorebook_entries: &'a [LorebookEntry],
+    preset_prompts: &'a [PromptBlock],
+    history_messages: &'a [String],
+    js_ctx: Option<Context>,
+    init_error: Option<String>,
+}
+
+impl<'a> EjsEvalSession<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        char_name: &'a str,
+        user_name: &'a str,
+        last_user_message: &'a str,
+        last_char_message: &'a str,
+        stat_data: Option<&'a Value>,
+        global_vars: &'a BTreeMap<String, String>,
+        lorebook_entries: &'a [LorebookEntry],
+        preset_prompts: &'a [PromptBlock],
+        history_messages: &'a [String],
+    ) -> Self {
+        Self {
+            char_name,
+            user_name,
+            last_user_message,
+            last_char_message,
+            stat_data,
+            global_vars,
+            lorebook_entries,
+            preset_prompts,
+            history_messages,
+            js_ctx: None,
+            init_error: None,
+        }
+    }
+
+    fn ensure_initialized(&mut self) -> Result<&mut Context, String> {
+        if let Some(ref err) = self.init_error {
+            return Err(err.clone());
+        }
+        if self.js_ctx.is_none() {
+            let lore_payload: Vec<Value> = self
+                .lorebook_entries
+                .iter()
+                .map(|entry| {
+                    let compiled = if entry.content.contains("<%") {
+                        Value::String(compile_ejs_to_js_body(&entry.content))
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "name": entry.name,
+                        "content": entry.content,
+                        "compiled": compiled,
+                    })
+                })
+                .collect();
+            let preset_payload: Vec<Value> = self
+                .preset_prompts
+                .iter()
+                .map(|block| {
+                    let compiled = if block.content.contains("<%") {
+                        Value::String(compile_ejs_to_js_body(&block.content))
+                    } else {
+                        Value::Null
+                    };
+                    json!({
+                        "id": block.id,
+                        "identifier": block.identifier,
+                        "name": block.name,
+                        "enabled": block.enabled,
+                        "content": block.content,
+                        "compiled": compiled,
+                    })
+                })
+                .collect();
+
+            let stat_json = serde_json::to_string(
+                self.stat_data
+                    .unwrap_or(&Value::Object(serde_json::Map::new())),
+            )
+            .unwrap_or_else(|_| "{}".to_string());
+            let global_json =
+                serde_json::to_string(self.global_vars).unwrap_or_else(|_| "{}".to_string());
+            let lore_json =
+                serde_json::to_string(&lore_payload).unwrap_or_else(|_| "[]".to_string());
+            let preset_json =
+                serde_json::to_string(&preset_payload).unwrap_or_else(|_| "[]".to_string());
+            let history_json =
+                serde_json::to_string(self.history_messages).unwrap_or_else(|_| "[]".to_string());
+            let char_json =
+                serde_json::to_string(self.char_name).unwrap_or_else(|_| "\"\"".to_string());
+            let user_json =
+                serde_json::to_string(self.user_name).unwrap_or_else(|_| "\"\"".to_string());
+            let last_user_json = serde_json::to_string(self.last_user_message)
+                .unwrap_or_else(|_| "\"\"".to_string());
+            let last_char_json = serde_json::to_string(self.last_char_message)
+                .unwrap_or_else(|_| "\"\"".to_string());
+
+            let init_script = build_ejs_session_bootstrap(
+                &stat_json,
+                &global_json,
+                &lore_json,
+                &preset_json,
+                &history_json,
+                &char_json,
+                &user_json,
+                &last_user_json,
+                &last_char_json,
+            );
+
+            let mut js_ctx = Context::default();
+            js_ctx
+                .runtime_limits_mut()
+                .set_loop_iteration_limit(MAX_LOOP_ITERATIONS);
+            js_ctx
+                .runtime_limits_mut()
+                .set_recursion_limit(MAX_RECURSION_DEPTH);
+            if let Err(err) = js_ctx.eval(Source::from_bytes(init_script.as_bytes())) {
+                let msg = format!("EJS 模板沙箱初始化失败: {err}");
+                self.init_error = Some(msg.clone());
+                return Err(msg);
+            }
+            self.js_ctx = Some(js_ctx);
+        }
+        Ok(self.js_ctx.as_mut().expect("js_ctx initialized"))
+    }
+
+    pub fn evaluate(
+        &mut self,
+        template: &str,
+        local_vars: &mut BTreeMap<String, String>,
+    ) -> EjsEvalResult {
+        if !template.contains("<%") {
+            return EjsEvalResult {
+                output: template.to_string(),
+                evaluated: false,
+                warnings: Vec::new(),
+            };
+        }
+
+        let compiled_body = compile_ejs_to_js_body(template);
+        let compiled_json =
+            serde_json::to_string(&compiled_body).unwrap_or_else(|_| "\"\"".to_string());
+        let local_json = serde_json::to_string(local_vars).unwrap_or_else(|_| "{}".to_string());
+
+        let js_ctx = match self.ensure_initialized() {
+            Ok(ctx) => ctx,
+            Err(err) => {
+                return EjsEvalResult {
+                    output: template.to_string(),
+                    evaluated: false,
+                    warnings: vec![err],
+                };
+            }
+        };
+
+        let call_script = format!("globalThis.__elainaEjsRun({compiled_json}, {local_json})");
+        let eval_res = js_ctx.eval(Source::from_bytes(call_script.as_bytes()));
+        let raw_json = match eval_res {
+            Ok(val) => match val.to_string(js_ctx) {
+                Ok(s) => s.to_std_string_escaped(),
+                Err(err) => {
+                    return EjsEvalResult {
+                        output: template.to_string(),
+                        evaluated: false,
+                        warnings: vec![format!("EJS 模板结果转换失败: {err}")],
+                    };
+                }
+            },
+            Err(err) => {
+                return EjsEvalResult {
+                    output: template.to_string(),
+                    evaluated: false,
+                    warnings: vec![format!("EJS 模板沙箱执行中止: {err}")],
+                };
+            }
+        };
+
+        let parsed: Value = match serde_json::from_str(&raw_json) {
+            Ok(v) => v,
+            Err(err) => {
+                return EjsEvalResult {
+                    output: template.to_string(),
+                    evaluated: false,
+                    warnings: vec![format!("EJS 模板输出解析失败: {err}")],
+                };
+            }
+        };
+
+        if let Some(obj) = parsed.get("localVars").and_then(Value::as_object) {
+            for (k, v) in obj {
+                let s = match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                local_vars.insert(k.clone(), s);
+            }
+        }
+
+        let mut warnings = Vec::new();
+        if let Some(err_msg) = parsed.get("err").and_then(Value::as_str) {
+            if !err_msg.trim().is_empty() {
+                warnings.push(format!("EJS 模板运行时异常: {err_msg}"));
+            }
+        }
+
+        let output = parsed
+            .get("out")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| template.to_string());
+
+        EjsEvalResult {
+            output,
+            evaluated: true,
+            warnings,
+        }
+    }
+}
+
 /// Evaluate an EJS template string if it contains `<%` tags; otherwise return verbatim
 /// without spinning up a JS runtime.
 pub fn evaluate_ejs_template(template: &str, ctx: &mut EjsEvalContext<'_>) -> EjsEvalResult {
@@ -51,71 +280,36 @@ pub fn evaluate_ejs_template(template: &str, ctx: &mut EjsEvalContext<'_>) -> Ej
             warnings: Vec::new(),
         };
     }
+    let mut session = EjsEvalSession::new(
+        ctx.char_name,
+        ctx.user_name,
+        ctx.last_user_message,
+        ctx.last_char_message,
+        ctx.stat_data,
+        ctx.global_vars,
+        ctx.lorebook_entries,
+        ctx.preset_prompts,
+        ctx.history_messages,
+    );
+    session.evaluate(template, ctx.local_vars)
+}
 
-    let compiled_body = compile_ejs_to_js_body(template);
-
-    // Pre-compile any lorebook entries that themselves contain EJS so `getwi(...)` can
-    // expand nested templates synchronously without needing a Rust callback bridge.
-    let lore_payload: Vec<Value> = ctx
-        .lorebook_entries
-        .iter()
-        .map(|entry| {
-            let compiled = if entry.content.contains("<%") {
-                Value::String(compile_ejs_to_js_body(&entry.content))
-            } else {
-                Value::Null
-            };
-            json!({
-                "name": entry.name,
-                "content": entry.content,
-                "compiled": compiled,
-            })
-        })
-        .collect();
-    let preset_payload: Vec<Value> = ctx
-        .preset_prompts
-        .iter()
-        .map(|block| {
-            let compiled = if block.content.contains("<%") {
-                Value::String(compile_ejs_to_js_body(&block.content))
-            } else {
-                Value::Null
-            };
-            json!({
-                "id": block.id,
-                "identifier": block.identifier,
-                "name": block.name,
-                "enabled": block.enabled,
-                "content": block.content,
-                "compiled": compiled,
-            })
-        })
-        .collect();
-
-    let stat_json = serde_json::to_string(
-        ctx.stat_data
-            .unwrap_or(&Value::Object(serde_json::Map::new())),
-    )
-    .unwrap_or_else(|_| "{}".to_string());
-    let local_json =
-        serde_json::to_string(ctx.local_vars).unwrap_or_else(|_| "{}".to_string());
-    let global_json =
-        serde_json::to_string(ctx.global_vars).unwrap_or_else(|_| "{}".to_string());
-    let lore_json = serde_json::to_string(&lore_payload).unwrap_or_else(|_| "[]".to_string());
-    let preset_json = serde_json::to_string(&preset_payload).unwrap_or_else(|_| "[]".to_string());
-    let history_json =
-        serde_json::to_string(ctx.history_messages).unwrap_or_else(|_| "[]".to_string());
-    let char_json = serde_json::to_string(ctx.char_name).unwrap_or_else(|_| "\"\"".to_string());
-    let user_json = serde_json::to_string(ctx.user_name).unwrap_or_else(|_| "\"\"".to_string());
-    let last_user_json =
-        serde_json::to_string(ctx.last_user_message).unwrap_or_else(|_| "\"\"".to_string());
-    let last_char_json =
-        serde_json::to_string(ctx.last_char_message).unwrap_or_else(|_| "\"\"".to_string());
-
-    let script = format!(
+#[allow(clippy::too_many_arguments)]
+fn build_ejs_session_bootstrap(
+    stat_json: &str,
+    global_json: &str,
+    lore_json: &str,
+    preset_json: &str,
+    history_json: &str,
+    char_json: &str,
+    user_json: &str,
+    last_user_json: &str,
+    last_char_json: &str,
+) -> String {
+    format!(
         r#"(function() {{
 const __statData = {stat_json};
-const __localVars = {local_json};
+const __localVars = {{}};
 const __globalVars = {global_json};
 const __lorebook = {lore_json};
 const __presets = {preset_json};
@@ -127,7 +321,7 @@ const userName = user;
 const lastUserMessage = {last_user_json};
 const lastCharMessage = {last_char_json};
 const stat_data = __statData;
-const variables = Object.assign({{}}, __localVars, {{ stat_data: __statData }});
+const variables = {{ stat_data: __statData }};
 
 function __splitPath(p) {{
   if (Array.isArray(p)) return p.map(String);
@@ -424,94 +618,46 @@ function getpreset(nameOrId) {{
 }}
 const getPresetPrompt = getpreset;
 
-let __out = "";
-function __print() {{
-  for (let i = 0; i < arguments.length; i++) {{
-    const v = arguments[i];
-    if (v !== null && v !== undefined) __out += String(v);
+globalThis.__elainaEjsRun = function(__compiledBody, __incomingLocalVars) {{
+  for (const k of Object.keys(__localVars)) delete __localVars[k];
+  for (const k of Object.keys(variables)) {{
+    if (k !== "stat_data") delete variables[k];
   }}
-}}
-const print = __print;
-const echo = __print;
+  if (__incomingLocalVars && typeof __incomingLocalVars === "object") {{
+    for (const [k, v] of Object.entries(__incomingLocalVars)) {{
+      __localVars[k] = v;
+      variables[k] = v;
+    }}
+  }}
+  variables.stat_data = __statData;
 
-let __err = null;
-try {{
-{compiled_body}
-}} catch (e) {{
-  __err = (e && e.message) ? String(e.message) : String(e);
-}}
-return JSON.stringify({{ out: __out, err: __err, localVars: __localVars }});
-}})();"#
+  let __out = "";
+  function __print() {{
+    for (let i = 0; i < arguments.length; i++) {{
+      const v = arguments[i];
+      if (v !== null && v !== undefined) __out += String(v);
+    }}
+  }}
+  let __err = null;
+  try {{
+    const __fn = new Function(
+      "__print", "print", "echo", "getvar", "setvar", "setLocalVar", "getGlobalVar", "setGlobalVar",
+      "incvar", "decvar", "getwi", "getpreset", "getPresetPrompt", "getmessage", "getChatMessage", "matchKeys",
+      "variables", "stat_data", "char", "user", "charName", "userName", "lastUserMessage", "lastCharMessage", "_",
+      __compiledBody
     );
-
-    let mut js_ctx = Context::default();
-    js_ctx
-        .runtime_limits_mut()
-        .set_loop_iteration_limit(MAX_LOOP_ITERATIONS);
-    js_ctx
-        .runtime_limits_mut()
-        .set_recursion_limit(MAX_RECURSION_DEPTH);
-
-    let eval_res = js_ctx.eval(Source::from_bytes(script.as_bytes()));
-    let raw_json = match eval_res {
-        Ok(val) => match val.to_string(&mut js_ctx) {
-            Ok(s) => s.to_std_string_escaped(),
-            Err(err) => {
-                return EjsEvalResult {
-                    output: template.to_string(),
-                    evaluated: false,
-                    warnings: vec![format!("EJS 模板结果转换失败: {err}")],
-                };
-            }
-        },
-        Err(err) => {
-            return EjsEvalResult {
-                output: template.to_string(),
-                evaluated: false,
-                warnings: vec![format!("EJS 模板沙箱执行中止: {err}")],
-            };
-        }
-    };
-
-    let parsed: Value = match serde_json::from_str(&raw_json) {
-        Ok(v) => v,
-        Err(err) => {
-            return EjsEvalResult {
-                output: template.to_string(),
-                evaluated: false,
-                warnings: vec![format!("EJS 模板输出解析失败: {err}")],
-            };
-        }
-    };
-
-    if let Some(obj) = parsed.get("localVars").and_then(Value::as_object) {
-        for (k, v) in obj {
-            let s = match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
-            ctx.local_vars.insert(k.clone(), s);
-        }
-    }
-
-    let mut warnings = Vec::new();
-    if let Some(err_msg) = parsed.get("err").and_then(Value::as_str) {
-        if !err_msg.trim().is_empty() {
-            warnings.push(format!("EJS 模板运行时异常: {err_msg}"));
-        }
-    }
-
-    let output = parsed
-        .get("out")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| template.to_string());
-
-    EjsEvalResult {
-        output,
-        evaluated: true,
-        warnings,
-    }
+    __fn(
+      __print, __print, __print, getvar, setvar, setLocalVar, getGlobalVar, setGlobalVar,
+      incvar, decvar, getwi, getpreset, getPresetPrompt, getmessage, getChatMessage, matchKeys,
+      variables, stat_data, char, user, charName, userName, lastUserMessage, lastCharMessage, _
+    );
+  }} catch (e) {{
+    __err = (e && e.message) ? String(e.message) : String(e);
+  }}
+  return JSON.stringify({{ out: __out, err: __err, localVars: __localVars }});
+}};
+}})();"#
+    )
 }
 
 /// Compile an EJS template string into a JS function body that calls `__print(...)`.
@@ -872,5 +1018,35 @@ _%>片段：<%- await getpreset('文风片段') %>|末句：<%= await getmessage
             "片段：保持冷峻克制（主角：艾莉）|末句：艾莉抬眼望向雨夜。|分：13|匹配：true|全局：rainy"
         );
         assert_eq!(local.get("score").map(String::as_str), Some("13"));
+    }
+
+    #[test]
+    fn ejs_eval_session_reuses_vm_across_multiple_blocks() {
+        let mut local = BTreeMap::new();
+        local.insert("step".into(), "1".into());
+        let global = BTreeMap::new();
+        let history = vec!["hello".to_string()];
+        let mut session = EjsEvalSession::new(
+            "Elaina",
+            "Traveler",
+            "hi",
+            "hello",
+            None,
+            &global,
+            &[],
+            &[],
+            &history,
+        );
+        let r1 = session.evaluate("<% setvar('step', '2'); %><%= char %>:<%= getvar('step') %>", &mut local);
+        assert!(r1.evaluated);
+        assert!(r1.warnings.is_empty(), "warnings: {:?}", r1.warnings);
+        assert_eq!(r1.output, "Elaina:2");
+        assert_eq!(local.get("step").map(String::as_str), Some("2"));
+
+        local.insert("from_cbs".into(), "ok".into());
+        let r2 = session.evaluate("<%= user %>:<%= getvar('step') %>:<%= getvar('from_cbs') %>", &mut local);
+        assert!(r2.evaluated);
+        assert!(r2.warnings.is_empty(), "warnings: {:?}", r2.warnings);
+        assert_eq!(r2.output, "Traveler:2:ok");
     }
 }

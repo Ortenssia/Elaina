@@ -63,6 +63,7 @@ pub(crate) fn start() -> Option<Guard> {
             Err(error) => { tracing::warn!(%error, "Audio mixer identity unavailable"); return; }
         };
         let mut degraded = false;
+        let mut tick: u64 = 0;
         loop {
             match refresh(&icon) {
                 Ok(_) => {
@@ -74,9 +75,20 @@ pub(crate) fn start() -> Option<Guard> {
                     degraded = true;
                 }
             }
-            // Re-enumeration also covers new audio devices, new streams and
-            // WebViews recreated after low-memory sleep. No UI-thread polling.
-            if receive.recv_timeout(Duration::from_secs(2)) != Err(mpsc::RecvTimeoutError::Timeout) { break; }
+            // Adaptive cadence: refresh rapidly right after boot (3s, 10s) to catch initial
+            // WebView2 audio sessions, then settle to 30s steady-state (~93% fewer full-OS
+            // Toolhelp32 + CoreAudio COM wakeups).
+            let wait_secs = match tick {
+                0 => 3,
+                1 => 10,
+                _ => 30,
+            };
+            tick = tick.saturating_add(1);
+            if receive.recv_timeout(Duration::from_secs(wait_secs))
+                != Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                break;
+            }
         }
     }).map_err(|error| tracing::warn!(%error, "Could not start audio mixer identity worker")).ok()?;
     Some(Guard {

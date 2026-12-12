@@ -70,14 +70,20 @@ pub fn save_life_state(state: &LifeState, path: &Path) -> Result<LifePersistence
         fs::create_dir_all(parent).map_err(|e| format!("create life dir: {e}"))?;
     }
 
-    if path.exists() {
+    let existing_valid_backup: Option<Vec<u8>> = if path.exists() {
         let existing = fs::read(path).map_err(|e| format!("read existing life state: {e}"))?;
-        if let Err(ParseFailure::UnsupportedFuture(version)) = parse_state(&existing) {
-            return Err(format!(
-                "refusing to overwrite unsupported future life state version '{version}'"
-            ));
+        match parse_state(&existing) {
+            Ok(_) => Some(existing),
+            Err(ParseFailure::UnsupportedFuture(version)) => {
+                return Err(format!(
+                    "refusing to overwrite unsupported future life state version '{version}'"
+                ));
+            }
+            Err(ParseFailure::Invalid(_)) => None,
         }
-    }
+    } else {
+        None
+    };
 
     let json =
         serde_json::to_vec_pretty(state).map_err(|e| format!("serialize life state: {e}"))?;
@@ -85,11 +91,8 @@ pub fn save_life_state(state: &LifeState, path: &Path) -> Result<LifePersistence
     write_synced(&temp_path, &json)?;
 
     let backup = backup_path(path);
-    if path.exists() {
-        let existing = fs::read(path).map_err(|e| format!("read life state for backup: {e}"))?;
-        if parse_state(&existing).is_ok() {
-            write_synced(&backup, &existing)?;
-        }
+    if let Some(ref existing) = existing_valid_backup {
+        write_synced(&backup, existing)?;
     }
 
     if let Err(rename_error) = fs::rename(&temp_path, path) {

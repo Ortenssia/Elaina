@@ -2,12 +2,14 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use elaina_tts_native::{
-    discover_bundle, probe_runtime_capability, CapabilityStatus, NativeTtsConfig,
-    NativeTtsStatus, OrtStockSbv2Backend, SynthesisRequest, TtsActorHandle, UnavailableBackend,
+    discover_bundle, probe_runtime_capability, CapabilityStatus, ExecutionProviderPreference,
+    NativeTtsConfig, NativeTtsStatus, OrtStockSbv2Backend, SynthesisRequest, TtsActorHandle,
+    UnavailableBackend,
 };
 use futures::future::BoxFuture;
 use serde_json::json;
 
+use crate::infra::loader::config::{load_runtime_config, MAX_TTS_IDLE_UNLOAD_MINUTES};
 use crate::infra::loader::paths::get_project_root;
 use crate::interface::object::{AppObject, ObjectMetadata, ObjectType};
 use crate::interface::provider::{
@@ -24,6 +26,9 @@ fn init_shared_actor() -> TtsActorHandle {
     let mut probe_dirs: Vec<PathBuf> = vec![root.join("Voice/Engines/ElainaNative")];
     if let Some(ref paths) = bundle.paths {
         probe_dirs.push(paths.root_dir.clone());
+        if let Some(ref dml_dir) = paths.ort_dml_dylib_dir {
+            probe_dirs.push(dml_dir.clone());
+        }
         if let Some(ref dylib_dir) = paths.ort_dylib_dir {
             probe_dirs.push(dylib_dir.clone());
         }
@@ -31,13 +36,43 @@ fn init_shared_actor() -> TtsActorHandle {
     let probe_refs: Vec<&std::path::Path> = probe_dirs.iter().map(PathBuf::as_path).collect();
     let runtime = probe_runtime_capability(&probe_refs);
 
+    let loaded_cfg = load_runtime_config(&root.join("Config")).ok();
+    let device_str = std::env::var("ELAINA_NATIVE_TTS_DEVICE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| loaded_cfg.as_ref().map(|c| c.companion.tts_native_device.clone()))
+        .unwrap_or_else(|| "cuda".into());
+    let preference = ExecutionProviderPreference::from_config_str(&device_str);
+    let dml_device_id = std::env::var("ELAINA_NATIVE_TTS_DML_DEVICE_ID")
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .unwrap_or(0);
+    let prefer_fp16_acoustic = std::env::var("ELAINA_NATIVE_TTS_PREFER_FP16_ACOUSTIC")
+        .ok()
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(true);
+    let mut tts_cfg = NativeTtsConfig::default();
+    if let Some(ref cfg) = loaded_cfg {
+        let mins = cfg
+            .companion
+            .tts_idle_unload_minutes
+            .min(MAX_TTS_IDLE_UNLOAD_MINUTES);
+        tts_cfg.idle_unload_secs = mins.saturating_mul(60);
+    }
+
     if let Some(ref paths) = bundle.paths {
         if paths.acoustic_onnx.is_some()
             && paths.jpreprocess_dict_dir.is_some()
             && runtime.status != CapabilityStatus::Unsupported
         {
-            let backend = OrtStockSbv2Backend::new(paths.ort_dylib_dir.clone(), true);
-            return TtsActorHandle::spawn(NativeTtsConfig::default(), bundle, backend);
+            let backend = OrtStockSbv2Backend::with_preference(
+                paths.ort_dylib_dir.clone(),
+                paths.ort_dml_dylib_dir.clone(),
+                preference,
+                dml_device_id,
+                prefer_fp16_acoustic,
+            );
+            return TtsActorHandle::spawn(tts_cfg, bundle, backend);
         }
     }
 
@@ -51,7 +86,7 @@ fn init_shared_actor() -> TtsActorHandle {
         .as_ref()
         .is_some_and(|p| p.acoustic_onnx.is_some() && p.jpreprocess_dict_dir.is_none())
     {
-        "jpreprocess naist-jdic dictionary missing under Voice/Engines/Style-Bert-VITS2/onnx-runtime/jpreprocess-dict".into()
+        "jpreprocess naist-jdic dictionary missing under Voice/Engines/ElainaNative/jpreprocess-dict (or Style-Bert-VITS2/onnx-runtime/jpreprocess-dict)".into()
     } else if runtime.status == CapabilityStatus::Unsupported {
         runtime.detail
     } else {
@@ -60,11 +95,7 @@ fn init_shared_actor() -> TtsActorHandle {
             runtime.detail
         )
     };
-    TtsActorHandle::spawn(
-        NativeTtsConfig::default(),
-        bundle,
-        UnavailableBackend::new(reason),
-    )
+    TtsActorHandle::spawn(tts_cfg, bundle, UnavailableBackend::new(reason))
 }
 
 pub fn shared_native_tts_actor() -> &'static TtsActorHandle {

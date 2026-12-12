@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -21,6 +21,23 @@ pub enum PowerState {
     L2DeepSleep,
 }
 
+impl PowerState {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::L0Active => 0,
+            Self::L1WarmStandby => 1,
+            Self::L2DeepSleep => 2,
+        }
+    }
+
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::L0Active,
+            1 => Self::L1WarmStandby,
+            _ => Self::L2DeepSleep,
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeTtsStatus {
     pub power_state: PowerState,
@@ -39,7 +56,6 @@ enum ActorCommand {
     },
     DemoteL1(mpsc::Sender<Result<()>>),
     UnloadL2(mpsc::Sender<Result<()>>),
-    Status(mpsc::Sender<NativeTtsStatus>),
     Shutdown,
 }
 
@@ -49,7 +65,9 @@ enum ActorCommand {
 #[derive(Clone)]
 pub struct TtsActorHandle {
     tx: Option<mpsc::Sender<ActorCommand>>,
-    unavailable: Option<(BackendCapability, bool)>,
+    capability: BackendCapability,
+    bundle_ready: bool,
+    power_state: Arc<AtomicU8>,
     epoch: Arc<AtomicU64>,
     _thread: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -61,26 +79,52 @@ impl TtsActorHandle {
         mut backend: B,
     ) -> Self {
         let epoch = Arc::new(AtomicU64::new(1));
+        let power_state_atomic = Arc::new(AtomicU8::new(PowerState::L2DeepSleep.to_u8()));
         let capability = backend.capability();
+        let bundle_ready = bundle.ready;
         if capability.status == CapabilityStatus::Unsupported {
             return Self {
                 tx: None,
-                unavailable: Some((capability, bundle.ready)),
+                capability,
+                bundle_ready,
+                power_state: power_state_atomic,
                 epoch,
                 _thread: Arc::new(Mutex::new(None)),
             };
         }
         let (tx, rx) = mpsc::channel::<ActorCommand>();
         let actor_epoch = Arc::clone(&epoch);
-
+        let actor_power_state = Arc::clone(&power_state_atomic);
         let handle = std::thread::Builder::new()
             .name("elaina-tts-native-actor".into())
             .spawn(move || {
                 let mut power_state = PowerState::L2DeepSleep;
-                while let Ok(cmd) = rx.recv() {
+                let idle_unload = if config.idle_unload_secs > 0 {
+                    Some(std::time::Duration::from_secs(config.idle_unload_secs))
+                } else {
+                    None
+                };
+                loop {
+                    let cmd = match (power_state, idle_unload) {
+                        (PowerState::L2DeepSleep, _) | (_, None) => match rx.recv() {
+                            Ok(c) => c,
+                            Err(_) => break,
+                        },
+                        (_, Some(timeout)) => match rx.recv_timeout(timeout) {
+                            Ok(c) => c,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                let _ = backend.unload_l2();
+                                power_state = PowerState::L2DeepSleep;
+                                actor_power_state.store(power_state.to_u8(), Ordering::Release);
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                    };
                     match cmd {
                         ActorCommand::Prewarm(reply) => {
                             let res = ensure_l0_active(&mut power_state, &bundle, &mut backend, true);
+                            actor_power_state.store(power_state.to_u8(), Ordering::Release);
                             let _ = reply.send(res);
                         }
                         ActorCommand::Synthesize {
@@ -99,6 +143,7 @@ impl TtsActorHandle {
                                 cancel_flag.as_ref(),
                                 req,
                             );
+                            actor_power_state.store(power_state.to_u8(), Ordering::Release);
                             let _ = reply.send(res);
                         }
                         ActorCommand::DemoteL1(reply) => {
@@ -106,6 +151,7 @@ impl TtsActorHandle {
                                 let r = backend.demote_l1();
                                 if r.is_ok() {
                                     power_state = PowerState::L1WarmStandby;
+                                    actor_power_state.store(power_state.to_u8(), Ordering::Release);
                                 }
                                 r
                             } else {
@@ -118,6 +164,7 @@ impl TtsActorHandle {
                                 let r = backend.unload_l2();
                                 if r.is_ok() {
                                     power_state = PowerState::L2DeepSleep;
+                                    actor_power_state.store(power_state.to_u8(), Ordering::Release);
                                 }
                                 r
                             } else {
@@ -125,17 +172,11 @@ impl TtsActorHandle {
                             };
                             let _ = reply.send(res);
                         }
-                        ActorCommand::Status(reply) => {
-                            let _ = reply.send(NativeTtsStatus {
-                                power_state,
-                                capability: backend.capability(),
-                                bundle_ready: bundle.ready,
-                                epoch: actor_epoch.load(Ordering::Acquire),
-                            });
-                        }
                         ActorCommand::Shutdown => {
                             if power_state != PowerState::L2DeepSleep {
                                 let _ = backend.unload_l2();
+                                power_state = PowerState::L2DeepSleep;
+                                actor_power_state.store(power_state.to_u8(), Ordering::Release);
                             }
                             break;
                         }
@@ -146,7 +187,9 @@ impl TtsActorHandle {
 
         Self {
             tx: Some(tx),
-            unavailable: None,
+            capability,
+            bundle_ready,
+            power_state: power_state_atomic,
             epoch,
             _thread: Arc::new(Mutex::new(Some(handle))),
         }
@@ -154,12 +197,9 @@ impl TtsActorHandle {
 
     pub fn prewarm(&self) -> Result<()> {
         let Some(sender) = self.tx.as_ref() else {
-            let reason = self
-                .unavailable
-                .as_ref()
-                .map(|(cap, _)| cap.reason.clone())
-                .unwrap_or_else(|| "Native TTS backend unavailable".into());
-            return Err(NativeTtsError::RuntimeUnsupported(reason));
+            return Err(NativeTtsError::RuntimeUnsupported(
+                self.capability.reason.clone(),
+            ));
         };
         let (tx, rx) = mpsc::channel();
         sender
@@ -183,12 +223,9 @@ impl TtsActorHandle {
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<SynthesisOutput> {
         let Some(sender) = self.tx.as_ref() else {
-            let reason = self
-                .unavailable
-                .as_ref()
-                .map(|(cap, _)| cap.reason.clone())
-                .unwrap_or_else(|| "Native TTS backend unavailable".into());
-            return Err(NativeTtsError::RuntimeUnsupported(reason));
+            return Err(NativeTtsError::RuntimeUnsupported(
+                self.capability.reason.clone(),
+            ));
         };
         let expected_epoch = self.epoch.load(Ordering::Acquire);
         let (tx, rx) = mpsc::channel();
@@ -233,31 +270,14 @@ impl TtsActorHandle {
             .map_err(|_| NativeTtsError::Backend("Native TTS actor disconnected".into()))?
     }
 
+    /// Lock-free status snapshot; never blocks behind in-flight CUDA prewarm or synthesis.
     pub fn status(&self) -> Result<NativeTtsStatus> {
-        let Some(sender) = self.tx.as_ref() else {
-            let (capability, bundle_ready) = self.unavailable.clone().unwrap_or_else(|| {
-                (
-                    BackendCapability {
-                        backend_id: "unavailable".into(),
-                        status: CapabilityStatus::Unsupported,
-                        reason: "Native TTS backend unavailable".into(),
-                    },
-                    false,
-                )
-            });
-            return Ok(NativeTtsStatus {
-                power_state: PowerState::L2DeepSleep,
-                capability,
-                bundle_ready,
-                epoch: self.epoch.load(Ordering::Acquire),
-            });
-        };
-        let (tx, rx) = mpsc::channel();
-        sender
-            .send(ActorCommand::Status(tx))
-            .map_err(|_| NativeTtsError::Backend("Native TTS actor channel closed".into()))?;
-        rx.recv()
-            .map_err(|_| NativeTtsError::Backend("Native TTS actor disconnected".into()))
+        Ok(NativeTtsStatus {
+            power_state: PowerState::from_u8(self.power_state.load(Ordering::Acquire)),
+            capability: self.capability.clone(),
+            bundle_ready: self.bundle_ready,
+            epoch: self.epoch.load(Ordering::Acquire),
+        })
     }
 
     pub fn shutdown(&self) {
@@ -373,6 +393,8 @@ mod tests {
                 style_vectors_npy: None,
                 vocab_txt: None,
                 ort_dylib_dir: None,
+                ort_dml_dylib_dir: None,
+                acoustic_fp16_onnx: None,
                 jpreprocess_dict_dir: None,
             }),
         }

@@ -33,7 +33,7 @@ pub fn current_sandbox_origin(use_https: bool) -> String {
 
 #[derive(Debug, Clone)]
 pub struct CachedProxyEntry {
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<[u8]>,
     pub content_type: String,
     pub inserted_at: Instant,
 }
@@ -91,7 +91,8 @@ impl SandboxProxyCache {
         Some(found)
     }
 
-    pub fn insert(&self, key: String, bytes: Vec<u8>, content_type: String) {
+    pub fn insert(&self, key: String, bytes: impl Into<Arc<[u8]>>, content_type: String) {
+        let bytes: Arc<[u8]> = bytes.into();
         let entry_len = bytes.len();
         let Ok(mut guard) = self.inner.lock() else {
             return;
@@ -367,7 +368,7 @@ async fn fetch_proxy_url(
             StatusCode::OK,
             &hit.content_type,
             "public, max-age=300",
-            hit.bytes,
+            hit.bytes.to_vec(),
         );
     }
 
@@ -476,7 +477,8 @@ async fn fetch_proxy_url(
         let status_code =
             StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         if status_code == StatusCode::OK {
-            cache.insert(cache_key, body.clone(), content_type.clone());
+            let shared: Arc<[u8]> = Arc::from(body.as_slice());
+            cache.insert(cache_key, shared, content_type.clone());
         }
         return build_response(status_code, &content_type, "public, max-age=300", body);
     }

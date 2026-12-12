@@ -38,3 +38,21 @@ When CodeGraph is available, use it for structural questions such as symbol
 definitions, callers, callees, impact analysis, or architecture tracing. Use
 literal text search only for concrete strings, comments, logs, or when the exact
 file is already known.
+
+## Cloud-Only Model Conversion & Artifact Delivery
+
+All model training, distillation, ONNX export, graph simplification (`onnxsim`),
+FP16/INT8 quantization, and model format conversion MUST be executed on Colab
+cloud servers — NEVER on the local machine.
+
+- **No local conversion environments**: Do not pull temporary `torch`,
+  `onnxsim`, or heavy ML conversion dependencies via `uv` / `pip` locally to
+  export or convert models.
+- **Ready-to-run artifacts only**: Only finalized, validated inference
+  artifacts (e.g., ready-to-load `.onnx` + `.onnx.data` + `.onnx.json`,
+  `model_distill_fp16.onnx`, `style_vectors.npy`, `config.json`) may be
+  downloaded to the local workspace.
+- **Finish export before stopping Colab**: Whenever a model finishes training
+  or distillation on Colab, complete all ONNX export, simplification, FP16
+  conversion, ORT parity verification, and Hugging Face upload in the same
+  cloud session before terminating the VM.

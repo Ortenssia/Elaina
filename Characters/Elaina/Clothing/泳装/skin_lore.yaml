@@ -1,7 +1,0 @@
-skin_prompt: |
-  伊蕾娜穿着白色蕾丝泳装，搭配淡紫蝴蝶结、透明薄纱披衣、花饰和系带凉鞋。只据此描述可见造型；不要把注视或触碰自动写成害羞、调情或默许，也不预设度假地点或画面外道具。
-description: 白紫蕾丝泳装
-voice:
-  default_mood: Happy
-  speed: 1.05
-  style_weight: 1.2

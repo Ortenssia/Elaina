@@ -144,7 +144,45 @@ pub fn parse_wav_bytes(data: &[u8]) -> Result<DecodedWav, String> {
     })
 }
 
-/// Extract a 20 ms windowed lip-sync curve `(open, form)` from mono PCM samples:
+/// Pre-extracted fixed-cadence lip-sync curve `(open, form)` for zero-IPC native playback sync.
+#[derive(Debug, Clone)]
+pub struct LipSyncTimeline {
+    pub frames: Vec<MouthShapeFrame>,
+    pub frame_ms: u32,
+    pub duration_sec: f32,
+}
+
+impl LipSyncTimeline {
+    /// Sample the timeline at `elapsed_sec` using linear interpolation between adjacent frames.
+    /// Returns `None` once the clip has elapsed (with a tiny 40ms tail grace).
+    pub fn sample(&self, elapsed_sec: f32) -> Option<MouthShapeFrame> {
+        if self.frames.is_empty() || elapsed_sec < 0.0 || elapsed_sec > self.duration_sec + 0.04 {
+            return None;
+        }
+        let step_sec = (self.frame_ms.max(5) as f32) / 1000.0;
+        let f_pos = elapsed_sec / step_sec;
+        let idx = f_pos.floor() as usize;
+        if idx >= self.frames.len() {
+            return Some(MouthShapeFrame { open: 0.0, form: 0.0 });
+        }
+        let cur = self.frames[idx];
+        let next = self
+            .frames
+            .get(idx + 1)
+            .copied()
+            .unwrap_or(MouthShapeFrame { open: 0.0, form: 0.0 });
+        let frac = (f_pos - idx as f32).clamp(0.0, 1.0);
+        let open = cur.open + (next.open - cur.open) * frac;
+        let form = if open <= 0.02 {
+            0.0
+        } else {
+            cur.form + (next.form - cur.form) * frac
+        };
+        Some(MouthShapeFrame { open, form })
+    }
+}
+
+/// Extract a windowed lip-sync curve `(open, form)` from mono PCM samples:
 /// - `open`: RMS amplitude mapped to `[0, 1]`
 /// - `form`: zero-crossing rate heuristic mapped to `[-1, 1]` (low ZCR = rounded `o/u`, high ZCR = wide `i/e`)
 pub fn extract_lip_sync_frames(mono: &[f32], sample_rate: u32, frame_ms: u32) -> Vec<MouthShapeFrame> {
@@ -162,10 +200,10 @@ pub fn extract_lip_sync_frames(mono: &[f32], sample_rate: u32, frame_ms: u32) ->
             prev = s;
         }
         let rms = (sq_sum / chunk.len() as f32).sqrt();
-        let open = ((rms - 0.015) * 4.2).clamp(0.0, 1.0);
+        let open = ((rms - 0.012) * 4.5).clamp(0.0, 1.0);
         let zcr_hz = (crossings as f32 * sample_rate as f32) / (2.0 * chunk.len() as f32);
         // Typical speech voiced ZCR sits around 300..2600 Hz
-        let form = if open <= 0.03 {
+        let form = if open <= 0.025 {
             0.0
         } else {
             ((zcr_hz - 1100.0) / 900.0).clamp(-1.0, 1.0)
@@ -173,6 +211,111 @@ pub fn extract_lip_sync_frames(mono: &[f32], sample_rate: u32, frame_ms: u32) ->
         frames.push(MouthShapeFrame { open, form });
     }
     frames
+}
+
+/// Decode WAV bytes directly to mono f32 samples without copying `raw_pcm`,
+/// and build a fixed-cadence `LipSyncTimeline` (e.g. `frame_ms = 16` for ~60 Hz).
+pub fn extract_lip_sync_timeline_from_wav_bytes(
+    bytes: &[u8],
+    frame_ms: u32,
+) -> Result<LipSyncTimeline, String> {
+    let (sample_rate, mono_f32) = parse_wav_mono_only(bytes)?;
+    let frame_ms = frame_ms.max(5);
+    let frames = extract_lip_sync_frames(&mono_f32, sample_rate, frame_ms);
+    let duration_sec = mono_f32.len() as f32 / sample_rate.max(1) as f32;
+    Ok(LipSyncTimeline {
+        frames,
+        frame_ms,
+        duration_sec,
+    })
+}
+
+fn parse_wav_mono_only(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("invalid WAV header (expected RIFF/WAVE)".into());
+    }
+    let mut pos = 12usize;
+    let mut audio_format = 1u16;
+    let mut channels = 1u16;
+    let mut sample_rate = 24_000u32;
+    let mut bits_per_sample = 16u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(size).min(bytes.len());
+        let body = &bytes[body_start..body_end];
+        if id == b"fmt " && body.len() >= 16 {
+            audio_format = u16::from_le_bytes([body[0], body[1]]);
+            channels = u16::from_le_bytes([body[2], body[3]]).max(1);
+            sample_rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]).max(8000);
+            bits_per_sample = u16::from_le_bytes([body[14], body[15]]);
+        } else if id == b"data" {
+            data_slice = Some(body);
+        }
+        pos = body_end + (size & 1);
+    }
+
+    let pcm = data_slice.ok_or_else(|| "WAV missing data chunk".to_string())?;
+    let mono_f32 = match (audio_format, bits_per_sample) {
+        (1, 16) => {
+            let stride = channels as usize * 2;
+            let frames = pcm.len() / stride;
+            let mut mono = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let mut sum = 0.0f32;
+                for c in 0..channels as usize {
+                    let o = f * stride + c * 2;
+                    let s = i16::from_le_bytes([pcm[o], pcm[o + 1]]) as f32 / 32768.0;
+                    sum += s;
+                }
+                mono.push(sum / channels as f32);
+            }
+            mono
+        }
+        (3, 32) => {
+            let stride = channels as usize * 4;
+            let frames = pcm.len() / stride;
+            let mut mono = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let mut sum = 0.0f32;
+                for c in 0..channels as usize {
+                    let o = f * stride + c * 4;
+                    let s = f32::from_le_bytes([pcm[o], pcm[o + 1], pcm[o + 2], pcm[o + 3]]);
+                    sum += s;
+                }
+                mono.push(sum / channels as f32);
+            }
+            mono
+        }
+        (1, 8) => {
+            let stride = channels as usize;
+            let frames = pcm.len() / stride;
+            let mut mono = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let mut sum = 0.0f32;
+                for c in 0..channels as usize {
+                    sum += (pcm[f * stride + c] as f32 - 128.0) / 128.0;
+                }
+                mono.push(sum / channels as f32);
+            }
+            mono
+        }
+        _ => {
+            return Err(format!(
+                "unsupported WAV format={audio_format} bits={bits_per_sample}"
+            ))
+        }
+    };
+    Ok((sample_rate, mono_f32))
+}
+
+/// Read a local WAV file and build a fixed-cadence `LipSyncTimeline`.
+pub fn extract_lip_sync_timeline(path: &Path, frame_ms: u32) -> Result<LipSyncTimeline, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    extract_lip_sync_timeline_from_wav_bytes(&bytes, frame_ms)
 }
 
 /// Native Windows PCM WAV player that drives `AtomicMouthSignal` in real time via `waveOut`.
@@ -331,5 +474,20 @@ mod tests {
         assert!(low_frames[2].open > 0.7);
         assert!(low_frames[2].form < -0.3, "low freq should map to rounded o/u form");
         assert!(high_frames[2].form > 0.3, "high freq should map to wide i/e form");
+    }
+
+    #[test]
+    fn timeline_60hz_interpolates_and_completes_cleanly() {
+        let wav = make_sine_wav(24_000, 1950.0, 160);
+        let timeline = extract_lip_sync_timeline_from_wav_bytes(&wav, 16).expect("60hz timeline");
+        assert_eq!(timeline.frames.len(), 10);
+        assert!((timeline.duration_sec - 0.16).abs() < 0.005);
+
+        let mid = timeline.sample(0.056).expect("mid-clip frame");
+        assert!(mid.open > 0.7);
+        assert!(mid.form > 0.25, "high freq should retain positive form");
+
+        assert!(timeline.sample(-0.01).is_none());
+        assert!(timeline.sample(0.25).is_none(), "expired clip should return None");
     }
 }

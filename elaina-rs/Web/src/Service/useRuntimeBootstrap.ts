@@ -137,11 +137,16 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
       void loadJourney();
 
       safeUpdateLoadingStep("config", { status: "loading" });
+      safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在检查语音路由状态..." });
+      const [configSettled, ttsSettled] = await Promise.allSettled([
+        within(commandBus.getRuntimeConfig(), 5000),
+        commandBus.getTtsServiceStatus(),
+      ]);
+      if (disposed) return;
+
       let loadedConfig: RuntimeConfig | null = null;
-      try {
-        const runtimeData = await within(commandBus.getRuntimeConfig(), 5000);
-        loadedConfig = normalizeRuntimeConfig(runtimeData);
-        if (disposed) return;
+      if (configSettled.status === "fulfilled") {
+        loadedConfig = normalizeRuntimeConfig(configSettled.value);
         actions.setRuntimeConfig(loadedConfig);
         safeUpdateLoadingStep("config", {
           status: "done",
@@ -149,8 +154,8 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
             ? `TTS: ${loadedConfig.tts_primary.provider} / ${loadedConfig.tts_primary.model}`
             : "纯文字模式",
         });
-      } catch (err) {
-        safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(err) });
+      } else {
+        safeUpdateLoadingStep("config", { status: "error", sublabel: shortError(configSettled.reason) });
       }
       if (disposed) return;
       let selectedOpening = getRandomOpening();
@@ -165,12 +170,9 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
       setStartupOpening(selectedOpening);
       safeUpdateLoadingStep("persona", { status: "done", sublabel: "伊蕾娜已就绪，本小姐驾到！" });
 
-      safeUpdateLoadingStep("tts", { status: "loading", sublabel: "正在检查语音路由状态..." });
       const configuredProvider = loadedConfig?.tts_primary.provider?.trim() ?? "";
-      try {
-        const services = await commandBus.getTtsServiceStatus();
-        if (disposed) return;
-        actions.setTtsServices(services);
+      if (ttsSettled.status === "fulfilled") {
+        actions.setTtsServices(ttsSettled.value);
         safeUpdateLoadingStep("tts", {
           status: "done",
           sublabel: configuredProvider ? `${configuredProvider} 语音路由已就绪` : "当前为纯文字模式",
@@ -179,8 +181,8 @@ export const useRuntimeBootstrap = (actions: RuntimeBootstrapActions) => {
           void prepareOpeningReserve(loadedConfig.companion.tts_speech_language || "ja", selectedOpening, () => disposed)
             .catch(error => console.warn("Opening audio reserve preparation failed:", error));
         }
-      } catch (error) {
-        safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音状态检查失败：${shortError(error)}` });
+      } else {
+        safeUpdateLoadingStep("tts", { status: "error", sublabel: `语音状态检查失败：${shortError(ttsSettled.reason)}` });
       }
     };
 

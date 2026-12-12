@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elaina.local/schemas/character_kit.schema.json",
+  "title": "Elaina Character Identity Kit",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "display_name",
+    "identity",
+    "references",
+    "modules"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "series": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prompt_zh"],
+      "properties": {
+        "prompt_zh": { "type": "string", "minLength": 1 },
+        "prompt_en": { "type": "string" },
+        "negative": { "type": "string" },
+        "editable_traits": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "proportions_hint": { "type": "string" },
+        "traits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "eyes": { "type": "string" },
+            "hair_color": { "type": "string" },
+            "art_style": { "type": "string" },
+            "body_frame": { "type": "string" }
+          }
+        }
+      }
+    },
+    "references": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "file", "label", "role", "default_enabled", "instruction"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "file": { "type": "string", "pattern": "^references/[a-zA-Z0-9._/-]+\\.(png|jpg|jpeg|webp)$" },
+          "label": { "type": "string", "minLength": 1 },
+          "role": {
+            "type": "string",
+            "enum": [
+              "identity_face",
+              "identity_body",
+              "identity_hair",
+              "canon_detail",
+              "style",
+              "palette"
+            ]
+          },
+          "default_enabled": { "type": "boolean" },
+          "instruction": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1 },
+          "height": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hairstyles", "outfits", "accessories"],
+      "properties": {
+        "hairstyles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "prompt"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "label": { "type": "string", "minLength": 1 },
+              "prompt": { "type": "string", "minLength": 1 },
+              "default": { "type": "boolean" },
+              "linked_refs": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+              }
+            }
+          }
+        },
+        "outfits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "prompt"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "label": { "type": "string", "minLength": 1 },
+              "prompt": { "type": "string", "minLength": 1 },
+              "default": { "type": "boolean" },
+              "linked_refs": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+              }
+            }
+          }
+        },
+        "accessories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "prompt", "default_enabled"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "label": { "type": "string", "minLength": 1 },
+              "prompt": { "type": "string", "minLength": 1 },
+              "default_enabled": { "type": "boolean" },
+              "linked_refs": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "presets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "label": { "type": "string", "minLength": 1 },
+          "hairstyle_id": { "type": ["string", "null"] },
+          "outfit_id": { "type": ["string", "null"] },
+          "accessory_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "reference_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "custom_prompt": { "type": "string" },
+          "use_live2d_framing": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

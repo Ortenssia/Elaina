@@ -45,9 +45,27 @@ export function providerDraftError(name: string, config: ProviderConfig, context
   if (!Number.isFinite(config.temperature) || config.temperature < 0 || config.temperature > 2) return "采样温度须在 0～2 之间。";
 }
 
-// Explicit labels keep credentials confined to these two app windows.
-export const sendProviderSetup = (target: "settings" | "provider_setup", event: string, payload: unknown) => emitTo(target, event, payload);
-export async function listenProviderSetup<T>(target: "settings" | "provider_setup", event: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+// Explicit labels keep credentials confined to Settings host ("main" or "settings")
+// and the transient "provider_setup" child window.
+export const sendProviderSetup = async (
+  target: "settings" | "provider_setup",
+  event: string,
+  payload: unknown,
+) => {
+  if (target === "settings") {
+    await Promise.allSettled([
+      emitTo("settings", event, payload),
+      emitTo("main", event, payload),
+    ]);
+    return;
+  }
+  await emitTo(target, event, payload);
+};
+export async function listenProviderSetup<T>(
+  target: "main" | "settings" | "provider_setup",
+  event: string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
   const cleanup = await listen<T>(event, (event) => handler(event.payload), { target });
   let stopped = false;
   return () => {

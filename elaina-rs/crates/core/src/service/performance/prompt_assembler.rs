@@ -15,7 +15,7 @@ use crate::domain::stage::{
 use crate::service::performance::cbs_macros::{
     expand_cbs_macros_stateful, CbsContext, CbsRuntimeState,
 };
-use crate::service::performance::ejs_template::{evaluate_ejs_template, EjsEvalContext};
+use crate::service::performance::ejs_template::EjsEvalSession;
 use crate::service::performance::history_rag::RecalledHistoryExcerpt;
 use crate::service::performance::memory_table::{
     build_memory_table_update_protocol, format_memory_tables_for_prompt, strip_memory_table_tags,
@@ -332,25 +332,28 @@ pub fn assemble_theater_prompt(
         ejs_history_messages.push(input.current_user_text.trim().to_string());
     }
 
-    let expand_field = |raw: &str,
-                        cbs_state: &mut CbsRuntimeState<'_>,
-                        warnings: &mut Vec<String>,
-                        ejs_count: &mut usize|
+    let ejs_last_user = cbs_state.last_user_message;
+    let ejs_last_char = cbs_state.last_char_message;
+    let ejs_stat_data = input.stat_data.or(cbs_state.stat_data);
+    let ejs_global_vars = cbs_state.global_vars.clone();
+    let mut ejs_session = EjsEvalSession::new(
+        cbs_ctx.char_name,
+        cbs_ctx.user_name,
+        ejs_last_user,
+        ejs_last_char,
+        ejs_stat_data,
+        &ejs_global_vars,
+        input.all_lorebook_entries,
+        &preset.prompts,
+        &ejs_history_messages,
+    );
+    let mut expand_field = |raw: &str,
+                            cbs_state: &mut CbsRuntimeState<'_>,
+                            warnings: &mut Vec<String>,
+                            ejs_count: &mut usize|
      -> String {
         let after_ejs = if raw.contains("<%") {
-            let mut ejs_ctx = EjsEvalContext {
-                char_name: cbs_ctx.char_name,
-                user_name: cbs_ctx.user_name,
-                last_user_message: cbs_state.last_user_message,
-                last_char_message: cbs_state.last_char_message,
-                stat_data: input.stat_data.or(cbs_state.stat_data),
-                local_vars: cbs_state.local_vars,
-                global_vars: cbs_state.global_vars,
-                lorebook_entries: input.all_lorebook_entries,
-                preset_prompts: &preset.prompts,
-                history_messages: &ejs_history_messages,
-            };
-            let res = evaluate_ejs_template(raw, &mut ejs_ctx);
+            let res = ejs_session.evaluate(raw, cbs_state.local_vars);
             if res.evaluated {
                 *ejs_count += 1;
             }
@@ -1087,21 +1090,52 @@ fn apply_role_merge(
     out
 }
 
+fn tail_char_start(text: &str, max_tail_bytes: usize) -> usize {
+    if text.len() <= max_tail_bytes {
+        return 0;
+    }
+    let mut start = text.len() - max_tail_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    start
+}
+
 /// Extract `<think>...</think>`, `<thinking>...</thinking>`, and `<thought>...</thought>`
 /// blocks (including trailing unclosed streaming blocks) from raw model output.
 /// Returns `(cleaned_prose, extracted_thinking)` so CoT never pollutes visible prose,
 /// TTS speech extraction, or subsequent prompt history.
 pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
+    use std::sync::LazyLock;
+
+    static CLOSED_THINK_RES: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
+        [
+            regex::Regex::new(r"(?is)<think\b[^>]*>([\s\S]*?)</think>").expect("valid think re"),
+            regex::Regex::new(r"(?is)<thinking\b[^>]*>([\s\S]*?)</thinking>")
+                .expect("valid thinking re"),
+            regex::Regex::new(r"(?is)<thought\b[^>]*>([\s\S]*?)</thought>")
+                .expect("valid thought re"),
+        ]
+    });
+    static OPEN_THINK_RES: LazyLock<[regex::Regex; 3]> = LazyLock::new(|| {
+        [
+            regex::Regex::new(r"(?is)<think\b[^>]*>([\s\S]*)$").expect("valid open think re"),
+            regex::Regex::new(r"(?is)<thinking\b[^>]*>([\s\S]*)$")
+                .expect("valid open thinking re"),
+            regex::Regex::new(r"(?is)<thought\b[^>]*>([\s\S]*)$").expect("valid open thought re"),
+        ]
+    });
+
+    if !raw.contains('<') {
+        return (raw.trim_start_matches(['\r', '\n']).to_string(), None);
+    }
+
     let mut text = raw.to_string();
     let mut chunks: Vec<String> = Vec::new();
 
     // 1. Extract complete closed thinking blocks (case-insensitive).
-    for pat in [
-        r"(?is)<think\b[^>]*>([\s\S]*?)</think>",
-        r"(?is)<thinking\b[^>]*>([\s\S]*?)</thinking>",
-        r"(?is)<thought\b[^>]*>([\s\S]*?)</thought>",
-    ] {
-        if let Ok(re) = regex::Regex::new(pat) {
+    for re in CLOSED_THINK_RES.iter() {
+        if re.is_match(&text) {
             for caps in re.captures_iter(&text) {
                 if let Some(m) = caps.get(1) {
                     let body = m.as_str().trim();
@@ -1115,35 +1149,36 @@ pub fn extract_thinking_blocks(raw: &str) -> (String, Option<String>) {
     }
 
     // 2. Extract trailing unclosed <think> / <thinking> / <thought> block (streaming or truncated).
-    for pat in [
-        r"(?is)<think\b[^>]*>([\s\S]*)$",
-        r"(?is)<thinking\b[^>]*>([\s\S]*)$",
-        r"(?is)<thought\b[^>]*>([\s\S]*)$",
-    ] {
-        if let Ok(re) = regex::Regex::new(pat) {
-            if let Some(caps) = re.captures(&text) {
-                if let Some(m) = caps.get(1) {
-                    let body = m.as_str().trim();
-                    if !body.is_empty() {
-                        chunks.push(body.to_string());
-                    }
+    for re in OPEN_THINK_RES.iter() {
+        if let Some(caps) = re.captures(&text) {
+            if let Some(m) = caps.get(1) {
+                let body = m.as_str().trim();
+                if !body.is_empty() {
+                    chunks.push(body.to_string());
                 }
-                if let Some(whole) = caps.get(0) {
-                    text.truncate(whole.start());
-                }
+            }
+            if let Some(whole) = caps.get(0) {
+                text.truncate(whole.start());
             }
         }
     }
 
-    // 3. Trim partial unclosed opening/closing tag prefix at the end of stream buffer.
+    // 3. Trim partial unclosed opening/closing tag prefix at the end of stream buffer (tail-only scan).
+    let tail_start = tail_char_start(&text, 64);
+    let tail_lower = text[tail_start..].to_ascii_lowercase();
+    let mut cut_at: Option<usize> = None;
     for prefix in [
         "<think", "</think", "<thinking", "</thinking", "<thought", "</thought",
     ] {
-        if let Some(idx) = text.to_ascii_lowercase().rfind(prefix) {
-            if !text[idx..].contains('>') {
-                text.truncate(idx);
+        if let Some(rel) = tail_lower.rfind(prefix) {
+            let abs = tail_start + rel;
+            if !text[abs..].contains('>') {
+                cut_at = Some(cut_at.map_or(abs, |prev| prev.min(abs)));
             }
         }
+    }
+    if let Some(idx) = cut_at {
+        text.truncate(idx);
     }
 
     let cleaned = text.trim_start_matches(['\r', '\n']).to_string();
@@ -1179,22 +1214,35 @@ pub fn combine_thinking_texts(
     }
 }
 
-/// Strip `<think>` blocks and incomplete or complete trailing `<stage .../>` / `<sparks>...</sparks>`
-/// tags while streaming DirectNarrative prose so readers never see CoT or control markup flicker.
-pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
-    let (mut text, _) = extract_thinking_blocks(raw);
+fn strip_stream_control_tags_from_cleaned(mut text: String) -> String {
+    use std::sync::LazyLock;
+
+    static STAGE_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<stage\b[^>]*(?:/>|>[\s\S]*?</stage>)").expect("valid stage re")
+    });
+    static SPARKS_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<sparks\b[^>]*>[\s\S]*?</sparks>").expect("valid sparks re")
+    });
+
+    if !text.contains('<') {
+        return text.trim_end().to_string();
+    }
+
     // Remove complete <stage .../> or <stage ...>...</stage>
-    if let Ok(re) = regex::Regex::new(r"(?is)<stage\b[^>]*(?:/>|>[\s\S]*?</stage>)") {
-        text = re.replace_all(&text, "").into_owned();
+    if STAGE_TAG_RE.is_match(&text) {
+        text = STAGE_TAG_RE.replace_all(&text, "").into_owned();
     }
     // Remove complete <sparks>...</sparks>
-    if let Ok(re) = regex::Regex::new(r"(?is)<sparks\b[^>]*>[\s\S]*?</sparks>") {
-        text = re.replace_all(&text, "").into_owned();
+    if SPARKS_TAG_RE.is_match(&text) {
+        text = SPARKS_TAG_RE.replace_all(&text, "").into_owned();
     }
     // Remove complete MVU update blocks, memory table updates & card HTML placeholders
     text = strip_mvu_tags_for_display_and_history(&text);
     text = strip_memory_table_tags(&text);
-    // Trim partial unclosed control/MVU tag at the very end of the stream buffer
+    // Trim partial unclosed control/MVU tag at the very end of the stream buffer.
+    // Unclosed multi-line MVU/table blocks may span hundreds of chars, so scan from the last '<' or tail.
+    let lower = text.to_ascii_lowercase();
+    let mut mvu_cut: Option<usize> = None;
     for prefix in [
         "<updatevariable",
         "<jsonpatch",
@@ -1202,18 +1250,50 @@ pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
         "<statusplaceholderimpl",
         "<createcardplaceholder",
     ] {
-        if let Some(idx) = text.to_ascii_lowercase().rfind(prefix) {
-            text.truncate(idx);
+        if let Some(idx) = lower.rfind(prefix) {
+            mvu_cut = Some(mvu_cut.map_or(idx, |prev| prev.min(idx)));
         }
     }
+    if let Some(idx) = mvu_cut {
+        text.truncate(idx);
+    }
+    let tail_start = tail_char_start(&text, 64);
+    let tail_lower = text[tail_start..].to_ascii_lowercase();
+    let mut ctrl_cut: Option<usize> = None;
     for prefix in ["<stage", "<sparks", "</sparks", "</stage"] {
-        if let Some(idx) = text.to_ascii_lowercase().rfind(prefix) {
-            if !text[idx..].contains('>') {
-                text.truncate(idx);
+        if let Some(rel) = tail_lower.rfind(prefix) {
+            let abs = tail_start + rel;
+            if !text[abs..].contains('>') {
+                ctrl_cut = Some(ctrl_cut.map_or(abs, |prev| prev.min(abs)));
             }
         }
     }
+    if let Some(idx) = ctrl_cut {
+        text.truncate(idx);
+    }
     text.trim_end().to_string()
+}
+
+/// Single-pass extraction of both stream display preview and inline `<think>` blocks
+/// so DirectNarrative streaming avoids running `extract_thinking_blocks` twice per tick.
+pub fn extract_stream_preview_and_thinking(
+    raw: &str,
+    include_preview: bool,
+) -> (String, Option<String>) {
+    let (cleaned, inline_thinking) = extract_thinking_blocks(raw);
+    let preview = if include_preview {
+        strip_stream_control_tags_from_cleaned(cleaned)
+    } else {
+        String::new()
+    };
+    (preview, inline_thinking)
+}
+
+/// Strip `<think>` blocks and incomplete or complete trailing `<stage .../>` / `<sparks>...</sparks>`
+/// tags while streaming DirectNarrative prose so readers never see CoT or control markup flicker.
+pub fn strip_direct_narrative_tags_for_stream(raw: &str) -> String {
+    let (cleaned, _) = extract_thinking_blocks(raw);
+    strip_stream_control_tags_from_cleaned(cleaned)
 }
 
 /// Parse a completed DirectNarrative response into a single rich `StageBeat` + `sparks`.
@@ -1232,8 +1312,17 @@ pub fn parse_direct_narrative_output(
     let mut prompt_hint: Option<String> = None;
     let mut generate_cg = false;
 
-    if let Ok(re) = regex::Regex::new(r"(?is)<stage\b([^>]*?)(?:/>|>[\s\S]*?</stage>)") {
-        if let Some(caps) = re.captures(raw) {
+    use std::sync::LazyLock;
+    static PARSE_STAGE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<stage\b([^>]*?)(?:/>|>[\s\S]*?</stage>)")
+            .expect("valid parse stage re")
+    });
+    static PARSE_SPARKS_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?is)<sparks\b[^>]*>([\s\S]*?)</sparks>")
+            .expect("valid parse sparks re")
+    });
+
+    if let Some(caps) = PARSE_STAGE_RE.captures(raw) {
             let attrs = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             if let Some(v) = extract_xml_attr(attrs, "mood").or_else(|| extract_xml_attr(attrs, "emotion")) {
                 if !v.is_empty() {
@@ -1262,12 +1351,10 @@ pub fn parse_direct_narrative_output(
             generate_cg = extract_xml_attr(attrs, "generateCg")
                 .or_else(|| extract_xml_attr(attrs, "cg"))
                 .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-        }
     }
 
     let mut sparks: Vec<String> = Vec::new();
-    if let Ok(re) = regex::Regex::new(r"(?is)<sparks\b[^>]*>([\s\S]*?)</sparks>") {
-        if let Some(caps) = re.captures(raw) {
+    if let Some(caps) = PARSE_SPARKS_RE.captures(raw) {
             let inner = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
             if inner.starts_with('[') {
                 if let Ok(arr) = serde_json::from_str::<Vec<String>>(inner) {
@@ -1286,7 +1373,6 @@ pub fn parse_direct_narrative_output(
                     .take(4)
                     .collect();
             }
-        }
     }
 
     let cleaned_prose = strip_direct_narrative_tags_for_stream(raw);

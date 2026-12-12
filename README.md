@@ -71,15 +71,15 @@ All frontend/backend communication passes through the **versioned object protoco
 
 ## Installation & Quickstart / 安装与快速开始
 
-### Option A. Prebuilt Windows Installer / Portable ZIP (Recommended for End Users / 普通用户推荐)
+### Option A. Prebuilt Windows Installer (Recommended for End Users / 普通用户推荐)
 
-1. Download either the **Windows NSIS Installer (`Elaina_*_x64-setup.exe`)** or the **Portable ZIP (`Elaina_*_x64-portable.zip`)** from **GitHub Releases** (built automatically by `.github/workflows/release.yml`).
+1. Download the **Windows NSIS Installer (`Elaina_1.0.0_x64-setup.exe`)** from **GitHub Releases** (built automatically by `.github/workflows/release.yml`).
 2. Launch Elaina — **no PostgreSQL, no Python, and no `.env` editing required**:
-   - Embedded SQLite (`Data/elaina_memory.sqlite`) initializes automatically.
-   - Installed builds store writable data under `%APPDATA%\com.elaina.rust\` and seed default configs automatically; portable ZIP builds detect `portable.flag` beside `Elaina.exe` and keep all data self-contained in the extracted folder.
+   - The original 41-layer **Casual (`私服`)** animated companion avatar (with 8 lip-sync mouth shapes and 4 paired eye expression presets) is bundled out of the box.
+   - Embedded SQLite (`Data/elaina_memory.sqlite`) initializes automatically; writable data lives under `%APPDATA%\com.elaina.rust\` and read-only default configs/assets are seeded automatically on first launch.
 3. Complete the **3-step Grimoire Setup Wizard (`初次启程手记`)**:
    - **Step 1**: Pick a provider preset (DeepSeek, DashScope, Gemini, Claude, OpenAI, Kimi, GLM, OpenRouter, Ollama, etc.), paste your API key, and click **Test Connection** to verify and load models.
-   - **Step 2**: Choose **Text-Only** (zero setup), **Local Pure-Rust ONNX TTS**, or **Remote TTS API**.
+   - **Step 2**: Choose **Text-Only** (default zero-setup), **Remote OpenAI-Compatible TTS (`/audio/speech`)**, or **Local Pure-Rust ONNX TTS** (if a voice pack is placed under `Voice/Engines/ElainaNative/`).
    - **Step 3**: Save directly to `Config/setting.yaml` and enter the Desktop Companion or open **Theater (`《妮可冒险谭》`)**.
 
 ### Option B. Build from Source / 源码编译（开发者）
@@ -160,14 +160,15 @@ Whenever `ELAINA_DATABASE_URL` points to `postgresql://...`, Elaina uses Postgre
 
 ## Optional Assets & Deployment Boundaries / 可选资源与部署边界
 
-Large character art and voice weights are excluded from Git. Provide them separately if you use local companion skins or native ONNX TTS (when no local skin is present, Elaina displays a draggable Grimoire quick-launch card so you can immediately enter Theater or Settings):
+Elaina 1.0.0 bundles the original **Casual (`私服`)** layered avatar out of the box. Additional outfits and local ONNX voice weights are kept outside Git so the installer stays lightweight and free of third-party copyrighted weights:
 
 | Asset / 资源 | Path / 路径 | Description / 说明 |
 |---|---|---|
-| Character art & outfits | `Characters/Elaina/Clothing/` | Layered character assets and outfit manifests |
-| Voice reference audio | `Characters/Elaina/Voice/ref/` | Reference `.wav` samples for TTS |
-| Native ONNX TTS weights | `Voice/Engines/` | Local Style-Bert-VITS2 / GPT-SoVITS ONNX weights (see [elaina-rs/scripts/tts_onnx/README.md](elaina-rs/scripts/tts_onnx/README.md)) |
-| Private asset restore | [MODEL_AND_RAW_DATA_BACKUP.md](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md) | Pinned restore procedure for private Hugging Face model/asset repositories |
+| Bundled default avatar | `Characters/Elaina/Avatars/casual/` | Included in Git & NSIS installer (41 layers, 8 mouth shapes, 4 paired eye presets) |
+| Custom avatars (`.elaina-avatar.zip`) | `Characters/Elaina/Avatars/` | Import in-app via Wardrobe settings, or author new layered avatars with the standalone `Workshop/` (Grimoire Atelier) studio |
+| Native ONNX TTS voice pack (optional) | `Voice/Engines/ElainaNative/` | Drop-in self-contained Style-Bert-VITS2 ONNX pack (`bert/model_distill_fp16.onnx`, `bert/vocab.txt`, `model/*.onnx`, `model/style_vectors.npy`, `jpreprocess-dict/naist-jdic/`, `ort-dml/`). See [elaina-rs/scripts/tts_onnx/README.md](elaina-rs/scripts/tts_onnx/README.md) |
+| Remote TTS API (optional) | Settings (`星相仪`) | Any OpenAI-compatible `POST /audio/speech` endpoint (supports zh/ja/en with zero local model footprint) |
+| Private asset restore | [MODEL_AND_RAW_DATA_BACKUP.md](elaina-rs/Docs/reference/MODEL_AND_RAW_DATA_BACKUP.md) | Maintainer restore procedure for private model/asset backups |
 
 - **Path Resolution (`paths.rs`)**: Precedence is `ELAINA_ROOT` → `portable.flag` beside the executable → Git source workspace (`elaina-rs/Cargo.toml`) → OS app-data directory (`%APPDATA%\com.elaina.rust\` on installed Windows builds, with read-only defaults seeded automatically from Tauri's `resource_dir`).
 - **Backup & Upgrade Safety**: Before major upgrades, stop the app and back up `Config/`, `Characters/`, and `Data/` (including `Data/elaina_memory.sqlite` and `Data/Theater/catalog.json`; if using PostgreSQL, also run `pg_dump --format=custom` and back up `.env`).

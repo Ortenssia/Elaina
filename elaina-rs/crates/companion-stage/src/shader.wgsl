@@ -5,8 +5,10 @@ struct LayerUniforms {
     mat_row1: vec4<f32>,
     // [dx, dy, dw, dh]
     rect: vec4<f32>,
-    // [alpha, soft_bend, wind_phase, _pad]
+    // [alpha, soft_bend, wind_phase, pin_top_v]
     params: vec4<f32>,
+    // [flutter_gain, 0, 0, 0]
+    deform: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -35,15 +37,26 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     let dw = u.rect.z;
     let dh = u.rect.w;
 
-    // Smooth quadratic bend anchored at crown/waist (uv.y = 0) + subtle phase wave
+    // Partitioned soft_strip: vertices at/above pin_top_v remain 100% locked (e.g. cloak shoulders).
     let soft_bend = u.params.y;
     let wind_phase = u.params.z;
-    let bend_curve = uv.y * uv.y;
-    let bend_dx = soft_bend * bend_curve * dh * 0.52
-        + sin(wind_phase + uv.y * 2.3 + uv.x * 0.9) * abs(soft_bend) * uv.y * dh * 0.10;
+    let pin_top_v = clamp(u.params.w, 0.0, 1.0);
+    let flutter_gain = u.deform.x;
 
-    let lx = dx + uv.x * dw + bend_dx;
-    let ly = dy + uv.y * dh;
+    let free_t = clamp((uv.y - pin_top_v) / max(1.0 - pin_top_v, 0.001), 0.0, 1.0);
+    let bend_curve = free_t * free_t;
+    let free_h = dh * max(1.0 - pin_top_v, 0.15);
+
+    let edge_factor = 0.65 + 0.70 * abs(uv.x - 0.5) * 2.0;
+    let sway_dx = soft_bend * bend_curve * free_h * 0.62;
+    let flutter_wave = sin(wind_phase + free_t * 2.6 + uv.x * 2.4) * 0.65
+        + sin(wind_phase * 1.63 - free_t * 1.8 + uv.x * 4.1) * 0.35;
+    let flutter_amp = (0.0045 + abs(soft_bend) * 0.16) * flutter_gain;
+    let flutter_dx = flutter_wave * flutter_amp * bend_curve * edge_factor * free_h;
+    let flutter_dy = cos(wind_phase * 0.92 + uv.x * 3.14159265) * flutter_amp * 0.32 * bend_curve * free_h;
+
+    let lx = dx + uv.x * dw + sway_dx + flutter_dx;
+    let ly = dy + uv.y * dh + flutter_dy;
 
     let px = u.mat_row0.x * lx + u.mat_row1.x * ly + u.mat_row0.z;
     let py = u.mat_row0.y * lx + u.mat_row1.y * ly + u.mat_row1.z;

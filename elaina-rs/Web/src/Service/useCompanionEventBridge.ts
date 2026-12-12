@@ -244,11 +244,17 @@ export const useCompanionEventBridge = ({
     setStatusText("ready");
   }, [audio, dialogueStream, setStatusText]);
 
+  const retireCompanionSpeechRef = useRef(retireCompanionSpeech);
+  retireCompanionSpeechRef.current = retireCompanionSpeech;
+  const prevVoiceEnabledRef = useRef(voiceEnabled);
+
   useEffect(() => {
+    const wasEnabled = prevVoiceEnabledRef.current;
+    prevVoiceEnabledRef.current = voiceEnabled;
     voiceEnabledRef.current = voiceEnabled;
-    if (voiceEnabled) return;
-    retireCompanionSpeech("voice_disabled");
-  }, [retireCompanionSpeech, voiceEnabled]);
+    if (voiceEnabled || !wasEnabled) return;
+    retireCompanionSpeechRef.current("voice_disabled");
+  }, [voiceEnabled]);
 
   useEffect(() => {
     if (sessionIdRef.current === sessionId) return;
@@ -297,9 +303,22 @@ export const useCompanionEventBridge = ({
   ) => {
     if (
       incremental.completed ||
-      !audio.isPlaybackIntentCurrent(incremental.intentEpoch) ||
       incrementalSpeechVisibleStatus(incremental.batch) !== "ready"
     ) {
+      return;
+    }
+    if (!audio.isPlaybackIntentCurrent(incremental.intentEpoch)) {
+      // Even when playback intent was superseded, never leave this speech owner wedged
+      // on synthesizing/thinking if no newer stream has taken over.
+      incremental.completed = true;
+      if (activeSpeechOperationIdRef.current === incremental.speechId) {
+        activeSpeechOperationIdRef.current = null;
+        activeSpeechIntentEpochRef.current = null;
+        if (!streamOpenRef.current) {
+          setStatusText("ready");
+          bubbles.scheduleBubbleHide();
+        }
+      }
       return;
     }
 

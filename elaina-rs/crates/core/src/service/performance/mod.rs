@@ -56,7 +56,7 @@ pub use preset_importer::{
 };
 pub use prompt_assembler::{
     assemble_theater_prompt, combine_thinking_texts, estimate_prompt_tokens,
-    extract_thinking_blocks, parse_direct_narrative_output,
+    extract_stream_preview_and_thinking, extract_thinking_blocks, parse_direct_narrative_output,
     strip_direct_narrative_tags_for_stream, strip_status_blocks_for_prompt, AssembledPrompt,
     AttributedLoreHit, HistoryTurnPair, PromptAssemblyInput,
 };

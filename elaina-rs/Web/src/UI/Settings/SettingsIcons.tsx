@@ -177,8 +177,6 @@ export function SettingsTabIcon({ tab, className = "h-4 w-4" }: { tab: SettingsT
       return <WitchGlyph kind="hat" className={className} />;
     case "memory":
       return <WitchGlyph kind="book" className={className} />;
-    case "codex":
-      return <WitchGlyph kind="quill" className={className} />;
     case "preferences":
       return <WitchGlyph kind="astrolabe" className={className} />;
     case "models":

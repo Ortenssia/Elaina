@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { commandBus } from "../commandBus";
 import { MANAGED_WINDOWS } from "../managedWindows";
 import type { RuntimeConfig } from "../tts";
@@ -6,6 +7,13 @@ import type { NoticeFn, RuntimeConfigSetter } from "./settingsControllerTypes";
 import { listenProviderSetup, sendProviderSetup, providerDraftError, providerSetupEvents as events,
   type ProviderSubmission, type ProviderSetupResult } from "./providerSetupProtocol";
 
+function resolveProviderSetupHostTarget(): "main" | "settings" {
+  try {
+    return getCurrentWebviewWindow().label === "main" ? "main" : "settings";
+  } catch {
+    return "settings";
+  }
+}
 export function useProviderSetup(config: RuntimeConfig | null, setConfig: RuntimeConfigSetter, notice: NoticeFn, persist: (next: RuntimeConfig) => Promise<boolean>) {
   const latest = useRef({ config, setConfig, notice, persist });
   latest.current = { config, setConfig, notice, persist };
@@ -30,8 +38,9 @@ export function useProviderSetup(config: RuntimeConfig | null, setConfig: Runtim
       if (!registration.current) {
         const epoch = generation.current;
         registration.current = (async () => {
+          const hostTarget = resolveProviderSetupHostTarget();
           const register = async <T,>(event: string, callback: (payload: T) => void) => {
-            const stop = await listenProviderSetup("settings", event, callback);
+            const stop = await listenProviderSetup(hostTarget, event, callback);
             if (epoch !== generation.current) { stop(); throw new Error("设置页已关闭"); }
             cleanup.current.push(stop);
           };

@@ -36,8 +36,9 @@ export const useManagedWindowController = (id: ManagedWindowId) => {
         }
         unlisten = cleanup;
         const existing = await WebviewWindow.getByLabel(id);
+        const isVisible = existing ? await existing.isVisible().catch(() => false) : false;
         if (!disposed && lifecycleRevisionRef.current === reconciliationRevision) {
-          setIsOpen(existing !== null);
+          setIsOpen(isVisible);
           setIsResolved(true);
         }
       } catch (error) {
@@ -48,6 +49,25 @@ export const useManagedWindowController = (id: ManagedWindowId) => {
         }
       }
     })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (id !== "settings" && id !== "theater") return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void safeListen<{ id?: string; open?: boolean }>("in-place-modal-changed", (event) => {
+      if (disposed || event.payload?.id !== id) return;
+      lifecycleRevisionRef.current += 1;
+      setIsOpen(Boolean(event.payload?.open));
+      setIsResolved(true);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    }).catch(() => {});
     return () => {
       disposed = true;
       unlisten?.();

@@ -7,12 +7,20 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 import torch.nn as nn
 from Tool.voice.sbv2_v4.deberta_distill.model import (
     DistilledDebertaStudent,
     DistillStudentConfig,
     compute_distill_loss,
+)
+from Tool.voice.sbv2_v4.deberta_distill.subspace_fp16_pipeline import (
+    compute_subspace_distill_loss,
+    convert_onnx_safe_fp16,
+    export_two_input_onnx,
+    extract_frozen_ja_bert_proj,
+    verify_onnx_fp16_parity,
 )
 from Tool.voice.sbv2_v4.deberta_distill.trainer import (
     build_prosody_token_weights,
@@ -113,6 +121,74 @@ class DebertaDistillTests(unittest.TestCase):
         self.assertTrue(sents[1].endswith("！"))
         self.assertTrue(sents[2].endswith("？"))
         self.assertTrue(all(is_good_jp_sentence(s) for s in sents))
+
+    def test_extract_frozen_ja_bert_proj_and_subspace_loss(self) -> None:
+        from safetensors.torch import save_file
+
+        torch.manual_seed(11)
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "dummy_sbv2.safetensors"
+            w_conv = torch.randn(192, 1024, 1)
+            b_conv = torch.randn(192)
+            save_file(
+                {"enc_p.ja_bert_proj.weight": w_conv, "enc_p.ja_bert_proj.bias": b_conv},
+                str(ckpt),
+            )
+            w, b = extract_frozen_ja_bert_proj(ckpt)
+            self.assertEqual(tuple(w.shape), (192, 1024))
+            self.assertIsNotNone(b)
+            assert b is not None
+            self.assertEqual(tuple(b.shape), (192,))
+
+            mask = torch.ones((2, 8), dtype=torch.long)
+            teacher = torch.randn(2, 8, 1024)
+            zero_loss, m_id = compute_subspace_distill_loss(
+                teacher, teacher, mask, w, b
+            )
+            self.assertAlmostEqual(float(zero_loss.item()), 0.0, places=5)
+            self.assertAlmostEqual(m_id["cos192"], 1.0, places=5)
+            self.assertAlmostEqual(m_id["cos1024"], 1.0, places=5)
+
+            student = torch.randn(2, 8, 1024, requires_grad=True)
+            loss, m = compute_subspace_distill_loss(student, teacher, mask, w, b)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertGreater(m["mse192"], 0.0)
+            loss.backward()
+            self.assertIsNotNone(student.grad)
+
+    def test_two_input_onnx_export_and_safe_fp16_parity(self) -> None:
+        try:
+            import onnx  # noqa: F401
+            import onnxconverter_common  # noqa: F401
+            import onnxruntime  # noqa: F401
+        except ImportError:
+            self.skipTest("onnx / onnxconverter_common / onnxruntime not installed in this python")
+
+        torch.manual_seed(19)
+        cfg = DistillStudentConfig(
+            teacher_hidden_size=1024,
+            student_hidden_size=64,
+            projector_hidden_size=128,
+            projector_type="linear",
+        )
+        student = DistilledDebertaStudent(_DummyBackbone(256, 64), cfg)
+        with tempfile.TemporaryDirectory() as tmp:
+            fp32_path = Path(tmp) / "student_fp32.onnx"
+            fp16_path = Path(tmp) / "student_fp16.onnx"
+            exp = export_two_input_onnx(student, fp32_path, device="cpu")
+            self.assertEqual(exp["inputs"], ["input_ids", "attention_mask"])
+
+            conv = convert_onnx_safe_fp16(fp32_path, fp16_path, mode="deberta")
+            self.assertGreater(conv["fp16_initializers"], 0)
+
+            sample = {
+                "input_ids": np.array([[1, 5, 12, 42, 7, 2]], dtype=np.int64),
+                "attention_mask": np.ones((1, 6), dtype=np.int64),
+            }
+            parity = verify_onnx_fp16_parity(fp32_path, fp16_path, sample, min_cosine=0.999)
+            self.assertTrue(parity["passed"], f"FP16 parity failed: {parity}")
+            self.assertTrue(parity["finite"])
+            self.assertEqual(parity["shape"], [1, 6, 1024])
 
 
 if __name__ == "__main__":

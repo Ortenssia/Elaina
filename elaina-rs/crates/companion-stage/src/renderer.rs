@@ -16,7 +16,8 @@ struct LayerUniforms {
     mat_row0: [f32; 4], // [a, b, tx, viewport_w]
     mat_row1: [f32; 4], // [c, d, ty, viewport_h]
     rect: [f32; 4],     // [dx, dy, dw, dh]
-    params: [f32; 4],   // [alpha, soft_bend, wind_phase, 0]
+    params: [f32; 4],   // [alpha, soft_bend, wind_phase, pin_top_v]
+    deform: [f32; 4],   // [flutter_gain, 0, 0, 0]
 }
 
 struct MeshBuffers {
@@ -260,7 +261,7 @@ impl StageRenderer {
         });
 
         let quad_mesh = build_grid_mesh(&device, 1, 1, "quad-mesh");
-        let soft_mesh = build_grid_mesh(&device, 4, 8, "soft-mesh-4x8");
+        let soft_mesh = build_grid_mesh(&device, 6, 12, "soft-mesh-6x12");
 
         let (gpu_layers, mouth_sprites, eye_sprites) =
             upload_wgpu_outfit(&device, &queue, &texture_bgl, &sampler, outfit);
@@ -352,7 +353,8 @@ impl StageRenderer {
                     mat_row0: [draw.matrix.a, draw.matrix.b, draw.matrix.tx, vw],
                     mat_row1: [draw.matrix.c, draw.matrix.d, draw.matrix.ty, vh],
                     rect: draw.rect,
-                    params: [draw.alpha, draw.soft_bend, draw.wind_phase, 0.0],
+                    params: [draw.alpha, draw.soft_bend, draw.wind_phase, draw.pin_top_v],
+                    deform: [draw.flutter_gain, 0.0, 0.0, 0.0],
                 };
                 let offset = slot * self.uniform_stride as usize;
                 let bytes = bytemuck::bytes_of(&uniform);
@@ -380,6 +382,7 @@ impl StageRenderer {
                             mat_row1: [overlay.matrix.c, overlay.matrix.d, overlay.matrix.ty, vh],
                             rect: overlay.rect,
                             params: [overlay.alpha, 0.0, 0.0, 0.0],
+                            deform: [0.0; 4],
                         };
                         let offset = slot * self.uniform_stride as usize;
                         let bytes = bytemuck::bytes_of(&uniform);

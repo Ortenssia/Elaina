@@ -505,7 +505,7 @@ mod tests {
         let mut config = RuntimeConfig::default();
         config.reason_primary.provider = provider.to_string();
         config.reason_primary.model = "mock-model".into();
-        config.reason_primary.streaming_tools = true;
+        config.reason_primary.streaming_tools = Some(true);
         config
     }
 

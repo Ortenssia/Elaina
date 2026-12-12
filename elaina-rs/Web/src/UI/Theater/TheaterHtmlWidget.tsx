@@ -274,6 +274,28 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
   const htmlRef = useRef(widget.html);
   htmlRef.current = widget.html;
   const mountedRef = useRef(false);
+  const callbacksRef = useRef({
+    onUpdateStatData,
+    onSetMessage,
+    onCreateMessages,
+    onSendText,
+    onSetInput,
+    onNotice,
+    onSessionUpdated,
+    onWorldbooksUpdated,
+    onTriggerContinue,
+  });
+  callbacksRef.current = {
+    onUpdateStatData,
+    onSetMessage,
+    onCreateMessages,
+    onSendText,
+    onSetInput,
+    onNotice,
+    onSessionUpdated,
+    onWorldbooksUpdated,
+    onTriggerContinue,
+  };
 
   const postToSandbox = (payload: HostToSandboxMessage) => {
     const win = iframeRef.current?.contentWindow;
@@ -333,50 +355,50 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
         }
         case "elaina_th_update_vars": {
           if (msg.statData && typeof msg.statData === "object") {
-            onUpdateStatData?.(msg.statData, Boolean(msg.merge));
+            callbacksRef.current.onUpdateStatData?.(msg.statData, Boolean(msg.merge));
           }
           break;
         }
         case "elaina_th_set_message": {
-          onSetMessage?.(msg.messageId, msg.message ?? "", msg.swipeId);
+          callbacksRef.current.onSetMessage?.(msg.messageId, msg.message ?? "", msg.swipeId);
           break;
         }
         case "elaina_th_create_messages": {
           if (Array.isArray(msg.messages) && msg.messages.length > 0) {
-            onCreateMessages?.(msg.messages);
+            callbacksRef.current.onCreateMessages?.(msg.messages);
           }
           break;
         }
         case "elaina_th_notice": {
-          if (msg.message) onNotice?.(msg.message);
+          if (msg.message) callbacksRef.current.onNotice?.(msg.message);
           break;
         }
         case "elaina_th_trigger_slash": {
           const rawCmd = msg.command.trim();
           const sendMatch = rawCmd.match(/^\/(?:send|sendas|sys)\s+([\s\S]+)$/i);
           if (sendMatch) {
-            onSendText?.(sendMatch[1].trim());
+            callbacksRef.current.onSendText?.(sendMatch[1].trim());
             break;
           }
           const setInputMatch = rawCmd.match(/^\/setinput\s+([\s\S]+)$/i);
           if (setInputMatch) {
-            onSetInput?.(setInputMatch[1].trim());
+            callbacksRef.current.onSetInput?.(setInputMatch[1].trim());
             break;
           }
           const echoMatch = rawCmd.match(/^\/echo\s+([\s\S]+)$/i);
           if (echoMatch) {
-            onNotice?.(echoMatch[1].trim());
+            callbacksRef.current.onNotice?.(echoMatch[1].trim());
             break;
           }
           if (/^\/trigger\b/i.test(rawCmd)) {
-            onTriggerContinue?.();
+            callbacksRef.current.onTriggerContinue?.();
             break;
           }
           const chainedSend = rawCmd.match(/\/send\s+([^|]+)/i);
           if (chainedSend) {
-            onSendText?.(chainedSend[1].trim());
+            callbacksRef.current.onSendText?.(chainedSend[1].trim());
           } else if (!rawCmd.startsWith("/")) {
-            onSendText?.(rawCmd);
+            callbacksRef.current.onSendText?.(rawCmd);
           }
           break;
         }
@@ -395,8 +417,9 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
           }
           void dispatchSandboxHostRpc(sessionId, msg.method, msg.params)
             .then(({ result, effects }) => {
-              if (effects.session) onSessionUpdated?.(effects.session);
-              if (effects.worldbooks) onWorldbooksUpdated?.(effects.worldbooks);
+              const cbs = callbacksRef.current;
+              if (effects.session) cbs.onSessionUpdated?.(effects.session);
+              if (effects.worldbooks) cbs.onWorldbooksUpdated?.(effects.worldbooks);
               if (effects.variablesMutated) {
                 broadcastTheaterHostEvent("variables_updated", effects.session?.variables ?? {});
               }
@@ -406,15 +429,15 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
                 });
               }
               for (const echo of effects.echoes ?? []) {
-                if (echo) onNotice?.(echo);
+                if (echo) cbs.onNotice?.(echo);
               }
               if (effects.setInput) {
-                onSetInput?.(effects.setInput);
+                cbs.onSetInput?.(effects.setInput);
               }
               if (effects.queuedSends && effects.queuedSends.length > 0) {
-                onSendText?.(effects.queuedSends.join("\n\n"));
+                cbs.onSendText?.(effects.queuedSends.join("\n\n"));
               } else if (effects.triggerRequested) {
-                onTriggerContinue?.();
+                cbs.onTriggerContinue?.();
               }
               postToSandbox({
                 channel: SANDBOX_CHANNEL,
@@ -461,15 +484,6 @@ export const TheaterHtmlWidget: React.FC<TheaterHtmlWidgetProps> = ({
     sandboxEnv,
     minHeight,
     maxHeight,
-    onUpdateStatData,
-    onSetMessage,
-    onCreateMessages,
-    onSendText,
-    onSetInput,
-    onNotice,
-    onSessionUpdated,
-    onWorldbooksUpdated,
-    onTriggerContinue,
   ]);
 
   useEffect(() => {

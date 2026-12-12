@@ -20,28 +20,19 @@ struct PersonaSection {
     system_prompt: String,
 }
 
-#[derive(Debug, Deserialize, Default)]
-struct SkinConfigFile {
-    #[serde(default)]
-    skin_prompt: String,
-    #[serde(default)]
-    system_prompt: String,
-    #[serde(default)]
-    description: String,
-}
-
-fn load_skin_config_lore(skin_dir: &Path) -> Option<String> {
-    for candidate in ["skin_lore.yaml", "persona.yaml", "skin.yaml"] {
-        let config_path = skin_dir.join(candidate);
-        if !config_path.exists() {
-            continue;
+fn load_skin_config_lore(avatar_dir: &Path) -> Option<String> {
+    let manifest_path = avatar_dir.join("manifest.json");
+    if manifest_path.is_file() {
+        let content = std::fs::read_to_string(manifest_path).ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&content).ok()?;
+        let lore = doc.get("lore")?;
+        for field in ["prompt", "summary", "description"] {
+            if let Some(val) = lore.get(field).and_then(|v| v.as_str()) {
+                if !val.trim().is_empty() {
+                    return Some(val.to_string());
+                }
+            }
         }
-
-        let content = std::fs::read_to_string(config_path).ok()?;
-        let config = serde_yaml::from_str::<SkinConfigFile>(&content).ok()?;
-        return [config.skin_prompt, config.system_prompt, config.description]
-            .into_iter()
-            .find(|value| !value.trim().is_empty());
     }
     None
 }
@@ -78,9 +69,10 @@ fn descriptor_system_prompt(
     });
 
     if let Some(outfit) = active_outfit {
-        let skin_dir = Path::new(skin_path).parent().unwrap_or(Path::new(""));
-        let skin_abs = character_dir.join(skin_dir);
-        if let Some(lore) = resolve_outfit_lore(&skin_abs, &outfit.skin_lore) {
+        let avatar_dir = crate::infra::loader::character::resolve_avatar_dir_in(character_dir, skin_path)
+            .map(|(_, dir)| dir)
+            .unwrap_or_else(|_| character_dir.join(&outfit.render_config.model_path));
+        if let Some(lore) = resolve_outfit_lore(&avatar_dir, &outfit.skin_lore) {
             return append_outfit_extension(&desc.system_prompt, &outfit.display_name, &lore);
         }
     }

@@ -1,5 +1,5 @@
 import type { SettingsSaveState } from "../Service/settings/settingsAutosave";
-import { useState } from "react";
+import React, { useState } from "react";
 import type { TtsProviderMatrixEntry } from "../Service/tts";
 import type { RuntimeSnapshot } from "../Service/runtimeSnapshot";
 import type { SettingsTab } from "../Service/settingsTypes";
@@ -18,11 +18,18 @@ import type {
   SettingsLumosSection,
 } from "../Service/settings/settingsSectionTypes";
 import { SettingsTabGeneral } from "./Settings/SettingsTabGeneral";
-import { SettingsTabMemory } from "./Settings/SettingsTabMemory";
-import { SettingsTabAppearance } from "./Settings/SettingsTabAppearance";
-import { SettingsTabLumosHub } from "./Settings/SettingsTabLumosHub";
-import { SettingsTabSystemCore } from "./Settings/SettingsTabSystemCore";
-import { TheaterCodexView } from "./Theater/TheaterCodexView";
+const SettingsTabMemory = React.lazy(() =>
+  import("./Settings/SettingsTabMemory").then((m) => ({ default: m.SettingsTabMemory })),
+);
+const SettingsTabAppearance = React.lazy(() =>
+  import("./Settings/SettingsTabAppearance").then((m) => ({ default: m.SettingsTabAppearance })),
+);
+const SettingsTabLumosHub = React.lazy(() =>
+  import("./Settings/SettingsTabLumosHub").then((m) => ({ default: m.SettingsTabLumosHub })),
+);
+const SettingsTabSystemCore = React.lazy(() =>
+  import("./Settings/SettingsTabSystemCore").then((m) => ({ default: m.SettingsTabSystemCore })),
+);
 import { useNavigationConfig } from "./Settings/useNavigationConfig";
 import { CanonBroochEngraving, SettingsTabIcon } from "./Settings/SettingsIcons";
 import {
@@ -83,10 +90,9 @@ const TAB_FOLIO_META: Record<SettingsTab, { numeral: string; latin: string }> = 
   life: { numeral: "I", latin: "Chapter I · Lumos Psyche" },
   wardrobe: { numeral: "II", latin: "Chapter II · Witch Wardrobe" },
   memory: { numeral: "III", latin: "Chapter III · World Book" },
-  codex: { numeral: "IV", latin: "Chapter IV · Theater Archive" },
-  preferences: { numeral: "V", latin: "Chapter V · Astrolabe Tuning" },
-  models: { numeral: "VI", latin: "Chapter VI · Arcana Circuits" },
-  system: { numeral: "VII", latin: "Chapter VII · Grimoire Diagnostics" },
+  preferences: { numeral: "IV", latin: "Chapter IV · Astrolabe Tuning" },
+  models: { numeral: "V", latin: "Chapter V · Arcana Circuits" },
+  system: { numeral: "VI", latin: "Chapter VI · Grimoire Diagnostics" },
 };
 
 function ChapterHeaderPropArtwork({ tab }: { tab: SettingsTab }) {
@@ -251,13 +257,6 @@ function renderTabContent(
         />
       );
 
-    case "codex":
-      return (
-        <div className="h-[660px] min-h-[540px]">
-          <TheaterCodexView embeddedInSettings />
-        </div>
-      );
-
     case "wardrobe":
       return (
         <SettingsTabAppearance
@@ -267,6 +266,7 @@ function renderTabContent(
           onSetSelectedSkinPath={controllerActions.onSetSelectedSkinPath}
           onSetSkin={appearance.previewSkin}
           onRefreshSkinCache={appearance.refreshSkinCache}
+          onImportAvatarPackage={appearance.importAvatarPackage}
           characters={appearance.characters}
           activeCharacterId={appearance.activeCharacterId}
           onSwitchCharacter={appearance.switchCharacter}
@@ -516,11 +516,19 @@ export default function SettingsPanel(props: SettingsPanelProps) {
           </div>
 
           <div key={settingsTab} className="relative z-10 min-h-0 flex-1 overflow-y-auto px-5 py-4">
-            {renderTabContent(
-              settingsTab, sections, runtime, developerMode, navigationProps,
-              registeredProviders, registeredCapabilities,
-              platformCompatibility, ttsProviderMatrix, actions,
-            )}
+            <React.Suspense
+              fallback={
+                <div className="flex h-40 items-center justify-center text-xs text-[#7D6E5F]">
+                  正在翻阅卷页…
+                </div>
+              }
+            >
+              {renderTabContent(
+                settingsTab, sections, runtime, developerMode, navigationProps,
+                registeredProviders, registeredCapabilities,
+                platformCompatibility, ttsProviderMatrix, actions,
+              )}
+            </React.Suspense>
           </div>
         </main>
       </div>

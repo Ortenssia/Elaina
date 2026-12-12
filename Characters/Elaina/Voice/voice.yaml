@@ -1,9 +1,5 @@
-preferred_provider: style_bert
-ref_audio_map:
-  Normal: Characters/Elaina/Voice/ref/Neutral/Neutral_Soft_01.wav
-  Happy: Characters/Elaina/Voice/ref/Happy/Neutral_Soft_01.wav
-  Angry: Characters/Elaina/Voice/ref/Angry/Neutral_Soft_01.wav
-  Sad: Characters/Elaina/Voice/ref/Sad/Neutral_Soft_01.wav
+preferred_provider: elaina-native-tts
+ref_audio_map: {}
 style_overrides:
   Normal: Neutral
   Happy: Neutral

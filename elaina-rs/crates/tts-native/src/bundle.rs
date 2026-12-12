@@ -60,6 +60,13 @@ pub struct NativeBundlePaths {
     /// Optional directory containing `onnxruntime.dll` / `libonnxruntime.so`.
     #[serde(default)]
     pub ort_dylib_dir: Option<PathBuf>,
+    /// Optional directory containing lightweight Windows `onnxruntime-directml` DLLs
+    /// (`onnxruntime.dll` + `DirectML.dll`), isolated from CUDA/cuDNN DLL directories.
+    #[serde(default)]
+    pub ort_dml_dylib_dir: Option<PathBuf>,
+    /// Optional overflow-safe mixed-precision FP16 acoustic ONNX companion (`<stem>_fp16.onnx`).
+    #[serde(default)]
+    pub acoustic_fp16_onnx: Option<PathBuf>,
     /// Optional prebuilt jpreprocess Lindera NAIST-JDIC dictionary directory.
     #[serde(default)]
     pub jpreprocess_dict_dir: Option<PathBuf>,
@@ -118,6 +125,7 @@ pub fn discover_bundle(project_root: &Path, custom_dir: Option<&Path>) -> Bundle
             let lexicon_dic = optional_file(dir.join("elaina.dic"));
             let vocab_txt = optional_file(dir.join("vocab.txt"));
             let ort_dylib_dir = discover_ort_dylib_dir(project_root, dir);
+            let ort_dml_dylib_dir = discover_ort_dml_dylib_dir(project_root, dir);
             let jpreprocess_dict_dir = discover_jpreprocess_dict_dir(project_root, dir);
             let root_dir = dir.clone();
             return BundleStatus {
@@ -137,8 +145,28 @@ pub fn discover_bundle(project_root: &Path, custom_dir: Option<&Path>) -> Bundle
                     style_vectors_npy: None,
                     vocab_txt,
                     ort_dylib_dir,
+                    ort_dml_dylib_dir,
+                    acoustic_fp16_onnx: None,
                     jpreprocess_dict_dir,
                 }),
+            };
+        }
+    }
+
+    // Discover self-contained Style-Bert-VITS2 ONNX voice packs placed directly
+    // in `custom_dir` or `Voice/Engines/ElainaNative/`.
+    let mut self_contained_dirs = Vec::new();
+    if let Some(dir) = custom_dir {
+        self_contained_dirs.push(dir.to_path_buf());
+    }
+    self_contained_dirs.push(project_root.join("Voice").join("Engines").join("ElainaNative"));
+    for dir in &self_contained_dirs {
+        if let Some(paths) = discover_self_contained_sbv2_onnx_bundle(project_root, dir) {
+            return BundleStatus {
+                ready: true,
+                searched_dirs: candidates,
+                missing_files: Vec::new(),
+                paths: Some(paths),
             };
         }
     }
@@ -192,17 +220,209 @@ struct RuntimeSettingsFile {
     default_model: Option<String>,
 }
 
+fn find_acoustic_onnx_in_dir(dir: &Path) -> Option<(PathBuf, Option<PathBuf>, String)> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut onnx_files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+        })
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            !name.starts_with("model_distill")
+                && !name.starts_with("model_fp16")
+                && !name.starts_with("deberta")
+                && name != "wespeaker.onnx"
+        })
+        .collect();
+    onnx_files.sort();
+    if onnx_files.is_empty() {
+        return None;
+    }
+
+    let primary = onnx_files
+        .iter()
+        .find(|p| {
+            !p.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .ends_with("_fp16")
+        })
+        .cloned()
+        .unwrap_or_else(|| onnx_files[0].clone());
+    let stem = primary
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("voice")
+        .to_string();
+    let fp16 = if stem.to_ascii_lowercase().ends_with("_fp16") {
+        None
+    } else {
+        optional_file(dir.join(format!("{stem}_fp16.onnx")))
+    };
+    Some((primary, fp16, stem))
+}
+
+fn discover_self_contained_sbv2_onnx_bundle(
+    project_root: &Path,
+    bundle_root: &Path,
+) -> Option<NativeBundlePaths> {
+    if !bundle_root.is_dir() {
+        return None;
+    }
+
+    let bert_dir = bundle_root.join("bert");
+    let bert_onnx = [
+        bert_dir.join("model_distill_fp16.onnx"),
+        bert_dir.join("model_distill.onnx"),
+        bert_dir.join("model_fp16.onnx"),
+        bundle_root.join("model_distill_fp16.onnx"),
+        bundle_root.join("model_distill.onnx"),
+        bundle_root.join("model_fp16.onnx"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())?;
+
+    let vocab_txt = [
+        bert_dir.join("vocab.txt"),
+        bundle_root.join("vocab.txt"),
+        bert_dir
+            .join("deberta-v2-large-japanese-char-wwm")
+            .join("vocab.txt"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())?;
+
+    let mut resolved_acoustic: Option<(PathBuf, Option<PathBuf>, PathBuf, String)> = None;
+
+    if let Some(default_model) = std::fs::read_to_string(bundle_root.join("runtime-settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<RuntimeSettingsFile>(&raw).ok())
+        .and_then(|s| s.default_model)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let mut parts = default_model.split('/');
+        if let (Some(family), Some(stem), None) = (parts.next(), parts.next(), parts.next()) {
+            let family = family.trim();
+            let stem = stem.trim();
+            if !family.is_empty() && !stem.is_empty() {
+                for acoustic_dir in [
+                    bundle_root.join("models").join(family),
+                    bundle_root.join("model").join(family),
+                    bundle_root.join("model"),
+                ] {
+                    let onnx = acoustic_dir.join(format!("{stem}.onnx"));
+                    if onnx.is_file() {
+                        let style = [
+                            acoustic_dir.join("style_vectors.npy"),
+                            bundle_root.join("model_assets").join(family).join("style_vectors.npy"),
+                            bundle_root.join("style_vectors.npy"),
+                        ]
+                        .into_iter()
+                        .find(|p| p.is_file());
+                        if let Some(style_path) = style {
+                            let fp16 = optional_file(acoustic_dir.join(format!("{stem}_fp16.onnx")));
+                            resolved_acoustic = Some((onnx, fp16, style_path, default_model.clone()));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if resolved_acoustic.is_none() {
+        let mut search_dirs = vec![bundle_root.join("model"), bundle_root.to_path_buf()];
+        if let Ok(entries) = std::fs::read_dir(bundle_root.join("models")) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            subdirs.sort();
+            search_dirs.extend(subdirs);
+        }
+        for dir in search_dirs {
+            if let Some((onnx, fp16, stem)) = find_acoustic_onnx_in_dir(&dir) {
+                let family = dir
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("voice");
+                let style = [
+                    dir.join("style_vectors.npy"),
+                    bundle_root.join("model_assets").join(family).join("style_vectors.npy"),
+                    bundle_root.join("style_vectors.npy"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                if let Some(style_path) = style {
+                    let label = if dir == bundle_root {
+                        stem
+                    } else {
+                        format!("{family}/{stem}")
+                    };
+                    resolved_acoustic = Some((onnx, fp16, style_path, label));
+                    break;
+                }
+            }
+        }
+    }
+
+    let (acoustic_onnx, acoustic_fp16_onnx, style_vectors_npy, source_model) = resolved_acoustic?;
+    let ort_dylib_dir = discover_ort_dylib_dir(project_root, bundle_root);
+    let ort_dml_dylib_dir = discover_ort_dml_dylib_dir(project_root, bundle_root);
+    let jpreprocess_dict_dir = discover_jpreprocess_dict_dir(project_root, bundle_root);
+
+    Some(NativeBundlePaths {
+        root_dir: bundle_root.to_path_buf(),
+        deberta_onnx: bert_onnx,
+        engine1_onnx: acoustic_onnx.clone(),
+        engine2_onnx: acoustic_onnx.clone(),
+        reference_anchors: None,
+        tokenizer_json: None,
+        lexicon_dic: None,
+        manifest: ExportManifestMeta {
+            source_model: Some(source_model),
+            ..ExportManifestMeta::default()
+        },
+        acoustic_onnx: Some(acoustic_onnx),
+        style_vectors_npy: Some(style_vectors_npy),
+        vocab_txt: Some(vocab_txt),
+        ort_dylib_dir,
+        ort_dml_dylib_dir,
+        acoustic_fp16_onnx,
+        jpreprocess_dict_dir,
+    })
+}
+
 fn discover_stock_sbv2_onnx_bundle(
     project_root: &Path,
     sbv2_root: &Path,
     onnx_root: &Path,
 ) -> Option<NativeBundlePaths> {
-    let bert_onnx = onnx_root.join("bert").join("model_fp16.onnx");
+    let bert_dir = onnx_root.join("bert");
+    let bert_onnx = [
+        bert_dir.join("model_distill_fp16.onnx"),
+        bert_dir.join("model_distill.onnx"),
+        bert_dir.join("model_fp16.onnx"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())?;
     let vocab_txt = sbv2_root
         .join("bert")
         .join("deberta-v2-large-japanese-char-wwm")
         .join("vocab.txt");
-    if !bert_onnx.is_file() || !vocab_txt.is_file() {
+    if !vocab_txt.is_file() {
         return None;
     }
 
@@ -220,10 +440,9 @@ fn discover_stock_sbv2_onnx_bundle(
         return None;
     }
 
-    let acoustic_onnx = onnx_root
-        .join("models")
-        .join(family)
-        .join(format!("{stem}.onnx"));
+    let acoustic_dir = onnx_root.join("models").join(family);
+    let acoustic_onnx = acoustic_dir.join(format!("{stem}.onnx"));
+    let acoustic_fp16_onnx = optional_file(acoustic_dir.join(format!("{stem}_fp16.onnx")));
     let style_vectors_npy = sbv2_root
         .join("model_assets")
         .join(family)
@@ -233,6 +452,7 @@ fn discover_stock_sbv2_onnx_bundle(
     }
 
     let ort_dylib_dir = discover_ort_dylib_dir(project_root, onnx_root);
+    let ort_dml_dylib_dir = discover_ort_dml_dylib_dir(project_root, onnx_root);
     let jpreprocess_dict_dir = discover_jpreprocess_dict_dir(project_root, onnx_root);
     Some(NativeBundlePaths {
         root_dir: onnx_root.to_path_buf(),
@@ -250,8 +470,36 @@ fn discover_stock_sbv2_onnx_bundle(
         style_vectors_npy: Some(style_vectors_npy),
         vocab_txt: Some(vocab_txt),
         ort_dylib_dir,
+        ort_dml_dylib_dir,
+        acoustic_fp16_onnx,
         jpreprocess_dict_dir,
     })
+}
+
+pub fn discover_ort_dml_dylib_dir(project_root: &Path, bundle_dir: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let sbv2_onnx = project_root
+        .join("Voice")
+        .join("Engines")
+        .join("Style-Bert-VITS2")
+        .join("onnx-runtime");
+    let candidates = [
+        bundle_dir.join("ort-dml"),
+        project_root
+            .join("Voice")
+            .join("Engines")
+            .join("ElainaNative")
+            .join("ort-dml"),
+        sbv2_onnx.join("ort-dml"),
+    ];
+    for dir in candidates {
+        if dir.join("onnxruntime.dll").is_file() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 pub fn discover_jpreprocess_dict_dir(project_root: &Path, bundle_dir: &Path) -> Option<PathBuf> {
@@ -463,6 +711,128 @@ mod tests {
         assert_eq!(paths.manifest.core_frames, 64);
         assert_eq!(paths.manifest.context_frames, 16);
         assert_eq!(paths.manifest.hop_length, 512);
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn stock_bundle_prefers_distilled_fp16_bert_and_discovers_ort_dml() {
+        let temp = std::env::temp_dir().join(format!(
+            "elaina_native_stock_bundle_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+
+        let sbv2 = temp
+            .join("Voice")
+            .join("Engines")
+            .join("Style-Bert-VITS2");
+        let onnx_root = sbv2.join("onnx-runtime");
+        let bert_dir = onnx_root.join("bert");
+        let vocab_dir = sbv2
+            .join("bert")
+            .join("deberta-v2-large-japanese-char-wwm");
+        let model_dir = onnx_root.join("models").join("TestFamily");
+        let asset_dir = sbv2.join("model_assets").join("TestFamily");
+        let dml_dir = onnx_root.join("ort-dml");
+
+        for d in [&bert_dir, &vocab_dir, &model_dir, &asset_dir, &dml_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(bert_dir.join("model_fp16.onnx"), b"legacy").unwrap();
+        std::fs::write(bert_dir.join("model_distill_fp16.onnx"), b"distill").unwrap();
+        std::fs::write(vocab_dir.join("vocab.txt"), b"[CLS]\n[SEP]\n").unwrap();
+        std::fs::write(
+            onnx_root.join("runtime-settings.json"),
+            r#"{"default_model":"TestFamily/TestStem"}"#,
+        )
+        .unwrap();
+        std::fs::write(model_dir.join("TestStem.onnx"), b"acoustic_fp32").unwrap();
+        std::fs::write(model_dir.join("TestStem_fp16.onnx"), b"acoustic_fp16").unwrap();
+        std::fs::write(asset_dir.join("style_vectors.npy"), b"npy").unwrap();
+        std::fs::write(dml_dir.join("onnxruntime.dll"), b"dll").unwrap();
+
+        let status = discover_bundle(&temp, None);
+        assert!(status.ready);
+        let paths = status.paths.unwrap();
+        assert_eq!(
+            paths.deberta_onnx.file_name().and_then(|s| s.to_str()),
+            Some("model_distill_fp16.onnx")
+        );
+        assert_eq!(
+            paths
+                .acoustic_fp16_onnx
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("TestStem_fp16.onnx")
+        );
+        if cfg!(target_os = "windows") {
+            assert_eq!(paths.ort_dml_dylib_dir.as_deref(), Some(dml_dir.as_path()));
+        } else {
+            assert!(paths.ort_dml_dylib_dir.is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn self_contained_elaina_native_voice_pack_discovers_without_dev_tree() {
+        let temp = std::env::temp_dir().join(format!(
+            "elaina_native_self_contained_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp);
+
+        let pack = temp.join("Voice").join("Engines").join("ElainaNative");
+        let bert_dir = pack.join("bert");
+        let model_dir = pack.join("model");
+        let dict_dir = pack.join("jpreprocess-dict").join("naist-jdic");
+        let dml_dir = pack.join("ort-dml");
+
+        for d in [&bert_dir, &model_dir, &dict_dir, &dml_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(bert_dir.join("model_distill_fp16.onnx"), b"distill").unwrap();
+        std::fs::write(bert_dir.join("vocab.txt"), b"[CLS]\n[SEP]\n").unwrap();
+        std::fs::write(model_dir.join("Elaina_Voice.onnx"), b"acoustic_fp32").unwrap();
+        std::fs::write(model_dir.join("Elaina_Voice_fp16.onnx"), b"acoustic_fp16").unwrap();
+        std::fs::write(model_dir.join("style_vectors.npy"), b"npy").unwrap();
+        std::fs::write(dict_dir.join("char_def.bin"), b"dict").unwrap();
+        std::fs::write(dml_dir.join("onnxruntime.dll"), b"dll").unwrap();
+
+        let status = discover_bundle(&temp, None);
+        assert!(status.ready);
+        let paths = status.paths.unwrap();
+        assert_eq!(paths.root_dir, pack);
+        assert_eq!(
+            paths.deberta_onnx.file_name().and_then(|s| s.to_str()),
+            Some("model_distill_fp16.onnx")
+        );
+        assert_eq!(
+            paths
+                .acoustic_onnx
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("Elaina_Voice.onnx")
+        );
+        assert_eq!(
+            paths
+                .acoustic_fp16_onnx
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("Elaina_Voice_fp16.onnx")
+        );
+        assert_eq!(
+            paths.style_vectors_npy.as_deref(),
+            Some(model_dir.join("style_vectors.npy").as_path())
+        );
+        assert_eq!(paths.jpreprocess_dict_dir.as_deref(), Some(dict_dir.as_path()));
+        if cfg!(target_os = "windows") {
+            assert_eq!(paths.ort_dml_dylib_dir.as_deref(), Some(dml_dir.as_path()));
+        }
 
         let _ = std::fs::remove_dir_all(&temp);
     }

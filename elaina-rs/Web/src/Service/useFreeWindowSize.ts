@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow, currentMonitor, primaryMonitor, LogicalSize } from "@tauri-apps/api/window";
+import { safeListen } from "./eventBus";
 
 import { DESKTOP_LAYOUT_KEY, desktopGeometryChanging, expandToDesktop, isDesktopLayoutSurface } from "./desktopLayout";
 
@@ -17,14 +18,22 @@ export function useFreeWindowSize(startupVisible = false) {
     let timer: number | undefined;
     let listening = false;
     let revision = 0;
+    let modalOpen = false;
+    let unlistenModal: (() => void) | undefined;
+    void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
+      modalOpen = Boolean(event.payload?.open);
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenModal = cleanup;
+    }).catch(() => {});
     const save = () => {
       const currentRevision = ++revision;
       window.clearTimeout(timer);
       timer = window.setTimeout(async () => {
         try {
-          if (startupVisible || desktopGeometryChanging()) return;
+          if (startupVisible || modalOpen || desktopGeometryChanging()) return;
           const maximized = await appWindow.isMaximized();
-          if (disposed || currentRevision !== revision) return;
+          if (disposed || modalOpen || currentRevision !== revision) return;
           const desktop = isDesktopLayoutSurface();
           setIsDesktop(maximized || desktop);
           if (maximized || desktop) return;
@@ -89,6 +98,7 @@ export function useFreeWindowSize(startupVisible = false) {
     return () => {
       disposed = true;
       window.clearTimeout(timer);
+      unlistenModal?.();
       if (listening) {
         window.removeEventListener("resize", save);
         window.removeEventListener("elaina-desktop-geometry-settled", save);

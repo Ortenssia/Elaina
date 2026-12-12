@@ -1,4 +1,7 @@
-use crate::layout::{LoadedOutfit, PreparedLayer, VariantSprite};
+use crate::layout::{
+    BoneKind, DeformerSpec, EyeVariantMode, LayerSide, LoadedOutfit, PreparedLayer, SoftChannel,
+    VariantSprite,
+};
 use std::f32::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +176,8 @@ fn mood_hold_duration_sec(mood: &str) -> f32 {
     match mood {
         "Embarrassed" => 35.0,
         "Deadpan" | "Annoyed" => 30.0,
-        "Smug" | "Proud" | "Teasing" => 25.0,
+        "Smug" => 7.5,
+        "Proud" | "Teasing" => 25.0,
         "Normal" | "" => 0.0,
         _ => 20.0,
     }
@@ -327,12 +331,22 @@ pub struct StageMotion {
     head_turn_x: f32,
     head_turn_y: f32,
     arm_left: f32,
+    prev_arm_left: f32,
     arm_right: f32,
+    prev_arm_right: f32,
     object_angle: f32,
     hair_pos: f32,
     hair_vel: f32,
     skirt_pos: f32,
     skirt_vel: f32,
+    cloak_pos: f32,
+    cloak_vel: f32,
+    ribbon_pos: f32,
+    ribbon_vel: f32,
+    sleeve_l_pos: f32,
+    sleeve_l_vel: f32,
+    sleeve_r_pos: f32,
+    sleeve_r_vel: f32,
 
     // Continuous living presence: post-touch afterglow & window drag inertia
     afterglow_kind: TouchAfterglow,
@@ -367,6 +381,10 @@ pub struct MotionFrame {
     pub hair_sway_front: f32,
     pub hair_sway_back: f32,
     pub skirt_sway: f32,
+    pub cloak_sway: f32,
+    pub ribbon_sway: f32,
+    pub sleeve_sway_left: f32,
+    pub sleeve_sway_right: f32,
     pub arm_left_angle: f32,
     pub arm_right_angle: f32,
     pub object_angle: f32,
@@ -445,6 +463,8 @@ pub struct LayerDrawParams {
     pub alpha: f32,
     pub soft_bend: f32,
     pub wind_phase: f32,
+    pub pin_top_v: f32,
+    pub flutter_gain: f32,
     pub mouth_overlay: Option<MouthOverlayDraw>,
     pub eye_override_key: Option<(&'static str, bool)>, // (variant, is_left)
 }
@@ -490,12 +510,22 @@ impl Default for StageMotion {
             head_turn_x: 0.0,
             head_turn_y: 0.0,
             arm_left: 0.0,
+            prev_arm_left: 0.0,
             arm_right: 0.0,
+            prev_arm_right: 0.0,
             object_angle: 0.0,
             hair_pos: 0.0,
             hair_vel: 0.0,
             skirt_pos: 0.0,
             skirt_vel: 0.0,
+            cloak_pos: 0.0,
+            cloak_vel: 0.0,
+            ribbon_pos: 0.0,
+            ribbon_vel: 0.0,
+            sleeve_l_pos: 0.0,
+            sleeve_l_vel: 0.0,
+            sleeve_r_pos: 0.0,
+            sleeve_r_vel: 0.0,
             afterglow_kind: TouchAfterglow::None,
             afterglow_remaining: 0.0,
             afterglow_duration: 1.0,
@@ -554,6 +584,7 @@ impl StageMotion {
         match base {
             "touch_head" => {
                 self.hair_vel = self.hair_vel * 0.35 + 0.30;
+                self.ribbon_vel = self.ribbon_vel * 0.35 + 0.42;
                 self.residual_blush = self.residual_blush.max(0.24);
                 self.afterglow_kind = TouchAfterglow::WarmContent;
                 self.afterglow_duration = 6.5;
@@ -561,6 +592,7 @@ impl StageMotion {
             }
             "touch_head_rub" => {
                 self.hair_vel = self.hair_vel * 0.35 + 0.38;
+                self.ribbon_vel = self.ribbon_vel * 0.35 + 0.52;
                 self.residual_blush = self.residual_blush.max(0.42);
                 self.afterglow_kind = TouchAfterglow::WarmContent;
                 self.afterglow_duration = 7.5;
@@ -568,6 +600,7 @@ impl StageMotion {
             }
             "touch_cheek" => {
                 self.hair_vel = self.hair_vel * 0.35 - 0.46;
+                self.ribbon_vel = self.ribbon_vel * 0.35 - 0.54;
                 self.residual_blush = self.residual_blush.max(0.54);
                 self.afterglow_kind = TouchAfterglow::PoutySulking;
                 self.afterglow_duration = 6.0;
@@ -575,7 +608,9 @@ impl StageMotion {
             }
             "touch_chest" => {
                 self.hair_vel = self.hair_vel * 0.25 + 0.74;
+                self.ribbon_vel = self.ribbon_vel * 0.25 + 0.68;
                 self.skirt_vel = self.skirt_vel * 0.25 - 0.38;
+                self.cloak_vel = self.cloak_vel * 0.25 - 0.48;
                 self.residual_blush = self.residual_blush.max(0.88);
                 self.afterglow_kind = TouchAfterglow::ShyGuarded;
                 self.afterglow_duration = 7.5;
@@ -583,6 +618,7 @@ impl StageMotion {
             }
             "touch_skirt" => {
                 self.skirt_vel = self.skirt_vel * 0.25 + 0.86;
+                self.cloak_vel = self.cloak_vel * 0.25 + 0.96;
                 self.hair_vel = self.hair_vel * 0.25 - 0.42;
                 self.residual_blush = self.residual_blush.max(0.76);
                 self.afterglow_kind = TouchAfterglow::ShyGuarded;
@@ -591,6 +627,8 @@ impl StageMotion {
             }
             "touch_hand" => {
                 self.hair_vel = self.hair_vel * 0.35 + 0.18;
+                self.sleeve_l_vel = self.sleeve_l_vel * 0.35 + 0.40;
+                self.sleeve_r_vel = self.sleeve_r_vel * 0.35 - 0.30;
                 self.residual_blush = self.residual_blush.max(0.30);
                 self.afterglow_kind = TouchAfterglow::WarmContent;
                 self.afterglow_duration = 6.0;
@@ -598,6 +636,7 @@ impl StageMotion {
             }
             "touch_thigh" | "touch_foot" => {
                 self.skirt_vel = self.skirt_vel * 0.25 - 0.62;
+                self.cloak_vel = self.cloak_vel * 0.25 - 0.78;
                 self.hair_vel = self.hair_vel * 0.25 + 0.50;
                 self.residual_blush = self.residual_blush.max(0.58);
                 self.afterglow_kind = TouchAfterglow::ShyGuarded;
@@ -617,9 +656,15 @@ impl StageMotion {
         }
         if (0.0..=0.35).contains(&norm_v) {
             self.hair_vel = (self.hair_vel + vx * 0.14).clamp(-1.1, 1.1);
+            self.ribbon_vel = (self.ribbon_vel + vx * 0.22).clamp(-1.3, 1.3);
         }
         if (0.28..=0.62).contains(&norm_v) {
             self.skirt_vel = (self.skirt_vel + vx * 0.20 + vy * 0.06).clamp(-1.2, 1.2);
+            self.sleeve_l_vel = (self.sleeve_l_vel + vx * 0.14).clamp(-1.1, 1.1);
+            self.sleeve_r_vel = (self.sleeve_r_vel + vx * 0.14).clamp(-1.1, 1.1);
+        }
+        if (0.30..=0.84).contains(&norm_v) {
+            self.cloak_vel = (self.cloak_vel + vx * 0.24 + vy * 0.07).clamp(-1.3, 1.3);
         }
     }
 
@@ -635,7 +680,11 @@ impl StageMotion {
         if speed > 0.18 {
             self.was_dragging = true;
             self.hair_vel = (self.hair_vel - vx * 0.34).clamp(-1.35, 1.35);
+            self.ribbon_vel = (self.ribbon_vel - vx * 0.44).clamp(-1.45, 1.45);
             self.skirt_vel = (self.skirt_vel - vx * 0.42 + vy * 0.12).clamp(-1.45, 1.45);
+            self.cloak_vel = (self.cloak_vel - vx * 0.54 + vy * 0.14).clamp(-1.55, 1.55);
+            self.sleeve_l_vel = (self.sleeve_l_vel - vx * 0.32).clamp(-1.25, 1.25);
+            self.sleeve_r_vel = (self.sleeve_r_vel - vx * 0.32).clamp(-1.25, 1.25);
         } else if self.was_dragging && speed < 0.04 {
             self.was_dragging = false;
             self.drag_crouch_y = 5.4;
@@ -663,6 +712,10 @@ impl StageMotion {
             || self.syllable_cursor < self.syllables.len()
             || self.hair_vel.abs() > 0.03
             || self.skirt_vel.abs() > 0.03
+            || self.cloak_vel.abs() > 0.025
+            || self.ribbon_vel.abs() > 0.03
+            || self.sleeve_l_vel.abs() > 0.03
+            || self.sleeve_r_vel.abs() > 0.03
             || self.drag_sway_x.abs() > 0.004
             || self.drag_crouch_y > 0.05
     }
@@ -684,16 +737,26 @@ impl StageMotion {
     }
 
     pub fn step(&mut self, dt: f32) -> MotionFrame {
-        self.step_with_audio(dt, MouthShapeFrame::default())
+        self.step_with_audio_state(dt, MouthShapeFrame::default(), false)
     }
 
     pub fn step_with_audio(&mut self, dt: f32, audio_mouth: MouthShapeFrame) -> MotionFrame {
+        self.step_with_audio_state(dt, audio_mouth, audio_mouth.open > 0.02)
+    }
+
+    pub fn step_with_audio_state(
+        &mut self,
+        dt: f32,
+        audio_mouth: MouthShapeFrame,
+        audio_active: bool,
+    ) -> MotionFrame {
         let dt = dt.clamp(0.001, 0.05);
         self.time += dt;
         let now = self.time;
 
-        // Mood inertia & residual blush
-        if self.incoming_mood == "Normal" && now >= self.mood_hold_until {
+        // Mood inertia & residual blush: auto-decay back to Normal once mood_hold_until expires
+        // even if the caller never explicitly resets incoming_mood (prevents closed_smug eye lock).
+        if self.active_mood != "Normal" && now >= self.mood_hold_until {
             self.active_mood.clear();
             self.active_mood.push_str("Normal");
         }
@@ -716,7 +779,8 @@ impl StageMotion {
         // Audio vs silent text syllable lip-sync
         let mut text_mouth = 0.0f32;
         let mut text_form = 0.0f32;
-        if audio_mouth.open > 0.02 {
+        let audio_authoritative = audio_active || audio_mouth.open > 0.02;
+        if audio_authoritative {
             self.syllables.clear();
             self.syllable_cursor = 0;
             self.syllable_elapsed = 0.0;
@@ -741,13 +805,17 @@ impl StageMotion {
             }
         }
 
-        let audio_dainty = if audio_mouth.open > 0.02 {
-            (audio_mouth.open.powf(0.92) * 0.82).clamp(0.0, 0.85)
+        let audio_dainty = if audio_mouth.open > 0.015 {
+            (audio_mouth.open.powf(0.86) * 0.90).clamp(0.0, 0.92)
         } else {
             0.0
         };
-        let active_speech_mouth = audio_dainty.max(text_mouth);
-        let active_speech_form = if audio_mouth.open > 0.02 {
+        let active_speech_mouth = if audio_authoritative {
+            audio_dainty
+        } else {
+            text_mouth
+        };
+        let active_speech_form = if audio_authoritative {
             audio_mouth.form
         } else {
             text_form
@@ -1243,12 +1311,19 @@ impl StageMotion {
         let idle_arm_l = -0.016 * (now * 0.72 + 0.3).sin() - breath_shoulder;
         let idle_arm_r = 0.015 * (now * 0.64 + 1.5).sin() + breath_shoulder;
         let arm_k = 1.0 - (-dt / 0.19).exp();
+        self.prev_arm_left = self.arm_left;
+        self.prev_arm_right = self.arm_right;
         self.arm_left += ((idle_arm_l + beat_arm_l + talk_arm_l + g_arm_l + ag_arm_l).clamp(-0.085, 0.085) - self.arm_left) * arm_k;
         self.arm_right += ((idle_arm_r + beat_arm_r + talk_arm_r + g_arm_r + ag_arm_r).clamp(-0.085, 0.085) - self.arm_right) * arm_k;
-        // Second-order spring physics for hair & skirt
+        // Second-order spring physics for hair, skirt, cloak, ribbon, and wide sleeves
         let head_ang_vel = (self.head_angle - self.prev_head_angle) / dt;
         let body_ang_vel = (self.body_angle - self.prev_body_angle) / dt;
+        let arm_l_vel = (self.arm_left - self.prev_arm_left) / dt;
+        let arm_r_vel = (self.arm_right - self.prev_arm_right) / dt;
         let breeze = 0.011 * (now * 1.12).sin() + 0.0055 * (now * 2.15 + 0.9).sin() + 0.003 * (now * 0.47 + 2.1).sin();
+        let cloak_breeze = 0.016 * (now * 0.78 - 0.4).sin() + 0.0085 * (now * 1.54 + 0.6).sin() + 0.004 * (now * 0.36 + 1.8).sin();
+        let fast_breeze = 0.013 * (now * 1.75 + 0.5).sin() + 0.0065 * (now * 3.10 + 1.2).sin();
+
         let hair_target = -self.head_angle * 0.48 - head_ang_vel * 0.045 + breeze;
         let hair_acc = (hair_target - self.hair_pos) * 34.0 - self.hair_vel * 7.6;
         self.hair_vel += hair_acc * dt;
@@ -1259,21 +1334,51 @@ impl StageMotion {
         self.skirt_vel += skirt_acc * dt;
         self.skirt_pos += self.skirt_vel * dt;
 
+        // Heavy witch cloak / robe: slower, deeper pendulum inertia and richer air drift
+        let cloak_target = -self.body_angle * 0.72 - body_ang_vel * 0.085 + cloak_breeze;
+        let cloak_acc = (cloak_target - self.cloak_pos) * 16.5 - self.cloak_vel * 4.4;
+        self.cloak_vel += cloak_acc * dt;
+        self.cloak_pos += self.cloak_vel * dt;
+
+        // Light ribbons / ties: snappier flutter trailing head & upper torso
+        let ribbon_target = -self.head_angle * 0.58 - head_ang_vel * 0.065 + fast_breeze;
+        let ribbon_acc = (ribbon_target - self.ribbon_pos) * 44.0 - self.ribbon_vel * 6.4;
+        self.ribbon_vel += ribbon_acc * dt;
+        self.ribbon_pos += self.ribbon_vel * dt;
+
+        // Wide sleeves trail their respective shoulder bone swing
+        let sleeve_l_target = -arm_l_vel * 0.075 - body_ang_vel * 0.035 + breeze * 0.7;
+        let sleeve_l_acc = (sleeve_l_target - self.sleeve_l_pos) * 30.0 - self.sleeve_l_vel * 6.8;
+        self.sleeve_l_vel += sleeve_l_acc * dt;
+        self.sleeve_l_pos += self.sleeve_l_vel * dt;
+
+        let sleeve_r_target = -arm_r_vel * 0.075 - body_ang_vel * 0.035 + breeze * 0.7;
+        let sleeve_r_acc = (sleeve_r_target - self.sleeve_r_pos) * 30.0 - self.sleeve_r_vel * 6.8;
+        self.sleeve_r_vel += sleeve_r_acc * dt;
+        self.sleeve_r_pos += self.sleeve_r_vel * dt;
+
         let obj_target = (self.skirt_pos * 0.95 + self.body_angle * 0.35).clamp(-0.045, 0.045);
         self.object_angle += (obj_target - self.object_angle) * (1.0 - (-dt / 0.24).exp());
 
-        // Mouth smoothing
-        let target_open = active_speech_mouth.clamp(0.0, 0.85);
-        let mouth_tau = if target_open > self.mouth_open { 0.036 } else { 0.068 };
+        // Mouth smoothing: snappy & authoritative when driven by live audio; smooth pulse for muted text fallback
+        let target_open = active_speech_mouth.clamp(0.0, 0.92);
+        let mouth_tau = if audio_authoritative {
+            if target_open > self.mouth_open { 0.014 } else { 0.030 }
+        } else if target_open > self.mouth_open {
+            0.034
+        } else {
+            0.064
+        };
         self.mouth_open += (target_open - self.mouth_open) * (1.0 - (-dt / mouth_tau).exp());
 
         let mood_bias = mouth_form_bias_for_mood(&self.active_mood);
         let target_form = if active_speech_mouth > 0.03 {
-            (active_speech_form * 0.85 + mood_bias * 0.25).clamp(-1.0, 1.0)
+            (active_speech_form * 0.88 + mood_bias * 0.20).clamp(-1.0, 1.0)
         } else {
             mood_bias.clamp(-1.0, 1.0)
         };
-        self.mouth_form += (target_form - self.mouth_form) * (1.0 - (-dt / 0.075).exp());
+        let form_tau = if audio_authoritative { 0.032 } else { 0.070 };
+        self.mouth_form += (target_form - self.mouth_form) * (1.0 - (-dt / form_tau).exp());
 
         let target_smile = (mouth_smile_for_mood(&self.active_mood)
             + if g_squint > 0.1 { 0.45 } else { 0.0 }
@@ -1298,6 +1403,10 @@ impl StageMotion {
             hair_sway_front: (self.hair_pos * 0.78).clamp(-0.048, 0.048),
             hair_sway_back: (self.hair_pos * 1.32).clamp(-0.072, 0.072),
             skirt_sway: self.skirt_pos.clamp(-0.032, 0.032),
+            cloak_sway: self.cloak_pos.clamp(-0.064, 0.064),
+            ribbon_sway: self.ribbon_pos.clamp(-0.078, 0.078),
+            sleeve_sway_left: self.sleeve_l_pos.clamp(-0.042, 0.042),
+            sleeve_sway_right: self.sleeve_r_pos.clamp(-0.042, 0.042),
             arm_left_angle: self.arm_left,
             arm_right_angle: self.arm_right,
             object_angle: self.object_angle,
@@ -1380,7 +1489,117 @@ pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Compute hierarchical transform, expression adjustments, mouth/eye variant swap & soft-mesh bend
+/// Evaluate world-space 2D affine transforms for every bone into a caller-provided scratch buffer
+/// (zero heap allocations on steady-state frames).
+pub fn evaluate_bone_world_matrices_into(
+    outfit: &LoadedOutfit,
+    motion: &MotionFrame,
+    offset_x: f32,
+    offset_y: f32,
+    scale: f32,
+    viewport_h: f32,
+    world: &mut Vec<Mat2D>,
+) {
+    let feet_pivot_x = offset_x + outfit.bounds.center_x * scale;
+    let feet_pivot_y = offset_y + outfit.bounds.max_y * scale;
+    let (neck_pivot_x, _neck_pivot_y) = if let Some([fx, fy, fw, fh]) = outfit.face_rect {
+        (offset_x + (fx + fw * 0.5) * scale, offset_y + (fy + fh * 0.96) * scale)
+    } else {
+        (feet_pivot_x, offset_y + (outfit.bounds.min_y + outfit.bounds.height * 0.24) * scale)
+    };
+
+    let zoom_mat = if (motion.stage_zoom - 1.0).abs() > 0.002 {
+        let cam_y = outfit
+            .face_rect
+            .map(|[_, fy, _, fh]| offset_y + (fy + fh * 0.65) * scale)
+            .unwrap_or(viewport_h * 0.38);
+        Mat2D::scale_around(neck_pivot_x, cam_y, motion.stage_zoom, motion.stage_zoom)
+    } else {
+        Mat2D::IDENTITY
+    };
+
+    let breath_scale_y = 1.0 + motion.breath_expand * 0.0068;
+    let breath_scale_x = 1.0 + motion.breath_expand * 0.0028;
+    let rel_head_y = (motion.head_y - motion.body_y)
+        .clamp(-outfit.face_height * 0.009, outfit.face_height * 0.045);
+
+    world.clear();
+    if world.capacity() < outfit.bones.len() {
+        world.reserve(outfit.bones.len() - world.capacity());
+    }
+    for bone in &outfit.bones {
+        let parent_mat = match bone.parent_idx {
+            Some(pidx) if pidx < world.len() => world[pidx],
+            _ => zoom_mat,
+        };
+        let px = offset_x + bone.pivot[0] * scale;
+        let py = offset_y + bone.pivot[1] * scale;
+        let local = match bone.kind {
+            BoneKind::Root => Mat2D::rotate_around(px, py, motion.body_angle),
+            BoneKind::Torso => Mat2D::scale_around(feet_pivot_x, feet_pivot_y, breath_scale_x, breath_scale_y)
+                .mul(Mat2D::translate(0.0, motion.body_y * scale)),
+            BoneKind::Waist => Mat2D::rotate_around(px, py, motion.skirt_sway * 0.55),
+            BoneKind::Neck => Mat2D::translate(0.0, rel_head_y * scale)
+                .mul(Mat2D::rotate_around(px, py, motion.head_angle)),
+            BoneKind::Head => Mat2D::IDENTITY,
+            BoneKind::ArmLeft => Mat2D::rotate_around(px, py, motion.arm_left_angle),
+            BoneKind::ArmRight => Mat2D::rotate_around(px, py, motion.arm_right_angle),
+            BoneKind::ForearmLeft | BoneKind::ForearmRight => Mat2D::IDENTITY,
+            BoneKind::Prop | BoneKind::Accessory | BoneKind::Custom => {
+                Mat2D::rotate_around(px, py, motion.object_angle)
+            }
+        };
+        world.push(parent_mat.mul(local));
+    }
+}
+
+/// Evaluate world-space 2D affine transforms for every bone in topological (parent-before-child) order.
+pub fn evaluate_bone_world_matrices(
+    outfit: &LoadedOutfit,
+    motion: &MotionFrame,
+    offset_x: f32,
+    offset_y: f32,
+    scale: f32,
+    viewport_h: f32,
+) -> Vec<Mat2D> {
+    let mut world = Vec::with_capacity(outfit.bones.len());
+    evaluate_bone_world_matrices_into(
+        outfit, motion, offset_x, offset_y, scale, viewport_h, &mut world,
+    );
+    world
+}
+
+/// Compute `(scale, offset_x, offset_y)` for placing `outfit` inside `char_viewport = [vx, vy, vw, vh]`.
+pub fn compute_stage_viewport_layout(
+    outfit: &LoadedOutfit,
+    char_viewport: [f32; 4],
+) -> (f32, f32, f32) {
+    let [vx, vy, viewport_w, viewport_h] = char_viewport;
+    let padding = 0.04;
+    let scale = ((viewport_w * (1.0 - padding)) / outfit.bounds.width.max(1.0))
+        .min((viewport_h * (1.0 - padding)) / outfit.bounds.height.max(1.0));
+    let offset_x = vx + viewport_w * 0.5 - outfit.bounds.center_x * scale;
+    let offset_y = vy + viewport_h * 0.5 - outfit.bounds.center_y * scale;
+    (scale, offset_x, offset_y)
+}
+
+fn find_eye_variant_zero_alloc<'a>(
+    outfit: &'a LoadedOutfit,
+    variant: &str,
+    is_left: bool,
+) -> Option<&'a crate::layout::VariantSprite> {
+    let side = if is_left { "left" } else { "right" };
+    for (k, v) in &outfit.eye_variants {
+        if let Some(rest) = k.strip_prefix(variant) {
+            if rest.as_bytes().first() == Some(&b':') && &rest[1..] == side {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Compute hierarchical FK transform, expression adjustments, mouth/eye/blush variant swap & soft-mesh bend
 /// inside a character sub-rectangle `[vx, vy, vw, vh]` of the render target.
 pub fn compute_layer_draw(
     outfit: &LoadedOutfit,
@@ -1388,24 +1607,28 @@ pub fn compute_layer_draw(
     motion: &MotionFrame,
     char_viewport: [f32; 4],
 ) -> LayerDrawParams {
-    let [vx, vy, viewport_w, viewport_h] = char_viewport;
-    let padding = 0.04;
-    let scale = ((viewport_w * (1.0 - padding)) / outfit.bounds.width.max(1.0))
-        .min((viewport_h * (1.0 - padding)) / outfit.bounds.height.max(1.0));
-    let offset_x = vx + viewport_w * 0.5 - outfit.bounds.center_x * scale;
-    let offset_y = vy + viewport_h * 0.5 - outfit.bounds.center_y * scale;
+    let (scale, offset_x, offset_y) = compute_stage_viewport_layout(outfit, char_viewport);
+    let bone_world = evaluate_bone_world_matrices(
+        outfit,
+        motion,
+        offset_x,
+        offset_y,
+        scale,
+        char_viewport[3],
+    );
+    compute_layer_draw_with_bones(outfit, layer, motion, &bone_world, scale, offset_x, offset_y)
+}
 
-    let feet_pivot_x = offset_x + outfit.bounds.center_x * scale;
-    let feet_pivot_y = offset_y + outfit.bounds.max_y * scale;
-    let (neck_pivot_x, neck_pivot_y) = if let Some([fx, fy, fw, fh]) = outfit.face_rect {
-        (offset_x + (fx + fw * 0.5) * scale, offset_y + (fy + fh * 0.96) * scale)
-    } else {
-        (feet_pivot_x, offset_y + (outfit.bounds.min_y + outfit.bounds.height * 0.24) * scale)
-    };
-
-    let breath_scale_y = 1.0 + motion.breath_expand * 0.0068;
-    let breath_scale_x = 1.0 + motion.breath_expand * 0.0028;
-    let upper_rise_y = -motion.breath_expand * outfit.bounds.height * 0.0046 * scale;
+/// Zero-allocation per-layer draw computation reusing pre-evaluated frame `bone_world` matrices.
+pub fn compute_layer_draw_with_bones(
+    outfit: &LoadedOutfit,
+    layer: &PreparedLayer,
+    motion: &MotionFrame,
+    bone_world: &[Mat2D],
+    scale: f32,
+    offset_x: f32,
+    offset_y: f32,
+) -> LayerDrawParams {
 
     let f = &layer.flags;
     let focus_depth = 0.55;
@@ -1424,14 +1647,8 @@ pub fn compute_layer_draw(
 
     let mut dx = offset_x + (layer.x + shift_x) * scale + turn_px;
     let mut dy = offset_y + (layer.y + shift_y) * scale + turn_py;
-    let dw = layer.width * scale;
+    let mut dw = layer.width * scale;
     let mut dh = layer.height * scale;
-
-    if f.is_head_layer {
-        dy += upper_rise_y + motion.head_y * scale;
-    } else if !f.is_lower_body {
-        dy += motion.body_y * scale;
-    }
 
     let eye_close = if f.is_left { motion.blink_left } else { motion.blink_right };
     if f.is_eyebrow {
@@ -1444,7 +1661,20 @@ pub fn compute_layer_draw(
         dy += eye_close * outfit.face_height * 0.014 * scale;
     }
 
-    let mut alpha = layer.opacity;
+    let active_eye_variant_sprite = if f.is_eye && motion.eye_variant != "normal" {
+        find_eye_variant_zero_alloc(outfit, motion.eye_variant, f.is_left)
+    } else {
+        None
+    };
+
+    let mut alpha = if layer.is_blush_variant {
+        (motion.blush_intensity * outfit.blush_max_opacity).clamp(0.0, 1.0)
+    } else if !layer.visible_by_default {
+        0.0
+    } else {
+        layer.opacity
+    };
+
     if f.is_eye {
         let open_ratio = if f.is_left {
             motion.expression.eye_left_open
@@ -1454,7 +1684,48 @@ pub fn compute_layer_draw(
         let close = eye_close.clamp(0.0, 1.0);
         let orig_dy = dy;
         let orig_dh = dh;
-        if f.is_iris || f.is_eye_white {
+        if let Some(variant_sprite) = active_eye_variant_sprite {
+            match outfit.eye_variant_mode {
+                EyeVariantMode::Composite => {
+                    if f.is_iris || f.is_eye_white {
+                        alpha = 0.0;
+                    } else if f.is_eyelash {
+                        let cx = dx + dw * 0.5;
+                        let cy = orig_dy + orig_dh * 0.5;
+                        dw = variant_sprite.crop_w * scale;
+                        let var_h = variant_sprite.crop_h * scale;
+                        dx = cx - dw * 0.5;
+                        if motion.eye_variant == "closed_smug" {
+                            dh = var_h;
+                            dy = cy - dh * 0.5;
+                        } else {
+                            let base_top = cy - var_h * 0.5;
+                            let lash_scale = (open_ratio * (1.0 - close * 0.68)).max(0.22);
+                            dh = var_h * lash_scale;
+                            dy = base_top + (var_h - dh) * 0.62;
+                        }
+                    }
+                }
+                EyeVariantMode::IrisOnly => {
+                    if f.is_iris || f.is_eye_white {
+                        alpha = layer.opacity * (1.0 - smoothstep(0.32, 0.78, close));
+                        let lid_scale = (open_ratio * (1.0 - close * 0.42)).max(0.55);
+                        let anchor_y = orig_dy + orig_dh * 0.62;
+                        dh = orig_dh * lid_scale;
+                        dy = anchor_y - dh * 0.62;
+                        if f.is_iris {
+                            dx += motion.gaze_x * (dw * 0.085).min(2.5 * scale);
+                            dy += motion.gaze_y * (dh * 0.075).min(1.4 * scale);
+                        }
+                    } else if f.is_eyelash {
+                        let lash_scale = (open_ratio * (1.0 - close * 0.68)).max(0.22);
+                        let anchor_y = orig_dy + orig_dh * 0.68;
+                        dh = orig_dh * lash_scale;
+                        dy = anchor_y - dh * 0.52;
+                    }
+                }
+            }
+        } else if f.is_iris || f.is_eye_white {
             alpha = layer.opacity * (1.0 - smoothstep(0.32, 0.78, close));
             let lid_scale = (open_ratio * (1.0 - close * 0.42)).max(0.55);
             let anchor_y = orig_dy + orig_dh * 0.62;
@@ -1472,42 +1743,12 @@ pub fn compute_layer_draw(
         }
     }
 
-    // 0. Subtle camera zoom centered on face
-    let mut mat = if (motion.stage_zoom - 1.0).abs() > 0.002 {
-        let cam_y = outfit
-            .face_rect
-            .map(|[_, fy, _, fh]| offset_y + (fy + fh * 0.65) * scale)
-            .unwrap_or(viewport_h * 0.38);
-        Mat2D::scale_around(neck_pivot_x, cam_y, motion.stage_zoom, motion.stage_zoom)
-    } else {
-        Mat2D::IDENTITY
-    };
+    let mut mat = bone_world
+        .get(layer.bone_idx)
+        .copied()
+        .unwrap_or(Mat2D::IDENTITY);
 
-    // 1. Feet-anchored body sway + upper-body chest breathing
-    mat = mat.mul(Mat2D::rotate_around(feet_pivot_x, feet_pivot_y, motion.body_angle));
-    if f.is_body && !f.is_lower_body {
-        mat = mat.mul(Mat2D::scale_around(feet_pivot_x, feet_pivot_y, breath_scale_x, breath_scale_y));
-    }
-    // 2. Shoulder-pivoted arms
-    if f.is_arm {
-        let sx = if f.is_left { dx + dw * 0.18 } else { dx + dw * 0.82 };
-        let sy = dy + dh * 0.09;
-        let angle = if f.is_left { motion.arm_left_angle } else { motion.arm_right_angle };
-        mat = mat.mul(Mat2D::rotate_around(sx, sy, angle));
-    }
-    // 3. Waist-anchored skirt sway
-    if f.is_skirt {
-        mat = mat.mul(Mat2D::rotate_around(dx + dw * 0.5, dy + dh * 0.08, motion.skirt_sway * 0.55));
-    }
-    // 4. Held objects
-    if f.is_object {
-        mat = mat.mul(Mat2D::rotate_around(dx + dw * 0.5, dy + dh * 0.12, motion.object_angle));
-    }
-    // 5. Neck-pivoted head rotation
-    if f.is_head_layer {
-        mat = mat.mul(Mat2D::rotate_around(neck_pivot_x, neck_pivot_y, motion.head_angle));
-    }
-    // 6. Eyebrow expression tilt
+    // Local eyebrow expression tilt around the eyebrow center
     if f.is_eyebrow {
         let tilt = if f.is_left {
             motion.expression.brow_left_tilt
@@ -1519,8 +1760,6 @@ pub fn compute_layer_draw(
         }
     }
 
-    // Mouth sprite variant swap: keep the original artist's hand-drawn closed mouth (`15_mouth.png`)
-    // intact whenever idle (`mouth_open < 0.045`), and smoothly crossfade to vowel sprites only while speaking.
     let mut mouth_overlay = None;
     if f.is_mouth && motion.mouth_open >= 0.045 {
         let variant_key = resolve_mouth_variant_key(motion.mouth_vowel, motion.mouth_open, motion.mouth_smile);
@@ -1542,20 +1781,42 @@ pub fn compute_layer_draw(
         }
     }
 
-    let eye_override_key = if f.is_eye && !f.is_eye_white && !f.is_eyelash && motion.eye_variant != "normal" {
-        Some((motion.eye_variant, f.is_left))
+    let eye_override_key = if active_eye_variant_sprite.is_some() {
+        match outfit.eye_variant_mode {
+            EyeVariantMode::Composite if f.is_eyelash => Some((motion.eye_variant, f.is_left)),
+            EyeVariantMode::IrisOnly if f.is_iris => Some((motion.eye_variant, f.is_left)),
+            _ => None,
+        }
     } else {
         None
     };
 
-    let soft_bend = if f.is_front_hair || f.is_headwear {
-        motion.hair_sway_front * 1.15
-    } else if f.is_back_hair {
-        motion.hair_sway_back * 1.25
-    } else if f.is_skirt {
-        motion.skirt_sway * 0.85
-    } else {
-        0.0
+    let (soft_bend, pin_top_v, flutter_gain) = match layer.deformer {
+        DeformerSpec::SoftStrip {
+            channel,
+            pin_top_v,
+            sway_gain,
+            flutter_gain,
+        } => {
+            let base = match channel {
+                SoftChannel::HairFront | SoftChannel::Headwear => motion.hair_sway_front,
+                SoftChannel::HairBack => motion.hair_sway_back,
+                SoftChannel::Skirt => motion.skirt_sway,
+                SoftChannel::Cloak => motion.cloak_sway,
+                SoftChannel::Sleeve => match layer.side {
+                    LayerSide::Left => motion.sleeve_sway_left,
+                    LayerSide::Right => motion.sleeve_sway_right,
+                    LayerSide::Center => (motion.sleeve_sway_left + motion.sleeve_sway_right) * 0.5,
+                },
+                SoftChannel::Ribbon => motion.ribbon_sway,
+            };
+            (
+                base * sway_gain,
+                pin_top_v.clamp(0.0, 0.95),
+                flutter_gain.clamp(0.0, 3.0),
+            )
+        }
+        _ => (0.0, 0.0, 0.0),
     };
 
     LayerDrawParams {
@@ -1564,6 +1825,8 @@ pub fn compute_layer_draw(
         alpha,
         soft_bend,
         wind_phase: motion.time * 2.1 + layer.z_index as f32 * 0.37,
+        pin_top_v,
+        flutter_gain,
         mouth_overlay,
         eye_override_key,
     }
@@ -1682,5 +1945,425 @@ mod tests {
         quiet.trigger_motion("touch_head#1");
         assert!(quiet.needs_high_refresh(0.0), "active touch gesture must demand full refresh rate");
         assert!(m.residual_blush > 0.25);
+    }
+
+    #[test]
+    fn full_eye_variants_swap_eyelash_and_hide_sclera_and_iris_without_ghosting() {
+        use crate::layout::{
+            BlendMode, BoneKind, CharacterBounds, DeformerSpec, EyeVariantMode, HitZoneKind,
+            LayerFlags, LayerRole, LayerSide, LoadedOutfit, PreparedLayer, RigBone, VariantSprite,
+        };
+        use std::collections::HashMap;
+
+        let bones = vec![
+            RigBone { id: "feet".into(), parent_idx: None, pivot: [832.0, 2496.0], kind: BoneKind::Root },
+            RigBone { id: "torso".into(), parent_idx: Some(0), pivot: [832.0, 900.0], kind: BoneKind::Torso },
+            RigBone { id: "neck".into(), parent_idx: Some(1), pivot: [833.0, 616.0], kind: BoneKind::Neck },
+            RigBone { id: "head".into(), parent_idx: Some(2), pivot: [833.0, 616.0], kind: BoneKind::Head },
+            RigBone { id: "shoulder_l".into(), parent_idx: Some(1), pivot: [1028.0, 728.0], kind: BoneKind::ArmLeft },
+        ];
+
+        let mk_layer = |id: &str,
+                        role: LayerRole,
+                        side: LayerSide,
+                        bone_idx: usize,
+                        x: f32,
+                        y: f32,
+                        w: f32,
+                        h: f32,
+                        z: i32,
+                        visible: bool,
+                        is_blush: bool| PreparedLayer {
+            id: id.into(),
+            name: id.into(),
+            filename: format!("{id}.png"),
+            x,
+            y,
+            width: w,
+            height: h,
+            z_index: z,
+            shift_depth: 0.35,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            role,
+            side,
+            bone_idx,
+            hit_zone: HitZoneKind::Cheek,
+            deformer: DeformerSpec::None,
+            visible_by_default: visible,
+            is_blush_variant: is_blush,
+            flags: LayerFlags::from_rig(role, side, &DeformerSpec::None),
+            mips: Vec::new(),
+        };
+
+        let eyewhite = mk_layer("eyewhite-l", LayerRole::Eyewhite, LayerSide::Left, 3, 853.0, 459.0, 88.0, 69.0, 28, true, false);
+        let irides = mk_layer("irides-l", LayerRole::Iris, LayerSide::Left, 3, 860.0, 456.0, 70.0, 72.0, 30, true, false);
+        let highlight = mk_layer("irides_highlight-l", LayerRole::IrisHighlight, LayerSide::Left, 3, 859.0, 468.0, 44.0, 40.0, 32, true, false);
+        let eyelash = mk_layer("eyelash-l", LayerRole::Eyelash, LayerSide::Left, 3, 846.0, 447.0, 111.0, 81.0, 34, true, false);
+        let blush = mk_layer("blush", LayerRole::Blush, LayerSide::Center, 3, 719.0, 482.0, 237.0, 98.0, 26, false, true);
+        let arm_hand = mk_layer("arm_hand_l", LayerRole::Arm, LayerSide::Left, 4, 932.0, 656.0, 532.0, 806.0, 9, true, false);
+        let sleeve_front = mk_layer("arm_sleeve_front_l", LayerRole::Sleeve, LayerSide::Left, 4, 950.0, 684.0, 472.0, 840.0, 17, true, false);
+        let sleeve_back = mk_layer("arm_sleeve_back_l", LayerRole::Sleeve, LayerSide::Left, 4, 1086.0, 1144.0, 336.0, 380.0, 5, true, false);
+
+        let mut eye_variants = HashMap::new();
+        eye_variants.insert(
+            "closed_smug:left".to_string(),
+            VariantSprite {
+                filename: "assets/eye/closed_smug_left.png".to_string(),
+                natural_width: 107.0,
+                natural_height: 55.0,
+                crop_x: 0.0,
+                crop_y: 0.0,
+                crop_w: 107.0,
+                crop_h: 55.0,
+                mips: Vec::new(),
+            },
+        );
+
+        let outfit = LoadedOutfit {
+            avatar_id: "classic".to_string(),
+            model_name: "经典".to_string(),
+            canvas_width: 1664.0,
+            canvas_height: 2496.0,
+            bounds: CharacterBounds {
+                min_x: 157.0,
+                max_x: 1508.0,
+                min_y: 0.0,
+                max_y: 2496.0,
+                width: 1351.0,
+                height: 2496.0,
+                center_x: 832.5,
+                center_y: 1248.0,
+            },
+            face_rect: Some([700.0, 301.0, 267.0, 329.0]),
+            face_height: 329.0,
+            face_rest_roll: 0.0,
+            bones,
+            layers: vec![
+                eyewhite.clone(),
+                irides.clone(),
+                highlight.clone(),
+                eyelash.clone(),
+                blush.clone(),
+                arm_hand.clone(),
+                sleeve_front.clone(),
+                sleeve_back.clone(),
+            ],
+            mouth_variants: HashMap::new(),
+            eye_variant_mode: EyeVariantMode::Composite,
+            eye_variants,
+            blush_max_opacity: 0.9,
+            total_texture_bytes: 0,
+        };
+
+        let mut frame = StageMotion::default().step(1.0 / 60.0);
+        frame.eye_variant = "closed_smug";
+        frame.blink_left = 0.0;
+        frame.arm_left_angle = 0.08;
+        frame.blush_intensity = 0.75;
+        let vp = [0.0, 0.0, 1000.0, 1000.0];
+
+        let ew_draw = compute_layer_draw(&outfit, &eyewhite, &frame, vp);
+        let ir_draw = compute_layer_draw(&outfit, &irides, &frame, vp);
+        let hl_draw = compute_layer_draw(&outfit, &highlight, &frame, vp);
+        let el_draw = compute_layer_draw(&outfit, &eyelash, &frame, vp);
+        let bl_draw = compute_layer_draw(&outfit, &blush, &frame, vp);
+
+        assert_eq!(ew_draw.alpha, 0.0, "eyewhite must hide under full-eye variant");
+        assert_eq!(ir_draw.alpha, 0.0, "irides must hide under full-eye variant");
+        assert_eq!(hl_draw.alpha, 0.0, "irides_highlight must hide under full-eye variant");
+        assert_eq!(el_draw.eye_override_key, Some(("closed_smug", true)));
+        assert!(el_draw.alpha > 0.99);
+        assert!((bl_draw.alpha - 0.675).abs() < 0.01, "artist blush must track blush_intensity");
+        let aspect = el_draw.rect[2] / el_draw.rect[3];
+        assert!((aspect - (107.0 / 55.0)).abs() < 0.02, "unexpected aspect {aspect}");
+
+        // Shared shoulder FK invariant: arm_hand, sleeve_front, and sleeve_back MUST share the
+        // exact same world transform matrix so sleeves never tear away from cuffs!
+        let hand_draw = compute_layer_draw(&outfit, &arm_hand, &frame, vp);
+        let sf_draw = compute_layer_draw(&outfit, &sleeve_front, &frame, vp);
+        let sb_draw = compute_layer_draw(&outfit, &sleeve_back, &frame, vp);
+        assert!((hand_draw.matrix.tx - sf_draw.matrix.tx).abs() < 1e-4);
+        assert!((hand_draw.matrix.ty - sf_draw.matrix.ty).abs() < 1e-4);
+        assert!((hand_draw.matrix.tx - sb_draw.matrix.tx).abs() < 1e-4);
+        assert!((hand_draw.matrix.ty - sb_draw.matrix.ty).abs() < 1e-4);
+        assert!((hand_draw.matrix.a - sb_draw.matrix.a).abs() < 1e-5);
+    }
+
+    #[test]
+    fn audio_lip_sync_responds_rapidly_tracks_vowel_form_and_suppresses_text_fallback() {
+        let mut m = StageMotion::default();
+        // Queue synthetic text syllables, then immediately switch to active audio
+        m.push_speech_text("こんにちは、灰の魔女イレイナです");
+        assert!(!m.syllables.is_empty());
+
+        // Even during an inter-word silence (open = 0) while audio_active = true, text must NOT hijack the mouth
+        let paused = m.step_with_audio_state(1.0 / 60.0, MouthShapeFrame { open: 0.0, form: 0.0 }, true);
+        assert!(m.syllables.is_empty(), "active audio must clear synthetic text syllables");
+        assert!(paused.mouth_open < 0.02, "mouth should stay closed during active audio pause");
+
+        // Rapid audio attack: within 2 frames (33ms) of a loud vowel, mouth_open should already exceed 0.65
+        let mut frame = paused;
+        for _ in 0..2 {
+            frame = m.step_with_audio_state(
+                1.0 / 60.0,
+                MouthShapeFrame { open: 0.85, form: -0.75 },
+                true,
+            );
+        }
+        assert!(
+            frame.mouth_open > 0.65,
+            "audio attack must be snappy (got {})",
+            frame.mouth_open
+        );
+        assert!(
+            frame.mouth_form < -0.35,
+            "rounded o/u vowel form should propagate quickly (got {})",
+            frame.mouth_form
+        );
+        assert_eq!(frame.mouth_vowel, MouthVowel::O);
+
+        // Rapid release: within 4 frames (66ms) of silence, mouth should close sharply
+        for _ in 0..4 {
+            frame = m.step_with_audio_state(1.0 / 60.0, MouthShapeFrame { open: 0.0, form: 0.0 }, true);
+        }
+        assert!(
+            frame.mouth_open < 0.15,
+            "audio release must not lag open (got {})",
+            frame.mouth_open
+        );
+    }
+
+    #[test]
+    fn partitioned_soft_strip_channels_and_pin_top_v_propagate_for_cloak_and_ribbon() {
+        use crate::layout::{
+            BlendMode, BoneKind, CharacterBounds, DeformerSpec, EyeVariantMode, HitZoneKind,
+            LayerFlags, LayerRole, LayerSide, LoadedOutfit, PreparedLayer, RigBone, SoftChannel,
+        };
+        use std::collections::HashMap;
+
+        let bones = vec![
+            RigBone { id: "feet".into(), parent_idx: None, pivot: [832.0, 2496.0], kind: BoneKind::Root },
+            RigBone { id: "torso".into(), parent_idx: Some(0), pivot: [832.0, 900.0], kind: BoneKind::Torso },
+        ];
+        let cloak_def = DeformerSpec::SoftStrip {
+            channel: SoftChannel::Cloak,
+            pin_top_v: 0.34,
+            sway_gain: 0.90,
+            flutter_gain: 0.80,
+        };
+        let ribbon_def = DeformerSpec::SoftStrip {
+            channel: SoftChannel::Ribbon,
+            pin_top_v: 0.08,
+            sway_gain: 1.15,
+            flutter_gain: 0.95,
+        };
+        let cloak_layer = PreparedLayer {
+            id: "topwear_robe_front".into(),
+            name: "topwear_robe_front".into(),
+            filename: "cloak.png".into(),
+            x: 300.0,
+            y: 650.0,
+            width: 1050.0,
+            height: 1500.0,
+            z_index: 12,
+            shift_depth: 0.5,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            role: LayerRole::Cloak,
+            side: LayerSide::Center,
+            bone_idx: 1,
+            hit_zone: HitZoneKind::Chest,
+            deformer: cloak_def.clone(),
+            visible_by_default: true,
+            is_blush_variant: false,
+            flags: LayerFlags::from_rig(LayerRole::Cloak, LayerSide::Center, &cloak_def),
+            mips: Vec::new(),
+        };
+        let ribbon_layer = PreparedLayer {
+            id: "hat_ribbon".into(),
+            name: "hat_ribbon".into(),
+            filename: "ribbon.png".into(),
+            x: 600.0,
+            y: 200.0,
+            width: 240.0,
+            height: 360.0,
+            z_index: 40,
+            shift_depth: 0.4,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            role: LayerRole::Accessory,
+            side: LayerSide::Center,
+            bone_idx: 1,
+            hit_zone: HitZoneKind::Head,
+            deformer: ribbon_def.clone(),
+            visible_by_default: true,
+            is_blush_variant: false,
+            flags: LayerFlags::from_rig(LayerRole::Accessory, LayerSide::Center, &ribbon_def),
+            mips: Vec::new(),
+        };
+        let outfit = LoadedOutfit {
+            avatar_id: "classic".into(),
+            model_name: "经典".into(),
+            canvas_width: 1664.0,
+            canvas_height: 2496.0,
+            bounds: CharacterBounds {
+                min_x: 157.0,
+                max_x: 1508.0,
+                min_y: 0.0,
+                max_y: 2496.0,
+                width: 1351.0,
+                height: 2496.0,
+                center_x: 832.5,
+                center_y: 1248.0,
+            },
+            face_rect: Some([700.0, 301.0, 267.0, 329.0]),
+            face_height: 329.0,
+            face_rest_roll: 0.0,
+            bones,
+            layers: vec![cloak_layer.clone(), ribbon_layer.clone()],
+            mouth_variants: HashMap::new(),
+            eye_variant_mode: EyeVariantMode::Composite,
+            eye_variants: HashMap::new(),
+            blush_max_opacity: 0.9,
+            total_texture_bytes: 0,
+        };
+
+        let mut m = StageMotion::default();
+        m.trigger_motion("touch_skirt");
+        let mut frame = m.step(1.0 / 60.0);
+        for _ in 0..8 {
+            frame = m.step(1.0 / 60.0);
+        }
+        assert!(
+            (frame.cloak_sway - frame.skirt_sway).abs() > 1e-4,
+            "cloak spring should evolve independently from skirt spring"
+        );
+        let vp = [0.0, 0.0, 1000.0, 1000.0];
+        let cloak_draw = compute_layer_draw(&outfit, &cloak_layer, &frame, vp);
+        let ribbon_draw = compute_layer_draw(&outfit, &ribbon_layer, &frame, vp);
+        assert!((cloak_draw.pin_top_v - 0.34).abs() < 1e-5);
+        assert!((cloak_draw.flutter_gain - 0.80).abs() < 1e-5);
+        assert!((cloak_draw.soft_bend - frame.cloak_sway * 0.90).abs() < 1e-5);
+        assert!((ribbon_draw.pin_top_v - 0.08).abs() < 1e-5);
+        assert!((ribbon_draw.flutter_gain - 0.95).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fk_head_never_detaches_from_neck_under_peak_breath_and_upward_gestures() {
+        use crate::layout::{
+            BlendMode, BoneKind, CharacterBounds, DeformerSpec, EyeVariantMode, HitZoneKind,
+            LayerFlags, LayerRole, LayerSide, LoadedOutfit, PreparedLayer, RigBone,
+        };
+        use std::collections::HashMap;
+
+        let bones = vec![
+            RigBone { id: "feet".into(), parent_idx: None, pivot: [832.5, 2488.0], kind: BoneKind::Root },
+            RigBone { id: "torso".into(), parent_idx: Some(0), pivot: [839.0, 888.0], kind: BoneKind::Torso },
+            RigBone { id: "neck".into(), parent_idx: Some(1), pivot: [833.5, 616.84], kind: BoneKind::Neck },
+            RigBone { id: "head".into(), parent_idx: Some(2), pivot: [833.5, 616.84], kind: BoneKind::Head },
+        ];
+        let mk = |id: &str, role: LayerRole, bone_idx: usize, y: f32, h: f32| PreparedLayer {
+            id: id.into(),
+            name: id.into(),
+            filename: format!("{id}.png"),
+            x: 700.0,
+            y,
+            width: 267.0,
+            height: h,
+            z_index: 10,
+            shift_depth: 0.4,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            role,
+            side: LayerSide::Center,
+            bone_idx,
+            hit_zone: HitZoneKind::Cheek,
+            deformer: DeformerSpec::None,
+            visible_by_default: true,
+            is_blush_variant: false,
+            flags: LayerFlags::from_rig(role, LayerSide::Center, &DeformerSpec::None),
+            mips: Vec::new(),
+        };
+        let neck_layer = mk("neck", LayerRole::Neck, 1, 578.0, 161.0);
+        let face_layer = mk("face", LayerRole::Face, 3, 301.0, 329.0);
+        let outfit = LoadedOutfit {
+            avatar_id: "classic".into(),
+            model_name: "经典".into(),
+            canvas_width: 1664.0,
+            canvas_height: 2496.0,
+            bounds: CharacterBounds {
+                min_x: 157.0,
+                max_x: 1508.0,
+                min_y: 0.0,
+                max_y: 2488.0,
+                width: 1351.0,
+                height: 2488.0,
+                center_x: 832.5,
+                center_y: 1244.0,
+            },
+            face_rect: Some([700.0, 301.0, 267.0, 329.0]),
+            face_height: 329.0,
+            face_rest_roll: 0.0,
+            bones,
+            layers: vec![neck_layer.clone(), face_layer.clone()],
+            mouth_variants: HashMap::new(),
+            eye_variant_mode: EyeVariantMode::Composite,
+            eye_variants: HashMap::new(),
+            blush_max_opacity: 0.9,
+            total_texture_bytes: 0,
+        };
+
+        let mut frame = StageMotion::default().step(1.0 / 60.0);
+        frame.breath_expand = 1.45;
+        frame.body_y = -8.5;
+        frame.head_y = -18.0; // Extreme upward gesture pull
+        frame.head_angle = 0.0;
+        frame.body_angle = 0.0;
+        frame.head_turn_y = 0.0;
+        frame.gaze_y = 0.0;
+
+        let vp = [0.0, 0.0, 2000.0, 2591.6667]; // scale = 1.0
+        let face_draw = compute_layer_draw(&outfit, &face_layer, &frame, vp);
+        let neck_draw = compute_layer_draw(&outfit, &neck_layer, &frame, vp);
+
+        let transform_y = |m: Mat2D, x: f32, y: f32| m.b * x + m.d * y + m.ty;
+        let face_bottom_y = transform_y(
+            face_draw.matrix,
+            face_draw.rect[0] + face_draw.rect[2] * 0.5,
+            face_draw.rect[1] + face_draw.rect[3],
+        );
+        let neck_top_y = transform_y(
+            neck_draw.matrix,
+            neck_draw.rect[0] + neck_draw.rect[2] * 0.5,
+            neck_draw.rect[1],
+        );
+        // Rest overlap is 630 - 578 = 52px; even at peak breath + extreme upward gesture,
+        // face bottom must stay firmly overlapped over neck top (>= 48px, never detaching).
+        let overlap = face_bottom_y - neck_top_y;
+        assert!(
+            overlap >= 48.0,
+            "head detached from neck: overlap={overlap:.2}px (face_bottom={face_bottom_y:.2}, neck_top={neck_top_y:.2})"
+        );
+    }
+
+    #[test]
+    fn smug_closed_eyes_auto_decay_back_to_normal_without_explicit_reset() {
+        let mut m = StageMotion::default();
+        m.set_mood("Smug");
+        let early = m.step(0.05);
+        assert_eq!(early.eye_variant, "closed_smug");
+
+        // Advance past Smug hold (7.5s) WITHOUT ever calling set_mood("Normal").
+        let mut frame = early;
+        for _ in 0..180 {
+            frame = m.step(0.05);
+        }
+        assert_eq!(
+            m.active_mood(),
+            "Normal",
+            "Smug mood must auto-decay back to Normal so eyes do not stay permanently closed"
+        );
+        assert_eq!(frame.eye_variant, "normal");
     }
 }

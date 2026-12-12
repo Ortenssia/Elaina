@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commandBus, type HitZoneDescriptor } from "../Service/commandBus";
+import { safeListen } from "../Service/eventBus";
 import {
   MascotLayout,
   type StageCameraCue,
@@ -48,17 +49,6 @@ interface MascotCanvasProps {
   onHoverChange?: (hovered: boolean) => void;
 }
 
-const HEAD_KEYWORDS = [
-  "face", "eyebrow", "eyelash", "irides", "eyewhite", "eyewear", "headwear", "hat",
-  "ears", "nose", "mouth", "cheek", "blush", "眼", "眉", "嘴", "鼻", "脸", "耳", "帽"
-];
-
-const BODY_KEYWORDS = [
-  "neck", "topwear", "bottomwear", "legwear", "footwear",
-  "handwear", "objects", "body", "torso", "arm", "hand", "leg",
-  "脖", "颈", "衣", "裙", "腿", "脚", "鞋", "手", "身体"
-];
-
 const NATIVE_PART_CODE_MAP: Record<number, string> = {
   1: "head",
   2: "cheek",
@@ -88,7 +78,7 @@ function letterboxFrame(rect: DOMRect | { left: number; top: number; width: numb
 }
 
 function hitTestNativeMask(
-  rect: DOMRect,
+  rect: DOMRect | { left: number; top: number; width: number; height: number },
   clientX: number,
   clientY: number,
   mask: NativeMaskData | null,
@@ -154,7 +144,7 @@ function projectNativeHitRegions(
 
 function resolveModelLayoutPath(cacheDir: string): string {
   const cleaned = cacheDir.replace(/^(\/\/\?\/|\\\\\?\\)/, "").replace(/[\\/]+$/, "");
-  return `${cleaned}/model_layout.json`;
+  return `${cleaned}/manifest.json`;
 }
 
 interface PrewarmedMascotState {
@@ -274,7 +264,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     initialNativeReady && initialPrewarm ? resolveModelLayoutPath(initialPrewarm.layout.cache_dir) : null,
   );
   const nativeLastRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
-  const nativeMouthRef = useRef<number>(0);
+  const nativeMouthRef = useRef<{ open: number; form: number; active: boolean; nonce: number }>({
+    open: 0,
+    form: 0,
+    active: false,
+    nonce: 0,
+  });
   const nativeLastSpeechRef = useRef<string>("");
 
   const { updateMotion, isMouseOverMascotRef } = useMascotMotion(mouthSignal, mood, motionGroup, ambientPosture, speechText, cameraCue);
@@ -428,7 +423,10 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     let loadedCount = 0;
     const loadedImages: Record<string, HTMLImageElement> = {};
     const pending: HTMLImageElement[] = [];
-    const layers = layout.layers.filter(layer => layer.visible !== false && (layer.opacity ?? 1) > 0);
+    const blushLayerId = layout.blush_layer?.layer_id ?? null;
+    const layers = layout.layers.filter(
+      (layer) => (layer.visible !== false && (layer.opacity ?? 1) > 0) || (blushLayerId !== null && (layer.id ?? layer.name) === blushLayerId),
+    );
     const mouthVariantFiles = Object.values(layout.mouth_variants ?? {}).filter(
       (name): name is string => typeof name === "string" && name.length > 0,
     );
@@ -504,10 +502,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     return () => ro.disconnect();
   }, [loading, displayScale]);
 
-  // Suspend both painting and alpha readback when the WebView or canvas is hidden.
+  // Suspend Canvas 2D painting when the WebView or canvas is hidden; in native D3D11
+  // mode, also force-restore renderActive whenever Rust emits "companion-restored"
+  // after Settings/Theater closes (WebView2 sometimes drops visibilitychange on ShowWindow).
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let disposed = false;
+    let unlistenRestored: (() => void) | undefined;
     let inViewport = true;
     const update = () => setRenderActive(!document.hidden && inViewport);
     const observer = new IntersectionObserver(entries => {
@@ -516,10 +518,23 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     });
     observer.observe(canvas);
     document.addEventListener("visibilitychange", update);
+    void safeListen("companion-restored", () => {
+      if (!disposed) {
+        inViewport = true;
+        setRenderActive(true);
+      }
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenRestored = cleanup;
+    }).catch(() => {});
     update();
-    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", update); };
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", update);
+      unlistenRestored?.();
+    };
   }, [loading]);
-
   // Main Canvas 2D rendering loop (completely bypassed when native D3D11 stage is active)
   useEffect(() => {
     if (nativeStageMode !== "fallback" || loading || !renderActive || !layout || Object.keys(images).length === 0) return;
@@ -534,61 +549,55 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     ctx.imageSmoothingQuality = "high";
     const mipmaps = new MipmapCache();
 
-    // PSD layers are stored back-to-front. Depth is for parallax only and must
-    // never replace the authored layer stack.
+    // Avatar layers are stored back-to-front with explicit rig semantics from Rust (zero substring guessing).
+    const blushLayerId = layout.blush_layer?.layer_id ?? null;
+    const blushMaxOpacity = Math.max(0, Math.min(1, layout.blush_layer?.max_opacity ?? 0.9));
+    const eyeVariantMode = layout.eye_variant_mode ?? "composite";
     const visibleLayers = layout.layers.filter((layer) => layer.visible !== false);
-    const sortedLayers = [...visibleLayers].sort((a, b) => a.z_index - b.z_index);
+    const activeLayers = layout.layers.filter(
+      (layer) => layer.visible !== false || (blushLayerId !== null && (layer.id ?? layer.name) === blushLayerId),
+    );
+    const sortedLayers = [...activeLayers].sort((a, b) => a.z_index - b.z_index);
 
     const finiteDepth = (value: unknown, fallback: number): number =>
       typeof value === "number" && Number.isFinite(value) ? value : fallback;
 
-    let faceDepth = 0.3568;
-    let bodyDepth = 0.55;
-    for (const l of visibleLayers) {
-      if ((l.name.toLowerCase().includes("face") || l.name.includes("脸")) && Number.isFinite(l.depth)) {
-        faceDepth = l.depth as number;
-        break;
-      }
-    }
-    for (const l of visibleLayers) {
-      const lower = l.name.toLowerCase().trim();
-      if ((lower === "topwear" || lower.includes("topwear") || l.name.includes("衣")) && Number.isFinite(l.depth)) {
-        bodyDepth = l.depth as number;
-        if (lower === "topwear") break;
-      }
-    }
+    const faceDepth = visibleLayers.find((l) => l.role === "face" && Number.isFinite(l.depth))?.depth ?? 0.3568;
+    const bodyDepth =
+      visibleLayers.find(
+        (l) => (l.role === "topwear" || l.role === "cloak" || l.role === "torso") && Number.isFinite(l.depth),
+      )?.depth ?? 0.55;
+
+    const bonesById = new Map((layout.bones ?? []).map((b) => [b.id, b] as const));
 
     const preparedLayers = sortedLayers.map((layer) => {
-      const nameLower = layer.name.toLowerCase().trim();
-      const isHair = nameLower.includes("hair") || nameLower.includes("发") || nameLower.includes("髪");
-      const isFrontHair = nameLower.includes("front hair") || nameLower.includes("fronthair") || nameLower.includes("前发");
-      const isBackHair = isHair && !isFrontHair;
-      const isHeadKeyword = HEAD_KEYWORDS.some((keyword) => nameLower.includes(keyword));
-      const isBodyLayer = BODY_KEYWORDS.some((keyword) => nameLower.includes(keyword));
-      const isLeft = nameLower.endsWith("-l") || nameLower.endsWith("_l") || nameLower.includes("左");
-      const isArm = nameLower.includes("handwear") || nameLower.includes("arm") || nameLower.includes("手");
-      const isSkirt = nameLower.includes("bottomwear") || nameLower.includes("skirt") || nameLower.includes("裙");
-      const isObject = nameLower.includes("objects") || nameLower.includes("prop") || nameLower.includes("物");
-      const isEar = nameLower.includes("ear") || nameLower.includes("耳");
-      const isHeadwear = nameLower.includes("headwear") || nameLower.includes("hat") || nameLower.includes("帽");
-      const isFootwear = nameLower.includes("footwear") || nameLower.includes("shoe") || nameLower.includes("鞋") || nameLower.includes("脚");
-      const isLegwear = nameLower.includes("legwear") || nameLower.includes("leg") || nameLower.includes("腿") || nameLower.includes("袜");
-      const isLowerBody = isFootwear || isLegwear;
-      const isMouth = nameLower.includes("mouth") || nameLower.includes("嘴");
-      const isNose = nameLower.includes("nose") || nameLower.includes("鼻");
-      const isEyebrow = nameLower.includes("eyebrow") || nameLower.includes("眉");
-      const isIris = nameLower.includes("irides") || nameLower.includes("iris") || nameLower.includes("瞳");
-      const isEyeWhite = nameLower.includes("eyewhite") || nameLower.includes("眼白");
-      const isEyelash = nameLower.includes("eyelash") || nameLower.includes("睫") || (nameLower.includes("眼") && !nameLower.includes("eyebrow") && !nameLower.includes("眼白") && !nameLower.includes("瞳"));
-      const isEye =
-        (nameLower.includes("eyelash")
-          || nameLower.includes("irides")
-          || nameLower.includes("eyewhite")
-          || nameLower.includes("眼"))
-        && !nameLower.includes("eyebrow");
-      const isFaceFeature = isEye || isEyebrow || isNose || isMouth || nameLower.includes("eyewear") || nameLower.includes("cheek") || nameLower.includes("blush");
+      const role = layer.role;
+      const isFrontHair = role === "front_hair";
+      const isBackHair = role === "back_hair";
+      const isHair = isFrontHair || isBackHair;
+      const isHeadwear = role === "headwear";
+      const isEar = role === "ear";
+      const isMouth = role === "mouth";
+      const isEyebrow = role === "eyebrow";
+      const isIris = role === "iris" || role === "iris_highlight";
+      const isEyeWhite = role === "eyewhite";
+      const isEyelash = role === "eyelash";
+      const isEye = isIris || isEyeWhite || isEyelash;
+      const isExactFace = role === "face";
+      const isFaceFeature = isEye || isEyebrow || role === "nose" || role === "mouth" || role === "blush";
+      const isHeadLayer = isHair || isHeadwear || isEar || isExactFace || isFaceFeature;
+      const isLowerBody = role === "leg" || role === "footwear";
+      const isArm = role === "arm" || role === "sleeve";
+      const isSkirt = role === "skirt";
+      const isCloak = role === "cloak";
+      const isObject = role === "prop";
+      const isBodyLayer = !isHeadLayer;
+      const isLeft = layer.side === "left";
+      const isBlushVariant = blushLayerId !== null && (layer.id ?? layer.name) === blushLayerId;
+
       return {
         layer,
+        bone: bonesById.get(layer.bone) ?? null,
         isHair,
         isFrontHair,
         isBackHair,
@@ -597,10 +606,11 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         isLowerBody,
         isArm,
         isSkirt,
+        isCloak,
         isObject,
         isEar,
         isFaceFeature,
-        isHeadLayer: isHeadKeyword || isHair,
+        isHeadLayer,
         isMouth,
         isEyebrow,
         isIris,
@@ -608,16 +618,18 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         isEyelash,
         isLeft,
         isEye,
-        isExactFace: nameLower === "face" || nameLower === "脸",
+        isExactFace,
+        isBlushVariant,
         shiftDepth: isHair
           ? finiteDepth(layer.depth, faceDepth)
-          : isHeadKeyword
+          : isHeadLayer
             ? faceDepth
             : bodyDepth,
         opacity: Math.max(0, Math.min(1, layer.opacity ?? 1)),
         blendMode: canvasBlendMode(layer.blend_mode),
       };
     });
+    const hasArtistBlush = preparedLayers.some((p) => p.isBlushVariant);
     const faceLayer = preparedLayers.find((prepared) => prepared.isExactFace)?.layer;
     const faceHeight = faceLayer?.height ?? 140;
     const leftEyeLayer = preparedLayers.find((p) => (p.isIris || p.isEyelash) && p.isLeft)?.layer;
@@ -737,6 +749,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       preparedLayers.forEach((prepared) => {
         const {
           layer,
+          bone,
           isHair,
           isFrontHair,
           isBackHair,
@@ -745,6 +758,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           isLowerBody,
           isArm,
           isSkirt,
+          isCloak,
           isObject,
           isEar,
           isFaceFeature,
@@ -757,6 +771,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           isLeft,
           isEye,
           isExactFace,
+          isBlushVariant,
           shiftDepth,
           opacity,
           blendMode,
@@ -790,7 +805,8 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         let dh = layer.height * scale;
 
         if (isHeadLayer) {
-          dy += upperRiseY + motion.headY * scale;
+          const relHeadY = Math.max(-faceHeight * 0.009, Math.min(faceHeight * 0.045, motion.headY - motion.bodyY));
+          dy += upperRiseY + (motion.bodyY + relHeadY) * scale;
         } else if (!isLowerBody) {
           dy += motion.bodyY * scale;
         }
@@ -802,12 +818,25 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           dy += eyeClose * faceHeight * 0.014 * scale;
         }
 
-        let drawAlpha = opacity;
+        let drawAlpha = isBlushVariant
+          ? Math.max(0, Math.min(1, motion.blushIntensity * blushMaxOpacity))
+          : layer.visible === false
+            ? 0
+            : opacity;
         let closedEyelidArc: { x: number; y: number; w: number; h: number; alpha: number; happy: number } | null = null;
         let mouthOverlay:
           | { kind: "sprite"; img: HTMLImageElement; x: number; y: number; w: number; h: number; alpha: number }
           | { kind: "vector"; x: number; y: number; w: number; h: number; alpha: number; open: number; form: number; smile: number }
           | null = null;
+
+        const eyeVariantPair =
+          isEye && motion.eyeVariant !== "normal"
+            ? layout.eye_variants?.[motion.eyeVariant]
+            : undefined;
+        const eyeVariantFile = eyeVariantPair
+          ? (isLeft ? eyeVariantPair.left : eyeVariantPair.right)
+          : undefined;
+        const activeEyeVariantImg = eyeVariantFile ? images[eyeVariantFile] : undefined;
 
         if (isEye) {
           const openRatio = isLeft ? motion.expression.eyeLeftOpen : motion.expression.eyeRightOpen;
@@ -815,7 +844,39 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           const origDy = dy;
           const origDh = dh;
 
-          if (isIris || isEyeWhite) {
+          if (activeEyeVariantImg && eyeVariantMode === "composite") {
+            if (isIris || isEyeWhite) {
+              drawAlpha = 0;
+            } else if (isEyelash) {
+              const cx = dx + dw * 0.5;
+              const cy = origDy + origDh * 0.5;
+              const varW = activeEyeVariantImg.naturalWidth > 0 ? activeEyeVariantImg.naturalWidth * scale : dw;
+              const varH = activeEyeVariantImg.naturalHeight > 0 ? activeEyeVariantImg.naturalHeight * scale : origDh;
+              dw = varW;
+              dx = cx - dw * 0.5;
+              if (motion.eyeVariant === "closed_smug") {
+                dh = varH;
+                dy = cy - dh * 0.5;
+              } else {
+                const baseTop = cy - varH * 0.5;
+                const lashScale = Math.max(0.38, openRatio * (1 - close * 0.56));
+                dh = varH * lashScale;
+                dy = baseTop + (varH - dh) * 0.62;
+                drawAlpha = opacity * (1 - smoothstep(0.66, 0.92, close));
+                const arcAlpha = smoothstep(0.54, 0.88, close) * opacity;
+                if (arcAlpha > 0.01) {
+                  closedEyelidArc = {
+                    x: dx,
+                    y: baseTop + varH * 0.64,
+                    w: dw,
+                    h: Math.max(2.2 * scale, varH * 0.24),
+                    alpha: arcAlpha,
+                    happy: motion.happyEyeArc,
+                  };
+                }
+              }
+            }
+          } else if (isIris || isEyeWhite) {
             // Smoothly fade inner eye instead of squashing iris/sclera into blurry smears.
             drawAlpha = opacity * (1 - smoothstep(0.32, 0.78, close));
             const lidScale = Math.max(0.55, openRatio * (1 - close * 0.42));
@@ -913,22 +974,26 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         }
         ctx.translate(-feetPivotX, -feetPivotY);
 
-        // 2. Shoulder-pivoted asymmetric arm/hand gestures (seamless at shoulder joint).
+        // 2. Shared skeleton shoulder-pivoted arm & sleeve rotation (zero sleeve tearing).
         if (isArm) {
-          const shoulderX = isLeft ? dx + dw * 0.18 : dx + dw * 0.82;
-          const shoulderY = dy + dh * 0.09;
+          const shoulderX = bone ? offsetX + bone.pivot[0] * scale : (isLeft ? dx + dw * 0.18 : dx + dw * 0.82);
+          const shoulderY = bone ? offsetY + bone.pivot[1] * scale : dy + dh * 0.09;
           ctx.translate(shoulderX, shoulderY);
           ctx.rotate(isLeft ? motion.armLeftAngle : motion.armRightAngle);
           ctx.translate(-shoulderX, -shoulderY);
         }
 
-        // 3. Waist-anchored skirt spring sway + soft hem shear.
-        if (isSkirt) {
-          const waistX = dx + dw * 0.5;
-          const waistY = dy + dh * 0.08;
+        // 3. Waist-anchored skirt & unpartitioned cloth sway (partitioned pin_top_v cloaks use strip draw below).
+        const softStrip = layer.deformer?.type === "soft_strip" ? layer.deformer : null;
+        const usePartitionedStrip = Boolean(softStrip && softStrip.pin_top_v > 0.05);
+        if ((isSkirt || isCloak) && !usePartitionedStrip) {
+          const waistX = bone ? offsetX + bone.pivot[0] * scale : dx + dw * 0.5;
+          const waistY = bone ? offsetY + bone.pivot[1] * scale : dy + dh * 0.08;
+          const baseSway = softStrip?.channel === "cloak" ? motion.cloakSway : motion.skirtSway;
+          const gain = softStrip?.sway_gain ?? (isCloak ? 0.55 : 1.0);
           ctx.translate(waistX, waistY);
-          ctx.rotate(motion.skirtSway * 0.55);
-          ctx.transform(1, 0, motion.skirtSway * 0.62, 1, 0, 0);
+          ctx.rotate(baseSway * 0.55 * gain);
+          ctx.transform(1, 0, baseSway * 0.62 * gain, 1, 0, 0);
           ctx.translate(-waistX, -waistY);
         }
 
@@ -948,9 +1013,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           ctx.translate(-neckPivotX, -neckPivotY);
         }
 
-        // 6. Second-order spring hair & headwear secondary sway anchored at crown.
-        if (isHair || isHeadwear) {
-          const shx = isFrontHair || isHeadwear ? motion.hairSwayFront : motion.hairSwayBack;
+        // 6. Second-order spring hair, headwear & ribbon secondary sway anchored at crown.
+        if ((isHair || isHeadwear || softStrip?.channel === "ribbon") && !usePartitionedStrip) {
+          const baseSway = softStrip?.channel === "ribbon"
+            ? motion.ribbonSway
+            : (isFrontHair || isHeadwear ? motion.hairSwayFront : motion.hairSwayBack);
+          const shx = baseSway * (softStrip?.sway_gain ?? 1.0);
           const anchorX = dx + dw / 2;
           const anchorY = dy;
           ctx.translate(anchorX, anchorY);
@@ -969,25 +1037,64 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
           ctx.globalAlpha = drawAlpha;
           ctx.globalCompositeOperation = blendMode;
           let drawImg: HTMLImageElement = img;
-          if (isEye && !isEyeWhite && !isEyelash && motion.eyeVariant !== "normal") {
-            const pair = layout.eye_variants?.[motion.eyeVariant];
-            const eyeFile = pair ? (isLeft ? pair.left : pair.right) : undefined;
-            if (eyeFile && images[eyeFile]) {
-              drawImg = images[eyeFile];
+          if (activeEyeVariantImg) {
+            if (eyeVariantMode === "composite" && isEyelash) {
+              drawImg = activeEyeVariantImg;
+            } else if (eyeVariantMode === "iris_only" && isIris) {
+              drawImg = activeEyeVariantImg;
             }
           }
           const drawSource = mipmaps.get(drawImg, dw, dh);
-          ctx.drawImage(drawSource, dx, dy, dw, dh);
-          if (isIris && motion.eyeVariant !== "normal") {
-            const pair = layout.eye_variants?.[motion.eyeVariant];
-            const eyeFile = pair ? (isLeft ? pair.left : pair.right) : undefined;
-            if (!eyeFile || !images[eyeFile]) {
-              drawProceduralEyeAccent(ctx, motion.eyeVariant, dx, dy, dw, dh, drawAlpha, nowSec);
+          if (usePartitionedStrip && softStrip) {
+            const pinV = Math.max(0.05, Math.min(0.95, softStrip.pin_top_v));
+            const srcW = "naturalWidth" in drawSource ? drawSource.naturalWidth : drawSource.width;
+            const srcH = "naturalHeight" in drawSource ? drawSource.naturalHeight : drawSource.height;
+            const channelSway = softStrip.channel === "cloak"
+              ? motion.cloakSway
+              : softStrip.channel === "skirt"
+                ? motion.skirtSway
+                : softStrip.channel === "ribbon"
+                  ? motion.ribbonSway
+                  : softStrip.channel === "hair_back"
+                    ? motion.hairSwayBack
+                    : motion.hairSwayFront;
+            const softBend = channelSway * softStrip.sway_gain;
+            const flutterGain = softStrip.flutter_gain ?? 0.5;
+            const freeH = dh * Math.max(1 - pinV, 0.15);
+            const windPhase = nowSec * 2.1 + layer.z_index * 0.37;
+
+            // Top pinned section stays 100% locked (zero shoulder/collar drift).
+            const pinSrcH = srcH * pinV;
+            const pinDstH = dh * pinV;
+            ctx.drawImage(drawSource, 0, 0, srcW, pinSrcH, dx, dy, dw, pinDstH + 0.5);
+
+            // Lower flowing section rendered in 6 horizontal strips with quadratic bend + hem flutter.
+            const stripCount = 6;
+            const freeSrcH = srcH - pinSrcH;
+            const freeDstH = dh - pinDstH;
+            for (let s = 0; s < stripCount; s++) {
+              const t0 = s / stripCount;
+              const t1 = (s + 1) / stripCount;
+              const tm = (t0 + t1) * 0.5;
+              const curve = tm * tm;
+              const swayDx = softBend * curve * freeH * 0.62;
+              const flutterAmp = (0.0045 + Math.abs(softBend) * 0.16) * flutterGain;
+              const flutterDx = Math.sin(windPhase + tm * 2.6) * flutterAmp * curve * freeH;
+              const sy = pinSrcH + freeSrcH * t0;
+              const sh = freeSrcH / stripCount;
+              const stripY = dy + pinDstH + freeDstH * t0;
+              const stripH = freeDstH / stripCount + (s < stripCount - 1 ? 0.6 : 0);
+              ctx.drawImage(drawSource, 0, sy, srcW, sh, dx + swayDx + flutterDx, stripY, dw, stripH);
             }
+          } else {
+            ctx.drawImage(drawSource, dx, dy, dw, dh);
+          }
+          if (isIris && motion.eyeVariant !== "normal" && !activeEyeVariantImg) {
+            drawProceduralEyeAccent(ctx, motion.eyeVariant, dx, dy, dw, dh, drawAlpha, nowSec);
           }
           if (isExactFace) {
             headAnchorRect = { x: dx, y: dy, w: dw, h: dh };
-            if (motion.blushIntensity > 0.01) {
+            if (!hasArtistBlush && motion.blushIntensity > 0.01) {
               drawCheekBlush(
                 ctx,
                 dx,
@@ -1159,11 +1266,14 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
       const bounds = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
       const hitRegions = interactionEnabled ? projectNativeHitRegions(snapshot, mask) : [];
-      syncRenderObject("renderer.mascot", renderActive, 10, renderActive ? bounds : null, renderActive ? hitRegions : []);
+      // Keep native hit regions registered across transient main-window hide/show
+      // transitions (Rust's `!window.is_visible()` already pauses hit-testing while hidden),
+      // preventing missed WebView2 `visibilitychange` events from leaving the mascot permanently click-through.
+      syncRenderObject("renderer.mascot", true, 10, bounds, hitRegions);
 
       void commandBus
         .syncNativeMascotStage({
-          visible: renderActive,
+          visible: true,
           css_left: rect.left,
           css_top: rect.top,
           css_width: rect.width,
@@ -1175,6 +1285,34 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     };
 
     pushNativeGeometry(true);
+
+    const timers: number[] = [];
+    const scheduleRestoreSync = () => {
+      nativeLastRectRef.current = null;
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => pushNativeGeometry(true));
+      });
+      timers.push(window.setTimeout(() => pushNativeGeometry(true), 180));
+      timers.push(window.setTimeout(() => pushNativeGeometry(true), 500));
+    };
+
+    let disposed = false;
+    let unlistenRestored: (() => void) | undefined;
+    let unlistenModal: (() => void) | undefined;
+    void safeListen("companion-restored", () => {
+      if (!disposed) scheduleRestoreSync();
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenRestored = cleanup;
+    }).catch(() => {});
+    void safeListen<{ open?: boolean }>("in-place-modal-changed", (event) => {
+      if (!disposed && event.payload?.open === false) {
+        scheduleRestoreSync();
+      }
+    }).then((cleanup) => {
+      if (disposed) cleanup();
+      else unlistenModal = cleanup;
+    }).catch(() => {});
 
     const onResize = () => pushNativeGeometry(false);
     window.addEventListener("resize", onResize);
@@ -1188,15 +1326,23 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     const timer = window.setInterval(() => pushNativeGeometry(false), 1200);
 
     return () => {
+      disposed = true;
       window.clearInterval(timer);
+      timers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener("resize", onResize);
       ro?.disconnect();
+      unlistenRestored?.();
+      unlistenModal?.();
       nativeLastRectRef.current = null;
       syncRenderObject("renderer.mascot", false, 10, null, []);
     };
-  }, [nativeStageMode, syncRender, loading, renderActive, interactionEnabled, displayScale]);
+  }, [nativeStageMode, syncRender, loading, interactionEnabled, displayScale]);
 
-  // Forward mood, motion triggers, posture, and deduplicated fallback speech text to native D3D11 stage
+  // Forward mood, motion triggers, posture, and deduplicated fallback speech text to native D3D11 stage.
+  // Keep `visible: true` while mounted in native mode: Rust's Win32 `IsWindowVisible && !IsIconic`
+  // + `in_place_modal_open` + unmount `hideNativeMascotStage` govern visibility authoritatively,
+  // avoiding transient WebView2 `document.hidden` / `IntersectionObserver` glitches hiding the character
+  // behind maximized desktop windows while speech bubbles remain visible.
   useEffect(() => {
     if (nativeStageMode !== "active" || !syncRender) return;
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -1207,7 +1353,7 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
     }
     void commandBus
       .syncNativeMascotStage({
-        visible: renderActive,
+        visible: true,
         css_left: rect?.left ?? 0,
         css_top: rect?.top ?? 0,
         css_width: rect && rect.width > 4 ? rect.width : 330,
@@ -1220,35 +1366,132 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
         client_known_revision: mask?.revision ?? 0,
       })
       .catch(() => {});
-  }, [nativeStageMode, syncRender, renderActive, mood, motionGroup, ambientPosture, speechText]);
+  }, [nativeStageMode, syncRender, mood, motionGroup, ambientPosture, speechText]);
 
-  // Forward real-time TTS audio mouth signal only while actively speaking (0 IPC when silent)
+  // Forward real-time TTS audio lip-sync to native D3D11 stage:
+  // - Local WAV clips: 1 start IPC + 1 stop IPC (Rust samples pre-extracted 60 Hz timeline at native VSync, 0 per-frame IPC).
+  // - Non-WAV streams: 60 Hz rAF (mouth_open, mouth_form, audio_active) push only while active (0 timers/IPCs when silent).
   useEffect(() => {
-    if (nativeStageMode !== "active" || !syncRender || !renderActive) return;
-    const timer = window.setInterval(() => {
-      const level = Math.max(0, Math.min(1, mouthSignal.read()));
-      const prev = nativeMouthRef.current;
-      if (Math.abs(level - prev) < 0.035 && (level === 0) === (prev === 0)) {
-        return;
-      }
-      nativeMouthRef.current = level;
+    if (nativeStageMode !== "active" || !syncRender) return;
+
+    let rafId = 0;
+    const isLocalWavPath = (wavPath: string | null): wavPath is string =>
+      Boolean(wavPath && /\.wav$/i.test(wavPath) && !/^https?:/i.test(wavPath));
+
+    const pushPayload = (patch: {
+      mouth_open?: number;
+      mouth_form?: number;
+      audio_active?: boolean;
+      audio_wav_path?: string;
+      audio_playback_nonce?: number;
+    }) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       const mask = nativeMaskRef.current;
       void commandBus
         .syncNativeMascotStage({
-          visible: renderActive,
+          visible: true,
           css_left: rect?.left ?? 0,
           css_top: rect?.top ?? 0,
           css_width: rect && rect.width > 4 ? rect.width : 330,
           css_height: rect && rect.height > 4 ? rect.height : 500,
           css_pixel_ratio: window.devicePixelRatio || 1,
-          mouth_open: level,
+          ...patch,
           client_known_revision: mask?.revision ?? 0,
         })
         .catch(() => {});
-    }, 33);
-    return () => window.clearInterval(timer);
-  }, [nativeStageMode, syncRender, renderActive, mouthSignal]);
+    };
+
+    const flush = () => {
+      rafId = 0;
+      const playback = mouthSignal.readPlaybackState?.() ?? { active: false, wavPath: null, nonce: 0 };
+      const shape = mouthSignal.readShape?.();
+      const open = Math.max(0, Math.min(1, shape ? shape.open : mouthSignal.read()));
+      const form = Math.max(-1, Math.min(1, shape ? shape.form : 0));
+      const prev = nativeMouthRef.current;
+
+      // Case 1: Local WAV clip — hand off to Rust native 60 Hz LipSyncTimeline (0 per-frame IPC).
+      if (playback.active && isLocalWavPath(playback.wavPath)) {
+        if (prev.nonce !== playback.nonce || !prev.active) {
+          nativeMouthRef.current = { open: 0, form: 0, active: true, nonce: playback.nonce };
+          pushPayload({
+            audio_active: true,
+            audio_wav_path: playback.wavPath,
+            audio_playback_nonce: playback.nonce,
+          });
+        }
+        return;
+      }
+
+      // Case 2: Playback just ended after a WAV timeline or active audio stream.
+      if (!playback.active && prev.active) {
+        nativeMouthRef.current = { open: 0, form: 0, active: false, nonce: 0 };
+        pushPayload({
+          audio_active: false,
+          audio_playback_nonce: 0,
+          mouth_open: 0,
+          mouth_form: 0,
+        });
+        return;
+      }
+
+      // Case 3: Non-WAV stream or external MouthSignal — push (open, form) at rAF cadence.
+      const effectiveActive = playback.active || open > 0.015;
+      const changed =
+        Math.abs(open - prev.open) >= 0.015
+        || Math.abs(form - prev.form) >= 0.06
+        || (open === 0) !== (prev.open === 0)
+        || effectiveActive !== prev.active;
+
+      if (changed) {
+        nativeMouthRef.current = { open, form, active: effectiveActive, nonce: 0 };
+        pushPayload({
+          mouth_open: open,
+          mouth_form: form,
+          audio_active: effectiveActive,
+          audio_playback_nonce: 0,
+        });
+      }
+    };
+
+    const scheduleFlush = () => {
+      const playback = mouthSignal.readPlaybackState?.();
+      // Start/stop playback edges fire immediately without waiting for next rAF.
+      if (playback && (playback.nonce !== nativeMouthRef.current.nonce || playback.active !== nativeMouthRef.current.active)) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        flush();
+        return;
+      }
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
+
+    // Sync initial state in case audio is already playing when effect mounts.
+    flush();
+
+    if (mouthSignal.subscribe) {
+      const unsubscribe = mouthSignal.subscribe(scheduleFlush);
+      return () => {
+        unsubscribe();
+        if (rafId !== 0) cancelAnimationFrame(rafId);
+      };
+    }
+
+    // Fallback for legacy MouthSignal mocks without subscribe().
+    let fallbackRaf = 0;
+    const poll = () => {
+      flush();
+      fallbackRaf = requestAnimationFrame(poll);
+    };
+    fallbackRaf = requestAnimationFrame(poll);
+    return () => {
+      cancelAnimationFrame(fallbackRaf);
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
+  }, [nativeStageMode, syncRender, mouthSignal]);
 
   // Sync mascot bounds and hit regions to backend compositor using CPU-only layer
   // rasterization (Canvas 2D fallback path only).
@@ -1337,7 +1580,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
 
   const isOpaqueAt = (canvas: HTMLCanvasElement, clientX: number, clientY: number): boolean => {
     if (nativeStageMode === "active") {
-      return hitTestNativeMask(canvas.getBoundingClientRect(), clientX, clientY, nativeMaskRef.current).opaque;
+      const cached = nativeLastRectRef.current;
+      const rect =
+        cached && cached.width > 0 && cached.height > 0
+          ? cached
+          : canvas.getBoundingClientRect();
+      return hitTestNativeMask(rect, clientX, clientY, nativeMaskRef.current).opaque;
     }
     return isCharacterPixel(canvas, clientX, clientY);
   };
@@ -1403,7 +1651,12 @@ export default function MascotCanvas({ mouthSignal = CLOSED_MOUTH_SIGNAL, speech
       if (nowMs >= tracker.cooldownUntil) {
         let part: string | null = null;
         if (nativeStageMode === "active") {
-          part = hitTestNativeMask(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY, nativeMaskRef.current).part;
+          const cached = nativeLastRectRef.current;
+          const rect =
+            cached && cached.width > 0 && cached.height > 0
+              ? cached
+              : e.currentTarget.getBoundingClientRect();
+          part = hitTestNativeMask(rect, e.clientX, e.clientY, nativeMaskRef.current).part;
         } else {
           const rect = e.currentTarget.getBoundingClientRect();
           const clickY = ((e.clientY - rect.top) / rect.height) * e.currentTarget.height;

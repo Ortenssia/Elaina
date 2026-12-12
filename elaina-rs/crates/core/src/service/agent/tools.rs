@@ -254,10 +254,12 @@ fn relative_skin_path(
     character_dir: &std::path::Path,
     candidate: &std::path::Path,
 ) -> Option<String> {
-    candidate
-        .strip_prefix(character_dir)
-        .ok()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
+    candidate.strip_prefix(character_dir).ok().map(|path| {
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches("/manifest.json")
+            .to_string()
+    })
 }
 
 fn select_skin_candidate(
@@ -295,11 +297,11 @@ fn select_skin_candidate(
             .and_then(|parent| parent.file_name())
             .map(|name| name.to_string_lossy().to_lowercase())?;
         wardrobe.iter().find(|outfit| {
-            std::path::Path::new(&outfit.render_config.model_path)
-                .parent()
-                .and_then(|parent| parent.file_name())
-                .map(|name| name.to_string_lossy().to_lowercase() == candidate_folder)
-                .unwrap_or(false)
+            outfit.id.to_lowercase() == candidate_folder
+                || std::path::Path::new(&outfit.render_config.model_path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_lowercase() == candidate_folder)
+                    .unwrap_or(false)
         })
     };
 
@@ -440,32 +442,26 @@ pub(super) async fn change_avatar_skin(
     let active_character_id = runtime.active_character_id();
     let root = crate::infra::loader::paths::get_project_root();
     let character_dir = root.join("Characters").join(&active_character_id);
-    let clothing_dir = character_dir.join("Clothing");
+    let avatars_dir = character_dir.join("Avatars");
 
-    if !clothing_dir.exists() {
+    if !avatars_dir.exists() {
         return serde_json::json!({
             "success": false,
-            "error": format!("Clothing directory not found for character '{}'", active_character_id),
+            "error": format!("Avatars directory not found for character '{}'", active_character_id),
         }).to_string();
     }
 
-    // Enumerate valid wardrobe assets: one .psd per directory
+    // Enumerate valid v4 avatars: Avatars/<id>/manifest.json
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&clothing_dir) {
+    if let Ok(entries) = std::fs::read_dir(&avatars_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                    for sub_entry in sub_entries.flatten() {
-                        let sub_path = sub_entry.path();
-                        if let Some(ext) = sub_path.extension() {
-                            if ext.eq_ignore_ascii_case("psd") {
-                                candidates.push(sub_path);
-                                break;
-                            }
-                        }
-                    }
-                }
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest = path.join("manifest.json");
+            if manifest.is_file() {
+                candidates.push(manifest);
             }
         }
     }
@@ -506,7 +502,7 @@ pub(super) async fn change_avatar_skin(
     };
 
     let rel_path = match relative_skin_path(&character_dir, &selected_path) {
-        Some(path) => path,
+        Some(path) => path.trim_end_matches("/manifest.json").to_string(),
         None => {
             return serde_json::json!({
                 "success": false,
@@ -552,20 +548,20 @@ mod tests {
     #[test]
     fn unspecified_skin_selects_a_different_portable_path() {
         let character_dir = get_test_character_dir();
-        let current = character_dir.join("Clothing").join("书店").join("书店.psd");
+        let current = character_dir.join("Avatars").join("bookstore").join("manifest.json");
         let alternate = character_dir
-            .join("Clothing")
-            .join("咖啡店")
-            .join("咖啡店.psd");
+            .join("Avatars")
+            .join("cafe")
+            .join("manifest.json");
         let candidates = vec![current, alternate];
 
         let selected =
-            select_skin_candidate(&candidates, &character_dir, "Clothing/书店/书店.psd", "")
+            select_skin_candidate(&candidates, &character_dir, "Avatars/bookstore", "")
                 .expect("selection");
 
         assert_eq!(
             relative_skin_path(&character_dir, &selected).as_deref(),
-            Some("Clothing/咖啡店/咖啡店.psd")
+            Some("Avatars/cafe")
         );
     }
 
@@ -573,16 +569,16 @@ mod tests {
     fn named_skin_matches_folder_name() {
         let character_dir = get_test_character_dir();
         let expected = character_dir
-            .join("Clothing")
-            .join("咖啡店")
-            .join("咖啡店.psd");
+            .join("Avatars")
+            .join("casual")
+            .join("manifest.json");
         let candidates = vec![
-            character_dir.join("Clothing").join("书店").join("书店.psd"),
+            character_dir.join("Avatars").join("classic").join("manifest.json"),
             expected.clone(),
         ];
 
         assert_eq!(
-            select_skin_candidate(&candidates, &character_dir, "", "咖啡店")
+            select_skin_candidate(&candidates, &character_dir, "", "私服")
                 .expect("named selection"),
             expected
         );

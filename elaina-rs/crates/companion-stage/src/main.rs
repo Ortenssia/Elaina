@@ -61,7 +61,7 @@ fn main() {
     let resolved = layout_path.or_else(discover_default_layout_path);
     let Some(path) = resolved else {
         eprintln!(
-            "Could not locate default Characters/Elaina/Clothing/私服/私服_cache_v3/model_layout.json; pass --layout <path>."
+            "Could not locate default Characters/Elaina/Avatars/*/manifest.json; pass --layout <path>."
         );
         std::process::exit(1);
     };

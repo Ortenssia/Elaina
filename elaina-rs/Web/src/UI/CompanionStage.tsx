@@ -1005,7 +1005,7 @@ export default function CompanionStage(props: CompanionStageProps) {
             <MascotCanvas
               key={mascotMountKey}
               mouthSignal={mouthSignal}
-              speechText={bubbleVisible && !model.hasActiveAudio ? bubbleText : ""}
+              speechText={bubbleVisible && !model.hasActiveAudio && !model.voiceEnabled ? bubbleText : ""}
               mood={mascotMood}
               motionGroup={motionGroup}
               ambientPosture={ambientPosture}

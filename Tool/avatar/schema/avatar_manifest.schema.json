@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elaina.local/schemas/avatar_manifest.schema.json",
+  "title": "Elaina Avatar Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "display_name",
+    "order",
+    "backend",
+    "lore",
+    "voice",
+    "hit_zones",
+    "expression_overrides",
+    "canvas",
+    "preview",
+    "rig",
+    "variants"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "order": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "backend": {
+      "type": "string",
+      "enum": ["layered_2d", "cubism_moc3"]
+    },
+    "legacy_aliases": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "lore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "prompt", "description", "scope"],
+      "properties": {
+        "summary": { "type": "string" },
+        "prompt": { "type": "string" },
+        "description": { "type": "string" },
+        "scope": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default_mood", "speed", "style_weight", "groups"],
+      "properties": {
+        "default_mood": { "type": "string", "minLength": 1 },
+        "speed": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
+        "style_weight": { "type": "number", "minimum": 0.0, "maximum": 3.0 },
+        "rhythm_variation": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "voice_variation": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "pause_variation": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
+        "groups": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "hit_zones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "reaction_type"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "rect": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "width": { "type": "number", "exclusiveMinimum": 0 },
+              "height": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          },
+          "reaction_type": { "type": "string", "minLength": 1 },
+          "dialogue_keys": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "expression_overrides": {
+      "type": "object",
+      "additionalProperties": { "type": "object" }
+    },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "preview": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bones", "layers"],
+      "properties": {
+        "bones": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "parent", "pivot", "kind"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "parent": { "type": ["string", "null"] },
+              "pivot": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": { "type": "number" }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "root",
+                  "torso",
+                  "waist",
+                  "neck",
+                  "head",
+                  "arm_left",
+                  "arm_right",
+                  "forearm_left",
+                  "forearm_right",
+                  "prop",
+                  "accessory",
+                  "custom"
+                ]
+              }
+            }
+          }
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "filename",
+              "rect",
+              "z_index",
+              "depth",
+              "visible",
+              "opacity",
+              "blend_mode",
+              "role",
+              "side",
+              "bone",
+              "hit_zone",
+              "deformer"
+            ],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "filename": { "type": "string", "minLength": 1 },
+              "rect": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": { "type": "number" }
+              },
+              "z_index": { "type": "integer" },
+              "depth": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+              "visible": { "type": "boolean" },
+              "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+              "blend_mode": {
+                "type": "string",
+                "enum": ["normal", "multiply", "screen"]
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "face",
+                  "eyebrow",
+                  "eyelash",
+                  "eyewhite",
+                  "iris",
+                  "iris_highlight",
+                  "nose",
+                  "mouth",
+                  "blush",
+                  "ear",
+                  "front_hair",
+                  "back_hair",
+                  "headwear",
+                  "neck",
+                  "torso",
+                  "topwear",
+                  "cloak",
+                  "sleeve",
+                  "arm",
+                  "skirt",
+                  "leg",
+                  "footwear",
+                  "prop",
+                  "accessory"
+                ]
+              },
+              "side": {
+                "type": "string",
+                "enum": ["left", "right", "center"]
+              },
+              "bone": { "type": "string", "minLength": 1 },
+              "hit_zone": {
+                "type": "string",
+                "enum": ["head", "cheek", "chest", "skirt", "thigh", "hand", "foot", "none"]
+              },
+              "deformer": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type"],
+                    "properties": {
+                      "type": { "const": "none" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "channel", "pin_top_v", "sway_gain", "flutter_gain"],
+                    "properties": {
+                      "type": { "const": "soft_strip" },
+                      "channel": {
+                        "type": "string",
+                        "enum": [
+                          "hair_front",
+                          "hair_back",
+                          "skirt",
+                          "cloak",
+                          "sleeve",
+                          "ribbon",
+                          "headwear"
+                        ]
+                      },
+                      "pin_top_v": { "type": "number", "minimum": 0.0, "maximum": 0.95 },
+                      "sway_gain": { "type": "number", "minimum": 0.0, "maximum": 3.0 },
+                      "flutter_gain": { "type": "number", "minimum": 0.0, "maximum": 3.0 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["type", "grid_cols", "grid_rows", "control_weights"],
+                    "properties": {
+                      "type": { "const": "cage_mesh" },
+                      "grid_cols": { "type": "integer", "minimum": 2, "maximum": 32 },
+                      "grid_rows": { "type": "integer", "minimum": 2, "maximum": 32 },
+                      "control_weights": {
+                        "type": "array",
+                        "items": { "type": "number" }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "variants": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mouth": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "eye": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["mode", "presets"],
+          "properties": {
+            "mode": { "type": "string", "enum": ["composite", "iris_only"] },
+            "presets": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["left", "right"],
+                "properties": {
+                  "left": { "type": "string", "minLength": 1 },
+                  "right": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        },
+        "blush": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["layer_id", "max_opacity"],
+          "properties": {
+            "layer_id": { "type": "string", "minLength": 1 },
+            "max_opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
+          }
+        },
+        "pose_groups": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        },
+        "toggles": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "default_on", "layer_ids"],
+            "properties": {
+              "label": { "type": "string", "minLength": 1 },
+              "default_on": { "type": "boolean" },
+              "layer_ids": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

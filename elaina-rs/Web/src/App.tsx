@@ -5,12 +5,10 @@ import CompanionStage from "./UI/CompanionStage";
 import { invalidateMascotPrewarmCache, prewarmMascotStage } from "./components/MascotCanvas";
 import LoadingScreen from "./UI/LoadingScreen";
 import { useCompanionShortcuts } from "./Service/useCompanionShortcuts";
-import { isDismissKey } from "./Service/companionKeys";
 import GeneratedImageCard from "./UI/GeneratedImageCard";
 import { useGeneratedImages } from "./Service/useGeneratedImages";
 import { useJourneyInbox } from "./Service/useJourneyInbox";
 import { installAudioGestureUnlock, type AudioStopReason } from "./Service/audio";
-import { useSettingsController } from "./Service/useSettingsController";
 import { useTtsServiceSettings } from "./Service/settings/ttsServiceSettings";
 import { useRuntimeBootstrap } from "./Service/useRuntimeBootstrap";
 import { useRuntimeSnapshot } from "./Service/useRuntimeSnapshot";
@@ -18,11 +16,7 @@ import { useCompanionAudio } from "./Service/useCompanionAudio";
 import { useCompanionChatController } from "./Service/useCompanionChatController";
 import { useCompanionDialogueStream } from "./Service/useCompanionDialogueStream";
 import { useCompanionEventBridge } from "./Service/useCompanionEventBridge";
-import {
-  listenForSkinChanges,
-  listenForWardrobeConflict,
-  listenObjectEvents,
-} from "./Service/eventBus";
+import { listenObjectEvents } from "./Service/eventBus";
 import type { AmbientPosture } from "./components/MascotCanvas/MotionController";
 import { useCompanionInteractions } from "./Service/useCompanionInteractions";
 import { useCompanionInputMedia } from "./Service/useCompanionInputMedia";
@@ -30,13 +24,11 @@ import { useCompanionPresentation } from "./Service/useCompanionPresentation";
 import { useCompanionStageBinding } from "./Service/useCompanionStageBinding";
 import { useCompanionSpeechBubbles } from "./Service/useCompanionSpeechBubbles";
 import { useCompanionVoice } from "./Service/useCompanionVoice";
-import { useSettingsPanelBinding } from "./Service/useSettingsPanelBinding";
 import { useShellPanelsBinding } from "./Service/useShellPanelsBinding";
 import { useWindowShell } from "./Service/useWindowShell";
 import { isManagedWindowId, type AppWindowTarget } from "./Service/managedWindows";
 import { useFirstRunWizard } from "./Service/useFirstRunWizard";
 
-import { useConfirmable } from "./UI/Settings/useConfirmable";
 import type { CompanionSpeechStopAction } from "./UI/SpeechBubble";
 import { commandBus, type ProactiveVisualRoastGrantState } from "./Service/commandBus";
 import type { CapabilityBubbleData } from "./UI/CapabilityBubble";
@@ -49,7 +41,7 @@ import {
 import { normalizeEmotionDecorationStyle, normalizeMascotRenderScale } from "./Service/tts";
 
 const ProviderSetupWindow = React.lazy(() => import("./UI/Settings/ProviderSetupWindow"));
-const SettingsPanel = React.lazy(() => import("./UI/SettingsPanel"));
+const SettingsWindow = React.lazy(() => import("./UI/Settings/SettingsWindowHost"));
 const SetupWizard = React.lazy(() => import("./UI/SetupWizard"));
 const TheaterWindow = React.lazy(() => import("./UI/Theater/TheaterWindow"));
 
@@ -656,7 +648,7 @@ function MainWindow() {
     suppressWelcomeBubble: showWizard || wizard.loading || submissionLocked || mediaBusy || micActive || userBubbleVisible || inputText.trim().length > 0,
   });
   useCompanionShortcuts({
-    ready: !loadingVisible && !wizard.loading && wizard.completed,
+    ready: !loadingVisible && !wizard.loading && wizard.completed && !settingsWindowOpen && !theaterWindowOpen,
     keyboardOpen,
     onKeyboardOpenChange: setKeyboardOpen,
     onDismiss: () => {
@@ -695,210 +687,45 @@ function MainWindow() {
         actions={shellPanels.loading.actions}
         model={shellPanels.loading.model}
       />
-      {!loadingVisible && !showWizard && !wizard.loading && windowShell.isWindowReady && <CompanionStage
-        actions={companionStage.actions}
-        model={companionStage.model}
-        refs={companionStage.refs}
-        renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && (
-          generatedImages.visible && generatedImages.drawings.length > 0 ?
-          <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : null
-        )}
-      />}
-    </div>
-  );
-}
-
-function SettingsWindow() {
-  const runtime = useRuntimeSnapshot();
-  const closingRef = React.useRef(false);
-  const noticeTimerRef = React.useRef<number | undefined>(undefined);
-  const [settingsNotice, setSettingsNotice] = useState("");
-  const { setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath } = runtime;
-  const { confirmAction, ConfirmDialog } = useConfirmable();
-  const showSettingsNotice = useCallback((text: string, durationMs = 3000) => {
-    setSettingsNotice(text);
-    if (noticeTimerRef.current !== undefined) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setSettingsNotice("");
-      noticeTimerRef.current = undefined;
-    }, durationMs);
-  }, []);
-  const settingsController = useSettingsController({
-    runtime,
-    showSettings: true,
-    setMascotMood: () => {},
-    showSystemNotice: showSettingsNotice,
-    confirmAction,
-  });
-
-  useEffect(() => () => {
-    if (noticeTimerRef.current !== undefined) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-  }, []);
-
-  // ── Unified close coordinator ─────────────────────────────────────
-  // All close entry points (header ×, footer 合上书本, Escape, native
-  // close-request) route through this single function.
-  const closeSettings = React.useCallback(async (beforeClose?: () => Promise<void>) => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    try {
-      const skinSaved = await settingsController.appearance.flushWardrobeChanges();
-      const configSaved = await settingsController.autoSave.flush();
-      if (!skinSaved || !configSaved) {
-        const discard = await confirmAction("仍有未保存的修改。是否放弃这些修改并关闭？", { confirmLabel: "放弃并关闭", danger: true });
-        if (!discard) { closingRef.current = false; return; }
-      }
-      try {
-        await settingsController.appearance.cancelWardrobePreview();
-      } catch (err) {
-        console.error("Settings: wardrobe preview cancellation failed:", err);
-        // Never trap the user in an unclosable Settings window.
-      }
-      // Use destroy() to terminate the window without emitting another
-      // close-request (close() would re-trigger onCloseRequested).
-      await beforeClose?.();
-      await getCurrentWebviewWindow().destroy();
-    } catch (err) {
-      closingRef.current = false;
-      console.error("Settings: failed to destroy managed window:", err);
-      showSettingsNotice(`无法合上设定书: ${err}`, 5000);
-    }
-  }, [settingsController.appearance, settingsController.autoSave, confirmAction, showSettingsNotice]);
-
-  // Stable ref so effects never need to re-register on callback change.
-  const closeSettingsRef = React.useRef(closeSettings);
-  closeSettingsRef.current = closeSettings;
-
-  const settingsPanel = useSettingsPanelBinding({
-    onClose: closeSettings,
-    onSetSelectedSkinPath: setSelectedSkinPath,
-    settings: settingsController,
-    snapshot: runtime.snapshot,
-  });
-
-  useEffect(() => {
-    let disposed = false;
-    let unlistenSkin: (() => void) | undefined;
-    let unlistenConflict: (() => void) | undefined;
-    void listenForSkinChanges((path, isPreview) => {
-      setCurrentSkinPath(path);
-      // Only update Save model on authoritative commit events.
-      // Preview events change the canvas but not the Save payload.
-      if (!isPreview) {
-        setSelectedSkinPath(path);
-        setRuntimeConfig((current) =>
-          current
-            ? {
-                ...current,
-                companion: {
-                  ...current.companion,
-                  skin: path,
-                },
-              }
-            : current,
-        );
-        // Clear conflict status on successful commit
-        settingsController.appearance.setWardrobeStatus("committed");
-        settingsController.appearance.setWardrobeStatusText("");
-        settingsController.appearance.setHasWardrobePreview(false);
-        settingsController.appearance.setWardrobePreviewToken(null);
-        settingsController.appearance.setWardrobePreviewRevision(null);
-      }
-    }).then((cleanup) => {
-      if (disposed) {
-        cleanup();
-      } else {
-        unlistenSkin = cleanup;
-      }
-    });
-    // Listen for wardrobe conflicts: an agent changed the skin while Settings is open
-    void listenForWardrobeConflict((path) => {
-      setCurrentSkinPath(path);
-      setSelectedSkinPath(path);
-      setRuntimeConfig((current) =>
-        current
-          ? {
-              ...current,
-              companion: {
-                ...current.companion,
-                skin: path,
-              },
+      {!loadingVisible && !showWizard && !wizard.loading && windowShell.isWindowReady && (
+        <div className={settingsWindowOpen || theaterWindowOpen ? "hidden" : "absolute inset-0 pointer-events-none"}>
+          <CompanionStage
+            actions={companionStage.actions}
+            model={companionStage.model}
+            refs={companionStage.refs}
+            renderAside={(mascotRect, viewport) => !loadingVisible && !showWizard && !showSettings && !settingsWindowOpen && !theaterWindowOpen && (
+              generatedImages.visible && generatedImages.drawings.length > 0 ?
+              <GeneratedImageCard drawings={generatedImages.drawings} mascotRect={mascotRect} viewport={viewport} onDismiss={generatedImages.dismiss} /> : null
+            )}
+          />
+        </div>
+      )}
+      {settingsWindowOpen && (
+        <div className="fixed inset-0 z-50 pointer-events-auto">
+          <React.Suspense
+            fallback={
+              <div className="w-full h-full flex items-center justify-center bg-[#FBF7EE] text-xs text-[#7D6E5F]">
+                正在展开设定书…
+              </div>
             }
-          : current,
-      );
-      settingsController.appearance.setWardrobeStatus("conflict");
-      settingsController.appearance.setWardrobeStatusText("代理人更换了装扮");
-      settingsController.appearance.setHasWardrobePreview(false);
-      settingsController.appearance.setWardrobePreviewToken(null);
-      settingsController.appearance.setWardrobePreviewRevision(null);
-    }).then((cleanup) => {
-      if (disposed) {
-        cleanup();
-      } else {
-        unlistenConflict = cleanup;
-      }
-    });
-    return () => {
-      disposed = true;
-      unlistenSkin?.();
-      unlistenConflict?.();
-    };
-  }, [setCurrentSkinPath, setRuntimeConfig, setSelectedSkinPath, settingsController.appearance]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (isDismissKey(event)) {
-        event.preventDefault();
-        closeSettingsRef.current();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-
-    void getCurrentWebviewWindow().onCloseRequested((event) => {
-      event.preventDefault();
-      void closeSettingsRef.current();
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-        return;
-      }
-      unlisten = fn;
-    }).catch((error) => {
-      if (!disposed) {
-        console.warn("Settings: failed to register onCloseRequested listener:", error);
-      }
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
-
-  return (
-    <div className="w-full h-full relative overflow-hidden bg-transparent pointer-events-auto">
-      <SettingsPanel
-        sections={settingsPanel.sections}
-        runtime={settingsPanel.runtime}
-        settingsTab={settingsPanel.settingsTab}
-        noticeText={settingsNotice}
-        registeredProviders={settingsPanel.registeredProviders}
-        registeredCapabilities={settingsPanel.registeredCapabilities}
-        platformCompatibility={settingsPanel.platformCompatibility}
-        ttsProviderMatrix={settingsPanel.ttsProviderMatrix}
-        actions={settingsPanel.actions}
-      />
-      {ConfirmDialog}
+          >
+            <SettingsWindow inPlace sharedRuntime={runtime} />
+          </React.Suspense>
+        </div>
+      )}
+      {theaterWindowOpen && (
+        <div className="fixed inset-0 z-50 pointer-events-auto bg-[#FBF7EE]">
+          <React.Suspense
+            fallback={
+              <div className="w-full h-full flex items-center justify-center bg-[#FBF7EE] text-xs text-[#7D6E5F]">
+                正在翻开《妮可冒险谭》…
+              </div>
+            }
+          >
+            <TheaterWindow />
+          </React.Suspense>
+        </div>
+      )}
     </div>
   );
 }
@@ -924,47 +751,46 @@ function getWindowTargetFallback(): AppWindowTarget {
   return "unknown";
 }
 
+function resolveInitialWindowTargetSync(): AppWindowTarget | null {
+  const injectedId = (window as Window & { __ELAINA_WINDOW_ID__?: string }).__ELAINA_WINDOW_ID__;
+  if (injectedId && isManagedWindowId(injectedId)) return injectedId;
+  if (injectedId === "main") return "main";
+  const params = new URLSearchParams(window.location.search);
+  const queryTarget = params.get("window") || "";
+  if (queryTarget && isManagedWindowId(queryTarget)) return queryTarget;
+  return null;
+}
+
 export default function App() {
-  const [windowTarget, setWindowTarget] = React.useState<AppWindowTarget | null>(null);
+  const [windowTarget, setWindowTarget] = React.useState<AppWindowTarget | null>(
+    resolveInitialWindowTargetSync,
+  );
 
   React.useEffect(() => {
+    if (windowTarget !== null) return;
     let isMounted = true;
     const determineTarget = async () => {
       let resolvedTarget: AppWindowTarget = "unknown";
-      let rustLabel = "N/A";
-
-      // 1. Check the synchronous initialization_script injection first
-      //    This is set by Tauri's WebviewWindowBuilder::initialization_script()
-      //    and runs before any JS, so it's available immediately.
-      const injectedId = (window as any).__ELAINA_WINDOW_ID__;
-      if (injectedId && isManagedWindowId(injectedId)) {
-        resolvedTarget = injectedId;
-        rustLabel = "(skipped — used __ELAINA_WINDOW_ID__)";
-      } else {
-        // 2. Fall back to RPC call (works for main window)
-        try {
-          const { commandBus } = await import("./Service/commandBus");
-          rustLabel = await commandBus.getMyLabel();
-          if (rustLabel === "main" || isManagedWindowId(rustLabel)) {
-            resolvedTarget = rustLabel as AppWindowTarget;
-          }
-        } catch (e: any) {
-          rustLabel = e.toString();
-          resolvedTarget = getWindowTargetFallback();
+      try {
+        const rustLabel = await commandBus.getMyLabel();
+        if (rustLabel === "main" || isManagedWindowId(rustLabel)) {
+          resolvedTarget = rustLabel as AppWindowTarget;
         }
+      } catch {
+        resolvedTarget = getWindowTargetFallback();
       }
-
       if (isMounted) {
         setWindowTarget(resolvedTarget);
       }
     };
     determineTarget();
     return () => { isMounted = false; };
-  }, []);
+  }, [windowTarget]);
 
-  // Load the repository's 4-tier open-source (SIL OFL) font stack at runtime (zero binary bloat).
+  // Load the repository's 4-tier open-source (SIL OFL) font stack asynchronously after first paint.
   useEffect(() => {
     let disposed = false;
+    let startTimer: number | undefined;
     const loadOpenSourceFonts = async () => {
       for (let attempt = 0; attempt < 8; attempt++) {
         try {
@@ -972,10 +798,11 @@ export default function App() {
           if (disposed || !basePath) return;
           const normalized = basePath.replace(/\\/g, "/");
           const fontDir = normalized.replace(/\/[^/]+$/, "");
+          // Load only the actively used startup fonts (`LXGW WenKai` + `Cinzel Decorative`).
+          // `MaShanZheng-Regular.ttf` (5.86 MB) is lazy-loaded inside `LumosHandbook` on demand;
+          // unused `ZCOOLXiaoWei-Regular.ttf` (6.31 MB) is skipped (-12.17 MB startup font I/O).
           const specs = [
             { family: "LXGW WenKai", file: "LXGWWenKai-Regular.ttf" },
-            { family: "ZCOOL XiaoWei", file: "ZCOOLXiaoWei-Regular.ttf" },
-            { family: "Ma Shan Zheng", file: "MaShanZheng-Regular.ttf" },
             { family: "Cinzel Decorative", file: "CinzelDecorative-Bold.ttf" },
           ];
           await Promise.allSettled(
@@ -1000,8 +827,13 @@ export default function App() {
         }
       }
     };
-    void loadOpenSourceFonts();
-    return () => { disposed = true; };
+    startTimer = window.setTimeout(() => {
+      if (!disposed) void loadOpenSourceFonts();
+    }, 200);
+    return () => {
+      disposed = true;
+      if (startTimer !== undefined) window.clearTimeout(startTimer);
+    };
   }, []);
 
   if (windowTarget === null) {

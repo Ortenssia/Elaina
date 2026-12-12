@@ -319,7 +319,13 @@ export const applyObjectRuntimeEvent = (
       };
     }
     if (state.activeDialogueOperationIds.size === 0) {
-      return { operationId, role, phase, submissionLocked: false };
+      return {
+        operationId,
+        role,
+        phase,
+        submissionLocked: false,
+        ...(state.activeSpeechOperationIds.size === 0 ? { statusText: "ready" } : {}),
+      };
     }
     return { operationId, role, phase };
   }

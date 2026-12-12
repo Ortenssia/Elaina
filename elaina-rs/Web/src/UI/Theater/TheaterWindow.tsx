@@ -40,8 +40,13 @@ import {
   type TheaterWeatherKind,
 } from "../../Service/theaterApi";
 import BackdropStage from "./BackdropStage";
-import { TheaterBranchTree } from "./TheaterBranchTree";
-import { TheaterCodexView, type CodexSection } from "./TheaterCodexView";
+import type { CodexSection } from "./TheaterCodexView";
+const TheaterBranchTree = React.lazy(() =>
+  import("./TheaterBranchTree").then((m) => ({ default: m.TheaterBranchTree })),
+);
+const TheaterCodexView = React.lazy(() =>
+  import("./TheaterCodexView").then((m) => ({ default: m.TheaterCodexView })),
+);
 import { GrimoireButton, GrimoireCheckbox } from "../Grimoire/GrimoireControls";
 import { formatShortModelName, TheaterVendorLogo } from "./TheaterVendorLogo";
 import { theaterFoley } from "./theaterFoley";
@@ -442,6 +447,38 @@ function toRomanNumeral(n: number): string {
   return out;
 }
 
+
+function upsertSessionSummaryLocal(
+  prev: TheaterSessionSummary[],
+  session: TheaterSession,
+): TheaterSessionSummary[] {
+  const existing = prev.find((s) => s.id === session.id);
+  const firstStageBeat = session.turns.find((t) => t.role === "stage")?.beats?.[0]?.displayText;
+  const openingPreview =
+    existing?.openingPreview ??
+    (firstStageBeat ? firstStageBeat.replace(/\s+/g, " ").trim().slice(0, 120) : null);
+  const summary: TheaterSessionSummary = {
+    id: session.id,
+    title: session.title,
+    cardId: session.cardId,
+    greetingIndex: session.greetingIndex ?? existing?.greetingIndex ?? null,
+    openingPreview,
+    memoryScope: session.memoryScope,
+    flowbackOptIn: session.flowbackOptIn,
+    presetId: session.presetId ?? null,
+    personaId: session.personaId ?? null,
+    userNameOverride: session.userNameOverride ?? null,
+    providerOverride: session.providerOverride ?? null,
+    modelOverride: session.modelOverride ?? null,
+    worldbookIds: session.worldbookIds,
+    turnCount: session.turns.length,
+    currentSceneTag: session.currentSceneTag ?? null,
+    currentBackgroundPath: session.currentBackgroundPath ?? null,
+    updatedAt: session.updatedAt,
+  };
+  const rest = prev.filter((s) => s.id !== session.id);
+  return [summary, ...rest];
+}
 
 /** Sunlit watercolor parchment washes so Live2D integrates naturally into the left folio page. */
 function parchmentWashForMood(lighting?: string | null, bgmMood?: string | null): string {
@@ -950,6 +987,52 @@ export default function TheaterWindow() {
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
     let disposed = false;
+    let pendingProsePayload: {
+      turnId?: string;
+      speakerId?: string;
+      displayText: string;
+      thinkingText: string | null;
+    } | null = null;
+    let proseRafId: number | null = null;
+
+    const cancelPendingProseRaf = () => {
+      if (proseRafId !== null) {
+        cancelAnimationFrame(proseRafId);
+        proseRafId = null;
+      }
+      pendingProsePayload = null;
+    };
+
+    const flushPendingProseDelta = () => {
+      proseRafId = null;
+      const queued = pendingProsePayload;
+      pendingProsePayload = null;
+      if (!queued || !sendingRef.current) return;
+      const liveBeat: TheaterStageBeat | null = queued.displayText
+        ? {
+            schemaId: "elaina.stage_beat.v1",
+            sequence: 1,
+            surface: "theater",
+            speakerId: queued.speakerId ?? "旁白",
+            displayText: queued.displayText,
+            speechText: "",
+            speechLanguage: "zh",
+            emotion: "gentle",
+            motion: "none",
+            pauseAfterMs: 0,
+            camera: "focus_speaker",
+            finalBeat: false,
+          }
+        : null;
+      setStreamingTurn((prev) => ({
+        id: queued.turnId ?? prev?.id ?? "streaming_turn",
+        role: "stage",
+        beats: liveBeat ? [liveBeat] : (prev?.beats ?? []),
+        suggestedActions: prev?.suggestedActions ?? [],
+        thinkingText: queued.thinkingText ?? prev?.thinkingText ?? null,
+        createdAt: prev?.createdAt ?? new Date().toISOString(),
+      }));
+    };
 
     void listenObjectEvents((parsed) => {
       if (parsed.source !== "runtime.theater") return;
@@ -957,6 +1040,7 @@ export default function TheaterWindow() {
       if (!p || p.sessionId !== activeSessionIdRef.current) return;
 
       if (p.event === "turn_started" && sendingRef.current) {
+        cancelPendingProseRaf();
         if (typeof p.turnId === "string" && p.turnId) {
           activeStreamTurnIdRef.current = p.turnId;
         }
@@ -991,32 +1075,15 @@ export default function TheaterWindow() {
         ) {
           return;
         }
-        const incomingProse = typeof p.displayText === "string" ? p.displayText : "";
-        const incomingThink = typeof p.thinkingText === "string" ? p.thinkingText : null;
-        const liveBeat: TheaterStageBeat | null = incomingProse
-          ? {
-              schemaId: "elaina.stage_beat.v1",
-              sequence: 1,
-              surface: "theater",
-              speakerId: p.speakerId ?? "旁白",
-              displayText: incomingProse,
-              speechText: "",
-              speechLanguage: "zh",
-              emotion: "gentle",
-              motion: "none",
-              pauseAfterMs: 0,
-              camera: "focus_speaker",
-              finalBeat: false,
-            }
-          : null;
-        setStreamingTurn((prev) => ({
-          id: p.turnId ?? prev?.id ?? "streaming_turn",
-          role: "stage",
-          beats: liveBeat ? [liveBeat] : (prev?.beats ?? []),
-          suggestedActions: prev?.suggestedActions ?? [],
-          thinkingText: incomingThink ?? prev?.thinkingText ?? null,
-          createdAt: prev?.createdAt ?? new Date().toISOString(),
-        }));
+        pendingProsePayload = {
+          turnId: typeof p.turnId === "string" ? p.turnId : undefined,
+          speakerId: typeof p.speakerId === "string" ? p.speakerId : undefined,
+          displayText: typeof p.displayText === "string" ? p.displayText : "",
+          thinkingText: typeof p.thinkingText === "string" ? p.thinkingText : null,
+        };
+        if (proseRafId === null) {
+          proseRafId = requestAnimationFrame(flushPendingProseDelta);
+        }
       } else if (p.event === "stage_beat" && sendingRef.current && p.beat) {
         const incomingBeat = p.beat as TheaterStageBeat;
         setStreamingTurn((prev) => {
@@ -1099,6 +1166,13 @@ export default function TheaterWindow() {
             .catch(() => {});
         }
       } else if (p.event === "turn_finished" && sendingRef.current) {
+        if (pendingProsePayload) {
+          if (proseRafId !== null) {
+            cancelAnimationFrame(proseRafId);
+            proseRafId = null;
+          }
+          flushPendingProseDelta();
+        }
         setStreamingTurn((prev) =>
           prev
             ? {
@@ -1118,6 +1192,7 @@ export default function TheaterWindow() {
 
     return () => {
       disposed = true;
+      cancelPendingProseRaf();
       unlistenFn?.();
     };
   }, [triggerPageFlip]);
@@ -1257,14 +1332,18 @@ export default function TheaterWindow() {
     setThinkingExpanded(null);
   }, [displayedStageTurn?.id, activeSession?.id]);
 
-  const currentBeats = displayedStageTurn?.beats ?? [];
+  const currentBeats = useMemo(
+    () => displayedStageTurn?.beats ?? [],
+    [displayedStageTurn?.beats],
+  );
   const clampedBeatIndex = isViewingHistory
     ? Math.max(0, currentBeats.length - 1)
     : Math.min(beatIndex, Math.max(0, currentBeats.length - 1));
   const currentBeat: TheaterStageBeat | null = currentBeats[clampedBeatIndex] ?? null;
-  const revealedBeats = isViewingHistory
-    ? currentBeats
-    : currentBeats.slice(0, clampedBeatIndex + 1);
+  const revealedBeats = useMemo(
+    () => (isViewingHistory ? currentBeats : currentBeats.slice(0, clampedBeatIndex + 1)),
+    [isViewingHistory, currentBeats, clampedBeatIndex],
+  );
 
   const statusExtractMode: TheaterStatusExtractMode = typography.statusExtractMode ?? "auto";
   const statusDisplayPlacement: TheaterStatusDisplayPlacement =
@@ -1411,10 +1490,9 @@ export default function TheaterWindow() {
 
   // Fallback to the most recent status block along the active timeline so the dossier
   // stays alive even on turns where the model didn't repeat a status block.
-  const frontispieceStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
-    if (mvuStatusBlocks.length > 0) return mvuStatusBlocks;
+  // Memoized separately from live streaming tokens so streaming never rescans 50-500+ historical floors.
+  const historicalFallbackStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
     if (effectiveRenderPipeline === "tavern_compat") return [];
-    if (extractedStatusBlocks.length > 0) return extractedStatusBlocks;
     for (let i = activePageIndex; i >= 0; i--) {
       const turn = stagePages[i]?.stageTurn;
       if (!turn) continue;
@@ -1424,13 +1502,18 @@ export default function TheaterWindow() {
       }
     }
     return [];
+  }, [effectiveRenderPipeline, stagePages, activePageIndex, statusExtractMode]);
+
+  const frontispieceStatusBlocks = useMemo<TheaterStatusBlock[]>(() => {
+    if (mvuStatusBlocks.length > 0) return mvuStatusBlocks;
+    if (effectiveRenderPipeline === "tavern_compat") return [];
+    if (extractedStatusBlocks.length > 0) return extractedStatusBlocks;
+    return historicalFallbackStatusBlocks;
   }, [
     mvuStatusBlocks,
     effectiveRenderPipeline,
     extractedStatusBlocks,
-    stagePages,
-    activePageIndex,
-    statusExtractMode,
+    historicalFallbackStatusBlocks,
   ]);
 
   const cardHtmlWidgets = useMemo(() => {
@@ -2367,10 +2450,7 @@ export default function TheaterWindow() {
         turnId: res.latestTurn?.id ?? null,
       });
       broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
-      void theaterApi
-        .getState()
-        .then((refreshed) => setSessions(refreshed.sessions))
-        .catch(() => {});
+      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
       if (res.streamWarning) {
         showNotice(`流式输出中断（已保留已生成正文，可点「续写」补完）：${res.streamWarning}`);
       } else if (res.loreMatched > 0) {
@@ -2422,10 +2502,7 @@ export default function TheaterWindow() {
         });
         setActiveSession(updated);
         setBeatIndex(0);
-        void theaterApi
-          .getState()
-          .then((refreshed) => setSessions(refreshed.sessions))
-          .catch(() => {});
+        setSessions((prev) => upsertSessionSummaryLocal(prev, updated));
         theaterFoley.playPageTurn("forward");
         showNotice(
           swipeId !== undefined ? `已切换至开场白 ${swipeId + 1}` : "已同步更新本页内容",
@@ -2566,10 +2643,7 @@ export default function TheaterWindow() {
         turnId: res.latestTurn?.id ?? null,
       });
       broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
-      void theaterApi
-        .getState()
-        .then((refreshed) => setSessions(refreshed.sessions))
-        .catch(() => {});
+      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
       if (res.streamWarning) {
         showNotice(`重演流式中断（已保留已生成内容）：${res.streamWarning}`);
       } else {
@@ -2847,10 +2921,7 @@ export default function TheaterWindow() {
         turnId: res.latestTurn?.id ?? null,
       });
       broadcastTheaterHostEvent("generation_ended", { sessionId: res.session.id });
-      void theaterApi
-        .getState()
-        .then((refreshed) => setSessions(refreshed.sessions))
-        .catch(() => {});
+      setSessions((prev) => upsertSessionSummaryLocal(prev, res.session));
       if (res.streamWarning) {
         showNotice(`续写流式中断（已保留新增内容）：${res.streamWarning}`);
       } else {
@@ -2918,6 +2989,21 @@ export default function TheaterWindow() {
       }
     },
     [activeSession, sending, stopAudioAndLease, triggerPageFlip, showNotice],
+  );
+
+  const handleBranchTreeSelect = useCallback(
+    (nodeId: string, followLatest: boolean) => {
+      void handleSelectTreeNode(nodeId, followLatest);
+      if (!followLatest) setBacklogOpen(false);
+    },
+    [handleSelectTreeNode],
+  );
+
+  const handleBranchTreeDelete = useCallback(
+    (nodeId: string) => {
+      void handleDeleteTreeNode(nodeId);
+    },
+    [handleDeleteTreeNode],
   );
 
   const handleImportFiles = useCallback(async (files: FileList | null) => {
@@ -5700,17 +5786,22 @@ export default function TheaterWindow() {
             </button>
           </div>
 
-          <TheaterBranchTree
-            nodes={storyNodes}
-            activeLeafId={activeSession.activeLeafId}
-            currentPageNodeId={currentStoryNode?.id}
-            busy={sending}
-            onSelectNode={(nodeId, followLatest) => {
-              void handleSelectTreeNode(nodeId, followLatest);
-              if (!followLatest) setBacklogOpen(false);
-            }}
-            onDeleteNode={(nodeId) => void handleDeleteTreeNode(nodeId)}
-          />
+          <React.Suspense
+            fallback={
+              <div className="flex h-40 items-center justify-center text-xs text-[#7D6E5F]">
+                正在展开脉络树…
+              </div>
+            }
+          >
+            <TheaterBranchTree
+              nodes={storyNodes}
+              activeLeafId={activeSession.activeLeafId}
+              currentPageNodeId={currentStoryNode?.id}
+              busy={sending}
+              onSelectNode={handleBranchTreeSelect}
+              onDeleteNode={handleBranchTreeDelete}
+            />
+          </React.Suspense>
         </aside>
       )}
 
@@ -6356,20 +6447,28 @@ export default function TheaterWindow() {
       {/* Sunlit Parchment Codex Overlay (`藏书阁`: Presets / Worldbooks / Regex / Prompt Inspector) */}
       {codexOpen && (
         <div className="absolute inset-x-3 bottom-3 top-[52px] z-40 shadow-[0_14px_40px_rgba(68,50,30,0.24)]">
-          <TheaterCodexView
-            snapshot={theaterSnapshot}
-            activeSession={activeSession}
-            activeCard={activeCard}
-            initialSection={codexInitialSection}
-            initialModelTarget={codexInitialModelTarget}
-            onRefreshState={refreshTheaterCatalog}
-            onSessionUpdated={(updated) => setActiveSession(updated)}
-            onClose={() => {
-              theaterFoley.playDrawerRustle();
-              setCodexOpen(false);
-              setCodexInitialModelTarget(null);
-            }}
-          />
+          <React.Suspense
+            fallback={
+              <div className="parchment-page flex h-full w-full items-center justify-center rounded-2xl border border-[#C5A265]/45 text-xs text-[#7D6E5F]">
+                正在打开藏书阁…
+              </div>
+            }
+          >
+            <TheaterCodexView
+              snapshot={theaterSnapshot}
+              activeSession={activeSession}
+              activeCard={activeCard}
+              initialSection={codexInitialSection}
+              initialModelTarget={codexInitialModelTarget}
+              onRefreshState={refreshTheaterCatalog}
+              onSessionUpdated={(updated) => setActiveSession(updated)}
+              onClose={() => {
+                theaterFoley.playDrawerRustle();
+                setCodexOpen(false);
+                setCodexInitialModelTarget(null);
+              }}
+            />
+          </React.Suspense>
         </div>
       )}
 

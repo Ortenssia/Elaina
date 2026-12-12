@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+:root {
+  --atelier-parchment: #f5f0e8;
+  --atelier-parchment-deep: #ebe2d2;
+  --atelier-card: #fbf8f2;
+  --atelier-ink: #2a2233;
+  --atelier-ink-muted: #6c5f58;
+  --atelier-gold: #c4a265;
+  --atelier-gold-deep: #9c7a3f;
+  --atelier-obsidian: #1d1922;
+  --atelier-obsidian-soft: #282230;
+  --atelier-crimson: #9a3342;
+  --atelier-sage: #4a6b44;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: "Inter", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.font-grimoire {
+  font-family: "Cormorant Garamond", "Georgia", "Songti SC", "SimSun", serif;
+}
+
+.parchment-surface {
+  background:
+    radial-gradient(circle at 12% 10%, rgba(255, 253, 246, 0.72), transparent 45%),
+    linear-gradient(180deg, #f6f1e9 0%, #efe7d8 100%);
+}
+
+.checker-dark {
+  background-color: #1f1b24;
+  background-image:
+    linear-gradient(45deg, #2a2531 25%, transparent 25%),
+    linear-gradient(-45deg, #2a2531 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a2531 75%),
+    linear-gradient(-45deg, transparent 75%, #2a2531 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.checker-light {
+  background-color: #e4e1dc;
+  background-image:
+    linear-gradient(45deg, #f3f1ed 25%, transparent 25%),
+    linear-gradient(-45deg, #f3f1ed 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #f3f1ed 75%),
+    linear-gradient(-45deg, transparent 75%, #f3f1ed 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.atelier-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.atelier-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb {
+  background: rgba(156, 122, 63, 0.32);
+  border-radius: 999px;
+}
+
+.atelier-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(156, 122, 63, 0.55);
+}

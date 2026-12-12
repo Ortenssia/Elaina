@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use futures::future::BoxFuture;
 use serde_json::json;
 
@@ -141,34 +139,19 @@ pub fn load_mascot_layout(skin: &str) -> Result<MascotLayout> {
     load_mascot_layout_for_character("Elaina", skin)
 }
 
-fn psd_cache_dir_for_character(character_id: &str, skin: &str) -> Result<std::path::PathBuf> {
+fn avatar_dir_for_character(character_id: &str, skin: &str) -> Result<std::path::PathBuf> {
     if skin.is_empty() {
-        return Err(crate::AppError::Config("No skin configured".into()));
+        return Err(crate::AppError::Config("No avatar configured".into()));
     }
-    let skin_path = Path::new(skin);
-    let stem = skin_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| crate::AppError::Parse("Invalid skin path".into()))?;
-    let parent = skin_path
-        .parent()
-        .ok_or_else(|| crate::AppError::Parse("Invalid skin path parent".into()))?;
-    let cache_dir_name = format!("{}_cache_v3", stem);
-    Ok(crate::infra::loader::paths::get_characters_dir()
-        .join(character_id)
-        .join(parent)
-        .join(cache_dir_name))
+    let character_dir = crate::infra::loader::paths::get_characters_dir().join(character_id);
+    let (_, avatar_dir) =
+        crate::infra::loader::character::resolve_avatar_dir_in(&character_dir, skin)?;
+    Ok(avatar_dir)
 }
 
 pub fn load_mascot_layout_for_character(character_id: &str, skin: &str) -> Result<MascotLayout> {
-    let cache_abs = psd_cache_dir_for_character(character_id, skin)?;
-
-    let layout_file = cache_abs.join("model_layout.json");
-    if !layout_file.exists() {
-        ensure_psd_cache_for_character(character_id, skin)?;
-    }
-
-    load_layout(&cache_abs)
+    let avatar_dir = avatar_dir_for_character(character_id, skin)?;
+    load_layout(&avatar_dir)
 }
 
 pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
@@ -176,56 +159,39 @@ pub fn ensure_psd_cache(skin_path_relative: &str) -> Result<()> {
 }
 
 pub fn ensure_psd_cache_for_character(character_id: &str, skin_path_relative: &str) -> Result<()> {
-    run_psd_cache_generator(character_id, skin_path_relative, false)
+    let avatar_dir = avatar_dir_for_character(character_id, skin_path_relative)?;
+    if avatar_dir.join("manifest.json").is_file() {
+        return Ok(());
+    }
+    Err(crate::AppError::NotFound(format!(
+        "Avatar manifest not found for '{skin_path_relative}'"
+    )))
 }
 
 pub fn regenerate_psd_cache_for_character(
     character_id: &str,
     skin_path_relative: &str,
 ) -> Result<()> {
-    run_psd_cache_generator(character_id, skin_path_relative, true)
-}
-
-fn run_psd_cache_generator(
-    character_id: &str,
-    skin_path_relative: &str,
-    force: bool,
-) -> Result<()> {
-    // Only pre-exported v3 PNG layer caches are supported at runtime; Python PSD
-    // conversion has been removed to keep the desktop runtime Python-free.
-    if !force {
-        if let Ok(cache_dir) = psd_cache_dir_for_character(character_id, skin_path_relative) {
-            if cache_dir.join("model_layout.json").is_file() {
-                return Ok(());
-            }
-        }
-    }
-
-    Err(crate::AppError::Unsupported(format!(
-        "Runtime Python PSD conversion has been removed; pre-export '{skin_path_relative}' offline into its *_cache_v3 PNG layer folder."
-    )))
+    ensure_psd_cache_for_character(character_id, skin_path_relative)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
-    fn psd_cache_dir_resolves_v3_folder_for_nested_skin_path() {
-        let dir = psd_cache_dir_for_character("Elaina", "Clothing/私服/私服.psd").unwrap();
-        assert!(dir.ends_with(Path::new("Elaina").join("Clothing").join("私服").join("私服_cache_v3")));
+    fn resolves_avatar_dir_for_canonical_and_legacy_paths() {
+        let dir = avatar_dir_for_character("Elaina", "Avatars/classic").unwrap();
+        assert!(dir.ends_with(Path::new("Elaina").join("Avatars").join("classic")));
+
+        let legacy_dir = avatar_dir_for_character("Elaina", "Clothing/经典/经典.psd").unwrap();
+        assert_eq!(legacy_dir, dir);
     }
 
     #[test]
-    fn ensure_psd_cache_skips_python_when_layout_already_exists() {
-        // Real project outfits already ship with *_cache_v3/model_layout.json.
-        // If present in this checkout, ensure_psd_cache_for_character must return Ok(())
-        // immediately without invoking Python.
-        if let Ok(cache_dir) = psd_cache_dir_for_character("Elaina", "Clothing/私服/私服.psd") {
-            if cache_dir.join("model_layout.json").is_file() {
-                ensure_psd_cache_for_character("Elaina", "Clothing/私服/私服.psd")
-                    .expect("existing v3 cache should bypass Python regeneration");
-            }
-        }
+    fn ensure_avatar_manifest_succeeds_for_avatar_package() {
+        ensure_psd_cache_for_character("Elaina", "Avatars/classic")
+            .expect("avatar manifest should validate cleanly");
     }
 }

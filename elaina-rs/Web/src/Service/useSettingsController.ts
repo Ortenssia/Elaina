@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createSettingsReadRegistry, refreshSettingsSlices } from "./settings/refreshSettingsSlices";
 import {
   commandBus,
@@ -166,43 +166,75 @@ export const useSettingsController = ({
 
   // ── Effects ───────────────────────────────────────────────────────
 
+  const refreshRuntimeConfigOnly = useCallback(async () => {
+    await settingsReads.read("设置", commandBus.getRuntimeConfig, (data) =>
+      setRuntimeConfig(normalizeRuntimeConfig(data)),
+    );
+  }, [setRuntimeConfig, settingsReads]);
+
   useEffect(() => {
     const hash = window.location.hash.replace(/^#/, "");
     const windowTarget = hash || new URLSearchParams(window.location.search).get("window") || "main";
     if (!showSettings && windowTarget !== "settings") return;
 
-    const fetchSettingsData = async () => {
+    let disposed = false;
+    // Critical path on open: only sub-millisecond in-memory reads needed by the
+    // default "models" tab. Heavy disk/DB slices lazy-load per active tab.
+    const fetchCriticalSettingsData = async () => {
       const failures = await refreshSettingsSlices([
         { name: "设置", refresh: () => settingsReads.read("设置", commandBus.getRuntimeConfig, (data) => setRuntimeConfig(normalizeRuntimeConfig(data))) },
-        { name: "衣装", refresh: () => settingsReads.read("衣装", commandBus.getSkins, (skins) => {
-          setSkins(skins.skins);
-          setCurrentSkinPath(skins.current_skin);
-          setSelectedSkinPath(skins.current_skin);
-        }) },
-        { name: "记忆统计", refresh: () => settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)) },
-        { name: "语音服务", refresh: () => settingsReads.read("语音服务", () => commandBus.getTtsServiceStatus(), setTtsServices) },
         { name: "提供方", refresh: () => settingsReads.read("提供方", () => commandBus.getRegisteredProviders(), setRegisteredProviders) },
-        { name: "能力目录", refresh: () => settingsReads.read("能力目录", () => commandBus.getRegisteredCapabilities(), setRegisteredCapabilities) },
-        { name: "角色", refresh: () => settingsReads.read("角色", commandBus.listCharacters, (characters) => {
-          appearance.setCharacters(characters.characters);
-          appearance.setActiveCharacterId(characters.active_character_id);
-        }) },
         { name: "语音提供方", refresh: () => settingsReads.read("语音提供方", () => commandBus.getTtsProviderMatrix(), setTtsProviderMatrix) },
       ]);
-      if (failures.length) showSystemNotice(`部分设置读取失败：${failures.join("；")}`, 5000);
+      if (!disposed && failures.length) {
+        showSystemNotice(`部分设置读取失败：${failures.join("；")}`, 5000);
+      }
     };
 
-    fetchSettingsData();
+    void fetchCriticalSettingsData();
+    const ttsStatusTimer = window.setTimeout(() => {
+      if (!disposed) {
+        void settingsReads.read("语音服务", () => commandBus.getTtsServiceStatus(), setTtsServices);
+      }
+    }, 100);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(ttsStatusTimer);
+    };
   }, [showSettings]);
 
   useEffect(() => {
     if (!showSettings && window.location.hash.replace(/^#/, "") !== "settings") return;
 
+    const loadWardrobeSlice = async () => {
+      if (loadedSettingsSlicesRef.current.wardrobe) return;
+      loadedSettingsSlicesRef.current.wardrobe = true;
+      try {
+        await refreshSettingsSlices([
+          { name: "衣装", refresh: () => settingsReads.read("衣装", commandBus.getSkins, (skins) => {
+            setSkins(skins.skins);
+            setCurrentSkinPath(skins.current_skin);
+            setSelectedSkinPath(skins.current_skin);
+          }) },
+          { name: "角色", refresh: () => settingsReads.read("角色", commandBus.listCharacters, (characters) => {
+            appearance.setCharacters(characters.characters);
+            appearance.setActiveCharacterId(characters.active_character_id);
+          }) },
+        ]);
+      } catch (err) {
+        console.error("Failed to lazy-load wardrobe:", err);
+      }
+    };
     const loadSystemSlice = async () => {
       if (loadedSettingsSlicesRef.current.system) return;
       loadedSettingsSlicesRef.current.system = true;
       try {
-        await refreshAll();
+        await Promise.all([
+          settingsReads.read("能力目录", () => commandBus.getRegisteredCapabilities(), setRegisteredCapabilities),
+          loadWardrobeSlice(),
+          refreshAll(),
+        ]);
       } catch (err) {
         console.error("Failed to lazy-load system console:", err);
       }
@@ -220,17 +252,20 @@ export const useSettingsController = ({
       if (loadedSettingsSlicesRef.current.memory) return;
       loadedSettingsSlicesRef.current.memory = true;
       try {
-        await memory.loadMemorySlice();
+        await Promise.all([
+          settingsReads.read("记忆统计", commandBus.getMemoryInfo, (data) => setMemoryCounts(data.counts)),
+          memory.loadMemorySlice(),
+        ]);
       } catch (err) {
         console.error("Failed to lazy-load memory settings:", err);
       }
     };
 
+    if (settingsTab === "wardrobe") void loadWardrobeSlice();
     if (settingsTab === "system") void loadSystemSlice();
     if (settingsTab === "life") void loadLumosSlice();
     if (settingsTab === "memory") void loadMemorySlice();
   }, [showSettings, settingsTab]);
-
   // ── Return section objects ────────────────────────────────────────
 
   return {
@@ -247,6 +282,7 @@ export const useSettingsController = ({
     refreshAll,
     refreshSchedulerCrossDomain,
     autoSave,
+    refreshRuntimeConfigOnly,
     handleForceLifeTick,
     handleResetLifeState,
 

@@ -105,8 +105,12 @@ impl MemoryService {
                     Ok(None) => {}
                     Err(error) => tracing::warn!("Could not claim memory derivation: {error}"),
                 }
+                let notify = service.consolidation_notify.clone();
                 drop(service);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::select! {
+                    _ = notify.notified() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                }
             }
         });
     }

@@ -522,6 +522,41 @@ fn compose_scan_window(
     (raw, lower)
 }
 
+fn cached_lorebook_regex(
+    pattern: &str,
+    case_insensitive: bool,
+) -> Option<std::sync::Arc<regex::Regex>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), Option<Arc<regex::Regex>>>>> =
+        OnceLock::new();
+    const MAX_ENTRIES: usize = 512;
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (pattern.to_string(), case_insensitive);
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+
+    let compiled = regex::RegexBuilder::new(pattern)
+        .size_limit(64 * 1024)
+        .case_insensitive(case_insensitive)
+        .build()
+        .ok()
+        .map(Arc::new);
+
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(key, compiled.clone());
+    }
+    compiled
+}
+
 fn key_matches(
     key: &str,
     force_regex: bool,
@@ -531,30 +566,18 @@ fn key_matches(
     haystack_lower: &str,
 ) -> bool {
     if let Some((pattern, case_insensitive)) = parse_js_regex_literal(key) {
-        if let Ok(re) = regex::RegexBuilder::new(pattern)
-            .size_limit(64 * 1024)
-            .case_insensitive(case_insensitive)
-            .build()
-        {
+        if let Some(re) = cached_lorebook_regex(pattern, case_insensitive) {
             return re.is_match(haystack_raw);
         }
     } else if force_regex {
-        if let Ok(re) = regex::RegexBuilder::new(key)
-            .size_limit(64 * 1024)
-            .case_insensitive(!case_sensitive)
-            .build()
-        {
+        if let Some(re) = cached_lorebook_regex(key, !case_sensitive) {
             return re.is_match(haystack_raw);
         }
     }
     if match_whole_words {
         let escaped = regex::escape(key);
         let pat = format!(r"\b{escaped}\b");
-        if let Ok(re) = regex::RegexBuilder::new(&pat)
-            .size_limit(64 * 1024)
-            .case_insensitive(!case_sensitive)
-            .build()
-        {
+        if let Some(re) = cached_lorebook_regex(&pat, !case_sensitive) {
             return re.is_match(haystack_raw);
         }
     }
