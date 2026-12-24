@@ -1973,6 +1973,8 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `ELAINA_SKIP_WEB_BUILD=1 cargo test -p elaina-tauri --lib sandbox_protocol`: **9 passed; 0 failed**.
   - `ELAINA_SKIP_WEB_BUILD=1 cargo check --workspace`: **PASSED**.
   - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
-- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `56D4DDE10F7972718EAA18067C6218344F42E6B686C2804AAF600BADAE2E8491`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
-- **Remaining Unverified Boundary**: Live desktop WebView2 visual inspection of `v1.530` `LXGW WenKai` Regular + Medium WOFF2 rendering and native DirectWrite `d2d_hud.rs` speech bubbles awaits interactive check in Debug; Release rebuild deferred until requested.
-- **Commit**: `test(theater,fonts): add Playwright split-stage/WOFF2 smoke, fix WenKai OTS & remove Web-only TTFs`.
+- **Startup Sync Result**:
+  - Debug: `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `56D4DDE10F7972718EAA18067C6218344F42E6B686C2804AAF600BADAE2E8491`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
+  - Release: `Startup/elaina-tauri.exe` (`31.5 MB` / `33,046,016` bytes, SHA-256 `AB17C0D07021BFF2182E5E2DC72B497D34AEF8D1770A99125CA61A3D84DAB48E`, built from `41526448` in `5m 11s` with current `Web/dist`, deployed with previous copy preserved as `Startup/elaina-tauri.previous.exe`).
+- **Remaining Unverified Boundary**: Live desktop WebView2 visual inspection of `v1.530` `LXGW WenKai` Regular + Medium WOFF2 rendering and native DirectWrite `d2d_hud.rs` speech bubbles awaits interactive check in the deployed builds.
+- **Commit**: `41526448` (`test(theater,fonts): add Playwright split-stage/WOFF2 smoke, fix WenKai OTS & remove Web-only TTFs`) + `docs(theater): record Release Startup sync SHA-256 for 41526448`.
