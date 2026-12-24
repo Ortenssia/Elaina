@@ -2001,7 +2001,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `2BA8E2CA26871107F20A1EC2B7B60B08F2FF35158A15D34419BEEBAFB3B9C05B`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live desktop verification in Debug (confirming `stage_hwnd` retains `WS_EX_TOPMOST` directly below `main_hwnd` across Theater open/close, Alt+Tab, and topmost switches) awaits user check before commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 
 ---
@@ -2039,7 +2039,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED** (190 links in 52 files).
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `52082A055576EB25F506D301970DE667E359BC772B0AF1BBC0325B934918B882`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live desktop acceptance in Debug (flat Theater topbar + min/max, adaptive light/dark drawers/codex/popovers, wide prose, Companion layout persistence across save/modal/dual-monitor mixed-DPI switches, and `旅途随行` avoiding `落墨`) awaits user check before commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 
 ---
@@ -2065,7 +2065,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `D94773673098E2AF722D3774AE124F07772CCA136334A9C67982A6763BD4BD86`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live interactive test on the real `Meowssiah` Cat Oracle panel (`直接发送`, repeated `增量填入`, and mode toggle without diagnostic warnings) awaits user acceptance in the deployed Debug build before commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 
 ---
@@ -2089,7 +2089,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `F678AE5644DC779B751C892BC135372870383805B61AC39E2DF3A70891BB6CDC`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live visual check on Turn 7 in the deployed Debug build (dialogue color, worldbook gloss underlines, and compact `<details>` foldout spacing) awaits user acceptance before commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 
 ---
@@ -2132,7 +2132,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `E04A46102A10CD067D317859AEAD3A01330FDDF0BDAD6142618B14D5C8D4BBE9`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live interactive verification in the deployed Debug build (`阿里卡` `@D0` status-bar & `[[ARIKA_GALLERY_ICON]]` surviving `Meowssiah`, auto-resetting stale `catgod_oracle.ledger`, universal local-gallery image generation on a non-native-CG card, Gemini relay HTML refusal error handling on sparks, and dark adaptive `藏书阁` readability) awaits user acceptance before final commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2167,7 +2167,7 @@ Address all 4 root causes behind the Companion Mascot vanishing (leaving only th
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`58.8 MB`, SHA-256 `F405F32C551587FEF1D15F02582F21C850454253907BAE3E861933D18F4EC8F6`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live interactive check in the deployed Debug build (`tavern_compat` defaulting to `卡内原版面板` on MVU+HTML cards like `林柔柔与林卿苒`, dark-mode `羊皮纸档案` `.theater-status-card` readability, and `视图 ▾` `A-/A+` font controls) awaits user acceptance before final commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2217,7 +2217,7 @@ Eliminate the measured multi-second open latency of 《妮可冒险谭》 (Theat
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.0 MB`, SHA-256 `43F71E97DA65E92A27829027D74D2ED6FEBA45B2FFFF568EDCA0AD64317C454F`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Real-device interactive latency measurement on cold first open vs warm reopen of 《妮可冒险谭》 across the user's 66-card / 32-session library (including Catalog Drawer hydration, Workshop/Codex edits, and `proxy_cache/` disk hit across close/reopen) awaits live Debug acceptance before final Git commit / Release build / push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2264,7 +2264,7 @@ Add a 100% local, zero-moderation, zero-Python Chinese TTS engine and full Theat
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.1 MB`, SHA-256 `48E90FAEA172538926DA43F67EBA57B754D13FECFE9E13CAE135546148A4173D`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`).
 - **Remaining Unverified Boundary**: Live audible listening check in the deployed Debug build (voice naturalness/prosody on real RP prose, dual-track narrator vs dialogue timbre blending, lookahead gapless continuity across paragraphs, and paragraph-gutter hover visual refinement) awaits user acceptance before final Git commit / Release build / push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2309,7 +2309,7 @@ Add a 100% local, zero-moderation, zero-Python Chinese TTS engine and full Theat
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.1 MB`, SHA-256 `8565837E78DA1256191C14CFB4F2803F68D36B4BFB653963CEB4F6CD87400F4B`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup verified in `Startup\.backup\elaina-tauri-debug.previous.exe`).
 - **Remaining Unverified Boundary**: Live desktop acceptance in Debug (flush maximized Theater corners, 1-click top-bar switching across all drawers/modals, audible Mandarin dialogue prosody/sandhi with `zf_003`, clean `1.0×` / localized voice picker, and Companion layout persistence after schema v2 one-time reset across startup & Theater open/close) awaits user check before final commit/Release/push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2349,7 +2349,7 @@ Deliver an uncensored, high-emotion, zero-shot voice-cloning Chinese/Multilingua
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`59.6 MB`, SHA-256 `C2CF565B6D0BD25BDF377884DEC817159B0AE269E3385C96ED862C064DF2535D`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
 - **Remaining Unverified Boundary**: Live desktop audible listening check in Debug (IndexTTS-2.5 cloned timbre/emotion expressiveness on real RP dialogue, dual-track Kokoro narration -> IndexTTS-2.5 dialogue handoff latency, Release-build RTX 4070 RTF, and VRAM stability under extended dual-track sessions) awaits user confirmation before final Git commit / Release build / push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2396,7 +2396,7 @@ Implement Phase 1 of an Elaina-native background dynamic persona analysis engine
   - `node scripts/check-doc-links.mjs`: **PASSED**.
 - **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`60.1 MB`, SHA-256 `DE9D867A3A651719002290D96CD606AFBF7B33B1BF52E35AAB4AE9DB18636F60`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
 - **Remaining Unverified Boundary**: Live desktop end-to-end check in Debug (auto-triggered background Sidecar LLM analysis on cycle floor, real RUBY card backfill/import, pulsing `备忘` dot + auto-refresh on completion, and `@D2` KV-cache hit retention on subsequent turns) awaits user confirmation before final Git commit / Release build / push.
-- **Commit**: Pending live Debug confirmation.
+- **Commit**: `e82e4b93`.
 
 ---
 
@@ -2440,6 +2440,8 @@ Eliminate inter-segment stutters and narration-to-dialogue pauses in Dual-Track 
   - `node Web/scripts/check-theater-stage.mjs` (Sections 1–36): **PASSED**.
   - `node Web/scripts/check-theater-compat-runtime.mjs` (unit + budget `141.6 KB / 700 KB` + Playwright Scenarios A–M incl. L7f `[narration0, narration1, dialogue2, dialogue3]` verifying both `dialogue2` & `dialogue3` prefetch via `indextts25-native` while `narration0` is still playing, `maxConcurrentIndexTts === 1`, standby `<audio preload="auto">` preloading, and clean release on `stop()`): **PASSED**.
   - `node scripts/check-doc-links.mjs`: **PASSED**.
-- **Startup Sync Result**: Debug `Startup/elaina-tauri-debug.exe` (`60.1 MB`, SHA-256 `64F2634B08C5D27B3A9E361E3C479D365F36AFA4BE90AC239EB98FCDB5FF1574`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
-- **Remaining Unverified Boundary**: Live audible gapless transition feel on real multi-paragraph RP pages (Kokoro CPU narration -> pre-warmed IndexTTS-2.5 CUDA dialogue with `<15ms` standby `<audio>` swap and 16-step CFM quality) awaits user listening test in Debug before final Git commit / Release build / push.
-- **Commit**: Pending live Debug confirmation.
+- **Startup Sync Result**:
+  - Debug: `Startup/elaina-tauri-debug.exe` (`60.1 MB`, SHA-256 `64F2634B08C5D27B3A9E361E3C479D365F36AFA4BE90AC239EB98FCDB5FF1574`, deployed via `deploy-debug.ps1 -NoRestart -SkipWeb`, previous backup in `Startup\.backup\elaina-tauri-debug.previous.exe`).
+  - Release: `Startup/elaina-tauri.exe` (`32.10 MB` / `33,658,368` bytes, SHA-256 `6269F87841500EA5CC5D66E7909E22CBD11BF868F32EEC5DDD29D47CA1030204`, built from `e82e4b93` in `7m 08s` with fresh `Web/dist` via `cargo build --release -p elaina-tauri`, atomically synced and verified, previous copy kept in `Startup\.backup\elaina-tauri.previous.exe`).
+- **Remaining Unverified Boundary**: Live interactive launch & listening acceptance on the newly synced Release binary `Startup/elaina-tauri.exe` (including Release `-O3` RTX 4070 RTF and extended Dual-Track + Dynamic Persona Analyzer sessions) awaits user runtime testing.
+- **Commit**: `e82e4b93` (`feat(theater,tts,companion): Kokoro-zh & IndexTTS-2.5 dual-track TTS, RUBY persona analyzer, slim IPC perf & UI/Win32 fixes`) + Release Startup sync record commit.
